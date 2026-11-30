@@ -336,10 +336,10 @@
     "@bsv/wallet-toolbox": "2.18.1",
     "@bsv/output-knowledge": "0.1.1",
     "@bsv/color-permission-module": "0.2.2",
-    "@bsv/amountinator-react": "1.0.1",
-    "@bsv/brc100-ui-react-components": "0.2.3",
-    "@bsv/btms-permission-module-ui": "1.0.0",
-    "@bsv/identity-react": "3.0.0",
+    "@bsv/amountinator-react": "1.0.2",
+    "@bsv/brc100-ui-react-components": "0.3.0",
+    "@bsv/btms-permission-module-ui": "1.0.1",
+    "@bsv/identity-react": "4.0.0",
     "metanet-apps": "2.0.0",
     "@bsv/uhrp-react": "2.0.0"
   }

@@ -1,6 +1,6 @@
 {
   "name": "@bsv/btms-permission-module-ui",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "React/MUI UI components for BTMS Permission Module",
   "type": "module",
   "main": "dist/index.js",

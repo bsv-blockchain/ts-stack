@@ -4,7 +4,7 @@ title: '@bsv/identity-react'
 kind: package
 domain: ui
 npm: '@bsv/identity-react'
-version: '3.0.0'
+version: '4.0.0'
 last_updated: '2026-11-24'
 last_verified: '2026-11-24'
 review_cadence_days: 30
