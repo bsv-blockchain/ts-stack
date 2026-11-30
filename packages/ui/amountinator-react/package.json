@@ -1,6 +1,6 @@
 {
   "name": "@bsv/amountinator-react",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Currency amount display components",
   "author": "BSV Association",
   "license": "Apache-2.0",
