@@ -330,6 +330,79 @@ describe('HTTPWalletJSON – api() error responses', () => {
     await expect(client.getVersion({})).rejects.toThrow('Invalid getVersion wallet error code')
   })
 
+  const internalizeRequest = {
+    tx: MINIMAL_BEEF,
+    outputs: [
+      {
+        outputIndex: 0,
+        protocol: 'wallet payment' as const,
+        paymentRemittance: {
+          derivationPrefix: 'AQ==',
+          derivationSuffix: 'Ag==',
+          senderIdentityKey: VALID_PUBLIC_KEY
+        }
+      }
+    ],
+    description: 'hello world'
+  }
+
+  it('throws WERR_REVIEW_ACTIONS (code 5) for internalizeAction', async () => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: MINIMAL_TXID, status: 'doubleSpend' }],
+      sendWithResults: [{ txid: MINIMAL_TXID, status: 'failed' }],
+      txid: MINIMAL_TXID
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client.internalizeAction(internalizeRequest).catch(caught => caught)
+
+    expect(error).toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.code).toBe(5)
+    expect(error.txid).toBe(MINIMAL_TXID)
+    expect(error.tx).toBeUndefined()
+    expect(error.noSendChange).toBeUndefined()
+    expect(error.reviewActionResults).toEqual(errorBody.reviewActionResults)
+    expect(error.sendWithResults).toEqual(errorBody.sendWithResults)
+  })
+
+  it('rejects an internalizeAction review for a different transaction', async () => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: VALID_TXID, status: 'doubleSpend' }],
+      sendWithResults: [{ txid: VALID_TXID, status: 'failed' }],
+      txid: VALID_TXID
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client.internalizeAction(internalizeRequest).catch(caught => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.message).toContain('txid')
+  })
+
+  it('rejects an internalizeAction review that carries tx or noSendChange', async () => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: MINIMAL_TXID, status: 'serviceError' }],
+      sendWithResults: [{ txid: MINIMAL_TXID, status: 'failed' }],
+      txid: MINIMAL_TXID,
+      tx: MINIMAL_BEEF,
+      noSendChange: [`${MINIMAL_TXID}.0`]
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client.internalizeAction(internalizeRequest).catch(caught => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.message).toContain('internalizeAction review')
+  })
+
   it('binds reviewed transaction IDs to the returned action and requested batch', async () => {
     const errorBody = {
       isError: true,
