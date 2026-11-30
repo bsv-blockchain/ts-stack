@@ -472,7 +472,10 @@ jobs:
       - name: Archive build outputs
         run: |
           {
-            find packages -type d \( -name node_modules -o -name .stryker-tmp \) -prune -o -type d \( -name dist -o -name out -o -name build \) -print0 -prune
+            find packages -type d \( -name dist -o -name out \) -prune -print0
+            for output in packages/ui/*/build packages/ui/*/frontend/build; do
+              if [[ -d "$output" ]]; then printf '%s\0' "$output"; fi
+            done
             find packages -type f -name '*.tsbuildinfo' -print0
             find apps -type d \( -name node_modules -o -name .stryker-tmp \) -prune -o -type d \( -name dist -o -name dist-server -o -name dist-proposals \) -print0 -prune
           } | tar --null --create --gzip --file build-outputs.tar.gz --files-from=-

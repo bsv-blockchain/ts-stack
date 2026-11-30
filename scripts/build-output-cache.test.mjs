@@ -53,10 +53,8 @@ test('package outputs exclude node_modules and nested packages', () => {
   try {
     for (const directory of [
       'packages/wallet/dist/cjs',
-      'packages/wallet/frontend/build',
       'packages/wallet/src/out',
       'packages/wallet/node_modules/dep/dist',
-      'packages/wallet/node_modules/dep/build',
       'packages/wallet/mobile/dist'
     ])
       mkdirSync(path.join(root, directory), { recursive: true })
@@ -73,13 +71,18 @@ test('package outputs exclude node_modules and nested packages', () => {
     ]
     assert.deepEqual(packageOutputs(nested, '@bsv/wallet', root), [
       'packages/wallet/dist',
-      'packages/wallet/frontend/build',
       'packages/wallet/src/out',
       'packages/wallet/tsconfig.tsbuildinfo'
     ])
     assert.deepEqual(packageOutputs(nested, '@bsv/wallet-mobile', root), [
       'packages/wallet/mobile/dist',
       'packages/wallet/mobile/tsconfig.tsbuildinfo'
+    ])
+    const uiPath = 'packages/ui/example/frontend'
+    for (const directory of ['build/assets', 'src/build', 'node_modules/dep/build'])
+      mkdirSync(path.join(root, uiPath, directory), { recursive: true })
+    assert.deepEqual(packageOutputs([{ name: 'example-ui', path: uiPath }], 'example-ui', root), [
+      uiPath + '/build'
     ])
     // A reference application's server bundles are restored with its client build.
     for (const directory of ['dist', 'dist-proposals', 'dist-server', 'src'])
