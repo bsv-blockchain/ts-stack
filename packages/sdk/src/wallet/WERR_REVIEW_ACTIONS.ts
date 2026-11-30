@@ -17,10 +17,9 @@ export class WERR_REVIEW_ACTIONS extends Error {
   isError: boolean = true
 
   /**
-   * All parameters correspond to their comparable `createAction`, `signAction`, or
-   * `internalizeAction` results, with the exception of `reviewActionResults`,
+   * All parameters correspond to their comparable `createAction` or `signAction` results
+   * with the exception of `reviewActionResults`;
    * which contains more details, particularly for double spend results.
-   * `internalizeAction` supplies `txid` only.
    */
   constructor(
     public reviewActionResults: ReviewActionResult[],
