@@ -24,15 +24,22 @@ function readPricePerGBMonth(value = process.env.PRICE_PER_GB_MO): number {
   return price
 }
 
-function hasUsableExchangeRate(data: unknown): data is { rate: number } {
-  if (typeof data !== 'object' || data === null || !('rate' in data)) return false
-  const { rate } = data
-  return (
-    typeof rate === 'number' &&
-    Number.isFinite(rate) &&
-    rate >= MIN_EXCHANGE_RATE &&
-    rate <= MAX_EXCHANGE_RATE
-  )
+function usdRate(
+  payload: { data?: { currency?: unknown; rates?: { USD?: unknown } } } | null
+): number {
+  const value = payload?.data?.rates?.USD
+  if (
+    payload?.data?.currency !== 'BSV' ||
+    typeof value !== 'string' ||
+    value.length > 48 ||
+    !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)
+  ) {
+    throw new TypeError('Invalid BSV/USD quote')
+  }
+  const rate = Number(value)
+  if (rate < MIN_EXCHANGE_RATE || rate > MAX_EXCHANGE_RATE)
+    throw new TypeError('Invalid BSV/USD quote')
+  return rate
 }
 
 /**
@@ -65,7 +72,7 @@ const getPriceForFile = async ({
   // Get the exchange rate
   let exchangeRate: number
   try {
-    const { data } = await axios.get('https://api.whatsonchain.com/v1/bsv/main/exchangerate', {
+    const { data } = await axios.get('https://api.coinbase.com/v2/exchange-rates?currency=BSV', {
       signal: AbortSignal.timeout(EXCHANGE_RATE_TIMEOUT_MS),
       timeout: EXCHANGE_RATE_TIMEOUT_MS,
       maxRedirects: 0,
@@ -73,10 +80,7 @@ const getPriceForFile = async ({
       maxBodyLength: EXCHANGE_RATE_MAX_BYTES,
       validateStatus: status => status === 200
     })
-    if (!hasUsableExchangeRate(data)) {
-      throw new TypeError('Invalid rate response')
-    }
-    exchangeRate = data.rate
+    exchangeRate = usdRate(data)
   } catch (e) {
     exchangeRate = FALLBACK_EXCHANGE_RATE
     log.error(

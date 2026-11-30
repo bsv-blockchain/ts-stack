@@ -120,7 +120,7 @@ export function findOutputByScript (tx: Transaction, lockingScriptHex: string, s
   return matches[0]
 }
 
-/** WhatsOnChain page for a transaction. undefined for ttn (no public explorer) or a txid that is not 64 hex characters. */
+/** @deprecated Explicit legacy WhatsOnChain page for a transaction. undefined for ttn (no public explorer) or a txid that is not 64 hex characters. */
 export function explorerTxUrl (txid: string, network: 'main' | 'test' | 'ttn'): string | undefined {
   if (!/^[0-9a-fA-F]{64}$/.test(txid) || network === 'ttn') return undefined
   return (network === 'main' ? 'https://whatsonchain.com/tx/' : 'https://test.whatsonchain.com/tx/') + txid.toLowerCase()
@@ -300,7 +300,7 @@ import { ConnectWallet } from './ConnectWallet.js'
 import { BSV_NETWORK } from './config.js'
 import { useWallet } from './WalletContext.js'
 import { P2PKH, TransactionBuilder, dataScript, getAddress, internalizePayment } from './transactions.js'
-import { explorerTxUrl, findOutputByScript, parseTransaction, summarizeTransaction } from './txUtils.js'
+import { findOutputByScript, parseTransaction, summarizeTransaction } from './txUtils.js'
 
 type Network = 'main' | 'test' | 'ttn'
 
@@ -440,7 +440,7 @@ export function TransactionsDemo () {
   const inFlight = useRef(false)
 
   // The wallet's own network, asked once per connected wallet. It never blocks a result: until it
-  // arrives (or if it never does) links use the configured network.
+  // arrives (or if it never does) results use the configured network.
   // The answer is stored with the wallet it came from, so a different wallet never shows it.
   const [answer, setAnswer] = useState<{ wallet: WalletInterface, network: 'main' | 'test' | null } | null>(null)
   useEffect(() => {
@@ -500,15 +500,11 @@ export function TransactionsDemo () {
     if (typeof document !== 'undefined') document.getElementById('tx-reader')?.scrollIntoView?.({ behavior: 'smooth' })
   }
 
-  // The txid as a link that opens the explorer in a new tab (plain text when the network has no explorer), plus the reader button.
   const resultView = (result: TxResult) => {
-    const url = explorerTxUrl(result.txid, network)
     const tx = result.tx
     return (
       <p className="bsv-result">
-        {url === undefined
-          ? <code>{result.txid}</code>
-          : <a href={url} target="_blank" rel="noopener noreferrer">{result.txid}</a>}
+        <code aria-label={network + ' transaction ' + result.txid}>{result.txid}</code>
         {tx !== undefined && <button className="bsv-btn-ghost" onClick={() => tryWithReader(tx)}>Try with the tx reader</button>}
       </p>
     )
@@ -577,7 +573,7 @@ Demo (\`TransactionsDemo.tsx\`, client page at \`/transactions\`), three example
 - \`publishNote(wallet, text)\` — \`dataScript([text])\` as a 0-satoshi \`addCustomOutput\`, \`build\`, then \`findOutputByScript\` to locate the data output; resolves \`{ txid, vout, tx }\`.
 - \`sendSats(wallet, to, satoshis)\` — \`TransactionBuilder.pay\` to a base58 address or 66-hex public key. Plain P2PKH payments to an address or identity key are not detected by BRC-100 wallets unless the recipient internalizes them.
 - \`sendToSelf(wallet, satoshis)\` — \`getAddress\`, \`pay\` it with \`acceptDelayedBroadcast: false\`, then \`internalizePayment\` the output found by script. It never throws once the payment is sent; if internalizing fails it returns the address, derivation prefix/suffix, error and (when found) the outpoint needed to recover the sats.
-- The page has a confirm step before any send, shows each txid as a WhatsOnChain link (new tab) with a "Try with the tx reader" button, and reads a pasted transaction.`
+- The page has a confirm step before any send, shows each txid with a "Try with the tx reader" button, and reads a pasted transaction.`
 
 const CUSTOM_SPEND = `- Spend your own script outputs with \`TransactionBuilder.addCustomInput\`; get the source transaction from the BEEF that \`listOutputs\` returns with \`include: 'entire transactions'\`.`
 // The relay's phone wallet is reachable only through the client's wallet-connect.
@@ -609,7 +605,7 @@ Helpers (\`txUtils.ts\`):
 - \`parseTransaction(input)\` — AtomicBEEF, BEEF or raw bytes/hex/base64 to a \`Transaction\`, chosen by the 4-byte prefix. A string of only hex digits is read as hex, anything else as base64.
 - \`summarizeTransaction(tx)\` — \`{ txid, inputs, outputs }\` with script types and decoded OP_RETURN data.
 - \`findOutputByScript(tx, lockingScriptHex, satoshis?)\` — the vout of the output you made.
-- \`explorerTxUrl(txid, network)\` — WhatsOnChain link for a transaction (\`undefined\` on ttn or for a bad txid).
+- \`explorerTxUrl(txid, network)\` — deprecated, optional WhatsOnChain link for a transaction (\`undefined\` on ttn or for a bad txid).
 - \`formatOutpoint\` / \`parseOutpoint\` — \`txid.vout\` strings.
 - \`encodeBeef\` / \`decodeBeef\` / \`mergeBeefs\` — BEEF as base64 for transport; merge several into one.
 - \`listAllOutputs(wallet, args)\` — every page of \`listOutputs\`.${demo ? TX_DEMO_SECTION : ''}
