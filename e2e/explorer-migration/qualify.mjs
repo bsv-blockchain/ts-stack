@@ -48,13 +48,25 @@ const suites = [
 ]
 
 try {
-  const control = spawnSync(
-    process.execPath,
-    ['-e', "fetch('https://api.whatsonchain.com').catch(() => {})"],
-    { env }
-  )
-  if (control.status !== 0 || readFileSync(log, 'utf8') !== 'api.whatsonchain.com\n') {
-    throw new Error('The outbound request control failed')
+  const controls = [
+    "await fetch('https://api.whatsonchain.com').catch(() => {})",
+    "try { (await import('node:https')).get('https://test-api.bitails.io') } catch {}",
+    "try { (await import('node:http')).request({hostname:'arc.taal.com'}) } catch {}",
+    "try { (await import('node:dns')).lookup('testnet.arc.gorillapool.io', () => {}) } catch {}",
+    "try { await (await import('node:dns/promises')).lookup('api.woc-ttn.bsvblockchain.tech') } catch {}"
+  ]
+  const control = spawnSync(process.execPath, ['--input-type=module', '-e', controls.join('\n')], {
+    env
+  })
+  const expected = [
+    'api.whatsonchain.com',
+    'test-api.bitails.io',
+    'arc.taal.com',
+    'testnet.arc.gorillapool.io',
+    'api.woc-ttn.bsvblockchain.tech'
+  ]
+  if (control.status !== 0 || readFileSync(log, 'utf8').trim() !== expected.join('\n')) {
+    throw new Error('Outbound fetch, HTTP or DNS controls failed')
   }
   writeFileSync(log, '')
   for (const [project, paths] of suites) {

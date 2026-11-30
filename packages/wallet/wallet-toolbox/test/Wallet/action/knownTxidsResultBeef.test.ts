@@ -231,7 +231,32 @@ describe('knownTxids in the result BEEF', () => {
       const [coin] = await original.provider.findOutputs({ partial: { userId, spendable: true } })
       outpoint = `${coin.txid}.${coin.vout}`
       const [previous] = await original.provider.findProvenTxs({ partial: { txid: coin.txid } })
+      const baseline = await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      expect(original.wallet.getKnownTxids()).toContain(coin.txid)
+      const omitted = new Beef()
+      omitted.mergeTxidOnly(coin.txid!)
+      // Simulate a peer sending the negotiated txid-only BEEF wire shape.
+      // The fallback still goes through real storage and the mock chain.
+      const listing = jest.spyOn(original.wallet.storage, 'listOutputs')
+      const omit = (entry: typeof baseline) => listing.mockResolvedValueOnce({ ...entry, BEEF: omitted.toBinary() })
+      omit(baseline)
+      expect(
+        await Beef.fromBinary(
+          (await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })).BEEF!
+        ).verify(services.tracker)
+      ).toBe(true)
+      expect(listing).toHaveBeenCalledTimes(1)
+      listing.mockClear()
       await services.reorg(previous.height, 1)
+      omit(baseline)
+      await expect(
+        original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      ).rejects.toMatchObject({
+        code: 'WERR_INVALID_MERKLE_ROOT',
+        txid: coin.txid
+      })
+      expect(listing).toHaveBeenCalledTimes(2)
+      listing.mockClear()
       await expect(
         original.wallet.createAction({ ...spend, options: { ...spend.options, returnTXIDOnly: true } })
       ).rejects.toMatchObject({ code: 'WERR_INVALID_MERKLE_ROOT', txid: coin.txid })
@@ -258,7 +283,15 @@ describe('knownTxids in the result BEEF', () => {
         'awaiting canonical evidence'
       )
       await services.reorg(previous.height, 2, { [coin.txid!]: 1 })
+      omit(baseline)
       const listed = await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      expect(listing).toHaveBeenCalledTimes(2)
+      listing.mockClear()
+      omit(listed)
+      const repeated = await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      expect(await Beef.fromBinary(repeated.BEEF!).verify(services.tracker)).toBe(true)
+      expect(listing).toHaveBeenCalledTimes(1)
+      listing.mockRestore()
       expect(listed.totalOutputs).toBe(1)
       expect(listed.outputs[0]).toMatchObject({ outpoint, spendable: false })
       expect((await original.provider.findProvenTxs({ partial: { txid: coin.txid } }))[0].height).toBe(

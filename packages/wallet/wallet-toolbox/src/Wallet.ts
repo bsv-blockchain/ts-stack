@@ -1,3 +1,4 @@
+import { staleBeefProofs } from './storage/methods/repairBeefProofs'
 import { registerUMPActionReceiptReader, umpUpdateActionLabel } from './utility/umpActionReceipt'
 import { verifyUnlockScripts } from './signer/methods/verifyUnlockScripts'
 import { validateInternalizeActionArgs } from './utility/validateInternalizeActionArgs'
@@ -762,12 +763,43 @@ export class Wallet implements WalletInterface, ProtoWallet {
       this.actionBatch.hasWorkspace && vargs.basket !== specOpWalletBalance && !vargs.tags.includes(specOpWalletBalance)
         ? { ...vargs, limit: 10000, offset: 0 }
         : vargs
-    const r = this.actionBatch.overlayListOutputs(await this.storage.listOutputs(storageArgs), vargs)
+    const read = async (query: ValidListOutputsArgs) =>
+      this.actionBatch.overlayListOutputs(await this.storage.listOutputs(query), vargs)
+    let r = await read(storageArgs)
+    if (r.BEEF == null) return r
+    this.beef.mergeBeefFromParty(this.storageParty, asArray(r.BEEF))
+    if (this.returnTxidOnly) return r
+    const received = Beef.fromBinaryStrict(r.BEEF)
+    if (!received.txs.some(tx => tx.isTxidOnly)) {
+      r.BEEF = received.toBinary()
+      return r
+    }
+    const complete = this.verifyReturnedTxidOnly(received)
+    // Cached bytes may contain a proof from before a reorg. Let the store
+    // repair the listing only when its omitted evidence is no longer current.
+    if (await this.cachedListingRootsAreCurrent(complete)) {
+      r.BEEF = complete.toBinary()
+      return r
+    }
+    r = await read({ ...storageArgs, knownTxids: [] })
     if (r.BEEF != null) {
+      const fresh = Beef.fromBinaryStrict(r.BEEF)
+      if (fresh.txs.some(tx => tx.isTxidOnly))
+        throw new WERR_INTERNAL('Storage returned an incomplete proof graph after a complete listing was requested.')
       this.beef.mergeBeefFromParty(this.storageParty, asArray(r.BEEF))
-      r.BEEF = this.verifyReturnedTxidOnlyBEEF(r.BEEF)
+      r.BEEF = fresh.toBinary()
     }
     return r
+  }
+
+  private async cachedListingRootsAreCurrent(beef: Beef): Promise<boolean> {
+    if (beef.bumps.length === 0) return true
+    if (this.services == null) return false
+    try {
+      return (await staleBeefProofs(beef, await this.services.getChainTracker())).size === 0
+    } catch {
+      return false
+    }
   }
 
   async listCertificates(
