@@ -38,6 +38,7 @@ test('the shared build archive carries application browser and server bundles', 
   const included = [
     'packages/example/dist/index.js',
     'packages/example/out/cjs/index.js',
+    'packages/ui/registrant/frontend/build/index.html',
     'packages/example/build.tsbuildinfo',
     'apps/reference/dist/assets/main.js',
     'apps/reference/dist-server/server.js',
@@ -48,6 +49,7 @@ test('the shared build archive carries application browser and server bundles', 
   const excluded = [
     'apps/reference/src/main.ts',
     'apps/reference/node_modules/dependency/dist/index.js',
+    'packages/example/node_modules/dependency/build/index.js',
     'apps/reference/.stryker-tmp/sandbox/dist/index.js'
   ]
   try {

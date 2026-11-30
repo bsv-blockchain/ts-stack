@@ -53,8 +53,10 @@ test('package outputs exclude node_modules and nested packages', () => {
   try {
     for (const directory of [
       'packages/wallet/dist/cjs',
+      'packages/wallet/frontend/build',
       'packages/wallet/src/out',
       'packages/wallet/node_modules/dep/dist',
+      'packages/wallet/node_modules/dep/build',
       'packages/wallet/mobile/dist'
     ])
       mkdirSync(path.join(root, directory), { recursive: true })
@@ -71,6 +73,7 @@ test('package outputs exclude node_modules and nested packages', () => {
     ]
     assert.deepEqual(packageOutputs(nested, '@bsv/wallet', root), [
       'packages/wallet/dist',
+      'packages/wallet/frontend/build',
       'packages/wallet/src/out',
       'packages/wallet/tsconfig.tsbuildinfo'
     ])

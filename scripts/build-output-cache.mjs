@@ -16,8 +16,10 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-// v2 adds the reference applications' server bundles; v1 entries lack them.
-const CACHE_FORMAT = 'build-output-cache-v2'
+// v3 adds the Vite `build` directories used by the UI frontends. v2 entries
+// lack them, so a hit would restore a package whose prebuilt UI check then
+// cannot find index.html.
+const CACHE_FORMAT = 'build-output-cache-v3'
 const ROOT_INPUTS = [
   '.npmrc',
   'config/typescript',
@@ -34,7 +36,8 @@ const DEPENDENCY_FIELDS = [
   'peerDependencies'
 ]
 // Reference applications also emit server bundles beside their client `dist`.
-const OUTPUT_DIRECTORIES = new Set(['dist', 'dist-proposals', 'dist-server', 'out'])
+// UI frontends emit Vite output in `build`.
+const OUTPUT_DIRECTORIES = new Set(['build', 'dist', 'dist-proposals', 'dist-server', 'out'])
 
 function git(arguments_) {
   return execFileSync('/usr/bin/git', arguments_, { cwd: REPOSITORY_ROOT, encoding: 'utf8' })
