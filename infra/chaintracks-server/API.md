@@ -156,8 +156,8 @@ Returns detailed information about the service state, configuration, and current
     "heightBulk": 869999,
     "heightLive": 870125,
     "storage": "ChaintracksStorageNoDb",
-    "bulkIngestors": ["BulkIngestorCDNBabbage", "BulkIngestorWhatsOnChainCdn"],
-    "liveIngestors": ["LiveIngestorWhatsOnChainPoll"],
+    "bulkIngestors": ["BulkIngestorCDNBabbage", "BulkIngestorChaintracks"],
+    "liveIngestors": ["LiveIngestorChaintracksSSE"],
     "packages": [],
     "sources": [
       { "name": "bulk[1]:BulkIngestorChaintracks", "role": "bulk", "state": "healthy" },
@@ -214,7 +214,7 @@ curl http://localhost:3011/getPresentHeight
 **Notes:**
 
 - Response is cached for 1 minute
-- Value is fetched from WhatsOnChain or other bulk ingestors
+- Value comes from the configured header sources
 - Response is never cached (Cache-Control: no-cache)
 
 ---
@@ -843,5 +843,5 @@ print(f"Hash: {header['hash']}")
 ### Slow responses
 
 - Service may be synchronizing
-- Check network connectivity to CDN/WhatsOnChain
+- Check connectivity to the configured ChainTracks and bulk header sources
 - Consider increasing `maxRetained` for better caching

@@ -53,7 +53,8 @@ function invalidArcResponse(description: string): BroadcastFailure {
 
 function successfulArcResponse(
   data: unknown,
-  expectedTxid: string
+  expectedTxid: string,
+  legacyOrphanText = true
 ): BroadcastResponse | BroadcastFailure {
   const properties = ownArcData(data)
   if (properties === undefined) {
@@ -76,7 +77,9 @@ function successfulArcResponse(
     return invalidArcResponse('ARC returned invalid competing transaction identifiers.')
   }
   const upperStatus = txStatus.toUpperCase()
-  const isOrphan = extraInfo?.toUpperCase().includes('ORPHAN') || upperStatus.includes('ORPHAN')
+  const isOrphan =
+    upperStatus.includes('ORPHAN') ||
+    (legacyOrphanText && extraInfo?.toUpperCase().includes('ORPHAN'))
   if (ARC_ERROR_STATUSES.has(upperStatus) || isOrphan) {
     if (
       typeof txid === 'string' &&
@@ -175,8 +178,26 @@ function caughtArcResponse(): BroadcastFailure {
   }
 }
 
+/** @internal Submit a single JSON-encoded transaction and authenticate its acknowledgement. */
+export async function submitArcTransaction(
+  client: HttpClient,
+  url: string,
+  options: HttpClientRequestOptions,
+  tx: Transaction,
+  legacyOrphanText = true
+): Promise<BroadcastResponse | BroadcastFailure> {
+  try {
+    const response = await client.request<unknown>(url, options)
+    return response.ok
+      ? successfulArcResponse(response.data, tx.id('hex'), legacyOrphanText)
+      : failedArcResponse(response.status, response.data, tx.id('hex'))
+  } catch {
+    return caughtArcResponse()
+  }
+}
+
 /**
- * Represents an ARC transaction broadcaster.
+ * @deprecated For new submissions use the default BSV Broadcaster or an explicit Teranode broadcaster.
  */
 export default class ARC implements Broadcaster {
   readonly URL: string
@@ -264,14 +285,7 @@ export default class ARC implements Broadcaster {
       data: { rawTx: transactionHex(tx) }
     }
 
-    try {
-      const response = await this.#httpClient.request<unknown>(`${this.URL}/v1/tx`, requestOptions)
-      return response.ok
-        ? successfulArcResponse(response.data, tx.id('hex'))
-        : failedArcResponse(response.status, response.data, tx.id('hex'))
-    } catch {
-      return caughtArcResponse()
-    }
+    return await submitArcTransaction(this.#httpClient, `${this.URL}/v1/tx`, requestOptions, tx)
   }
 
   /**

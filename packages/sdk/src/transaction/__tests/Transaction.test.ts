@@ -900,7 +900,7 @@ describe('Transaction', () => {
 
       expect(mockedFetch).toHaveBeenCalled()
       const url = (mockedFetch as jest.Mock).mock.calls[0][0] as string
-      expect(url).toEqual('https://arc.gorillapool.io/v1/tx')
+      expect(url).toEqual('https://arcade-v2-us-1.bsvblockchain.tech/tx')
       expect(rv).toEqual({
         status: 'success',
         txid: expectedTXID,
@@ -1034,7 +1034,8 @@ describe('Transaction', () => {
           }
         },
         json: async () => ({
-          merkleroot: MerkleRootFromBEEF
+          height: 814435,
+          merkleRoot: MerkleRootFromBEEF
         })
       })
       ;(global as any).window = { fetch: mockFetch }

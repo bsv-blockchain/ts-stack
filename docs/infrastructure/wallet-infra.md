@@ -102,6 +102,8 @@ contracts.
 > environment at runtime rather than hardcoded, so `TSTN_ARCADE_URL` (and optionally
 > `TSTN_CHAINTRACKS_URL`) must be set whenever `BSV_NETWORK=tstn`.
 
+See the [explorer migration guide](../reference/explorer-migration.md) for the exact-outpoint providers, coverage and compatibility settings.
+
 The reference entrypoint exposes TAAL, WhatsOnChain, Bitails, Arcade,
 GorillaPool ARC, exchange-rate, callback-token, monitor-profile, and database
 pool settings through the documented `WALLET_STORAGE_*` variables. Historical

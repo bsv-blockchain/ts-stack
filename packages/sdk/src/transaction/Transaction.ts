@@ -1689,7 +1689,7 @@ export default class Transaction {
    *
    * @returns Whether the transaction is valid according to the rules of SPV.
    *
-   * @example tx.verify(new WhatsOnChain(), LivePolicy.getInstance())
+   * @example tx.verify(defaultChainTracker(), LivePolicy.getInstance())
    */
   async verify(
     chainTracker: ChainTracker | 'scripts only' = defaultChainTracker(),

@@ -194,3 +194,18 @@ If you prefer a serverless, production-grade setup, follow the [**Google Cloud D
 ## License
 
 The license for the code in this repository is the Apache License 2.0. Refer to [LICENSE](./LICENSE) for the license text.
+
+## Exact outpoint reconciliation
+
+Supply an ordered JSON array through `WALLET_STORAGE_OUTPOINT_CONNECTIONS` on API
+and monitor roles. Each entry has an operator `name`, an Asset Server `url`
+including `/api/v1`, and a `mode` of `bulk` or `anchored`. An optional
+`bearerToken` belongs in secret management. Credentials are scoped to the
+configured origin. The default bulk route can identify spenders. Choose
+anchored mode only for a deployment qualified to report its chain tip and
+current UTXO view. A missed or pruned output has unknown spend state.
+
+Pin an image built with the Toolbox release exposing
+`TeranodeOutpointProvider` before setting this option. Qualify each operator
+on the target network and rehearse loss of the primary with historical spends.
+See the [migration guide](../../docs/reference/explorer-migration.md).

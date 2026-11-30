@@ -26,6 +26,12 @@ import { createRequire } from 'node:module'
 import packageJson from '../package.json' with { type: 'json' }
 import { trace, SpanStatusCode } from '@opentelemetry/api'
 import { log } from './logger.js'
+import {
+  configureWalletServiceOptions,
+  readBoolean,
+  readWalletProviderConfig,
+  type WalletToolboxProviders
+} from './outpointProviders.js'
 import { KnexPaymentReplayStore } from './KnexPaymentReplayStore.js'
 
 import * as dotenv from 'dotenv'
@@ -69,13 +75,6 @@ const {
   ENABLE_NGINX = 'true',
   HTTP_PORT = 8081, // Must be 8081 if ENABLE_NGINX 'true',
   SERVER_PRIVATE_KEY,
-  TAAL_API_KEY,
-  WHATSONCHAIN_API_KEY,
-  BITAILS_API_KEY,
-  ARCADE_URL,
-  ARCADE_API_KEY,
-  ARCADE_CALLBACK_TOKEN,
-  EXCHANGERATESAPI_KEY,
   COMMISSION_FEE = 0,
   COMMISSION_PUBLIC_KEY,
   FEE_MODEL = '{"model":"sat/kb","value":1}',
@@ -168,14 +167,6 @@ function readOptionalProxyHops(): number | undefined {
     throw new Error('WALLET_STORAGE_TRUST_PROXY_HOPS must be between 0 and 10')
   }
   return value
-}
-
-function readBoolean(name: string, fallback: boolean): boolean {
-  const raw = process.env[name]
-  if (raw == null || raw.trim() === '') return fallback
-  if (raw === 'true') return true
-  if (raw === 'false') return false
-  throw new Error(`${name} must be true or false`)
 }
 
 function readStorageBindHost(): string {
@@ -380,45 +371,6 @@ function readWalletChain(): WalletChain {
   }
 }
 
-function configuredServiceOptions(chain: Exclude<WalletChain, 'mock'>) {
-  const options = Services.createDefaultOptions(chain)
-  if (providerConfig.taalApiKey) {
-    options.arcConfig.apiKey = providerConfig.taalApiKey
-    options.taalApiKey = providerConfig.taalApiKey
-  }
-  if (providerConfig.whatsOnChainApiKey) {
-    options.whatsOnChainApiKey = providerConfig.whatsOnChainApiKey
-  }
-  if (providerConfig.bitailsApiKey)
-    options.bitailsApiKey = providerConfig.bitailsApiKey
-  if (providerConfig.exchangeRatesApiKey) {
-    options.exchangeratesapiKey = providerConfig.exchangeRatesApiKey
-  }
-  if (process.env.WALLET_STORAGE_TAAL_ARC_URL) {
-    options.arcUrl = process.env.WALLET_STORAGE_TAAL_ARC_URL
-  }
-  let gorillaPoolDefault = true
-  if (process.env.GORILLAPOOL_ARC_ENABLED != null) {
-    gorillaPoolDefault = readBoolean('GORILLAPOOL_ARC_ENABLED', true)
-  }
-  const gorillaPoolEnabled = readBoolean(
-    'WALLET_STORAGE_GORILLAPOOL_ARC_ENABLED',
-    gorillaPoolDefault
-  )
-  if (!gorillaPoolEnabled) options.arcGorillaPoolUrl = undefined
-  if (process.env.WALLET_STORAGE_GORILLAPOOL_ARC_URL) {
-    options.arcGorillaPoolUrl = process.env.WALLET_STORAGE_GORILLAPOOL_ARC_URL
-  }
-  if (providerConfig.arcadeUrl) {
-    options.arcadeUrl = providerConfig.arcadeUrl
-    options.arcadeConfig = {
-      apiKey: providerConfig.arcadeApiKey || undefined,
-      callbackToken: providerConfig.arcadeCallbackToken || undefined
-    }
-  }
-  return options
-}
-
 async function createServicesAndMonitorOptions(
   chain: WalletChain,
   knex: Knex,
@@ -445,7 +397,15 @@ async function createServicesAndMonitorOptions(
       }
     }
   }
-  const services = new Services(configuredServiceOptions(chain))
+  const options = configureWalletServiceOptions(
+    Services.createDefaultOptions(chain),
+    createRequire(import.meta.url)(
+      '@bsv/wallet-toolbox'
+    ) as WalletToolboxProviders,
+    process.env,
+    providerConfig
+  )
+  const services = new Services(options)
   const monitorOptions = Monitor.createDefaultWalletMonitorOptions(
     chain,
     storage,
@@ -480,18 +440,7 @@ function createWalletLoggerFactory() {
   }
 }
 
-const providerConfig = {
-  taalApiKey: process.env.WALLET_STORAGE_TAAL_API_KEY ?? TAAL_API_KEY,
-  whatsOnChainApiKey:
-    process.env.WALLET_STORAGE_WHATSONCHAIN_API_KEY ?? WHATSONCHAIN_API_KEY,
-  bitailsApiKey: process.env.WALLET_STORAGE_BITAILS_API_KEY ?? BITAILS_API_KEY,
-  arcadeUrl: process.env.WALLET_STORAGE_ARCADE_URL ?? ARCADE_URL,
-  arcadeApiKey: process.env.WALLET_STORAGE_ARCADE_API_KEY ?? ARCADE_API_KEY,
-  arcadeCallbackToken:
-    process.env.WALLET_STORAGE_ARCADE_CALLBACK_TOKEN ?? ARCADE_CALLBACK_TOKEN,
-  exchangeRatesApiKey:
-    process.env.WALLET_STORAGE_EXCHANGE_RATES_API_KEY ?? EXCHANGERATESAPI_KEY
-}
+const providerConfig = readWalletProviderConfig(process.env)
 
 interface WalletRuntimeContext {
   chain: WalletChain
