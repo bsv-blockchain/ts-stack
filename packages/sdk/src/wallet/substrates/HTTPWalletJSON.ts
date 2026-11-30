@@ -288,14 +288,13 @@ function validateInternalizeReview(data: Record<string, unknown>, args: object):
   if (data.txid.toLowerCase() !== subjectTxid) {
     throw new Error('Invalid wallet error txid')
   }
-  if (
-    !Array.isArray(data.sendWithResults) ||
-    data.sendWithResults.length > MAXIMUM_SEND_WITH_TRANSACTIONS + 1
-  ) {
+  // The caller already requires an array. Bound its size before reading entries.
+  const results = data.sendWithResults as unknown[]
+  if (results.length > MAXIMUM_SEND_WITH_TRANSACTIONS + 1) {
     throw new Error('Invalid wallet error sendWithResults')
   }
   const seen = new Set<string>()
-  for (const [index, item] of data.sendWithResults.entries()) {
+  for (const [index, item] of results.entries()) {
     if (item == null || typeof item !== 'object' || Array.isArray(item)) {
       throw new Error(`Invalid wallet error sendWithResults[${index}]`)
     }
