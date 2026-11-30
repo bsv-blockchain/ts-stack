@@ -1,3 +1,4 @@
+import { throwIfAborted, withDeadline } from '../requestDeadline'
 import { Beef, HexString, HttpClient, HttpClientResponse, HttpClientRequestOptions, MerklePath, Random } from '@bsv/sdk'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import {
@@ -382,18 +383,12 @@ export class Arcade {
   }
 
   /** Look up a transaction's current status (and merkle path once mined) via `GET /tx/{txid}`. */
-  async getTxData(txid: string): Promise<ArcMinerGetTxData> {
+  async getTxData(txid: string, signal?: AbortSignal): Promise<ArcMinerGetTxData> {
     const normalizedTxid = normalizeTxid(txid)
-    const requestOptions: HttpClientRequestOptions = {
-      method: 'GET',
-      headers: this.requestHeaders(),
-      signal: AbortSignal.timeout(1000 * 30)
-    }
-
-    const response = await this.httpClient.request<ArcMinerGetTxData>(
-      `${this.URL}/tx/${normalizedTxid}`,
-      requestOptions
-    )
+    const response = await withDeadline(30_000, requestSignal =>
+      this.httpClient.request<ArcMinerGetTxData>(`${this.URL}/tx/${normalizedTxid}`, {
+        method: 'GET', headers: this.requestHeaders(), signal: requestSignal
+      }), signal)
 
     if (!response.ok || Number(response.status) !== 200) {
       throw new WERR_INVALID_OPERATION(`Arcade transaction data response ${String(response.status)}`)
@@ -479,12 +474,13 @@ export class Arcade {
    * and the BUMP's computed merkle root must equal that header's `merkleRoot`. Only then is the
    * proof returned, with the canonical `header` that downstream proof completion requires.
    */
-  async getMerklePath(txid: string, services: WalletServices): Promise<GetMerklePathResult> {
+  async getMerklePath(txid: string, services: WalletServices, signal?: AbortSignal): Promise<GetMerklePathResult> {
     const r: GetMerklePathResult = { name: this.name, notes: [] }
     const nn = (): { name: string; when: string } => ({ name: this.name, when: new Date().toISOString() })
 
     try {
-      const data = await this.getTxData(txid)
+      const data = await this.getTxData(txid, signal)
+      throwIfAborted(signal)
       const mined = data.txStatus === 'MINED' || data.txStatus === 'IMMUTABLE'
       if (
         !mined ||
@@ -500,7 +496,7 @@ export class Arcade {
 
       const merklePath = MerklePath.fromHex(data.merklePath)
       // Resolve the canonical header from our own chaintracker; throws if the block is unknown.
-      const header = await services.hashToHeader(data.blockHash)
+      const header = await services.hashToHeader(data.blockHash, signal)
       if (header.hash.toLowerCase() !== data.blockHash.toLowerCase()) {
         throw new Error('Arcade proof header did not match its requested block hash.')
       }

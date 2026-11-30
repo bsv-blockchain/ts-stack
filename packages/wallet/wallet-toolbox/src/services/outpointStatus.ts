@@ -1,3 +1,4 @@
+import { throwIfAborted, withDeadline } from './requestDeadline'
 import { Transaction } from '@bsv/sdk'
 import type { GetMerklePathResult, GetRawTxResult, WalletServices } from '../sdk/WalletServices.interfaces'
 import { asString } from '../utility/utilityHelpers.noBuffer'
@@ -33,8 +34,8 @@ export interface OutpointObservationBatch {
 export interface OutpointProvider {
   name: string
   lookup: (outpoints: readonly KnownOutpoint[], signal: AbortSignal) => Promise<OutpointObservationBatch>
-  getRawTx?: (txid: string) => Promise<GetRawTxResult>
-  getMerklePath?: (txid: string, services: WalletServices) => Promise<GetMerklePathResult>
+  getRawTx?: (txid: string, signal?: AbortSignal) => Promise<GetRawTxResult>
+  getMerklePath?: (txid: string, services: WalletServices, signal?: AbortSignal) => Promise<GetMerklePathResult>
 }
 
 type OutpointContext = KnownOutpoint & {
@@ -63,10 +64,12 @@ export function normalizeKnownOutpoints(points: readonly KnownOutpoint[]): Known
   })
 }
 
-async function acceptedTip(services: WalletServices): Promise<OutpointChainTip> {
-  const height = await services.getHeight()
+async function acceptedTip(services: WalletServices, signal: AbortSignal): Promise<OutpointChainTip> {
+  throwIfAborted(signal)
+  const height = await services.getHeight(signal)
+  throwIfAborted(signal)
   if (!Number.isSafeInteger(height) || height < 0) throw new Error('Invalid active chain height')
-  const header = await services.getHeaderForHeight(height)
+  const header = await services.getHeaderForHeight(height, signal)
   if (header.length !== 80) throw new Error('Invalid active chain header')
   return { height, hash: asString(doubleSha256BE(header)) }
 }
@@ -79,18 +82,24 @@ async function confirmedTransaction(
   services: WalletServices,
   provider: OutpointProvider,
   txid: string,
-  tip: OutpointChainTip
+  tip: OutpointChainTip,
+  signal: AbortSignal
 ) {
-  const raw = provider.getRawTx ? await provider.getRawTx(txid) : await services.getRawTx(txid)
+  throwIfAborted(signal)
+  const raw = provider.getRawTx
+    ? await provider.getRawTx(txid, signal)
+    : await services.getRawTx(txid, undefined, signal)
+  throwIfAborted(signal)
   const result = validateRawTxResult(raw, txid)
   if (!result.rawTx || asString(doubleSha256BE(result.rawTx)) !== txid) return undefined
   const transaction = Transaction.fromBinary(result.rawTx)
   if (transaction.id('hex') !== txid) return undefined
   const tracker = await services.getChainTracker()
+  throwIfAborted(signal)
   const proof = provider.getMerklePath
-    ? await provider.getMerklePath(txid, services)
-    : await getCanonicalMerklePath(services, tracker, txid)
-  if (provider.getMerklePath) await validateCanonicalMerklePathResult(txid, proof, tracker)
+    ? await provider.getMerklePath(txid, services, signal)
+    : await getCanonicalMerklePath(services, tracker, txid, signal)
+  if (provider.getMerklePath) await validateCanonicalMerklePathResult(txid, proof, tracker, signal)
   if (!proof.merklePath || proof.merklePath.blockHeight > tip.height) return undefined
   return { transaction, height: proof.merklePath.blockHeight }
 }
@@ -100,6 +109,7 @@ async function verifyObservation(
   row: OutpointObservation,
   anchored: boolean,
   services: WalletServices,
+  signal: AbortSignal,
   confirm: (txid: string) => ReturnType<typeof confirmedTransaction>
 ): Promise<OutpointStatus> {
   const unknown = { ...base, status: 'unknown' as const }
@@ -108,6 +118,7 @@ async function verifyObservation(
   if (row.status === 'unspent' && !anchored) return unknown
   const txid = row.status === 'spent' ? normalizeTxid(row.spender) : base.txid
   const evidence = await confirm(txid)
+  throwIfAborted(signal)
   if (!evidence || (row.blockHeight !== undefined && row.blockHeight !== evidence.height)) return unknown
   if (row.status === 'spent') {
     const input = evidence.transaction.inputs[row.vin]
@@ -123,7 +134,7 @@ async function verifyObservation(
   )
     return unknown
   if (row.blockHash !== undefined) {
-    const header = await services.getHeaderForHeight(evidence.height)
+    const header = await services.getHeaderForHeight(evidence.height, signal)
     if (header.length !== 80 || asString(doubleSha256BE(header)) !== row.blockHash) return unknown
   }
   return { ...base, status: 'unspent', blockHeight: evidence.height }
@@ -153,40 +164,23 @@ async function readSource(
   // Adjacent outputs commonly share a parent; retain at most one decoded transaction per batch.
   let cached: { txid: string; read: ReturnType<typeof confirmedTransaction> } | undefined
   const confirm = (txid: string) => {
-    if (cached?.txid !== txid) cached = { txid, read: confirmedTransaction(services, provider, txid, tip) }
+    if (cached?.txid !== txid) cached = { txid, read: confirmedTransaction(services, provider, txid, tip, signal) }
     return cached.read
   }
   const results: OutpointStatus[] = []
   for (const [index, point] of points.entries()) {
-    if (signal.aborted) throw new Error('Outpoint lookup timed out')
+    throwIfAborted(signal)
     const row = batch.results[index]
     const base = { ...point, tip, source: provider.name, observedAt: batch.observedAt }
     if (row?.txid !== point.txid || row.vout !== point.vout) throw new Error('Outpoint response order mismatch')
     try {
-      results.push(await verifyObservation(base, row, batch.tip != null, services, confirm))
+      results.push(await verifyObservation(base, row, batch.tip != null, services, signal, confirm))
     } catch {
       // An unavailable body or a proof for another fork cannot settle this outpoint.
       results.push({ ...base, status: 'unknown' })
     }
   }
   return results
-}
-
-async function withDeadline<T>(msecs: number, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller.abort()
-      reject(new Error('Outpoint lookup timed out'))
-    }, msecs)
-  })
-  try {
-    return await Promise.race([operation(controller.signal), deadline])
-  } finally {
-    clearTimeout(timer)
-    controller.abort()
-  }
 }
 
 /** Resolve only the named outputs. A proved spend survives pruning of the funding transaction.
@@ -217,7 +211,7 @@ export async function queryOutpointStatuses(
 
   const source = names.join(', ')
   const query = async (signal: AbortSignal): Promise<OutpointStatus[]> => {
-    const tip = await acceptedTip(services)
+    const tip = await acceptedTip(services, signal)
     let results = unknown(source)
     // Each operator sees only unresolved outpoints. Pending/conflicting observations remain visible
     // and are never converted to unspent by falling through to a less complete source.
@@ -232,8 +226,10 @@ export async function queryOutpointStatuses(
       if (!unresolved.length) break
       try {
         const batch = unresolved.map(index => points[index])
-        const rows = await withDeadline(Math.floor(deadlineMsecs / providers.length), sourceSignal =>
-          readSource(services, provider, batch, tip, sourceSignal)
+        const rows = await withDeadline(
+          Math.floor(deadlineMsecs / providers.length),
+          sourceSignal => readSource(services, provider, batch, tip, sourceSignal),
+          signal
         )
         rows.forEach((row, index) => {
           results[unresolved[index]] = row
@@ -242,7 +238,7 @@ export async function queryOutpointStatuses(
         // Per-source failure leaves the unresolved inputs for the next configured operator.
       }
     }
-    if (signal.aborted || !sameTip(await acceptedTip(services), tip)) results = unknown(source)
+    if (signal.aborted || !sameTip(await acceptedTip(services, signal), tip)) results = unknown(source)
     return results
   }
   try {

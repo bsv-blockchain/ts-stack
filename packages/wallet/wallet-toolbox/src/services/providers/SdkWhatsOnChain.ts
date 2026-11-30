@@ -1,3 +1,4 @@
+import { withDeadline } from '../requestDeadline'
 import { awaitFromSync } from '../../utility/promiseFromSync'
 import {
   ChainTracker,
@@ -132,9 +133,7 @@ export default class SdkWhatsOnChain implements ChainTracker {
       if (!this.isAvailable) {
         throw new Error(`WhatsOnChain has no service for network '${this.network}'.`)
       }
-      const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMsecs)
-      const signal = options.signal == null ? timeoutSignal : AbortSignal.any([options.signal, timeoutSignal])
-      return this.httpClient.request<T, Data>(url, { ...options, signal })
+      return withDeadline(this.requestTimeoutMsecs, signal => this.httpClient.request<T, Data>(url, { ...options, signal }), options.signal)
     })
   }
 

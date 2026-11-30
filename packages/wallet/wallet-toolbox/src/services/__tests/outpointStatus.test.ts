@@ -236,7 +236,7 @@ test('opted-in anchored mode binds reported funding value, script, block hash an
   ).toBe(true)
 })
 
-test('a partial binary response is cancelled without accepting the partial record', async () => {
+test.each(['lookup', 'getRawTx', 'getMerklePath'] as const)('%s cancels a partial Teranode response', async method => {
   let started!: () => void
   const reading = new Promise<void>(resolve => {
     started = resolve
@@ -257,11 +257,18 @@ test('a partial binary response is cancelled without accepting the partial recor
     'https://example.test/api/v1',
     async () => new Response(stream)
   )
-  const result = node.lookup([point], request.signal)
+  const services = makeServices()
+  const result =
+    method === 'lookup'
+      ? node.lookup([point], request.signal)
+      : method === 'getRawTx'
+        ? node.getRawTx(point.txid, request.signal)
+        : node.getMerklePath(point.txid, services as unknown as WalletServices, request.signal)
   await reading
   request.abort()
   await expect(result).rejects.toThrow('cancelled')
   expect(cancelled).toHaveBeenCalledTimes(1)
+  expect(services.getHeaderForHeight).not.toHaveBeenCalled()
 })
 
 test('recovery gets only the unresolved subset of a mixed batch', async () => {
@@ -293,4 +300,121 @@ test('duplicate outpoints share one query and one verdict while retaining input 
   expect(rows).toHaveLength(2)
   expect(rows[0]).toEqual(rows[1])
   expect(primary.lookup).toHaveBeenCalledWith([point], expect.any(AbortSignal))
+})
+
+test('late transaction bytes from the primary never launch a proof request after its budget', async () => {
+  jest.useFakeTimers()
+  try {
+    const primary = provider(confirmedSpend)
+    let release!: () => void
+    let signal!: AbortSignal
+    primary.getRawTx = async (txid, requestSignal) => {
+      signal = requestSignal!
+      await new Promise<void>(resolve => {
+        release = resolve
+      })
+      return { txid, rawTx: spend.toBinary() }
+    }
+    primary.getMerklePath = jest.fn()
+    const recovery = provider(confirmedSpend, false, 'recovery')
+    const services = makeServices()
+    const query = queryOutpointStatuses(services as unknown as WalletServices, [primary, recovery], [point])
+    await jest.advanceTimersByTimeAsync(5000)
+    expect(signal.aborted).toBe(true)
+    expect((await query)[0]).toMatchObject({ status: 'spent', source: 'recovery' })
+    release()
+    await jest.advanceTimersByTimeAsync(0)
+    expect(primary.getMerklePath).not.toHaveBeenCalled()
+    expect(services.getChainTracker).toHaveBeenCalledTimes(1)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('late tip and canonical-proof responses cannot start a header read or fallback after the shared deadline', async () => {
+  jest.useFakeTimers()
+  try {
+    const candidate = provider(confirmedSpend)
+    const services = makeServices()
+    let release!: () => void
+    services.getHeight.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = () => resolve(tip.height)
+        })
+    )
+    const query = queryOutpointStatuses(services as unknown as WalletServices, [candidate], [point])
+    await jest.advanceTimersByTimeAsync(10000)
+    expect((await query)[0].status).toBe('unknown')
+    release()
+    await jest.advanceTimersByTimeAsync(0)
+    expect(services.getHeaderForHeight).not.toHaveBeenCalled()
+    expect(candidate.lookup).not.toHaveBeenCalled()
+
+    const getValidatedMerklePath = jest.fn()
+    const isValidRootForHeight = jest.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          release = () => resolve(false)
+        })
+    )
+    services.getChainTracker.mockResolvedValue({ isValidRootForHeight })
+    const proof = queryOutpointStatuses(
+      { ...services, getValidatedMerklePath } as unknown as WalletServices,
+      [candidate],
+      [point]
+    )
+    await jest.advanceTimersByTimeAsync(10000)
+    expect(isValidRootForHeight).toHaveBeenCalledTimes(1)
+    expect((await proof)[0].status).toBe('unknown')
+    release()
+    await jest.advanceTimersByTimeAsync(0)
+    expect(getValidatedMerklePath).not.toHaveBeenCalled()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('an overdue timer cannot let a late response start another proof or operator request', async () => {
+  jest.useFakeTimers()
+  try {
+    const primary = provider(confirmedSpend)
+    primary.getRawTx = async txid => {
+      jest.setSystemTime(Date.now() + 10_001)
+      return { txid, rawTx: spend.toBinary() }
+    }
+    primary.getMerklePath = jest.fn()
+    const recovery = provider(confirmedSpend, false, 'recovery')
+    const result = await queryOutpointStatuses(
+      makeServices() as unknown as WalletServices,
+      [primary, recovery],
+      [point]
+    )
+    expect(result[0].status).toBe('unknown')
+    expect(primary.getMerklePath).not.toHaveBeenCalled()
+    expect(recovery.lookup).not.toHaveBeenCalled()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('bounded verification works with the basic browser AbortController interface', async () => {
+  const unsupported = () => {
+    throw new Error('Unsupported AbortSignal extension')
+  }
+  const guard = jest.spyOn(AbortSignal.prototype, 'throwIfAborted').mockImplementation(unsupported)
+  const any = jest.spyOn(AbortSignal, 'any').mockImplementation(unsupported)
+  try {
+    const result = await queryOutpointStatuses(
+      makeServices() as unknown as WalletServices,
+      [provider(confirmedSpend)],
+      [point]
+    )
+    expect(result[0].status).toBe('spent')
+    expect(guard).not.toHaveBeenCalled()
+    expect(any).not.toHaveBeenCalled()
+  } finally {
+    guard.mockRestore()
+    any.mockRestore()
+  }
 })

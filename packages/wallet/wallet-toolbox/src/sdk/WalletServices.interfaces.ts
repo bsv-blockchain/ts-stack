@@ -38,12 +38,12 @@ export interface WalletServices {
    * @returns serialized block header for height on active chain
    * @param height
    */
-  getHeaderForHeight: (height: number) => Promise<number[]>
+  getHeaderForHeight: (height: number, signal?: AbortSignal) => Promise<number[]>
 
   /**
    * @returns the height of the active chain
    */
-  getHeight: () => Promise<number>
+  getHeight: (signal?: AbortSignal) => Promise<number>
 
   /**
    * Approximate exchange rate US Dollar / BSV, USD / BSV
@@ -77,7 +77,7 @@ export interface WalletServices {
    * @param txid transaction hash for which raw transaction bytes are requested
    * @param useNext optional, forces skip to next service before starting service requests cycle.
    */
-  getRawTx: (txid: string, useNext?: boolean) => Promise<GetRawTxResult>
+  getRawTx: (txid: string, useNext?: boolean, signal?: AbortSignal) => Promise<GetRawTxResult>
 
   /**
    * Attempts to obtain the merkle proof associated with a 32 byte transaction hash (txid).
@@ -99,7 +99,7 @@ export interface WalletServices {
    * @param txid transaction hash for which proof is requested
    * @param useNext optional, forces skip to next service before starting service requests cycle.
    */
-  getMerklePath: (txid: string, useNext?: boolean) => Promise<GetMerklePathResult>
+  getMerklePath: (txid: string, useNext?: boolean, logger?: WalletLoggerInterface, signal?: AbortSignal) => Promise<GetMerklePathResult>
 
   /**
    * Try each configured proof provider once, accepting a result only after the
@@ -108,7 +108,8 @@ export interface WalletServices {
    */
   getValidatedMerklePath?: (
     txid: string,
-    validate: (result: GetMerklePathResult) => Promise<void>
+    validate: (result: GetMerklePathResult) => Promise<void>,
+    signal?: AbortSignal
   ) => Promise<GetMerklePathResult>
 
   /**
@@ -183,7 +184,7 @@ export interface WalletServices {
    * @returns a block header
    * @param hash block hash
    */
-  hashToHeader: (hash: string) => Promise<BlockHeader>
+  hashToHeader: (hash: string, signal?: AbortSignal) => Promise<BlockHeader>
 
   /**
    * @returns whether the locktime value allows the transaction to be mined in the next block.
@@ -683,9 +684,9 @@ export type GetStatusForTxidsService = (txids: string[]) => Promise<GetStatusFor
 
 export type GetScriptHashHistoryService = (hash: string) => Promise<GetScriptHashHistoryResult>
 
-export type GetMerklePathService = (txid: string, services: WalletServices) => Promise<GetMerklePathResult>
+export type GetMerklePathService = (txid: string, services: WalletServices, signal?: AbortSignal) => Promise<GetMerklePathResult>
 
-export type GetRawTxService = (txid: string, chain: Chain) => Promise<GetRawTxResult>
+export type GetRawTxService = (txid: string, chain: Chain, signal?: AbortSignal) => Promise<GetRawTxResult>
 
 export type PostTxsService = (beef: Beef, txids: string[], services: WalletServices) => Promise<PostTxsResult>
 

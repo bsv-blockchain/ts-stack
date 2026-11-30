@@ -1,3 +1,4 @@
+import { throwIfAborted, withDeadline } from '../requestDeadline'
 import { Beef, defaultHttpClient, HexString, HttpClient } from '@bsv/sdk'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { Chain, ReqHistoryNote } from '../../sdk/types'
@@ -353,7 +354,7 @@ export class Bitails {
    * @param services
    * @returns
    */
-  async getMerklePath(txid: string, services: WalletServices): Promise<GetMerklePathResult> {
+  async getMerklePath(txid: string, services: WalletServices, signal?: AbortSignal): Promise<GetMerklePathResult> {
     const r: GetMerklePathResult = { name: 'BitailsTsc', notes: [] }
 
     const url = `${this.URL}tx/${txid}/proof/tsc`
@@ -361,10 +362,10 @@ export class Bitails {
     const nn = () => ({ name: 'BitailsProofTsc', when: new Date().toISOString(), txid, url })
 
     const headers = this.getHttpHeaders()
-    const requestOptions = { method: 'GET', headers, signal: AbortSignal.timeout(this.requestTimeoutMsecs) }
-
     try {
-      const response = await this.httpClient.request<BitailsMerkleProof>(url, requestOptions)
+      const response = await withDeadline(this.requestTimeoutMsecs, requestSignal =>
+        this.httpClient.request<BitailsMerkleProof>(url, { method: 'GET', headers, signal: requestSignal }), signal)
+      throwIfAborted(signal)
 
       const nne = () => ({ ...nn(), txid, url, status: response.status, statusText: response.statusText })
 
@@ -375,7 +376,7 @@ export class Bitails {
       } else if (response.data) {
         const p = response.data
         const target = normalizeTxid(p.target, 'TSC proof target')
-        const header = await services.hashToHeader(target)
+        const header = await services.hashToHeader(target, signal)
         if (header) {
           if (normalizeTxid(header.hash, 'TSC proof header hash') !== target) {
             throw new Error('Bitails proof header did not match its target block hash.')

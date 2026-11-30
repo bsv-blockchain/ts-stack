@@ -1,3 +1,4 @@
+import { throwIfAborted } from './requestDeadline'
 import { queryOutpointStatuses, type KnownOutpoint, type OutpointStatus } from './outpointStatus'
 import { awaitFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import {
@@ -185,12 +186,13 @@ export class Services implements WalletServices {
 
     this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
     for (const provider of this.options.outpointProviders ?? []) {
-      if (provider.getRawTx) this.getRawTxServices.add({ name: provider.name, service: provider.getRawTx.bind(provider) })
+      const getRawTx = provider.getRawTx?.bind(provider)
+      if (getRawTx) this.getRawTxServices.add({ name: provider.name, service: (txid, _chain, signal) => getRawTx(txid, signal) })
     }
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getRawTxServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getRawTxResult.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: (txid, _chain, signal) => this.whatsonchain.getRawTxResult(txid, signal) })
     }
 
     this.getUtxoStatusServices = new ServiceCollection<GetUtxoStatusService>('getUtxoStatus')
@@ -719,7 +721,7 @@ export class Services implements WalletServices {
     return Math.min(maxMs, baseMs + extraMs)
   }
 
-  async getRawTx(txid: string, useNext?: boolean): Promise<GetRawTxResult> {
+  async getRawTx(txid: string, useNext?: boolean, signal?: AbortSignal): Promise<GetRawTxResult> {
     const normalizedTxid = normalizeTxid(txid)
     const services = this.getRawTxServices
     if (useNext === true && services.count > 0) services.next()
@@ -727,10 +729,11 @@ export class Services implements WalletServices {
     const r0: GetRawTxResult = { txid: normalizedTxid }
 
     for (let tries = 0; tries < services.count; tries++) {
+      throwIfAborted(signal)
       const stc = services.serviceToCall
       try {
         const result = validateRawTxResult(
-          await stc.service(normalizedTxid, this.chain),
+          await stc.service(normalizedTxid, this.chain, signal),
           normalizedTxid,
           stc.providerName
         )
@@ -817,9 +820,10 @@ export class Services implements WalletServices {
     throw new WERR_INVALID_OPERATION('hashToHeader service unavailable')
   }
 
-  getHeaderForHeight(height: number): Promise<number[]> {
+  getHeaderForHeight(height: number, signal?: AbortSignal): Promise<number[]> {
     return awaitFromSync(() => {
       const method = async (): Promise<number[]> => {
+        throwIfAborted(signal)
         const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
         const header = await chaintracks.findHeaderForHeight(height)
         if (header == null)
@@ -830,15 +834,17 @@ export class Services implements WalletServices {
     })
   }
 
-  async getHeight(): Promise<number> {
+  async getHeight(signal?: AbortSignal): Promise<number> {
     const method = (): Promise<number> =>
       awaitFromSync(() => {
+        throwIfAborted(signal)
         const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
         return chaintracks.currentHeight()
       })
     try {
       return await this.invokeChaintracksWithRetry(method, 'current_height')
     } catch (error_: unknown) {
+      throwIfAborted(signal)
       if (!this.usesWhatsOnChain) throw error_
       try {
         return (await this.whatsonchain.getChainInfo()).blocks
@@ -848,14 +854,16 @@ export class Services implements WalletServices {
     }
   }
 
-  async hashToHeader(hash: string): Promise<BlockHeader> {
+  async hashToHeader(hash: string, signal?: AbortSignal): Promise<BlockHeader> {
     const normalizedHash = normalizeTxid(hash, 'hash')
     const method = async (): Promise<BlockHeader | undefined> => {
+      throwIfAborted(signal)
       const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
       const header = await chaintracks.findHeaderForBlockHash(normalizedHash)
       return header
     }
     let header = await this.invokeChaintracksWithRetry(method, 'find_header_for_hash')
+    throwIfAborted(signal)
     if (header == null && this.usesWhatsOnChain && this.whatsonchain.isAvailable) {
       header = await this.whatsonchain.getBlockHeaderByHash(normalizedHash)
     }
@@ -870,7 +878,8 @@ export class Services implements WalletServices {
 
   private async authenticateProviderMerklePath(
     txid: string,
-    result: GetMerklePathResult
+    result: GetMerklePathResult,
+    signal?: AbortSignal
   ): Promise<ValidatedMerklePathResult> {
     // First copy and bind the provider's mutable proof/header response. Then
     // resolve that header hash through the wallet's own chain service and bind
@@ -879,7 +888,8 @@ export class Services implements WalletServices {
     // declared hash as a lookup key. `hashToHeader` then authenticates that
     // hash and returns the canonical owned header.
     const providerResult = validateMerklePathResult(txid, result, false, false)
-    const canonicalHeader = await this.hashToHeader(providerResult.header.hash)
+    throwIfAborted(signal)
+    const canonicalHeader = await this.hashToHeader(providerResult.header.hash, signal)
     // `hashToHeader` already returns an owned, format-checked,
     // proof-of-work-valid header. This second pass only binds the copied path
     // to that canonical header's height and root.
@@ -895,12 +905,13 @@ export class Services implements WalletServices {
     txid: string,
     service: ServiceToCall<GetMerklePathService>,
     aggregate: GetMerklePathResult,
-    logger?: WalletLoggerInterface
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
   ): Promise<boolean> {
     let result: GetMerklePathResult
     try {
       result = snapshotMerklePathResult(
-        await service.service(txid, this),
+        await service.service(txid, this, signal),
         true,
         service.providerName
       ) as GetMerklePathResult
@@ -915,9 +926,10 @@ export class Services implements WalletServices {
     aggregate.name ??= result.name ?? service.providerName
     if (result.merklePath != null) {
       try {
-        await validateCanonicalMerklePathResult(txid, result, await this.getChainTracker())
+        throwIfAborted(signal)
+        await validateCanonicalMerklePathResult(txid, result, await this.getChainTracker(), signal)
         if (result.header != null) {
-          const authenticated = await this.authenticateProviderMerklePath(txid, result)
+          const authenticated = await this.authenticateProviderMerklePath(txid, result, signal)
           result.merklePath = authenticated.merklePath
           result.header = authenticated.header
         }
@@ -944,7 +956,7 @@ export class Services implements WalletServices {
     return false
   }
 
-  async getMerklePath(txid: string, useNext?: boolean, logger?: WalletLoggerInterface): Promise<GetMerklePathResult> {
+  async getMerklePath(txid: string, useNext?: boolean, logger?: WalletLoggerInterface, signal?: AbortSignal): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
     const services = this.getMerklePathServices
     if (useNext === true && services.count > 0) services.next()
@@ -953,7 +965,8 @@ export class Services implements WalletServices {
 
     logger?.group('services getMerklePath')
     for (let tries = 0; tries < services.count; tries++) {
-      if (await this.tryMerklePathProvider(normalizedTxid, services.serviceToCall, result, logger)) break
+      throwIfAborted(signal)
+      if (await this.tryMerklePathProvider(normalizedTxid, services.serviceToCall, result, logger, signal)) break
       services.next()
     }
     logger?.groupEnd?.()
@@ -962,7 +975,8 @@ export class Services implements WalletServices {
 
   async getValidatedMerklePath(
     txid: string,
-    validate: (result: GetMerklePathResult) => Promise<void>
+    validate: (result: GetMerklePathResult) => Promise<void>,
+    signal?: AbortSignal
   ): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
     const services = this.getMerklePathServices
@@ -970,24 +984,26 @@ export class Services implements WalletServices {
     const start = services.index
     let error: WalletError | undefined
     for (let i = 0; i < calls.length; i++) {
+      throwIfAborted(signal)
       const call = calls[(start + i) % calls.length]
       try {
         const result = snapshotMerklePathResult(
-          await call.service(normalizedTxid, this),
+          await call.service(normalizedTxid, this, signal),
           true,
           call.providerName
         ) as GetMerklePathResult
         if (result.merklePath == null) {
           throw result.error ?? new WERR_INVALID_OPERATION('Proof provider returned no Merkle path')
         }
-        await validateCanonicalMerklePathResult(normalizedTxid, result, await this.getChainTracker())
+        throwIfAborted(signal)
+        await validateCanonicalMerklePathResult(normalizedTxid, result, await this.getChainTracker(), signal)
         // Some legacy/custom proof providers return a path without a header;
         // this method's explicit validator contract exists so its caller can
         // resolve and authenticate that header independently. When a provider
         // does supply a header, apply the standard built-in boundary first.
         let candidate = result
         if (result.header != null) {
-          const authenticated = await this.authenticateProviderMerklePath(normalizedTxid, result)
+          const authenticated = await this.authenticateProviderMerklePath(normalizedTxid, result, signal)
           candidate = {
             name: call.providerName,
             notes: result.notes,
@@ -995,6 +1011,7 @@ export class Services implements WalletServices {
             header: authenticated.header
           }
         }
+        throwIfAborted(signal)
         await validate(candidate)
         services.addServiceCallSuccess(call)
         return candidate

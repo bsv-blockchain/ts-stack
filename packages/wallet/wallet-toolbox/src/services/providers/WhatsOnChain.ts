@@ -1,3 +1,4 @@
+import { throwIfAborted } from '../requestDeadline'
 import { Beef, HexString, HttpClientRequestOptions, HttpClientResponse, WhatsOnChainConfig } from '@bsv/sdk'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { convertProofToMerklePath } from '../../utility/tscProofToMerklePath'
@@ -270,19 +271,21 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
    * @param txid
    * @returns raw transaction as hex string or undefined if txid not found in mined block.
    */
-  async getRawTx(txid: string): Promise<string | undefined> {
+  async getRawTx(txid: string, signal?: AbortSignal): Promise<string | undefined> {
     const normalizedTxid = normalizeTxid(txid)
     const headers = this.getHttpHeaders()
     headers['Cache-Control'] = 'no-cache'
 
     const requestOptions = {
       method: 'GET',
-      headers
+      headers,
+      signal
     }
 
     const url = `${this.URL}/tx/${normalizedTxid}/hex`
 
     for (let retry = 0; retry < 2; retry++) {
+      throwIfAborted(signal)
       const response = await this.request<string>(url, requestOptions)
       if (response.statusText === 'Too Many Requests' && retry < 2) {
         await wait(2000)
@@ -309,12 +312,12 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     throw new WERR_INTERNAL()
   }
 
-  async getRawTxResult(txid: string): Promise<GetRawTxResult> {
+  async getRawTxResult(txid: string, signal?: AbortSignal): Promise<GetRawTxResult> {
     const normalizedTxid = normalizeTxid(txid)
     const r: GetRawTxResult = { name: 'WoC', txid: normalizedTxid }
 
     try {
-      const rawTxHex = await this.getRawTx(normalizedTxid)
+      const rawTxHex = await this.getRawTx(normalizedTxid, signal)
       if (rawTxHex) r.rawTx = asArray(rawTxHex)
     } catch (err: unknown) {
       r.error = WalletError.fromUnknown(err)
@@ -785,13 +788,14 @@ export class WhatsOnChain extends WhatsOnChainNoServices {
    * @param txid
    * @returns
    */
-  async getMerklePath(txid: string, services: WalletServices): Promise<GetMerklePathResult> {
+  async getMerklePath(txid: string, services: WalletServices, signal?: AbortSignal): Promise<GetMerklePathResult> {
     const r: GetMerklePathResult = { name: 'WoCTsc', notes: [] }
     const name = r.name!
-    const requestOptions = { method: 'GET', headers: this.getHttpHeaders() }
+    const requestOptions = { method: 'GET', headers: this.getHttpHeaders(), signal }
     const url = `${this.URL}/tx/${txid}/proof/tsc`
 
     for (let retry = 0; retry < 2; retry++) {
+      throwIfAborted(signal)
       try {
         const response = await this.request<WhatsOnChainTscProof | WhatsOnChainTscProof[]>(url, requestOptions)
         const classification = classifyMerklePathResponse(response.status, response.statusText, retry)
@@ -812,7 +816,7 @@ export class WhatsOnChain extends WhatsOnChainNoServices {
           )
           return r
         }
-        await this.applyMerklePathResponse(r, name, txid, response, services)
+        await this.applyMerklePathResponse(r, name, txid, response, services, signal)
       } catch (error_: unknown) {
         const e = WalletError.fromUnknown(error_)
         r.notes!.push(makeMerklePathNote('getMerklePathError', name, { code: e.code, description: e.description }))
@@ -829,7 +833,8 @@ export class WhatsOnChain extends WhatsOnChainNoServices {
     name: string,
     txid: string,
     response: { data?: WhatsOnChainTscProof | WhatsOnChainTscProof[]; ok: boolean; status: number; statusText: string },
-    services: WalletServices
+    services: WalletServices,
+    signal?: AbortSignal
   ): Promise<void> {
     if (!response.ok || response.status !== 200) {
       r.notes!.push(
@@ -849,7 +854,8 @@ export class WhatsOnChain extends WhatsOnChainNoServices {
 
     const p = response.data[0]
     const target = normalizeTxid(p.target, 'TSC proof target')
-    const header = await services.hashToHeader(target)
+    throwIfAborted(signal)
+    const header = await services.hashToHeader(target, signal)
     if (header) {
       if (normalizeTxid(header.hash, 'TSC proof header hash') !== target) {
         throw new WERR_INVALID_PARAMETER('blockhash', 'the requested canonical block header')

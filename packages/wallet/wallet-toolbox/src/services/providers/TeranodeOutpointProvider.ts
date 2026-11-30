@@ -1,3 +1,4 @@
+import { throwIfAborted } from '../requestDeadline'
 import { MerklePath } from '@bsv/sdk'
 import { toArray, toHex, ReaderUint8Array } from '@bsv/sdk/primitives/utils'
 import type { GetMerklePathResult, GetRawTxResult, WalletServices } from '../../sdk/WalletServices.interfaces'
@@ -166,20 +167,21 @@ export class TeranodeOutpointProvider implements OutpointProvider {
     return { observedAt: Date.now(), results }
   }
 
-  async getRawTx(requested: string): Promise<GetRawTxResult> {
+  async getRawTx(requested: string, signal?: AbortSignal): Promise<GetRawTxResult> {
     const txid = normalizeTxid(requested)
-    const bytes = await this.read('tx/' + txid, MAX_RAW_TRANSACTION_BYTES)
+    const bytes = await this.read('tx/' + txid, MAX_RAW_TRANSACTION_BYTES, signal)
     if (asString(doubleSha256BE(bytes)) === txid) return { txid, rawTx: Array.from(bytes), name: this.name }
     const raw = stripExtendedFields(bytes)
     if (asString(doubleSha256BE(raw)) !== txid) throw new Error('Teranode transaction ID mismatch')
     return { txid, rawTx: Array.from(raw), name: this.name }
   }
 
-  async getMerklePath(requested: string, services: WalletServices): Promise<GetMerklePathResult> {
+  async getMerklePath(requested: string, services: WalletServices, signal?: AbortSignal): Promise<GetMerklePathResult> {
     const txid = normalizeTxid(requested)
-    const bytes = await this.read('merkle_proof/' + txid, 1024 * 1024)
+    const bytes = await this.read('merkle_proof/' + txid, 1024 * 1024, signal)
+    throwIfAborted(signal)
     const { merklePath } = copyMerklePath(txid, MerklePath.fromBinary(bytes))
-    const bytesAtHeight = await services.getHeaderForHeight(merklePath.blockHeight)
+    const bytesAtHeight = await services.getHeaderForHeight(merklePath.blockHeight, signal)
     if (bytesAtHeight.length !== 80) throw new Error('Active header unavailable')
     const header = deserializeBlockHeader(bytesAtHeight, merklePath.blockHeight)
     if (merklePath.computeRoot(txid) !== header.merkleRoot) throw new Error('Teranode proof is on another fork')
