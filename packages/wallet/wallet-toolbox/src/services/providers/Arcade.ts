@@ -537,6 +537,24 @@ export class Arcade {
   }
 }
 
+async function readParentBeforeDeadline(
+  getRawTx: (txid: string) => Promise<GetRawTxResult>, txid: string, deadline: number
+): Promise<GetRawTxResult | undefined> {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), remaining)
+  })
+  try {
+    const result = await Promise.race([getRawTx(txid), expired])
+    // The event loop may deliver the network result before an overdue timer.
+    return Date.now() < deadline ? result : undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Fill only the direct inputs needed by EF. Storage normally supplies these in its outgoing BEEF. */
 async function hydrateDirectParents(
   beef: Beef, txids: string[], existingBytes: number, getRawTx: (txid: string) => Promise<GetRawTxResult>
@@ -551,7 +569,9 @@ async function hydrateDirectParents(
       if (attempted.size >= 256 || Date.now() >= deadline) return
       attempted.add(parent)
       try {
-        const { rawTx } = validateRawTxResult(await getRawTx(parent), parent)
+        const result = await readParentBeforeDeadline(getRawTx, parent, deadline)
+        if (result === undefined) return
+        const { rawTx } = validateRawTxResult(result, parent)
         if (!rawTx || toHex(doubleSha256BE(rawTx)) !== parent) continue
         size += rawTx.length
         if (size > MAX_POST_BEEF_BYTES) return

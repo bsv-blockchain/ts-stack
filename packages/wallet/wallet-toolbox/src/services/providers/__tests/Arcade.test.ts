@@ -949,6 +949,42 @@ describe('Arcade broadcaster', () => {
       expect(captured).toHaveLength(1)
     })
 
+    test.each(['timer fires first', 'overdue parent resolves first'])(
+      'an incomplete BEEF is never submitted after the parent-read deadline (%s)',
+      async order => {
+        jest.useFakeTimers()
+        try {
+          const { beef, spendTxid } = buildBeef()
+          const spend = beef.findAtomicTransaction(spendTxid)!
+          const parent = spend.inputs[0].sourceTransaction!
+          const thin = new Beef()
+          thin.mergeTxidOnly(parent.id('hex'))
+          thin.mergeRawTx(spend.toBinary())
+          const captured: CapturedRequest[] = []
+          const arc = new Arcade('https://arcade.example', { httpClient: mockHttpClient({}, captured) })
+          let releaseParent!: () => void
+          const pending = new Promise<{ txid: string; rawTx: number[] }>(resolve => {
+            releaseParent = () => resolve({ txid: parent.id('hex'), rawTx: parent.toBinary() })
+          })
+          const submission = arc.postBeef(thin, [spendTxid], () => pending)
+          if (order === 'timer fires first') {
+            await jest.advanceTimersByTimeAsync(5000)
+          } else {
+            jest.setSystemTime(Date.now() + 5001)
+            releaseParent()
+          }
+          const result = await submission
+          expect(result.txidResults[0]).toMatchObject({ status: 'error', serviceError: true })
+          expect(jest.getTimerCount()).toBe(0)
+          releaseParent()
+          await jest.advanceTimersByTimeAsync(1)
+          expect(captured).toHaveLength(0)
+        } finally {
+          jest.useRealTimers()
+        }
+      }
+    )
+
     test('EF build failure → serviceError (no HTTP call) so it falls through to a BEEF-capable provider', async () => {
       const captured: CapturedRequest[] = []
       const http = mockHttpClient(
