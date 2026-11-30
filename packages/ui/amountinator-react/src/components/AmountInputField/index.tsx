@@ -1,10 +1,9 @@
-import React, { useState, useCallback, useId, useMemo } from 'react'
+import React, { useState, useCallback, useEffect, useId, useMemo } from 'react'
 import FormControl from '@mui/material/FormControl'
 import InputLabel from '@mui/material/InputLabel'
 import OutlinedInput from '@mui/material/OutlinedInput'
 import InputAdornment from '@mui/material/InputAdornment'
 import { CurrencyConverter } from '@bsv/amountinator'
-import useAsyncEffect from 'use-async-effect'
 
 interface AmountInputFieldProps {
   onSatoshisChange: (satoshis: number | null) => void
@@ -16,11 +15,19 @@ const AmountInputField = ({ onSatoshisChange }: AmountInputFieldProps) => {
   const [currencySymbol, setCurrencySymbol] = useState('$')
   const currencyConverter = useMemo(() => new CurrencyConverter(), [])
 
-  useAsyncEffect(async () => {
-    // Note: Handle errors at a higher layer!
-    await currencyConverter.initialize()
-    setCurrencySymbol(currencyConverter.getCurrencySymbol())
-  }, [])
+  useEffect(() => {
+    let active = true
+    void currencyConverter
+      .initialize()
+      .then(() => {
+        if (active) setCurrencySymbol(currencyConverter.getCurrencySymbol())
+      })
+      .catch(error => console.error('Failed to initialize currency converter:', error))
+    return () => {
+      active = false
+      currencyConverter.dispose()
+    }
+  }, [currencyConverter])
 
   const handleAmountChange = useCallback(
     async (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
