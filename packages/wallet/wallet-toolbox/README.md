@@ -253,7 +253,7 @@ subsequently imported proof or a missed old reorganization after restart.
 
 When automatic funding encounters an orphaned ancestor without a verified
 replacement, Storage keeps each affected BRC-29 change output in the
-owner's default basket with the storage purpose `change-awaiting-proof`.
+owner's default basket with the storage purpose `change-proof-hold`.
 Encrypted backups and wallet synchronization preserve the hold with the
 output. A subsequent action can use other eligible change. When funding
 needs held outputs, Storage checks up to 64 at a time, advancing through

@@ -328,7 +328,7 @@ function normalizeStorageIdentityKey(value: unknown): string {
   return value
 }
 
-function validateRemoteStorageSettings(value: unknown): RemoteStorageSettings {
+function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean): RemoteStorageSettings {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Wallet storage returned invalid settings.')
   }
@@ -356,7 +356,8 @@ function validateRemoteStorageSettings(value: unknown): RemoteStorageSettings {
   const chain = properties.chain?.value
   if (
     chain !== undefined &&
-    (typeof chain !== 'string' || !['main', 'test', 'stn', 'ttn', 'tstn', 'regtest'].includes(chain))
+    (typeof chain !== 'string' ||
+      (!['main', 'test', 'stn', 'ttn', 'tstn', 'regtest'].includes(chain) && !(allowMockChain && chain === 'mock')))
   ) {
     throw new Error('Wallet storage returned invalid settings.')
   }
@@ -1151,7 +1152,9 @@ export abstract class StorageClientBase implements WalletStorageProvider {
   }
 
   private acceptRemoteSettings(input: unknown): RemoteStorageSettings {
-    const settings = validateRemoteStorageSettings(input)
+    // Mock is a local Toolbox network. A production or generic BRC-100 wallet must still reject that setting.
+    const localChain = Object.getOwnPropertyDescriptor(this.snapshotWallet, 'chain')?.value
+    const settings = validateRemoteStorageSettings(input, localChain === 'mock')
     const descriptor = Object.getOwnPropertyDescriptor(settings, 'storageIdentityKey')
     const storageIdentityKey = normalizeStorageIdentityKey(
       descriptor != null && 'value' in descriptor ? descriptor.value : undefined

@@ -52,12 +52,13 @@ import { EntityProvenTx } from '../schema/entities/EntityProvenTx'
 import { throwDummyReviewActions } from '../../Wallet'
 import { createStorageServiceChargeScript } from './offsetKey'
 import { WalletError } from '../../sdk'
-import { isAutoSpendableChangeOutput } from './managedChange'
+import { heldChangePurpose, isAutoSpendableChangeOutput } from './managedChange'
 import type { ManagedChangeInputCandidate } from './availableManagedChange'
 import { CanonicalChangeSelector, randomizeOutputVouts as randomizePlannedOutputVouts } from './actionPlanning'
 import { TransactionStatus } from '../../sdk/types'
 import { beefForTxids } from '../../utility/beefForTxids'
 import { repairBeefProofs } from './repairBeefProofs'
+import { recordFundingProofFailure, recoverHeldFunding } from './fundingProofReview'
 import type { PreparedBeefLookupResult, PreparedBeefPreparation } from './preparedBeef'
 import type { Brc177ValidCreateActionArgs } from '../../utility/brc177NoSendExpiry'
 import { isAdminOriginatorAction } from '../../utility/adminOriginator'
@@ -181,7 +182,7 @@ async function createActionCore(
       )
       logger?.log('found change basket')
 
-      const noSendChangeIn = await validateNoSendChange(storage, userId, vargs, changeBasket)
+      const noSendChangeIn = await validateNoSendChange(storage, userId, vargs, changeBasket, write)
       logger?.log('validated noSendChange')
       span?.end({
         attributes: {
@@ -199,10 +200,24 @@ async function createActionCore(
   const feeModel = validateStorageFeeModel(storage.feeModel)
   logger?.log(`validated fee model ${JSON.stringify(feeModel)}`)
 
-  const initialFundingPlan = await prepareFundingPlanWithLiquidityPolicy(
-    storage,
-    [userId, vargs, xinputs, xoutputs, changeBasket, noSendChangeIn, feeModel],
-    parent
+  const fundingContext: FundingPlanBaseContext = [
+    userId,
+    vargs,
+    xinputs,
+    xoutputs,
+    changeBasket,
+    noSendChangeIn,
+    feeModel
+  ]
+  const initialFundingPlan = await prepareFundingPlanWithLiquidityPolicy(storage, fundingContext, parent).catch(
+    async error => {
+      if (
+        !(error instanceof WERR_INSUFFICIENT_FUNDS) ||
+        !(await recoverHeldFunding(storage, userId, changeBasket.basketId, write))
+      )
+        throw error
+      return await prepareFundingPlanWithLiquidityPolicy(storage, fundingContext, parent)
+    }
   )
   validateBrc177FundingPlan(vargs as Brc177ValidCreateActionArgs, initialFundingPlan)
   logger?.log(`planned funding from ${initialFundingPlan.availableChangeCount} change inputs`)
@@ -329,6 +344,7 @@ async function createActionCore(
       allocatedChange,
       beef,
       allocatedBeefPrefetch,
+      write,
       parent
     )
     logger?.log('merged allocated change beefs')
@@ -1117,7 +1133,8 @@ async function validateNoSendChange(
   storage: StorageProvider,
   userId: number,
   vargs: ValidCreateActionArgs,
-  changeBasket: TableOutputBasket
+  changeBasket: TableOutputBasket,
+  write: StorageActiveWrite
 ): Promise<TableOutput[]> {
   const r: TableOutput[] = []
 
@@ -1126,7 +1143,11 @@ async function validateNoSendChange(
   const noSendChange = vargs.options.noSendChange
 
   if (noSendChange && noSendChange.length > 0) {
-    const byOutpoint = await storage.findOutputsByOutpoints(userId, noSendChange)
+    let byOutpoint = await storage.findOutputsByOutpoints(userId, noSendChange)
+    if (Object.values(byOutpoint).some(output => output.purpose === heldChangePurpose)) {
+      await recoverHeldFunding(storage, userId, changeBasket.basketId, write, noSendChange)
+      byOutpoint = await storage.findOutputsByOutpoints(userId, noSendChange)
+    }
     for (const op of noSendChange) {
       const output = byOutpoint[`${op.txid}.${op.vout}`]
       // noSendChange is signed through the same BRC-29 path as allocated change.
@@ -2021,6 +2042,7 @@ async function mergeAllocatedChangeBeefs(
   allocatedChange: TableOutput[],
   beef: Beef,
   prefetch: Promise<AllocatedChangeBeefPrefetchResult>,
+  write: StorageActiveWrite,
   parent?: TelemetrySpan
 ): Promise<{ inputBeef: Uint8Array | undefined; preparations: PreparedBeefPreparation[] }> {
   const options: StorageGetBeefOptions = {
@@ -2102,7 +2124,13 @@ async function mergeAllocatedChangeBeefs(
   )
   // Cached and embedded funding proofs must be current before the signer receives them.
   // This network work runs after the allocation transaction has committed.
-  beef = await repairBeefProofs(storage, beef)
+  try {
+    beef = await repairBeefProofs(storage, beef)
+  } catch (error) {
+    const points = allocatedChange.map(out => ({ txid: verifyTruthy(out.txid), vout: out.vout }))
+    await recordFundingProofFailure(storage, userId, points, beef, error, write)
+    throw error
+  }
   const inputBeef = await traceStorageStep(
     storage,
     'wallet.storage.create_action.beef_trim_serialize',

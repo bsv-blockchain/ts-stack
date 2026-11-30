@@ -1,3 +1,4 @@
+import { MAX_OUTPOINT_BATCH } from '../../services/outpointStatus'
 import { promiseFromSync, awaitFromSync } from '../../utility/promiseFromSync'
 import { StorageReqWrite } from '../StorageReqWrite'
 import { Beef, Transaction, WalletLoggerInterface } from '@bsv/sdk'
@@ -321,8 +322,7 @@ export async function updateReqsFromAggregateResults(
       continue
     }
 
-    if (ar.status === 'doubleSpend' && services != null && trx == null)
-      await confirmDoubleSpend(ar, r.beef, storage, services, logger)
+    if (ar.status === 'doubleSpend' && services != null && trx == null) await confirmDoubleSpend(ar, r.beef, services)
 
     const { newReqStatus, newTxStatus } = applyAggregateStatus(req, ar.status)
 
@@ -408,7 +408,7 @@ async function updateCapturedResults(
     // actual outcome. Its earlier success cannot turn a negative reply into
     // permission to credit a new recipient.
     if (!['completed', 'unmined'].includes(req.status) && ar.status === 'doubleSpend' && services != null)
-      await confirmDoubleSpend(ar, r.beef, storage, services, logger)
+      await confirmDoubleSpend(ar, r.beef, services)
     const observed = req.toApi()
     let financialStatus: sdk.TransactionStatus | undefined
     const applied = await writes.request(req, current => {
@@ -463,38 +463,6 @@ async function updateCapturedResults(
   }
 }
 
-async function gatherCompetingTxids(
-  ar: AggregatePostBeefTxResult,
-  beef: Beef,
-  services: sdk.WalletServices,
-  note: ReqHistoryNote,
-  logger?: WalletLoggerInterface
-): Promise<void> {
-  const req = ar.vreq.req
-  const tx = Transaction.fromBinary(req.rawTx)
-  const competingTxids = new Set(ar.competingTxs)
-  for (const input of tx.inputs) {
-    const sourceTx = beef.findTxid(input.sourceTXID!)?.tx
-    if (sourceTx == null) {
-      let s = note.missingSourceTx || ''
-      s += input.sourceTXID! + ' '
-      note.missingSourceTx = s
-      continue
-    }
-    const lockingScript = sourceTx.outputs[input.sourceOutputIndex].lockingScript.toHex()
-    const hash = services.hashOutputScript(lockingScript)
-    const shhrs = await services.getScriptHashHistory(hash, undefined, logger)
-    if (shhrs.status === 'success') {
-      for (const h of shhrs.history) {
-        // Neither the source of the input nor the current transaction are competition.
-        if (h.txid !== input.sourceTXID && h.txid !== ar.txid) competingTxids.add(h.txid)
-      }
-    }
-  }
-  ar.competingTxs = [...competingTxids].slice(-24) // keep at most 24, if they were sorted by time, keep newest
-  note.competingTxs = ar.competingTxs.join(',')
-}
-
 /**
  * Requires ar.status === 'doubleSpend'
  *
@@ -509,9 +477,7 @@ async function gatherCompetingTxids(
 async function confirmDoubleSpend(
   ar: AggregatePostBeefTxResult,
   beef: Beef,
-  storage: StorageProvider,
-  services: sdk.WalletServices,
-  logger?: WalletLoggerInterface
+  services: sdk.WalletServices
 ): Promise<void> {
   const req = ar.vreq.req
   const note: ReqHistoryNote = { when: new Date().toISOString(), what: 'confirmDoubleSpend' }
@@ -536,13 +502,15 @@ async function confirmDoubleSpend(
     note.newStatus = ar.status
   } else {
     const tx = Transaction.fromBinary(req.rawTx)
-    const { spent, unspent, unknown } = await classifyBroadcastInputSpendEvidence(tx, beef, services)
+    const competitors = new Set<string>()
+    const { spent, unspent, unknown } = await classifyBroadcastInputSpendEvidence(tx, beef, services, competitors)
     note.inputsSpent = spent
     note.inputsUnspent = unspent
     note.inputsUnknown = unknown
     if (spent > 0) {
       // At least one exact input has independent positive spent evidence.
-      await gatherCompetingTxids(ar, beef, services, note, logger)
+      if (services.getOutpointStatuses != null) ar.competingTxs = [...competitors].slice(0, 24)
+      note.competingTxs = ar.competingTxs.join(',')
     } else {
       // A broadcaster's rejection plus absence from transaction-status indexes
       // is not proof of a double spend. Preserve another success, otherwise
@@ -557,11 +525,37 @@ async function confirmDoubleSpend(
 export async function classifyBroadcastInputSpendEvidence(
   tx: Transaction,
   beef: Beef,
-  services: Pick<sdk.WalletServices, 'hashOutputScript' | 'getUtxoStatus'>
+  services: Pick<sdk.WalletServices, 'hashOutputScript' | 'getUtxoStatus' | 'getOutpointStatuses'>,
+  competitors?: Set<string>
 ): Promise<{ spent: number; unspent: number; unknown: number }> {
   let spent = 0
   let unspent = 0
   let unknown = 0
+  if (services.getOutpointStatuses != null) {
+    const ourTxid = tx.id('hex')
+    for (let i = 0; i < tx.inputs.length; i += MAX_OUTPOINT_BATCH) {
+      const points = tx.inputs.slice(i, i + MAX_OUTPOINT_BATCH).map(input => ({
+        txid: input.sourceTXID ?? input.sourceTransaction?.id('hex') ?? '',
+        vout: input.sourceOutputIndex
+      }))
+      try {
+        const statuses = await services.getOutpointStatuses(points)
+        if (statuses.length !== points.length) throw new Error('Incomplete outpoint response')
+        for (const [index, status] of statuses.entries()) {
+          if (status.txid !== points[index].txid || status.vout !== points[index].vout) unknown++
+          else if (status.status === 'spent' && status.spender !== ourTxid) {
+            spent++
+            competitors?.add(status.spender)
+          } else if (status.status === 'unspent') unspent++
+          else unknown++
+        }
+      } catch {
+        unknown += points.length
+      }
+    }
+    return { spent, unspent, unknown }
+  }
+  // Pre-migration custom services retain their explicitly configured script lookup.
   for (const input of tx.inputs) {
     try {
       const sourceTxid = input.sourceTXID

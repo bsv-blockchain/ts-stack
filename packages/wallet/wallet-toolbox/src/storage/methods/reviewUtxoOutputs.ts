@@ -4,6 +4,7 @@ import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, WERR_UTXO_REVIEW_INCONCLUSIVE } from '../../sdk/WERR_errors'
 import {
   classifyOutputUtxo,
+  classifyKnownOutputs,
   mapWithConcurrency,
   type OutputUtxoClassification,
   UTXO_PROVIDER_MAX_CONCURRENCY
@@ -135,6 +136,12 @@ function classifyCandidates(storage: StorageProvider, outputs: TableOutput[]): P
   return awaitFromSync(() => {
     const services = storage.getServices()
     const candidates = outputs.filter(output => output.basketId != null)
+    if (services.getOutpointStatuses != null)
+      return classifyKnownOutputs(
+        services.getOutpointStatuses.bind(services),
+        candidates,
+        UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
+      ).then(statuses => candidates.map((output, index) => ({ output, status: statuses[index] })))
     return mapWithConcurrency(candidates, UTXO_PROVIDER_MAX_CONCURRENCY, async output => {
       try {
         await storage.validateOutputScript(output)

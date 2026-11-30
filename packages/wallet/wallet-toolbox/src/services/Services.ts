@@ -243,7 +243,7 @@ export class Services implements WalletServices {
       // prettier-ignore
       this.postBeefServices.add({ name: 'GorillaPoolArcBeef', service: this.arcGorillaPool.postBeef.bind(this.arcGorillaPool) })
     }
-    if (this.options.arcUrl || this.options.arcConfig.apiKey) {
+    if (this.arcTaal.URL && (this.options.arcUrl || this.arcTaal.apiKey)) {
       // prettier-ignore
       this.postBeefServices
         .add({ name: 'TaalArcBeef', service: this.arcTaal.postBeef.bind(this.arcTaal) })

@@ -33,6 +33,7 @@ interface ReviewProvenTxsCheckpoint {
   retryHeights?: number[]
   retryRecovery?: ReorgRecovery
   reviewLog?: string
+  historicalHeight?: number
   bootstrapComplete?: boolean
 }
 
@@ -103,7 +104,20 @@ export class TaskReviewProvenTxs extends WalletMonitorTask {
     const range = new HeightRange(startHeight, endHeight)
     const retryRecovery = checkpoint?.retryRecovery ?? new ReorgRecovery()
     const retryPlan = ReorgRecovery.parse(JSON.stringify(retryRecovery)) ?? new ReorgRecovery()
+    // Cycle over populated historical heights independently of forward progress. A proof
+    // may have been imported after both monitor cursors passed its height, or the chain
+    // may have reorganized there while this store was offline. Bound this to one stored
+    // height per run. The same event durably records the position and unresolved retries.
+    let historicalHeight: number | undefined
+    if (this.maxHeightsPerRun > 0 && checkpoint?.reviewedThroughHeight != null) {
+      historicalHeight = await this.getFirstProvenHeight(checkpoint.historicalHeight ?? -1)
+      const ceiling = Math.min(checkpoint.reviewedThroughHeight, maxEligibleHeight)
+      if (checkpoint.historicalHeight != null && (historicalHeight == null || historicalHeight > ceiling))
+        historicalHeight = await this.getFirstProvenHeight(-1)
+      if (historicalHeight != null && historicalHeight > ceiling) historicalHeight = undefined
+    }
     if (
+      historicalHeight == null &&
       range.isEmpty &&
       (this.maxRetryHeightsPerRun === 0 || retryPlan.next(maxEligibleHeight, this.maxRetryHeightsPerRun) === undefined)
     )
@@ -140,6 +154,11 @@ export class TaskReviewProvenTxs extends WalletMonitorTask {
       await retry(budget - (batch[1] - batch[0] + 1))
     }
     await retry(this.maxRetryHeightsPerRun)
+    if (historicalHeight != null) {
+      log += `auditing retained proofs at historical height ${historicalHeight}\n`
+      mergeReview(await this.reviewHeightRange(new HeightRange(historicalHeight, historicalHeight)))
+      this.triggerNextMsecs = this.triggerMsecs
+    }
     if (!range.isEmpty) {
       log += `reviewing heights ${range.minHeight}..${range.maxHeight} tip=${tipHeight} minAge=${this.minBlockAge} maxPerRun=${this.maxHeightsPerRun}\n`
       mergeReview(await this.reviewHeightRange(range))
@@ -161,6 +180,7 @@ export class TaskReviewProvenTxs extends WalletMonitorTask {
       maxHeightsPerRun: this.maxHeightsPerRun,
       startHeight,
       reviewedThroughHeight,
+      historicalHeight,
       reviewedHeights: review.reviewedHeights,
       mismatchedHeights: review.mismatchedHeights,
       affectedTransactions: review.affectedTransactions,
@@ -187,11 +207,16 @@ export class TaskReviewProvenTxs extends WalletMonitorTask {
     return firstHeight === undefined ? undefined : firstHeight - 1
   }
 
-  private async getFirstProvenHeight(): Promise<number | undefined> {
+  private async getFirstProvenHeight(afterHeight?: number): Promise<number | undefined> {
     let height: number | undefined
     await this.storage.runAsStorageProvider(async sp => {
-      const minimum = await sp.getProvenTxsReviewStartHeight()
-      if (minimum !== undefined) height = requireMonitorInteger(minimum, 'first proven height', 0, MAX_MONITOR_HEIGHT)
+      const minimum = await sp.getProvenTxsReviewStartHeight(afterHeight)
+      if (minimum !== undefined) {
+        const observed = requireMonitorInteger(minimum, 'first proven height', 0, MAX_MONITOR_HEIGHT)
+        // An older custom override accepts no cursor. Continue conservatively
+        // through heights instead of revisiting its constant minimum forever.
+        height = afterHeight == null ? observed : Math.max(observed, afterHeight + 1)
+      }
     })
     return height
   }
@@ -225,7 +250,13 @@ export class TaskReviewProvenTxs extends WalletMonitorTask {
         record.retryRecovery === undefined ? undefined : ReorgRecovery.parse(JSON.stringify(record.retryRecovery))
       if (record.retryRecovery !== undefined && parsedRecovery === undefined) return undefined
       const retryRecovery = parsedRecovery ?? this.legacyRetryRecovery(record.retryHeights)
-      return { reviewedThroughHeight, retryRecovery, bootstrapComplete: record.bootstrapComplete === true }
+      const historicalHeight = optionalMonitorInteger(record.historicalHeight, 0, MAX_MONITOR_HEIGHT)
+      return {
+        reviewedThroughHeight,
+        historicalHeight,
+        retryRecovery,
+        bootstrapComplete: record.bootstrapComplete === true
+      }
     } catch {
       return undefined
     }

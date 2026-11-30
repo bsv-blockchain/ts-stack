@@ -75,6 +75,13 @@ describe('Services Arcade wiring', () => {
     expect(services.postBeefServices.services.some(s => s.name === 'TaalArcBeef')).toBe(false)
   })
 
+  test('a legacy TAAL credential on TTN cannot register an adapter without an endpoint', () => {
+    const options = createDefaultWalletServicesOptions('ttn', undefined, undefined, 'legacy-token')
+    const services = new Services(options)
+    expect(services.postBeefServices.services.map(item => item.name)).toEqual(['ArcadeBeef'])
+    expect(services.arcade?.apiKey).toBeUndefined()
+  })
+
   test('TTN Arcade can be explicitly disabled', () => {
     const options = createDefaultWalletServicesOptions(
       'ttn',

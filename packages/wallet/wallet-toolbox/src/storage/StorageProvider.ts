@@ -1,3 +1,4 @@
+import { isProofHeldChange } from './methods/managedChange'
 import { promiseFromSync, awaitFromSync, awaitVoidFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import type { ValidateResolvedActionInput } from '../utility/adminOriginator'
 import type { PrimaryHandoffControl, PrimaryHandoffControlOptions } from './PrimaryHandoffControl'
@@ -202,9 +203,9 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
    * height; custom providers conservatively review from zero when proofs exist.
    * No insertion-order assumption or unbounded proof-blob scan is required.
    */
-  async getProvenTxsReviewStartHeight(): Promise<number | undefined> {
+  async getProvenTxsReviewStartHeight(afterHeight?: number): Promise<number | undefined> {
     const rows = await this.findProvenTxs({ partial: {}, paged: { limit: 1, offset: 0 } })
-    return rows.length === 0 ? undefined : 0
+    return rows.length === 0 ? undefined : (afterHeight ?? -1) + 1
   }
 
   static defaultOptions(): {
@@ -1302,8 +1303,35 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
     for (const input of inputs) {
       // input is a prior output belonging to userId that references this transaction either by `spentBy`
       // or by txid and vout.
-      await this.updateOutput(verifyId(input.outputId), { spendable: true, spentBy: undefined }, trx)
+      if (input.spentBy === tx.transactionId)
+        await this.updateOutput(verifyId(input.outputId), { spendable: true, spentBy: undefined }, trx)
     }
+  }
+
+  /** @internal The caller owns this wallet's active writer for the failed action. */
+  async retireAbandonedProofRequest(tx: TableTransaction, trx: TrxToken, existing?: EntityProvenTxReq): Promise<void> {
+    if (!tx.txid || !tx.isOutgoing) return
+    const req = existing ?? (await EntityProvenTxReq.fromStorageTxid(this, tx.txid, trx))
+    if (req?.status !== 'unprocessed' || req.wasBroadcast || req.provenTxId != null) return
+    const listeners = req.notify.transactionIds ?? []
+    // A request is shared by txid across profiles. Only retire a request
+    // bound solely to this failed action. A peer's request remains live.
+    if (listeners.length !== 1 || listeners[0] !== tx.transactionId) return
+    const transactions = await this.findTransactions({
+      partial: { txid: tx.txid },
+      noRawTx: true,
+      paged: { limit: 2 },
+      trx
+    })
+    if (
+      transactions.length !== 1 ||
+      transactions[0].transactionId !== tx.transactionId ||
+      (await this.countProvenTxs({ partial: { txid: tx.txid }, trx })) > 0
+    )
+      return
+    req.status = 'invalid'
+    req.addHistoryNote({ what: 'failedActionBeforeBroadcast' })
+    await req.updateStorageDynamicProperties(this, trx)
   }
 
   private async markFailedTransactionOutputsNotSpendable(tx: TableTransaction, trx?: TrxToken): Promise<void> {
@@ -1386,6 +1414,7 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
             await this.releaseInputsAllocatedToFailedTransaction(tx, trx)
           }
           await this.markFailedTransactionOutputsNotSpendable(tx, trx)
+          await this.retireAbandonedProofRequest(tx, trx)
           break
         case 'nosend':
         case 'unsigned':
@@ -1663,6 +1692,8 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
       if (basket == null || output.basketId == null || output.basketId !== basket.basketId) {
         throw new WERR_INVALID_PARAMETER('basket', `the basket currently containing output ${vargs.output}`)
       }
+      if (isProofHeldChange(output))
+        throw new WERR_INVALID_OPERATION('Wallet change awaiting canonical evidence cannot be relinquished.')
       return await this.updateOutput(output.outputId, { basketId: undefined }, trx)
     })
   }
@@ -1943,6 +1974,9 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
   ): Promise<ConfirmedSpendPage | undefined> {
     return Promise.resolve(undefined)
   }
+
+  /** An indexed store can page known wallet outputs for an explicitly configured exact-outpoint source. */
+  reviewExternalSpendPage?(after: number, tipHeight: number, admission: StorageWriterAdmission): Promise<number>
 
   reviewConfirmedSpendRecoveries(
     _after: number,

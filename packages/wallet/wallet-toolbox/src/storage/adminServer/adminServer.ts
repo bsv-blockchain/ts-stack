@@ -1,8 +1,9 @@
-import { Transaction } from '@bsv/sdk'
+import { Beef, Transaction } from '@bsv/sdk'
 import type * as sdk from '../../sdk/index'
 import { WalletError } from '../../sdk/WalletError'
 import { WERR_INVALID_PARAMETER } from '../../sdk/WERR_errors'
 import { Format } from '../../utility/Format'
+import { repairBeefProofs } from '../methods/repairBeefProofs'
 import { Services } from '../../services/Services'
 import { MonitorDaemon } from '../../monitor/MonitorDaemon'
 import { Wallet } from '../../Wallet'
@@ -512,6 +513,14 @@ async function rebroadcastReq(
   let result: unknown
 
   switch (provider) {
+    case 'configured': {
+      const stored = new Beef()
+      await storage.mergeReqToBeefToShareExternally(req, stored, [])
+      const beef = await repairBeefProofs(storage, stored)
+      if (!(await beef.verify(await services.getChainTracker()))) throw new Error('Stored transaction evidence failed verification')
+      result = await services.postBeef(beef, [req.txid])
+      break
+    }
     case 'taal':
       result = await services.arcTaal.postRawTx(rawTxHex, [req.txid])
       break
@@ -519,7 +528,7 @@ async function rebroadcastReq(
       result = await services.whatsonchain.postRawTx(rawTxHex)
       break
     default:
-      throw new Error(`Unsupported provider "${provider}". Use "taal" or "woc".`)
+      throw new Error(`Unsupported provider "${provider}". Use "configured", "taal" or "woc".`)
   }
 
   await storage.insertMonitorEvent({
@@ -715,7 +724,7 @@ export class AdminServer {
     })
 
     this.app.post('/admin/api/proven-tx-reqs/:id/rebroadcast', async (req: any, res: any) => {
-      const provider = typeof req.body?.provider === 'string' ? req.body.provider : 'taal'
+      const provider = typeof req.body?.provider === 'string' ? req.body.provider : 'configured'
       res.json(await rebroadcastReq(this.context, asNumber(req.params.id, -1), provider, req.auth.identityKey))
     })
 

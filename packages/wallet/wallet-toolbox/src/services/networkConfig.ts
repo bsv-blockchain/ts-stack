@@ -18,10 +18,9 @@ import { Chain } from '../sdk/types'
  *                             host for ChainTracks when REGTEST_CHAINTRACKS_URL is unset.
  *   REGTEST_CHAINTRACKS_URL   regtest ChainTracks service URL.
  *
- * stn/tstn/regtest run only operator-configured Arcade and ChainTracks services; there is no
- * documented WhatsOnChain service for them, so no WhatsOnChain endpoint is configured and
- * the WhatsOnChain-only lookups (raw tx, utxo status, txid status, script-hash history) are not
- * available on stn/tstn/regtest.
+ * stn/tstn/regtest use operator-configured broadcasters, ChainTracks and optional
+ * exact-outpoint evidence sources. A configured evidence source can supply bodies
+ * and proofs on these networks. The deprecated WhatsOnChain adapter serves main/test.
  *
  * `process` is accessed defensively so importing this module remains safe in
  * browser bundles. Browser applications can still supply an explicit
