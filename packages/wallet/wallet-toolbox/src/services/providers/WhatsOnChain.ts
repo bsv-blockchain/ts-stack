@@ -22,6 +22,7 @@ import { doubleSha256BE, wait } from '../../utility/utilityHelpers'
 import { asArray } from '../../utility/utilityHelpers.noBuffer'
 import { Services, validateScriptHash } from '../Services'
 import {
+  WOC_ANONYMOUS_REQUEST_INTERVAL_MS,
   classifyMerklePathResponse,
   handlePostRawTxErrorResponse,
   handleScriptHashHistoryCatch,
@@ -143,6 +144,7 @@ export interface WalletToolboxWhatsOnChainConfig extends WhatsOnChainConfig {
   requestTimeoutMsecs?: number
 }
 
+/** @deprecated Retained for explicitly configured legacy integrations. */
 export class WhatsOnChainNoServices extends SdkWhatsOnChain {
   private readonly requestGate?: () => Promise<void>
 
@@ -169,7 +171,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     // Treat the anonymous retry as another public request start so a stale
     // key cannot create a burst above the documented keyless allowance.
     if (this.requestGate != null) await this.requestGate()
-    else await wait(350)
+    else await wait(WOC_ANONYMOUS_REQUEST_INTERVAL_MS)
     return await this.request<T>(url, {
       method: 'GET',
       headers: { Accept: 'application/json' }
@@ -769,6 +771,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
 /**
  *
+ * @deprecated Retained for explicitly configured legacy integrations.
  */
 export class WhatsOnChain extends WhatsOnChainNoServices {
   services: Services

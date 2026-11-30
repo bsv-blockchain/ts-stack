@@ -6,6 +6,7 @@ import { EnqueueHandler, ErrorHandler, WhatsOnChainServices } from './WhatsOnCha
 import { wait } from '../../../../utility/utilityHelpers'
 import { safeDiagnostic } from '../util/safeDiagnostic'
 
+/** @deprecated Configure a ChainTracks bulk or live source. */
 export class LiveIngestorWhatsOnChainWs extends LiveIngestorBase {
   static createLiveIngestorWhatsOnChainOptions(chain: Chain): LiveIngestorWhatsOnChainOptions {
     const options: LiveIngestorWhatsOnChainOptions = {

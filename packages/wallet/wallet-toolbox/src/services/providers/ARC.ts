@@ -98,6 +98,7 @@ interface ArcPostNoteContext {
 
 /**
  * Represents an ARC transaction broadcaster.
+ * @deprecated Retained for explicitly configured legacy integrations.
  */
 export class ARC {
   readonly name: string

@@ -2,7 +2,6 @@ import { Knex, knex as makeKnex } from 'knex'
 import { KeyPairAddress, SetupWallet, SetupWalletClient } from './SetupWallet'
 import { SetupClient } from './SetupClient'
 import {
-  BEEF,
   CachedKeyDeriver,
   CreateActionArgs,
   CreateActionOptions,
@@ -17,7 +16,7 @@ import {
   WalletInterface
 } from '@bsv/sdk'
 import type { WalletScriptVerifier } from './sdk/WalletScriptVerifier'
-import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints } from './fundWalletP2PKH'
+import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints, type FundingEvidence } from './fundWalletP2PKH'
 import { Chain } from './sdk/types'
 import { randomBytesHex, verifyTruthy } from './utility/utilityHelpers'
 import { WERR_INVALID_OPERATION } from './sdk/WERR_errors'
@@ -324,7 +323,7 @@ DEV_KEYS = '{
     wallet: WalletInterface,
     outpoints: string[],
     p2pkhKey: KeyPairAddress,
-    inputBEEF?: BEEF
+    inputBEEF?: FundingEvidence
   ): Promise<Array<{ outpoint: string; txid?: string; success: boolean; error?: string }>> {
     return await _fundWalletFromP2PKHOutpoints(wallet, outpoints, p2pkhKey, Setup.getUnlockP2PKH.bind(Setup), inputBEEF)
   }

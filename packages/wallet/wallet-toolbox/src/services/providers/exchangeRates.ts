@@ -1,5 +1,5 @@
 import { createPublicHTTPSFetch } from '@bsv/sdk'
-import type { FiatExchangeRates, WalletServicesOptions } from '../../sdk/WalletServices.interfaces'
+import type { BsvExchangeRate, FiatExchangeRates, WalletServicesOptions } from '../../sdk/WalletServices.interfaces'
 import { WERR_BAD_REQUEST, WERR_MISSING_PARAMETER } from '../../sdk/WERR_errors'
 import {
   MAX_FIAT_FUTURE_SKEW_MS,
@@ -94,6 +94,34 @@ async function fetchRateJson(url: URL, fetchClient?: typeof fetch): Promise<unkn
   } finally {
     clearTimeout(timeout)
   }
+}
+
+async function bsvMarketRates(fetchClient?: typeof fetch): Promise<Record<string, unknown>> {
+  const url = new URL('https://api.coinbase.com/v2/exchange-rates')
+  url.searchParams.set('currency', 'BSV')
+  const response = plainRecord(await fetchRateJson(url, fetchClient), 'Market quotes')
+  const data = plainRecord(response.data, 'Market quotes')
+  if (data.currency !== 'BSV') throw new WERR_BAD_REQUEST('Market quote currency does not match request')
+  return plainRecord(data.rates, 'Market quotes')
+}
+
+function decimalRate(rates: Record<string, unknown>, currency: string): number {
+  const text = rates[currency]
+  if (typeof text !== 'string' || text.length > 64 || !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text)) {
+    throw new WERR_BAD_REQUEST(`Malformed market quote for ${currency}`)
+  }
+  return normalizeFiatRate(Number(text), currency)
+}
+
+export async function updateBsvMarketRate(options: WalletServicesOptions): Promise<BsvExchangeRate> {
+  const prior = options.bsvExchangeRate
+  if (prior.base === 'USD' && prior.timestamp.getTime() > Date.now() - options.bsvUpdateMsecs) {
+    normalizeFiatTimestamp(prior.timestamp)
+    normalizeFiatRate(prior.rate, 'USD')
+    return prior
+  }
+  const rates = await bsvMarketRates(options.fiatExchangeRatesFetch)
+  return { base: 'USD', timestamp: new Date(), rate: decimalRate(rates, 'USD') }
 }
 
 export async function updateChaintracksFiatExchangeRates(

@@ -2,6 +2,7 @@ import { Beef, HexString, HttpClient, HttpClientResponse, HttpClientRequestOptio
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import {
   GetMerklePathResult,
+  GetRawTxResult,
   GetStatusForTxidsResult,
   PostBeefResult,
   PostTxResultForTxid,
@@ -11,6 +12,7 @@ import {
 import { doubleSha256BE } from '../../utility/utilityHelpers'
 import { ReqHistoryNote } from '../../sdk/types'
 import { WalletError } from '../../sdk/WalletError'
+import { validateRawTxResult } from '../validateRawTxResult'
 import { normalizeTxid, validateMerklePathResult } from '../validateMerklePathResult'
 import {
   MAX_POST_BEEF_BYTES,
@@ -306,7 +308,9 @@ export class Arcade {
    * so cross-provider aggregation falls through to a BEEF-capable broadcaster, which can still
    * broadcast the (valid) transaction.
    */
-  async postBeef(beef: Beef, txids: string[]): Promise<PostBeefResult> {
+  async postBeef(
+    beef: Beef, txids: string[], getRawTx?: (txid: string) => Promise<GetRawTxResult>
+  ): Promise<PostBeefResult> {
     const request = snapshotPostBeefRequest(beef, txids)
     beef = Beef.fromBinaryStrict(request.beefBytes)
     txids = request.txids
@@ -318,6 +322,9 @@ export class Arcade {
     }
     const nn = (): { name: string; when: string } => ({ name: this.name, when: new Date().toISOString() })
 
+    if (getRawTx != null) {
+      await hydrateDirectParents(beef, txids, request.beefBytes.length, getRawTx)
+    }
     const txidSet = new Set(txids)
     const prepared = txids.map(txid => {
       try {
@@ -527,6 +534,32 @@ export class Arcade {
     }
 
     return r
+  }
+}
+
+/** Fill only the direct inputs needed by EF. Storage normally supplies these in its outgoing BEEF. */
+async function hydrateDirectParents(
+  beef: Beef, txids: string[], existingBytes: number, getRawTx: (txid: string) => Promise<GetRawTxResult>
+): Promise<void> {
+  const attempted = new Set<string>()
+  let size = existingBytes
+  const deadline = Date.now() + 5000
+  for (const txid of txids) {
+    for (const input of beef.findTxid(txid)!.tx!.inputs) {
+      const parent = input.sourceTXID
+      if (!parent || beef.findTxid(parent)?.tx || attempted.has(parent)) continue
+      if (attempted.size >= 256 || Date.now() >= deadline) return
+      attempted.add(parent)
+      try {
+        const { rawTx } = validateRawTxResult(await getRawTx(parent), parent)
+        if (!rawTx || toHex(doubleSha256BE(rawTx)) !== parent) continue
+        size += rawTx.length
+        if (size > MAX_POST_BEEF_BYTES) return
+        beef.mergeRawTx(rawTx)
+      } catch {
+        // Leave missing inputs unresolved. postBeef reports an EF service error for each affected tx.
+      }
+    }
   }
 }
 

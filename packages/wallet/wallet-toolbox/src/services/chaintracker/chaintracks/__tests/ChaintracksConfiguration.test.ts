@@ -193,7 +193,7 @@ describe('Chaintracks configuration compatibility', () => {
       500,
       400,
       36,
-      { disableChaintracks: true }
+      { disableChaintracks: true, disableWhatsOnChain: false }
     )
     expect(options.bulkIngestors.map(source => source.constructor.name)).not.toContain('BulkIngestorChaintracks')
     expect(options.liveIngestors.map(source => source.constructor.name)).not.toContain('LiveIngestorChaintracksSSE')

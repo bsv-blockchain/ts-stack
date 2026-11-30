@@ -35,46 +35,12 @@ function configuredChaintracksClient(chain: Chain, serviceUrl: string): Chaintra
   return new ChaintracksServiceClient(chain, serviceUrl)
 }
 
-/**
- * True when running under a browser-style runtime — a real browser tab, or
- * the embedded webview a desktop wallet shell hosts its wallet logic in
- * (Metanet Client / User Wallet are Tauri WKWebViews) — where `fetch` is
- * subject to CORS enforcement that Node-style runtimes do not apply.
- */
-function isBrowserRuntime(): boolean {
-  return typeof window !== 'undefined' && window.document !== undefined
-}
-
-/**
- * Returns the credential-free default ChainTracks client for a supported
- * public network, or an operator-configured client for stn/tstn.
- *
- * BROWSER RUNTIMES get the legacy CORS-enabled Chaintracks service for
- * main/test. The Go Chaintracks deployments (`arcade-v2-*.bsvblockchain.tech`)
- * currently serve no `Access-Control-Allow-Origin` header and answer OPTIONS
- * preflights with 404 (verified live 2026-08-11), so every fetch from a
- * browser-hosted wallet is CORS-blocked (WebKit surfaces it as
- * `TypeError: Load failed`) and the wallet loses `getHeight`, headers and
- * merkle-root validation wholesale. The repository service contract
- * (AGENTS.md: "browser, mobile, and unknown-domain clients must not be
- * silently blocked by CORS") requires a default that browsers can actually
- * reach. Once the Go deployments serve CORS (and a browser-run conformance
- * check proves it), this branch can be removed and browsers can share the v2
- * default. Node runtimes are unchanged.
- */
+/** Uses BSVA ChainTracks v2 on public networks in Node and browser runtimes. */
 export function createDefaultChaintracksClient(chain: Exclude<Chain, 'mock'>): ChaintracksClientApi {
   switch (chain) {
     case 'main':
     case 'test':
-      if (isBrowserRuntime()) {
-        return new ChaintracksServiceClient(chain, `https://${chain}net-chaintracks.babbage.systems`)
-      }
-      return new GoChaintracksServiceClient(chain, arcadeDefaultUrl(chain)!, {
-        apiPrefix: '/chaintracks/v2'
-      })
     case 'ttn':
-      // No legacy CORS-enabled deployment exists for ttn — browser callers
-      // inherit the v2 endpoint until it serves CORS.
       return new GoChaintracksServiceClient(chain, arcadeDefaultUrl(chain)!, {
         apiPrefix: '/chaintracks/v2'
       })
@@ -102,18 +68,21 @@ export function createDefaultWalletServicesOptions(
     arcadeCallbackToken
   ]: [
     chain: Chain,
+    /** @deprecated Legacy ARC webhook destination. */
     arcCallbackUrl?: string,
+    /** @deprecated Legacy ARC webhook token. Use arcadeCallbackToken for Broadcaster SSE. */
     arcCallbackToken?: string,
+    /** @deprecated Enables the TAAL ARC compatibility adapter. */
     taalArcApiKey?: string,
+    /** @deprecated Enables the GorillaPool ARC compatibility adapter. */
     gorillaPoolArcApiKey?: string,
+    /** @deprecated Enables the Bitails compatibility adapter. */
     bitailsApiKey?: string,
     deploymentId?: string,
     chaintracks?: ChaintracksClientApi,
     /**
-     * Optional Arcade endpoint. TTN uses its public Arcade endpoint by default and regtest
-     * uses REGTEST_ARCADE_URL; other chains remain opt-in. Arcade is registered as the
-     * primary broadcaster ahead of ARC. Pass an empty string to explicitly disable the
-     * TTN or regtest default.
+     * BSVA Broadcaster endpoint. Public networks use their public deployment. Private
+     * networks use the configured deployment. An explicit empty string disables it.
      */
     arcadeUrl?: string,
     /** Server-level API key (Bearer) for the Arcade endpoint, if it requires auth. */
@@ -130,10 +99,6 @@ export function createDefaultWalletServicesOptions(
   }
 
   deploymentId ||= `wallet-toolbox-${randomBytesHex(16)}`
-
-  // The mainnet endpoint is always used since these are fiat exchange rates,
-  // independent of the chain being used.
-  const chaintracksFiatExchangeRatesUrl = 'https://mainnet-chaintracks.babbage.systems/getFiatExchangeRates'
 
   chaintracks ||= createDefaultChaintracksClient(chain)
 
@@ -160,21 +125,21 @@ export function createDefaultWalletServicesOptions(
         EUR: new Date('2025-08-31')
       }
     },
+    chaintracksFiatExchangeRatesUrl: 'https://mainnet-chaintracks.babbage.systems/getFiatExchangeRates',
     fiatUpdateMsecs: 1000 * 60 * 60 * 24, // 24 hours
     disableMapiCallback: true, // MAPI callback's are deprecated. Rely on WalletMonitor by default.
     exchangeratesapiKey: undefined,
-    chaintracksFiatExchangeRatesUrl,
     chaintracks,
     // Arcade uses EF at /tx. Legacy ARC uses BEEF at /v1/tx and has no
     // compatible TTN or regtest endpoint, so do not install it as their fallback.
-    arcUrl: arcDefaultUrl(chain),
+    arcUrl: taalArcApiKey || arcCallbackUrl || arcCallbackToken ? arcDefaultUrl(chain) : '',
     arcConfig: {
       apiKey: taalArcApiKey ?? undefined,
       deploymentId,
       callbackUrl: arcCallbackUrl ?? undefined,
       callbackToken: arcCallbackToken ?? undefined
     },
-    arcGorillaPoolUrl: arcGorillaPoolUrl(chain),
+    arcGorillaPoolUrl: gorillaPoolArcApiKey || arcCallbackUrl || arcCallbackToken ? arcGorillaPoolUrl(chain) : undefined,
     arcGorillaPoolConfig: {
       apiKey: gorillaPoolArcApiKey ?? undefined,
       deploymentId,
@@ -184,12 +149,7 @@ export function createDefaultWalletServicesOptions(
     bitailsApiKey
   }
 
-  // Arcade (bsv-blockchain/arcade) primary broadcaster. TTN and regtest have no
-  // compatible ARC fallback, so they default to their Arcade endpoint (TTN's public
-  // one, regtest's from REGTEST_ARCADE_URL). Existing mainnet/testnet provider sets
-  // remain opt-in and therefore unchanged.
-  const resolvedArcadeUrl =
-    arcadeUrl ?? (chain === 'ttn' || chain === 'regtest' ? arcadeDefaultUrl(chain) : undefined)
+  const resolvedArcadeUrl = arcadeUrl ?? arcadeDefaultUrl(chain)
   if (resolvedArcadeUrl != null && resolvedArcadeUrl !== '') {
     o.arcadeUrl = resolvedArcadeUrl
     o.arcadeConfig = {
@@ -197,7 +157,7 @@ export function createDefaultWalletServicesOptions(
       deploymentId,
       // SSE (pull) flow: token scopes the /events subscription; no webhook callbackUrl
       // (Arcade rejects private/loopback URLs). Must match Monitor.options.callbackToken.
-      callbackToken: arcadeCallbackToken ?? arcCallbackToken ?? undefined
+      callbackToken: arcadeCallbackToken ?? (arcadeUrl || chain === 'ttn' || chain === 'regtest' ? arcCallbackToken : undefined)
     }
   }
 
@@ -227,6 +187,7 @@ export function arcadeDefaultUrl(chain: Chain): string | undefined {
   }
 }
 
+/** @deprecated Legacy ARC service URL, for explicit compatibility use. */
 export function arcDefaultUrl(chain: Chain): string {
   switch (chain) {
     case 'main':
@@ -248,6 +209,7 @@ export function arcDefaultUrl(chain: Chain): string {
   }
 }
 
+/** @deprecated Legacy ARC service URL, for explicit compatibility use. */
 export function arcGorillaPoolUrl(chain: Chain): string | undefined {
   return chain === 'main' ? 'https://arc.gorillapool.io' : undefined
 }

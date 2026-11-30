@@ -207,6 +207,7 @@ function markBitailsServiceFailure(result: PostBeefResult): void {
 
 /**
  *
+ * @deprecated Retained for explicitly configured legacy integrations.
  */
 export class Bitails {
   readonly chain: Chain

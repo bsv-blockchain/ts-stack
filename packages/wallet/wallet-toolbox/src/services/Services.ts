@@ -1,3 +1,4 @@
+import { queryOutpointStatuses, type KnownOutpoint, type OutpointStatus } from './outpointStatus'
 import { awaitFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import {
   Transaction as BsvTransaction,
@@ -9,9 +10,9 @@ import {
 } from '@bsv/sdk'
 import { Writer, toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { ServiceCollection, ServiceToCall } from './ServiceCollection'
-import { createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
+import { arcDefaultUrl, arcGorillaPoolUrl, createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
 import { WhatsOnChain } from './providers/WhatsOnChain'
-import { updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
+import { updateBsvMarketRate, updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
 import { ARC } from './providers/ARC'
 import { Arcade } from './providers/Arcade'
 import { Bitails } from './providers/Bitails'
@@ -93,11 +94,15 @@ export class Services implements WalletServices {
   }
 
   options: WalletServicesOptions
+  /** @deprecated Use the configured service collections. */
   whatsonchain: WhatsOnChain
+  /** @deprecated Use the configured BSV Broadcaster. */
   arcTaal: ARC
+  /** @deprecated Use the configured BSV Broadcaster. */
   arcGorillaPool?: ARC
   /** Primary Arcade (bsv-blockchain/arcade) broadcaster, when `options.arcadeUrl` is set. */
   arcade?: Arcade
+  /** @deprecated Use the configured service collections. */
   bitails?: Bitails
 
   getMerklePathServices!: ServiceCollection<GetMerklePathService>
@@ -126,7 +131,7 @@ export class Services implements WalletServices {
 
     this.whatsonchain = new WhatsOnChain(this.chain, { apiKey: this.options.whatsOnChainApiKey }, this)
 
-    this.arcTaal = new ARC(this.options.arcUrl, this.options.arcConfig, 'arcTaal')
+    this.arcTaal = new ARC(this.options.arcUrl || arcDefaultUrl(this.chain), this.options.arcConfig, 'arcTaal')
     const { hasBitails, hasWhatsOnChain } = this.configureOptionalProviders()
     this.initializeReadServices(hasBitails, hasWhatsOnChain)
     this.initializePostBeefServices(hasBitails, hasWhatsOnChain)
@@ -134,24 +139,28 @@ export class Services implements WalletServices {
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {
-    if (this.options.arcGorillaPoolUrl != null && this.options.arcGorillaPoolUrl !== '') {
-      this.arcGorillaPool = new ARC(this.options.arcGorillaPoolUrl, this.options.arcGorillaPoolConfig, 'arcGorillaPool')
+    const poolUrl = this.options.arcGorillaPoolUrl ?? arcGorillaPoolUrl(this.chain)
+    if (poolUrl) {
+      this.arcGorillaPool = new ARC(poolUrl, this.options.arcGorillaPoolConfig, 'arcGorillaPool')
     }
     if (this.options.arcadeUrl != null && this.options.arcadeUrl !== '') {
       this.arcade = new Arcade(this.options.arcadeUrl, this.options.arcadeConfig, 'arcade')
     }
 
-    const hasBitails = this.chain === 'main' || this.chain === 'test'
+    const supportsExplorers = this.chain === 'main' || this.chain === 'test'
 
-    // The public WhatsOnChain API documents mainnet and testnet only.
-    // Teranode-family networks use Arcade/ChainTracks and explicit operator
-    // endpoints instead of being silently aliased to testnet.
-    const hasWhatsOnChain = this.chain === 'main' || this.chain === 'test'
+    const hasBitails = supportsExplorers && (this.options.legacyExplorers?.bitails ?? Boolean(this.options.bitailsApiKey))
+    const hasWhatsOnChain = this.usesWhatsOnChain
 
-    if (hasBitails) {
+    if (supportsExplorers) {
       this.bitails = new Bitails(this.chain, { apiKey: this.options.bitailsApiKey })
     }
     return { hasBitails, hasWhatsOnChain }
+  }
+
+  private get usesWhatsOnChain(): boolean {
+    return (this.chain === 'main' || this.chain === 'test') &&
+      (this.options.legacyExplorers?.whatsOnChain ?? Boolean(this.options.whatsOnChainApiKey))
   }
 
   private initializeReadServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
@@ -161,6 +170,9 @@ export class Services implements WalletServices {
     if (this.arcade != null) {
       // prettier-ignore
       this.getMerklePathServices.add({ name: 'Arcade', service: this.arcade.getMerklePath.bind(this.arcade) })
+    }
+    for (const provider of this.options.outpointProviders ?? []) {
+      if (provider.getMerklePath) this.getMerklePathServices.add({ name: provider.name, service: provider.getMerklePath.bind(provider) })
     }
     if (hasWhatsOnChain) {
       // prettier-ignore
@@ -172,6 +184,9 @@ export class Services implements WalletServices {
     }
 
     this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
+    for (const provider of this.options.outpointProviders ?? []) {
+      if (provider.getRawTx) this.getRawTxServices.add({ name: provider.name, service: provider.getRawTx.bind(provider) })
+    }
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getRawTxServices
@@ -217,13 +232,18 @@ export class Services implements WalletServices {
     // retain their existing fallback order under the default UntilSuccess mode.
     if (this.arcade != null) {
       // prettier-ignore
-      this.postBeefServices.add({ name: 'ArcadeBeef', service: this.arcade.postBeef.bind(this.arcade) })
+      const broadcaster = this.arcade
+      this.postBeefServices.add({
+        name: 'ArcadeBeef',
+        service: (beef, txids) => broadcaster.postBeef(beef, txids,
+          this.getRawTxServices.count === 0 ? undefined : txid => this.getRawTx(txid))
+      })
     }
-    if (this.arcGorillaPool != null) {
+    if (this.arcGorillaPool && (this.options.arcGorillaPoolUrl || this.options.arcGorillaPoolConfig?.apiKey)) {
       // prettier-ignore
       this.postBeefServices.add({ name: 'GorillaPoolArcBeef', service: this.arcGorillaPool.postBeef.bind(this.arcGorillaPool) })
     }
-    if (this.options.arcUrl != null && this.options.arcUrl !== '') {
+    if (this.options.arcUrl || this.options.arcConfig.apiKey) {
       // prettier-ignore
       this.postBeefServices
         .add({ name: 'TaalArcBeef', service: this.arcTaal.postBeef.bind(this.arcTaal) })
@@ -300,10 +320,11 @@ export class Services implements WalletServices {
   }
 
   async getBsvExchangeRate(): Promise<number> {
-    this.options.bsvExchangeRate = await this.whatsonchain.updateBsvExchangeRate(
-      this.options.bsvExchangeRate,
-      this.options.bsvUpdateMsecs
-    )
+    if (this.usesWhatsOnChain) {
+      this.options.bsvExchangeRate = await this.whatsonchain.updateBsvExchangeRate(this.options.bsvExchangeRate, this.options.bsvUpdateMsecs)
+    } else {
+      this.options.bsvExchangeRate = await updateBsvMarketRate(this.options)
+    }
     return this.options.bsvExchangeRate.rate
   }
 
@@ -372,7 +393,7 @@ export class Services implements WalletServices {
 
   async getStatusForTxids(txids: string[], useNext?: boolean): Promise<GetStatusForTxidsResult> {
     const services = this.getStatusForTxidsServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
     const normalizedTxids = txids.map((txid, index) => normalizeTxid(txid, `txids[${index}]`))
 
     let fallback: GetStatusForTxidsResult = {
@@ -464,10 +485,23 @@ export class Services implements WalletServices {
     return hash
   }
 
-  async isUtxo(output: TableOutput): Promise<boolean> {
-    return requireConclusiveUtxo(await classifyOutputUtxo(this, output))
+  get hasOutpointProvider(): boolean {
+    return (this.options.outpointProviders?.length ?? 0) > 0
   }
 
+  async getOutpointStatuses(points: readonly KnownOutpoint[]): Promise<OutpointStatus[]> {
+    return await queryOutpointStatuses(this, this.options.outpointProviders ?? [], points)
+  }
+
+  /** @deprecated Use getOutpointStatuses for explicit unknown results and chain context. */
+  async isUtxo(output: TableOutput): Promise<boolean> {
+    const services = this.options.outpointProviders?.length ? this : {
+      hashOutputScript: this.hashOutputScript.bind(this), getUtxoStatus: this.getUtxoStatus.bind(this)
+    }
+    return requireConclusiveUtxo(await classifyOutputUtxo(services, output))
+  }
+
+  /** @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service. */
   async getUtxoStatus(
     output: string,
     outputFormat?: GetUtxoStatusOutputFormat,
@@ -479,7 +513,7 @@ export class Services implements WalletServices {
     const normalizedOutput = output.toLowerCase()
     const normalizedOutpoint = normalizeWalletOutpoint(outpoint)
     const services = this.getUtxoStatusServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     let r0: GetUtxoStatusResult = {
       name: '<noservices>',
@@ -488,6 +522,7 @@ export class Services implements WalletServices {
       details: []
     }
 
+    if (services.count === 0) return r0
     logger?.group('services getUtxoStatus')
     for (let retry = 0; retry < 2; retry++) {
       r0 =
@@ -529,6 +564,7 @@ export class Services implements WalletServices {
     return undefined
   }
 
+  /** @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service. */
   async getScriptHashHistory(
     hash: string,
     useNext?: boolean,
@@ -536,7 +572,7 @@ export class Services implements WalletServices {
   ): Promise<GetScriptHashHistoryResult> {
     const normalizedHash = normalizeTxid(hash, 'hash')
     const services = this.getScriptHashHistoryServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     let r0: GetScriptHashHistoryResult = {
       name: '<noservices>',
@@ -686,7 +722,7 @@ export class Services implements WalletServices {
   async getRawTx(txid: string, useNext?: boolean): Promise<GetRawTxResult> {
     const normalizedTxid = normalizeTxid(txid)
     const services = this.getRawTxServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     const r0: GetRawTxResult = { txid: normalizedTxid }
 
@@ -803,12 +839,7 @@ export class Services implements WalletServices {
     try {
       return await this.invokeChaintracksWithRetry(method, 'current_height')
     } catch (error_: unknown) {
-      // Chaintracks is otherwise this method's single point of failure, and a
-      // wallet UI that cannot read the present height is broadly unusable
-      // (observed live 2026-08-11: a CORS-blocked chaintracks fetch in a
-      // webview-hosted wallet). Mirror `hashToHeader`'s existing belt: fall
-      // back to WhatsOnChain, and rethrow the ORIGINAL chaintracks error when
-      // the fallback cannot answer either.
+      if (!this.usesWhatsOnChain) throw error_
       try {
         return (await this.whatsonchain.getChainInfo()).blocks
       } catch {
@@ -825,7 +856,7 @@ export class Services implements WalletServices {
       return header
     }
     let header = await this.invokeChaintracksWithRetry(method, 'find_header_for_hash')
-    if (header == null && this.whatsonchain.isAvailable) {
+    if (header == null && this.usesWhatsOnChain && this.whatsonchain.isAvailable) {
       header = await this.whatsonchain.getBlockHeaderByHash(normalizedHash)
     }
     if (header == null)
@@ -916,7 +947,7 @@ export class Services implements WalletServices {
   async getMerklePath(txid: string, useNext?: boolean, logger?: WalletLoggerInterface): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
     const services = this.getMerklePathServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     const result: GetMerklePathResult = { notes: [] }
 

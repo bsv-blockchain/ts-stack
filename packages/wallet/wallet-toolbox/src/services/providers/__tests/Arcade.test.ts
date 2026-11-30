@@ -925,6 +925,30 @@ describe('Arcade broadcaster', () => {
       expect(rawTx.startsWith(BEEF_V1_PREFIX) || rawTx.startsWith(BEEF_V2_PREFIX)).toBe(true)
     })
 
+    test('fills only missing direct parents from an explicitly configured source before EF submission', async () => {
+      const { beef, spendTxid } = buildBeef()
+      const spend = beef.findAtomicTransaction(spendTxid)!
+      const parent = spend.inputs[0].sourceTransaction!
+      const parentId = parent.id('hex')
+      const thin = new Beef()
+      thin.mergeTxidOnly(parentId)
+      thin.mergeRawTx(spend.toBinary())
+      const captured: CapturedRequest[] = []
+      const http = mockHttpClient({ ok: true, status: 202, statusText: 'Accepted',
+        data: { txid: spendTxid, status: 202, txStatus: 'RECEIVED' } }, captured)
+      const arc = new Arcade('https://arcade.example', { httpClient: http })
+      const getRawTx = jest.fn().mockResolvedValue({ txid: parentId, rawTx: parent.toBinary() })
+      const submission = await arc.postBeef(thin, [spendTxid], getRawTx)
+      expect(submission.status).toBe('success')
+      expect(getRawTx).toHaveBeenCalledWith(parentId)
+      expect(captured[0].options.data).toEqual({ rawTx: spend.toHexEF() })
+      expect(thin.findTxid(parentId)?.isTxidOnly).toBe(true)
+      getRawTx.mockResolvedValue({ txid: parentId, rawTx: spend.toBinary() })
+      const rejected = await arc.postBeef(thin, [spendTxid], getRawTx)
+      expect(rejected.txidResults[0]).toMatchObject({ status: 'error', serviceError: true })
+      expect(captured).toHaveLength(1)
+    })
+
     test('EF build failure → serviceError (no HTTP call) so it falls through to a BEEF-capable provider', async () => {
       const captured: CapturedRequest[] = []
       const http = mockHttpClient(

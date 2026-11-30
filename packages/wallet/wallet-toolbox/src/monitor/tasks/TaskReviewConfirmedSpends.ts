@@ -8,12 +8,21 @@ import { WalletMonitorTask } from './WalletMonitorTask'
 interface SpendProgress {
   after: number
   partial?: ConfirmedSpendCursor
+  externalAfter: number
+  externalFinishedAt: number
   recoveryAfter: number
   legacyAfter: number | null
   recoveryFinishedAt: number
 }
 
-const emptyProgress: SpendProgress = { after: 0, recoveryAfter: 0, legacyAfter: 0, recoveryFinishedAt: 0 }
+const emptyProgress: SpendProgress = {
+  after: 0,
+  externalAfter: 0,
+  externalFinishedAt: 0,
+  recoveryAfter: 0,
+  legacyAfter: 0,
+  recoveryFinishedAt: 0
+}
 const maxCursor = Number.MAX_SAFE_INTEGER
 
 function readPartial(value: unknown): ConfirmedSpendCursor | undefined {
@@ -54,6 +63,8 @@ export class TaskReviewConfirmedSpends extends WalletMonitorTask {
         this.progress = {
           after,
           partial: readPartial(value.partial),
+          externalAfter: optionalMonitorInteger(value.externalAfter, 0, maxCursor) ?? 0,
+          externalFinishedAt: optionalMonitorInteger(value.externalFinishedAt, 0, Date.now()) ?? 0,
           recoveryAfter:
             value.legacyAfter === undefined ? 0 : (optionalMonitorInteger(value.recoveryAfter, 0, maxCursor) ?? 0),
           legacyAfter:
@@ -70,7 +81,11 @@ export class TaskReviewConfirmedSpends extends WalletMonitorTask {
   trigger(now: number): { run: boolean } {
     const progress = this.progress
     const continuation =
-      progress.after > 0 || progress.partial != null || progress.recoveryAfter > 0 || (progress.legacyAfter ?? 0) > 0
+      progress.after > 0 ||
+      progress.externalAfter > 0 ||
+      progress.partial != null ||
+      progress.recoveryAfter > 0 ||
+      (progress.legacyAfter ?? 0) > 0
     return {
       run:
         this.monitor.lastNewHeader != null &&
@@ -108,7 +123,16 @@ export class TaskReviewConfirmedSpends extends WalletMonitorTask {
     const recovery = recoveryDue
       ? await provider.reviewConfirmedSpendRecoveries(progress.recoveryAfter, admission, progress.legacyAfter)
       : undefined
+    const externalDue =
+      progress.externalAfter > 0 ||
+      progress.externalFinishedAt === 0 ||
+      now - progress.externalFinishedAt >= Monitor.oneHour
+    const externalAfter = externalDue
+      ? ((await provider.reviewExternalSpendPage?.(progress.externalAfter, tip.height, admission)) ?? 0)
+      : progress.externalAfter
     const next: SpendProgress = {
+      externalAfter,
+      externalFinishedAt: externalDue && externalAfter === 0 ? now : progress.externalFinishedAt,
       after: result.after,
       partial: result.partial,
       recoveryAfter: recovery?.after ?? progress.recoveryAfter,

@@ -1,0 +1,296 @@
+import { LockingScript, MerklePath, Transaction, UnlockingScript } from '@bsv/sdk'
+import type { WalletServices } from '../../sdk/WalletServices.interfaces'
+import { doubleSha256BE, sha256Hash } from '../../utility/utilityHelpers'
+import { asString } from '../../utility/utilityHelpers.noBuffer'
+import {
+  queryOutpointStatuses,
+  type OutpointObservation,
+  type KnownOutpoint,
+  type OutpointProvider
+} from '../outpointStatus'
+import { toBinaryBaseBlockHeader } from '../Services'
+import { TeranodeOutpointProvider } from '../providers/TeranodeOutpointProvider'
+
+const header = Array<number>(80).fill(47)
+const tip = { hash: asString(doubleSha256BE(header)), height: 50 }
+const source = new Transaction()
+source.addInput({ sourceTXID: 'ab'.repeat(32), sourceOutputIndex: 1, unlockingScript: new UnlockingScript() })
+source.addOutput({ satoshis: 20, lockingScript: LockingScript.fromBinary([0x51]) })
+const point = { txid: source.id('hex'), vout: 0 }
+const spend = new Transaction()
+spend.addInput({ sourceTXID: point.txid, sourceOutputIndex: point.vout, unlockingScript: new UnlockingScript() })
+spend.addOutput({ satoshis: 12, lockingScript: LockingScript.fromBinary([0x51]) })
+const spender = spend.id('hex')
+const txs = new Map([
+  [point.txid, source],
+  [spender, spend]
+])
+const makeServices = () => ({
+  getHeight: jest.fn(async () => tip.height),
+  getHeaderForHeight: jest.fn(async () => header),
+  getRawTx: jest.fn(async (txid: string) => ({ txid, rawTx: txs.get(txid)?.toBinary() })),
+  getMerklePath: jest.fn(async (txid: string) => ({ merklePath: MerklePath.fromCoinbaseTxidAndHeight(txid, 8) })),
+  getChainTracker: jest.fn(async () => ({
+    isValidRootForHeight: async (root: string, height: number) => txs.has(root) && height === 8
+  }))
+})
+function provider(status: OutpointObservation, anchored = true, name = 'primary'): OutpointProvider {
+  return {
+    name,
+    lookup: jest.fn(async (points: readonly KnownOutpoint[]) => ({
+      tip: anchored ? tip : undefined,
+      observedAt: Date.now(),
+      results: points.map(p => ({ ...p, ...status }))
+    }))
+  }
+}
+const confirmedSpend: OutpointObservation = { status: 'spent', spender, vin: 0 }
+
+test('exact status verifies both the spending input and proof and the asserted current-tip unspent funding', async () => {
+  const services = makeServices() as unknown as WalletServices
+  for (const [candidate, status] of [
+    [provider(confirmedSpend, false), 'spent'],
+    [provider({ status: 'unspent' }), 'unspent']
+  ] as const) {
+    const [result] = await queryOutpointStatuses(services, [candidate], [point])
+    expect(result).toMatchObject({
+      ...point,
+      status,
+      tip,
+      source: 'primary',
+      observedAt: expect.any(Number),
+      blockHeight: 8
+    })
+  }
+  const missing = await queryOutpointStatuses(services, [provider({ status: 'unspent' })], [{ ...point, vout: 9 }])
+  expect(missing[0].status).toBe('unknown')
+})
+test('incomplete or contradictory spent evidence and unanchored unspent assertions remain unknown', async () => {
+  for (const row of [provider({ ...confirmedSpend, vin: 1 }), provider({ status: 'unspent' }, false)]) {
+    const result = await queryOutpointStatuses(makeServices() as unknown as WalletServices, [row], [point])
+    expect(result[0].status).toBe('unknown')
+  }
+  const services = makeServices()
+  services.getRawTx.mockResolvedValue({ txid: spender, rawTx: source.toBinary() })
+  expect(
+    (await queryOutpointStatuses(services as unknown as WalletServices, [provider(confirmedSpend)], [point]))[0].status
+  ).toBe('unknown')
+  const reorg = makeServices()
+  reorg.getHeaderForHeight.mockResolvedValueOnce(header).mockResolvedValue(header.map(() => 0))
+  expect(
+    (await queryOutpointStatuses(reorg as unknown as WalletServices, [provider(confirmedSpend)], [point]))[0].status
+  ).toBe('unknown')
+})
+test('stale, wrong-fork and reordered results fail closed; unavailable or pruned primary falls back', async () => {
+  const services = makeServices() as unknown as WalletServices
+  for (const override of [{ observedAt: 0 }, { tip: { ...tip, hash: '12'.repeat(32) } }, { results: [] }]) {
+    const primary = provider(confirmedSpend)
+    primary.lookup = async () => ({ observedAt: Date.now(), results: [{ ...point, ...confirmedSpend }], ...override })
+    expect((await queryOutpointStatuses(services, [primary], [point]))[0].status).toBe('unknown')
+  }
+  const recovery = provider(confirmedSpend, false, 'independent recovery')
+  expect(
+    (await queryOutpointStatuses(services, [provider({ status: 'unknown' }), recovery], [point]))[0]
+  ).toMatchObject({ status: 'spent', source: recovery.name, spender })
+  for (const status of ['pending', 'conflicting'] as const)
+    expect((await queryOutpointStatuses(services, [provider({ status }), recovery], [point]))[0]).toMatchObject({
+      status: 'unknown',
+      observation: status
+    })
+})
+test('Teranode binary route uses internal hash order, LE vout and fixed-size ordered responses', async () => {
+  const bytes = new Uint8Array(3 * 48)
+  bytes[0] = 1
+  bytes[12] = 4
+  bytes.set(Buffer.from(spender, 'hex').reverse(), 16)
+  bytes[96] = 3
+  const mockFetch = jest.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(bytes))
+  const node = new TeranodeOutpointProvider('operator', 'https://example.test/api/v1/', mockFetch)
+  const requested = [point, { ...point, vout: 0x1234 }, { ...point, vout: 2 }]
+  const batch = await node.lookup(requested, new AbortController().signal)
+  expect(batch.results).toEqual([
+    { ...point, status: 'spent', spender, vin: 4 },
+    { ...requested[1], status: 'unknown' },
+    { ...requested[2], status: 'unknown' }
+  ])
+  const [url, init] = mockFetch.mock.calls[0]
+  expect(url).toBe('https://example.test/api/v1/utxos')
+  expect(Buffer.from(init?.body as Uint8Array).subarray(36, 72)).toEqual(
+    Buffer.concat([Buffer.from(point.txid, 'hex').reverse(), Buffer.from([0x34, 0x12, 0, 0])])
+  )
+  await expect(node.lookup([point], new AbortController().signal)).rejects.toThrow('too large')
+})
+
+test('a hung primary is cancelled in time for the independent operator to answer', async () => {
+  jest.useFakeTimers()
+  try {
+    let primarySignal: AbortSignal | undefined
+    const primary: OutpointProvider = {
+      name: 'offline',
+      lookup: (_points, signal) => {
+        primarySignal = signal
+        return new Promise(() => {})
+      }
+    }
+    const result = queryOutpointStatuses(
+      makeServices() as unknown as WalletServices,
+      [primary, provider(confirmedSpend, false, 'recovery')],
+      [point]
+    )
+    await jest.advanceTimersByTimeAsync(5100)
+    expect(primarySignal?.aborted).toBe(true)
+    expect((await result)[0]).toMatchObject({ status: 'spent', source: 'recovery' })
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('Teranode raw and EF responses yield the same validated wire transaction, and BUMP binds to the active header', async () => {
+  const tx = new Transaction()
+  tx.addInput({ sourceTransaction: source, sourceOutputIndex: 0, unlockingScript: new UnlockingScript() })
+  tx.addOutput({ satoshis: 12, lockingScript: LockingScript.fromBinary([0x51]) })
+  const txid = tx.id('hex')
+  const path = MerklePath.fromCoinbaseTxidAndHeight(txid, 8)
+  const activeHeader = toBinaryBaseBlockHeader({
+    version: 1,
+    previousHash: '00'.repeat(32),
+    merkleRoot: txid,
+    time: 1,
+    bits: 0,
+    nonce: 0
+  })
+  const fetchImpl = jest
+    .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockImplementationOnce(async () => new Response(Uint8Array.from(tx.toEF())))
+    .mockImplementationOnce(async () => new Response(Uint8Array.from(tx.toBinary())))
+    .mockImplementation(async () => new Response(Uint8Array.from(path.toBinary())))
+  const provider = new TeranodeOutpointProvider('operator', 'https://example.test/api/v1', fetchImpl)
+  for (let i = 0; i < 2; i++) expect((await provider.getRawTx(txid)).rawTx).toEqual(tx.toBinary())
+  const services = makeServices()
+  services.getHeaderForHeight.mockResolvedValueOnce(activeHeader)
+  expect((await provider.getMerklePath(txid, services as unknown as WalletServices)).merklePath?.toBinary()).toEqual(
+    path.toBinary()
+  )
+  await expect(provider.getMerklePath(txid, services as unknown as WalletServices)).rejects.toThrow('another fork')
+  expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(
+    ['tx', 'tx', 'merkle_proof', 'merkle_proof'].map(route => 'https://example.test/api/v1/' + route + '/' + txid)
+  )
+})
+
+test('opted-in anchored mode binds reported funding value, script, block hash and height; a moved tip remains unknown', async () => {
+  const fundingHeader = toBinaryBaseBlockHeader({
+    version: 1,
+    previousHash: '00'.repeat(32),
+    merkleRoot: point.txid,
+    time: 1,
+    bits: 0,
+    nonce: 0
+  })
+  const baseRow = {
+    ...point,
+    status: 'unspent',
+    funding: { mined: true, unconfirmed: false, blockHeight: 8, blockHash: asString(doubleSha256BE(fundingHeader)) },
+    satoshis: 20,
+    lockingScriptSha256: asString(sha256Hash([0x51]))
+  }
+  const reply = (row: object, changed = false) =>
+    new Response(JSON.stringify({ bestBlock: tip, bestBlockChanged: changed, results: [row] }))
+  const fetchImpl = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>().mockImplementation(async url => {
+    if (url.toString().endsWith('/tx/' + point.txid)) return new Response(Uint8Array.from(source.toBinary()))
+    if (url.toString().endsWith('/merkle_proof/' + point.txid))
+      return new Response(Uint8Array.from(MerklePath.fromCoinbaseTxidAndHeight(point.txid, 8).toBinary()))
+    throw new Error('Unexpected request')
+  })
+  const node = new TeranodeOutpointProvider('operator', 'https://example.test/api/v1', fetchImpl, 'anchored')
+  const services = makeServices() as unknown as WalletServices
+  services.getHeaderForHeight = async height => (height === 8 ? fundingHeader : header)
+  fetchImpl.mockResolvedValueOnce(reply(baseRow))
+  expect((await queryOutpointStatuses(services, [node], [point]))[0]).toMatchObject({
+    ...point,
+    status: 'unspent',
+    source: 'operator',
+    blockHeight: 8
+  })
+  for (const patch of [
+    { satoshis: 21 },
+    { lockingScriptSha256: '00'.repeat(32) },
+    { funding: { ...baseRow.funding, blockHash: 'ff'.repeat(32) } },
+    { immature: true }
+  ]) {
+    fetchImpl.mockResolvedValueOnce(reply({ ...baseRow, ...patch }))
+    expect((await queryOutpointStatuses(services, [node], [point]))[0].status).toBe('unknown')
+  }
+  fetchImpl.mockResolvedValueOnce(reply(baseRow, true))
+  expect((await queryOutpointStatuses(services, [node], [point]))[0].status).toBe('unknown')
+  fetchImpl.mockResolvedValueOnce(
+    reply({ ...point, status: 'spent', spender: { txid: spender, vin: 0, mined: false } })
+  )
+  expect((await queryOutpointStatuses(services, [node], [point]))[0]).toMatchObject({
+    status: 'unknown',
+    observation: 'pending'
+  })
+  expect(
+    fetchImpl.mock.calls
+      .filter(([, options]) => options?.method === 'POST')
+      .every(([url]) => url === 'https://example.test/api/v1/utxos/status')
+  ).toBe(true)
+})
+
+test('a partial binary response is cancelled without accepting the partial record', async () => {
+  let started!: () => void
+  const reading = new Promise<void>(resolve => {
+    started = resolve
+  })
+  const cancelled = jest.fn()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1]))
+    },
+    pull() {
+      started()
+    },
+    cancel: cancelled
+  })
+  const request = new AbortController()
+  const node = new TeranodeOutpointProvider(
+    'truncated',
+    'https://example.test/api/v1',
+    async () => new Response(stream)
+  )
+  const result = node.lookup([point], request.signal)
+  await reading
+  request.abort()
+  await expect(result).rejects.toThrow('cancelled')
+  expect(cancelled).toHaveBeenCalledTimes(1)
+})
+
+test('recovery gets only the unresolved subset of a mixed batch', async () => {
+  const second = { txid: spender, vout: 0 }
+  const first = provider(confirmedSpend)
+  first.lookup = async () => ({
+    observedAt: Date.now(),
+    results: [
+      { ...point, ...confirmedSpend },
+      { ...second, status: 'unknown' }
+    ]
+  })
+  const recovery = provider({ status: 'unspent' }, true, 'fallback')
+  const results = await queryOutpointStatuses(
+    makeServices() as unknown as WalletServices,
+    [first, recovery],
+    [point, second]
+  )
+  expect(results.map(row => [row.status, row.source])).toEqual([
+    ['spent', 'primary'],
+    ['unspent', 'fallback']
+  ])
+  expect(recovery.lookup).toHaveBeenCalledWith([second], expect.any(AbortSignal))
+})
+
+test('duplicate outpoints share one query and one verdict while retaining input cardinality', async () => {
+  const primary = provider(confirmedSpend)
+  const rows = await queryOutpointStatuses(makeServices() as unknown as WalletServices, [primary], [point, point])
+  expect(rows).toHaveLength(2)
+  expect(rows[0]).toEqual(rows[1])
+  expect(primary.lookup).toHaveBeenCalledWith([point], expect.any(AbortSignal))
+})

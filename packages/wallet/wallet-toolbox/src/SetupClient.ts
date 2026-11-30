@@ -1,5 +1,4 @@
 import {
-  BEEF,
   CachedKeyDeriver,
   CreateActionArgs,
   CreateActionOptions,
@@ -15,7 +14,7 @@ import {
 } from '@bsv/sdk'
 import type { WalletScriptVerifier } from './sdk/WalletScriptVerifier'
 import { KeyPairAddress, SetupClientWalletArgs, SetupWallet, SetupWalletClient } from './SetupWallet'
-import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints } from './fundWalletP2PKH'
+import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints, type FundingEvidence } from './fundWalletP2PKH'
 import { StorageIdb } from './storage/StorageIdb'
 import { WalletStorageManager } from './storage/WalletStorageManager'
 import { Services } from './services/Services'
@@ -243,7 +242,7 @@ export abstract class SetupClient {
     wallet: WalletInterface,
     outpoints: string[],
     p2pkhKey: KeyPairAddress,
-    inputBEEF?: BEEF
+    inputBEEF?: FundingEvidence
   ): Promise<Array<{ outpoint: string; txid?: string; success: boolean; error?: string }>> {
     return await _fundWalletFromP2PKHOutpoints(
       wallet,

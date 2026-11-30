@@ -4,6 +4,8 @@ export interface ArcadeLifecycleStatus {
   txStatus: string
   status?: number
   extraInfo?: string
+  txid?: string
+  competingTxs?: readonly string[] | null
 }
 
 export interface ArcadeRejectionClassification {
@@ -41,7 +43,9 @@ export function classifyArcadeRejection(event: ArcadeLifecycleStatus): ArcadeRej
     orphanConflict ||
     event.status === 462 ||
     event.status === 466 ||
-    /(?:utxo|input).*(?:spent|missing|conflict)|missing[- ]inputs?|already spent/.test(detail)
+    event.competingTxs?.some(
+      txid => /^[0-9a-f]{64}$/i.test(txid) && txid.toLowerCase() !== event.txid?.toLowerCase()
+    ) === true
   const classifiedValidatorFailure = event.status != null && event.status >= 460 && event.status <= 475
   const explicitInvalidStatus = isArcInvalidTxStatus(event.txStatus) && event.txStatus !== 'REJECTED'
   const terminal = inputConflict || classifiedValidatorFailure || explicitInvalidStatus || extraInfo !== ''
@@ -49,7 +53,7 @@ export function classifyArcadeRejection(event: ArcadeLifecycleStatus): ArcadeRej
   if (orphanConflict) {
     reason = `Arcade reported ${event.txStatus}`
   } else if (inputConflict) {
-    reason = 'Arcade supplied confirmed missing-input/conflict evidence'
+    reason = 'Arcade supplied structured input-conflict evidence'
   } else if (classifiedValidatorFailure) {
     reason = `Arcade supplied terminal validator code ${String(event.status)}`
   } else if (explicitInvalidStatus) {

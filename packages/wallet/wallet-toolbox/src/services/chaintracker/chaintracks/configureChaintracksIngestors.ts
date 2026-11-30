@@ -26,7 +26,7 @@ export interface ChaintracksSourceOptions {
   remoteMaxHeadersPerRequest?: number
   /** Disable the configured CDN source without changing its URL. */
   disableCdn?: boolean
-  /** Disable the keyless WhatsOnChain fallback on mainnet/testnet. */
+  /** @deprecated Explicit false enables the legacy WoC ingestors on mainnet/testnet. Default is disabled. */
   disableWhatsOnChain?: boolean
   /** Persistent checkpoint/cache storage used before any remote bulk download. */
   bulkFileCache?: BulkFileDataCacheApi
@@ -37,6 +37,7 @@ export interface ChaintracksSourceOptions {
 }
 
 export type ChaintracksArgumentsTail = [
+  /** @deprecated Configures WoC header ingestion. */
   whatsonchainApiKey?: string,
   maxPerFile?: number,
   maxRetained?: number,
@@ -239,7 +240,7 @@ export function buildChaintracksOptionsWithIngestors(
     )
   }
 
-  if ((chain === 'main' || chain === 'test') && !sources.disableWhatsOnChain) {
+  if ((chain === 'main' || chain === 'test') && (sources.disableWhatsOnChain === false || (sources.disableWhatsOnChain == null && whatsonchainApiKey !== ''))) {
     const wocOptions: WhatsOnChainServicesOptions = {
       chain,
       apiKey: whatsonchainApiKey,

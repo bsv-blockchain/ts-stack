@@ -1,3 +1,9 @@
+import {
+  queryOutpointStatuses,
+  type KnownOutpoint,
+  type OutpointStatus,
+  type OutpointObservationBatch
+} from '../services/outpointStatus'
 import { Beef, ChainTracker, Random, Transaction as BsvTransaction } from '@bsv/sdk'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { Knex } from 'knex'
@@ -347,6 +353,43 @@ export class MockServices implements WalletServices {
 
     const merklePath = computeMerklePath(txids, targetIndex, tx.blockHeight)
     return { merklePath, header: header ?? undefined, name: 'MockServices' }
+  }
+
+  async getOutpointStatuses(points: readonly KnownOutpoint[]): Promise<OutpointStatus[]> {
+    return await queryOutpointStatuses(
+      this,
+      [
+        {
+          name: 'MockServices',
+          lookup: async requested =>
+            await this.knex.transaction(async trx => {
+              const db = new MockChainStorage(trx)
+              const tip = await db.getChainTip()
+              if (!tip) throw new Error('Mock chain has no active header')
+              const results: OutpointObservationBatch['results'] = []
+              for (const point of requested) {
+                const row = await db.getUtxo(point.txid, point.vout)
+                if (!row || row.blockHeight == null || (row.isCoinbase && tip.height - row.blockHeight < 100)) {
+                  results.push({ ...point, status: row?.blockHeight === null ? 'pending' : 'unknown' })
+                } else if (!row.spentByTxid) {
+                  results.push({ ...point, status: 'unspent' })
+                } else {
+                  const spender = await db.getTransaction(row.spentByTxid)
+                  if (spender?.blockHeight == null) results.push({ ...point, status: 'pending' })
+                  else {
+                    const vin = BsvTransaction.fromBinary(rawTransactionBytes(spender.rawTx)).inputs.findIndex(
+                      input => inputSourceTxid(input) === point.txid && input.sourceOutputIndex === point.vout
+                    )
+                    results.push({ ...point, status: 'spent', spender: row.spentByTxid, vin })
+                  }
+                }
+              }
+              return { observedAt: Date.now(), tip: { height: tip.height, hash: tip.hash }, results }
+            })
+        }
+      ],
+      points
+    )
   }
 
   async getUtxoStatus(

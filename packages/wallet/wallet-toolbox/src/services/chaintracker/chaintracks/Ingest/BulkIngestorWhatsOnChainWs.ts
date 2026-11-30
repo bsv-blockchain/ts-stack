@@ -7,6 +7,7 @@ import { StopListenerToken, WocHeadersBulkListener } from './WhatsOnChainIngesto
 import { EnqueueHandler, ErrorHandler, WhatsOnChainServices } from './WhatsOnChainServices'
 import { safeDiagnostic } from '../util/safeDiagnostic'
 
+/** @deprecated Configure a ChainTracks bulk or live source. */
 export class BulkIngestorWhatsOnChainWs extends BulkIngestorBase {
   /**
    *

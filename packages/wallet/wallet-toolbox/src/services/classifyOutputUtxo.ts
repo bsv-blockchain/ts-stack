@@ -1,3 +1,4 @@
+import { MAX_OUTPOINT_BATCH } from './outpointStatus'
 import { toHex } from '@bsv/sdk/primitives/utils'
 import type { WalletServices } from '../sdk/WalletServices.interfaces'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
@@ -12,7 +13,7 @@ export interface OutputUtxoClassification {
   error?: unknown
 }
 
-type UtxoServices = Pick<WalletServices, 'getUtxoStatus' | 'hashOutputScript'>
+type UtxoServices = Pick<WalletServices, 'getUtxoStatus' | 'hashOutputScript' | 'getOutpointStatuses'>
 
 export const UTXO_PROVIDER_MAX_CONCURRENCY = 4
 
@@ -33,6 +34,47 @@ export async function mapWithConcurrency<T, R>(
   return results
 }
 
+/** Page only exact coordinates. Preserve an unknown for each missing or mismatched item. */
+export async function classifyKnownOutputs(
+  getStatuses: NonNullable<WalletServices['getOutpointStatuses']>,
+  outputs: Pick<TableOutput, 'txid' | 'vout'>[],
+  timeoutMsecs = 10_000
+): Promise<OutputUtxoClassification[]> {
+  const results: OutputUtxoClassification[] = []
+  for (let offset = 0; offset < outputs.length; offset += MAX_OUTPOINT_BATCH) {
+    const points = outputs
+      .slice(offset, offset + MAX_OUTPOINT_BATCH)
+      .map(({ txid, vout }) => ({ txid: txid ?? '', vout }))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Exact-outpoint provider timed out')), timeoutMsecs)
+      })
+      const rows = await Promise.race([getStatuses(points), deadline])
+      if (rows.length !== points.length) throw new Error('Incomplete outpoint response')
+      const page = points.map((p, index): OutputUtxoClassification => {
+        const row = rows[index]
+        if (
+          p.txid.toLowerCase() === row?.txid &&
+          p.vout === row.vout &&
+          ['spent', 'unspent', 'unknown'].includes(row.status) &&
+          typeof row.source === 'string'
+        )
+          return { verdict: row.status, provider: row.source }
+        return { verdict: 'unknown', provider: '<mismatched-outpoint>' }
+      })
+      results.push(...page)
+    } catch (error) {
+      results.push(
+        ...points.map((): OutputUtxoClassification => ({ verdict: 'unknown', provider: '<outpoint-provider>', error }))
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return results
+}
+
 /**
  * Classify an output without ever converting provider absence or failure into
  * positive spent evidence. This helper deliberately catches provider throws so
@@ -43,6 +85,8 @@ export async function classifyOutputUtxo(
   services: UtxoServices,
   output: TableOutput
 ): Promise<OutputUtxoClassification> {
+  if (services.getOutpointStatuses != null)
+    return (await classifyKnownOutputs(services.getOutpointStatuses.bind(services), [output]))[0]
   if (output.lockingScript == null || output.lockingScript.length === 0) {
     return {
       verdict: 'unknown',

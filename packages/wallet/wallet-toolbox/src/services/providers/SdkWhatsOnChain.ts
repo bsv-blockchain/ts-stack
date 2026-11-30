@@ -60,6 +60,7 @@ function firstHeaderHeight(value: unknown): number {
 
 /**
  * Represents a chain tracker based on What's On Chain .
+ * @deprecated Retained for explicitly configured legacy integrations.
  */
 export default class SdkWhatsOnChain implements ChainTracker {
   readonly network: string

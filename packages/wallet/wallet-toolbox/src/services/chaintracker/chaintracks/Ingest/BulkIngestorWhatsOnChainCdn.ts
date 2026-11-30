@@ -51,6 +51,7 @@ export interface BulkIngestorWhatsOnChainOptions extends BulkIngestorBaseOptions
   maxHeadersPerRequest?: number
 }
 
+/** @deprecated Configure a ChainTracks bulk or live source. */
 export class BulkIngestorWhatsOnChainCdn extends BulkIngestorBase {
   /**
    *

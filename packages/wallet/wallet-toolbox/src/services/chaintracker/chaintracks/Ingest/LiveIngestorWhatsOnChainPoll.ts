@@ -57,6 +57,7 @@ export interface LiveIngestorWhatsOnChainOptions extends LiveIngestorBaseOptions
 
 /**
  * Reports new headers by polling periodically.
+ * @deprecated Configure a ChainTracks bulk or live source.
  */
 export class LiveIngestorWhatsOnChainPoll extends LiveIngestorBase {
   static createLiveIngestorWhatsOnChainOptions(chain: Chain): LiveIngestorWhatsOnChainOptions {

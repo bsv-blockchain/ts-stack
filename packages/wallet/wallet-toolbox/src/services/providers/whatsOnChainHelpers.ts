@@ -8,6 +8,9 @@ import {
 } from '../../sdk/WalletServices.interfaces'
 import { ReqHistoryNote } from '../../sdk/types'
 
+/** WoC anonymous API limit effective November 18, 2026. */
+export const WOC_ANONYMOUS_REQUEST_INTERVAL_MS = 1000
+
 // ---------------------------------------------------------------------------
 // postRawTx helpers
 // ---------------------------------------------------------------------------

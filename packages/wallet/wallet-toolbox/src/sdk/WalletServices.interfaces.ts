@@ -1,3 +1,4 @@
+import type { KnownOutpoint, OutpointProvider, OutpointStatus } from '../services/outpointStatus'
 import {
   Beef,
   Transaction as BsvTransaction,
@@ -18,6 +19,11 @@ import { ChaintracksClientApi } from '../services/chaintracker/chaintracks/Api/C
  * Defines standard interfaces to access functionality implemented by external transaction processing services.
  */
 export interface WalletServices {
+  /** False if no exact-outpoint source has been configured. */
+  readonly hasOutpointProvider?: boolean
+  /** Resolve a bounded batch of exact outpoints using configured sources and canonical proofs. */
+  getOutpointStatuses?: (points: readonly KnownOutpoint[]) => Promise<OutpointStatus[]>
+
   /**
    * The chain being serviced.
    */
@@ -139,6 +145,7 @@ export interface WalletServices {
    * @param output
    * @returns true if the output is conclusively unspent, or false if it is conclusively spent.
    * @throws when no provider returns a successful explicit verdict.
+   * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
    */
   isUtxo: (output: TableOutput) => Promise<boolean>
 
@@ -156,6 +163,8 @@ export interface WalletServices {
    *      undefined if length of `output` is 32 hex bytes then 'hashBE`, otherwise 'script'.
    * @param outpoint if valid, result isUtxo is true only if this txid and vout match an unspent occurance of output script. `${txid}.${vout}` format.
    * @param useNext optional, forces skip to next service before starting service requests cycle.
+   * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
+   * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
    */
   getUtxoStatus: (
     output: string,
@@ -230,6 +239,9 @@ export type FiatCurrencyCode =
   'USD' | 'EUR' | 'GBP' | 'JPY' | 'CNY' | 'INR' | 'AUD' | 'CAD' | 'CHF' | 'HKD' | 'SGD' | 'NZD' | 'SEK' | 'NOK' | 'MXN'
 
 export interface WalletServicesOptions {
+  /** Ordered, operator-configured sources for exact outpoint lookup and optional transaction evidence. */
+  outpointProviders?: readonly OutpointProvider[]
+
   /**
    * 'main' or 'test': which BSV chain to use
    */
@@ -244,19 +256,22 @@ export interface WalletServicesOptions {
    * `ChaintracksChainTracker`.
    */
   chainTracker?: ChainTracker
+  /** @deprecated Explicit compatibility access for legacy explorer adapters. Defaults to disabled. */
+  legacyExplorers?: { whatsOnChain?: boolean; bitails?: boolean }
   /**
+   * @deprecated
    * As of 2025-08-31 the `taalApiKey` is unused for default configured services.
    * See `arcConfig` instead.
    */
   taalApiKey?: string
   /**
-   * Api key for use accessing Bitails API at
+   * @deprecated API key enabling the legacy Bitails adapter at
    * mainnet: `https://api.bitails.io/`
    * testnet: `https://test-api.bitails.io/`
    */
   bitailsApiKey?: string
   /**
-   * Api key for use accessing WhatsOnChain API at
+   * @deprecated API key enabling the legacy WhatsOnChain adapter at
    * mainnet: `https://api.whatsonchain.com/v1/bsv/main`
    * testnet: `https://api.whatsonchain.com/v1/bsv/test`
    */
@@ -313,20 +328,17 @@ export interface WalletServicesOptions {
   fiatExchangeRatesFetch?: typeof fetch
   /**
    * Optional Chaintracks client API instance.
-   * Default is a new instance of ChaintracksServiceClient configured to use:
-   * mainnet: `https://mainnet-chaintracks.babbage.systems`
-   * testnet: `https://testnet-chaintracks.babbage.systems`
+   * Public networks use the BSVA Broadcaster ChainTracks v2 service.
    */
   chaintracks?: ChaintracksClientApi
   /**
-   * TAAL ARC service provider endpoit to use
-   * Default is:
+   * @deprecated Enables the legacy ARC adapter. Set an explicit URL such as:
    * mainnet: `https://arc.taal.com`
    * testnet: `https://arc-test.taal.com`
    */
   arcUrl: string
   /**
-   * TAAL ARC service configuration options.
+   * @deprecated TAAL ARC service configuration options.
    *
    * apiKey Default value is undefined.
    *
@@ -337,14 +349,13 @@ export interface WalletServicesOptions {
    */
   arcConfig: ArcConfig
   /**
-   * GorillaPool ARC service provider endpoit to use
-   * Default is:
+   * @deprecated GorillaPool ARC endpoint for explicit compatibility use:
    * mainnet: `https://arc.gorillapool.io`
    * testnet: undefined
    */
   arcGorillaPoolUrl?: string
   /**
-   * GorillaPool ARC service configuration options.
+   * @deprecated GorillaPool ARC service configuration options.
    *
    * apiKey Default is undefined.
    *
@@ -360,8 +371,9 @@ export interface WalletServicesOptions {
    * When set, an Arcade broadcaster is registered ahead of the ARC providers (Arcade-first,
    * ARC fallback) and the Monitor's SSE/proof task (`TaskArcadeSSE`) targets this URL.
    *
-   * Default is undefined (Arcade disabled; ARC providers used as before).
+   * Public networks use the BSVA Broadcaster by default.
    * mainnet:   `https://arcade-v2-us-1.bsvblockchain.tech`
+   * testnet:   `https://arcade-v2-testnet-us-1.bsvblockchain.tech`
    * teratest:  `https://arcade-v2-ttn-us-1.bsvblockchain.tech`
    * tstn:      supplied at runtime via the `TSTN_ARCADE_URL` environment variable (not public)
    */

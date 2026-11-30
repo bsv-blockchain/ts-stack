@@ -15,6 +15,10 @@ import {
   WalletInterface
 } from '@bsv/sdk'
 import { KeyPairAddress } from './SetupWallet'
+import type { WalletServices } from './sdk/WalletServices.interfaces'
+
+/** Supply a receipt, a source scoped to the funding txids, or explicitly request legacy explorer lookup. */
+export type FundingEvidence = BEEF | Pick<WalletServices, 'getBeefForTxid'> | 'legacy-explorers'
 
 export interface ParsedOutpoint {
   outpoint: string
@@ -230,14 +234,14 @@ export async function importSingleOutpoint (
  * Funds a BRC-100 wallet by importing P2PKH UTXOs.
  *
  * Accepts outpoints + a P2PKH key pair, optionally with a pre-built BEEF.
- * If no BEEF is provided, one is built via buildBeefForOutpoints.
+ * A Toolbox wallet can use its own configured services when the caller omits evidence.
  */
 export async function fundWalletFromP2PKHOutpoints (
   wallet: WalletInterface,
   outpoints: string[],
   p2pkhKey: KeyPairAddress,
   getUnlockP2PKH: (priv: KeyPairAddress['privateKey'], satoshis: number) => ScriptTemplateUnlock,
-  inputBEEF?: BEEF
+  inputBEEF?: FundingEvidence
 ): Promise<Array<{ outpoint: string, txid?: string, success: boolean, error?: string }>> {
   if (!Array.isArray(outpoints) || outpoints.length === 0 || outpoints.length > MAX_OUTPOINTS) {
     throw new Error(`outpoints must contain between 1 and ${MAX_OUTPOINTS} entries`)
@@ -249,7 +253,7 @@ export async function fundWalletFromP2PKHOutpoints (
     if (seen.has(key)) throw new Error(`Duplicate outpoint: ${key}`)
     seen.add(key)
   }
-  const beefBin = inputBEEF ?? (await buildBeefForOutpoints(outpoints))
+  const beefBin = await resolveFundingEvidence(wallet, outpoints, parsed, inputBEEF)
   const beef = Beef.fromBinaryStrict(beefBin)
   const results: Array<{ outpoint: string, txid?: string, success: boolean, error?: string }> = []
   for (const p of parsed) {
@@ -263,6 +267,30 @@ export async function fundWalletFromP2PKHOutpoints (
   return results
 }
 
+async function resolveFundingEvidence(
+  wallet: WalletInterface, outpoints: string[], parsed: ParsedOutpoint[], evidence?: FundingEvidence
+): Promise<BEEF> {
+  if (Array.isArray(evidence) || evidence instanceof Uint8Array) return evidence
+  if (evidence === 'legacy-explorers') return await buildBeefForOutpoints(outpoints)
+  const source = evidence ?? (wallet as WalletInterface & { getServices?: () => WalletServices }).getServices?.()
+  if (!source) throw new Error('Supply funding BEEF or a configured getBeefForTxid source for these outpoints')
+  const combined = new Beef()
+  let totalBytes = 0
+  for (const txid of new Set(parsed.map(point => point.txid))) {
+    const receipt = await source.getBeefForTxid(txid)
+    const bytes = receipt.toBinary()
+    totalBytes += bytes.length
+    if (totalBytes > MAX_BEEF_SOURCE_BYTES || receipt.txs.length > MAX_BEEF_TRANSACTIONS) {
+      throw new FundingResourceLimitError('Funding BEEF exceeds resource limit')
+    }
+    const verified = Beef.fromBinaryStrict(bytes)
+    if (!verified.findTxid(txid)?.tx) throw new Error(`Transaction ${txid} not found in funding evidence`)
+    combined.mergeBeef(verified)
+    if (combined.txs.length > MAX_BEEF_TRANSACTIONS) throw new FundingResourceLimitError('Too many funding transactions')
+  }
+  return combined.toBinary()
+}
+
 /**
  * Builds a valid BEEF for the given outpoints by recursively fetching
  * parent transactions until all paths lead to confirmed ancestors
@@ -273,6 +301,7 @@ export async function fundWalletFromP2PKHOutpoints (
  * fails because the proof chain is incomplete.
  *
  * @internal
+ * @deprecated Explicit legacy explorer lookup for existing funding integrations.
  */
 export async function buildBeefForOutpoints (outpoints: string[], maxDepth = 10): Promise<BEEF> {
   if (!Array.isArray(outpoints) || outpoints.length === 0 || outpoints.length > MAX_OUTPOINTS) {
