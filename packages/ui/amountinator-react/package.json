@@ -37,8 +37,7 @@
   },
   "homepage": "https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/amountinator-react#readme",
   "dependencies": {
-    "@bsv/amountinator": "workspace:^",
-    "use-async-effect": "^2.2.7"
+    "@bsv/amountinator": "workspace:^"
   },
   "devDependencies": {
     "fast-check": "^4.9.0",
