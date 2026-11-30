@@ -16,8 +16,8 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-// v2 adds the reference applications' server bundles; v1 entries lack them.
-const CACHE_FORMAT = 'build-output-cache-v2'
+// v3 includes UI workspace Vite builds, which earlier cache entries omit.
+const CACHE_FORMAT = 'build-output-cache-v3'
 const ROOT_INPUTS = [
   '.npmrc',
   'config/typescript',
@@ -126,7 +126,9 @@ export function packageOutputs(projects, name, root = REPOSITORY_ROOT) {
       const child = `${relative}/${entry.name}`
       if (entry.isDirectory()) {
         if (entry.name === 'node_modules' || nested.has(child)) continue
-        if (OUTPUT_DIRECTORIES.has(entry.name)) outputs.push(child)
+        const uiBuild =
+          entry.name === 'build' && relative === project.path && relative.startsWith('packages/ui/')
+        if (uiBuild || OUTPUT_DIRECTORIES.has(entry.name)) outputs.push(child)
         else visit(child)
       } else if (entry.isFile() && entry.name.endsWith('.tsbuildinfo')) {
         outputs.push(child)
