@@ -82,6 +82,10 @@ valid anchor signature has been exposed.
 
 After a signed action expires, the active storage monitor first requires both
 an explicit `unknown` target verdict and a conclusive unspent-anchor result.
+With exact-outpoint services, an accepted funding transaction can still be in the
+mempool when the deadline arrives. A pending funding or spending observation
+defers the reclaim until the service verifies that the anchor is unspent.
+Explicitly configured legacy services retain their existing anchor checks.
 Service errors or ambiguous status defer action. The monitor then atomically
 activates the pre-signed reclaim and retries normal network submission. The
 reclaim output remains unavailable for wallet funding until a locally

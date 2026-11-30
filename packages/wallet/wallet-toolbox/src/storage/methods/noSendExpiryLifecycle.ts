@@ -660,7 +660,7 @@ async function retryRejectedReclaim(
   } catch {
     return 'deferred'
   }
-  if (!anchorIsUtxo) return 'deferred'
+  if (anchorIsUtxo !== true) return 'deferred'
 
   const sendable = await write.transaction(async trx => {
     if (!(await storage.compareAndSetNoSendExpiryState(target.transactionId, 'reclaiming', 'reclaiming', trx))) {
@@ -822,8 +822,8 @@ async function attemptReclaim(
     result.deferred++
     return
   }
-  if (!anchorIsUtxo) {
-    if (expected === 'revocation-requested') {
+  if (anchorIsUtxo !== true) {
+    if (anchorIsUtxo === false && expected === 'revocation-requested') {
       await write.transaction(trx =>
         awaitFromSync(() =>
           storage.compareAndSetNoSendExpiryState(transaction.transactionId, expected, 'conflicted', trx)

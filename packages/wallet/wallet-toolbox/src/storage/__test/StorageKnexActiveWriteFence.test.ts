@@ -29,9 +29,25 @@ import { snapshotSyncPrimaryChangeSqlite } from '../schema/snapshotSyncMigration
 import type { TableCertificateX } from '../schema/tables/TableCertificate'
 import type { TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { _tu } from '../../../test/utils/TestUtilsWalletStorage'
+import type { KnownOutpoint, OutpointStatus } from '../../services/outpointStatus'
 
 const identityKey = '02' + '11'.repeat(32)
 const storageIdentity = 'active-write-source'
+
+// These fixtures inject a completed WalletServices observation at the point
+// where storage has already captured its role and is waiting on network I/O.
+function spentVerdicts(points: readonly KnownOutpoint[]): OutpointStatus[] {
+  return points.map((point, vin) => ({
+    ...point,
+    status: 'spent',
+    source: 'confirmed-spender',
+    observedAt: Date.now(),
+    spender: 'cd'.repeat(32),
+    blockHeight: 100,
+    vin
+  }))
+}
+
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), 'wallet-active-writer-'))
   const config = {
@@ -726,14 +742,14 @@ test('positive spent evidence cannot authorize an input update after an actual p
     const req = await EntityProvenTxReq.fromStorageTxid(ctx.activeStorage, created.txid)
     if (req == null) throw new Error('Missing actual proof request')
     let changed = false
-    jest.spyOn(ctx.services, 'getUtxoStatus').mockImplementation(async () => {
+    jest.spyOn(ctx.services, 'getOutpointStatuses').mockImplementation(async points => {
       if (!changed) {
         changed = true
         const identity = ctx.activeStorage.getSettings().storageIdentityKey
         await ctx.activeStorage.updateUser(ctx.userId, { activeStorage: 'away' })
         await ctx.activeStorage.updateUser(ctx.userId, { activeStorage: identity })
       }
-      return { name: 'positive-spent-observer', status: 'success', isUtxo: false, details: [] }
+      return spentVerdicts(points)
     })
     const update = jest.spyOn(ctx.activeStorage, 'updateOutput')
     const result = await markConfirmedStaleReqInputs(req, ctx.activeStorage, ctx.services)
@@ -742,6 +758,9 @@ test('positive spent evidence cannot authorize an input update after an actual p
     expect(result.staleConfirmed).toBe(0)
     expect(result.staleOutpoints).toEqual([])
     expect(update).not.toHaveBeenCalled()
+    const fresh = await markConfirmedStaleReqInputs(req, ctx.activeStorage, ctx.services)
+    expect(fresh.staleConfirmed).toBe(result.checked)
+    expect(update).toHaveBeenCalledTimes(fresh.staleConfirmed)
   } finally {
     await ctx.wallet.destroy()
   }
@@ -759,14 +778,21 @@ test('failed-proof recovery retains each actual profile epoch across external ou
     const before = await storage.findTransactions({ partial: { txid: req.txid }, noRawTx: true })
     expect(before.every(row => row.status === 'failed')).toBe(true)
     let observed = false
-    jest.spyOn(ctx.services, 'getUtxoStatus').mockImplementation(async () => {
+    jest.spyOn(ctx.services, 'getOutpointStatuses').mockImplementation(async points => {
       if (!observed) {
         observed = true
         const identity = storage.getSettings().storageIdentityKey
         await storage.updateUser(ctx.userId, { activeStorage: 'away' })
         await storage.updateUser(ctx.userId, { activeStorage: identity })
       }
-      return { name: 'proof-recovery-output-observer', status: 'success', isUtxo: true, details: [] }
+      return points.map(point => ({
+        ...point,
+        status: 'unspent',
+        source: 'proof-recovery-output-observer',
+        observedAt: Date.now(),
+        blockHeight: 100,
+        tip: { hash: 'ab'.repeat(32), height: 101 }
+      }))
     })
     const log = await storage.unfailTransactionsForProof(req)
     expect(observed).toBe(true)
@@ -1259,13 +1285,13 @@ test.each(['atomic', 'conclusive'] as const)(
       expect(outputs).toHaveLength(1)
       const auth = { userId: ctx.userId, identityKey: ctx.identityKey }
       jest
-        .spyOn(ctx.services, 'getUtxoStatus')
-        .mockImplementationOnce(async () => {
+        .spyOn(ctx.services, 'getOutpointStatuses')
+        .mockImplementationOnce(async points => {
           await storage.updateUser(ctx.userId, { activeStorage: 'another-primary' })
           await storage.updateUser(ctx.userId, { activeStorage: storage.getSettings().storageIdentityKey })
-          return { name: 'actual-role-race', status: 'success', details: [], isUtxo: false }
+          return spentVerdicts(points)
         })
-        .mockResolvedValue({ name: 'fresh-spent-verdict', status: 'success', details: [], isUtxo: false })
+        .mockImplementation(async points => spentVerdicts(points))
       await expect(reviewUtxoOutputs(storage, auth, outputs, mode)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
       expect((await storage.findOutputs({ partial: { outputId: outputs[0].outputId } }))[0].spendable).toBe(true)
       const fresh = await reviewUtxoOutputs(storage, auth, outputs, mode)
@@ -1290,9 +1316,7 @@ test('read-only UTXO review does not require the actual primary role', async () 
     expect(outputs).toHaveLength(1)
     await storage.updateUser(ctx.userId, { activeStorage: 'another-primary' })
     const capture = jest.spyOn(storage, 'activeWriteTransaction')
-    jest
-      .spyOn(ctx.services, 'getUtxoStatus')
-      .mockResolvedValue({ name: 'readonly-verdict', status: 'success', details: [], isUtxo: false })
+    jest.spyOn(ctx.services, 'getOutpointStatuses').mockImplementation(async points => spentVerdicts(points))
     const review = await reviewUtxoOutputs(storage, { userId: ctx.userId, identityKey: ctx.identityKey }, outputs)
     expect(review.diagnostics).toMatchObject({ confirmedSpent: 1, released: 0 })
     expect(capture).not.toHaveBeenCalled()
@@ -1318,10 +1342,10 @@ test.each(['full', 'page'] as const)(
     let foreground: Promise<unknown> | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      jest.spyOn(ctx.services, 'getUtxoStatus').mockImplementation(async () => {
+      jest.spyOn(ctx.services, 'getOutpointStatuses').mockImplementation(async points => {
         entered()
         await gate
-        return { name: 'controlled-utxo-review', status: 'success', details: [], isUtxo: false }
+        return spentVerdicts(points)
       })
       const task = new TaskReviewUtxos(ctx.monitor)
       pending =

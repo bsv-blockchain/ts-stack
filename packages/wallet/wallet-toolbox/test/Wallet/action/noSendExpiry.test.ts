@@ -389,6 +389,16 @@ describe('BRC-177 noSend expiry reference implementation', () => {
       expect(targetTx.outputs).toHaveLength(1)
 
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
+      // Funding acceptance has released the protected action, but the exact-outpoint
+      // service cannot confirm this anchor until its funding transaction is mined.
+      const point = { txid: anchor.txid!, vout: anchor.vout }
+      await expect(services.getOutpointStatuses([point])).resolves.toMatchObject([
+        { ...point, status: 'unknown', observation: 'pending' }
+      ])
+      await expect(processNoSendExpiryLifecycle(ctx.active)).resolves.toMatchObject({ reclaimActivated: 0, deferred: 1 })
+      expect(await services.storage.getTransaction(target.noSendExpiryReclaimTxid!)).toBeUndefined()
+      await services.mineBlock()
+      await expect(services.getOutpointStatuses([point])).resolves.toMatchObject([{ ...point, status: 'unspent' }])
       const runs = await Promise.all([
         processNoSendExpiryLifecycle(ctx.active),
         processNoSendExpiryLifecycle(ctx.active)
@@ -469,6 +479,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     try {
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       let target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
 
       const broadcast = jest
@@ -528,6 +539,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     try {
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       let target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       await processNoSendExpiryLifecycle(ctx.active)
 
@@ -563,6 +575,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     try {
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       let target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       await processNoSendExpiryLifecycle(ctx.active)
 
@@ -599,6 +612,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     try {
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       let target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
 
       const initialPost = jest
@@ -668,6 +682,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     try {
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       let target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       const initialPost = jest
         .spyOn(ctx.active, 'attemptToPostReqsToNetwork')
@@ -749,6 +764,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
 
       await ctx.storage.updateBackups()
       await ctx.storage.setActive(ctx.backupKey!)
+      await services.mineBlock()
       target = verifyOne(await ctx.backup!.findTransactions({ partial: { txid: signed.txid } }))
       await ctx.backup!.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
 
@@ -788,6 +804,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
 
       const second = await ctx.wallet.createAction(protectedArgs(3600))
       target = verifyOne(await ctx.active.findTransactions({ partial: { txid: second.txid } }))
+      await services.mineBlock()
       const originalDeadline = target.noSendExpiryDeadline
       await expect(ctx.wallet.abortAction({ reference: target.reference })).resolves.toEqual({ aborted: true })
       const aborted = verifyOne(await ctx.active.findTransactions({ partial: { txid: second.txid } }))
@@ -894,6 +911,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     const activation = await createHarness()
     try {
       const created = await activation.wallet.createAction(protectedArgs(3600))
+      await services.mineBlock()
       const target = verifyOne(await activation.active.findTransactions({ partial: { txid: created.txid } }))
       await activation.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       const compareAndSet = activation.active.compareAndSetNoSendExpiryState.bind(activation.active)
@@ -941,6 +959,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
       const created = await proofless.wallet.createAction(protectedArgs(3600))
       let target = verifyOne(await proofless.active.findTransactions({ partial: { txid: created.txid } }))
       await proofless.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
+      await services.mineBlock()
       await processNoSendExpiryLifecycle(proofless.active)
       target = verifyOne(await proofless.active.findTransactions({ partial: { txid: created.txid } }))
       const reclaim = verifyOne(
@@ -1288,6 +1307,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
       // The armed reclaim is accepted by the processor once the deadline passes.
       expect(target.noSendExpiryState).toBe('signed')
       expect(target.noSendExpiryReclaimSatoshis).toBe(reclaimFloor(ctx).minimumOutput)
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       const run = await processNoSendExpiryLifecycle(ctx.active)
       expect(run.reclaimActivated).toBe(1)
@@ -1542,6 +1562,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
 
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       const target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       const statusSpy = jest.spyOn(services, 'getStatusForTxids').mockResolvedValueOnce({
         status: 'error',
@@ -1562,6 +1583,12 @@ describe('BRC-177 noSend expiry reference implementation', () => {
       expect(inconclusive.deferred).toBe(1)
       expect(inconclusive.reclaimActivated).toBe(0)
 
+      const malformedVerdict = jest.spyOn(services, 'isUtxo').mockResolvedValueOnce('false' as unknown as boolean)
+      await expect(processNoSendExpiryLifecycle(ctx.active)).resolves.toMatchObject({ deferred: 1, reclaimActivated: 0 })
+      malformedVerdict.mockRestore()
+      expect(verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } })).noSendExpiryState).toBe(
+        'revocation-requested'
+      )
       const spentSpy = jest.spyOn(services, 'isUtxo').mockResolvedValueOnce(false)
       const conflicted = await processNoSendExpiryLifecycle(ctx.active)
       spentSpy.mockRestore()
@@ -1601,6 +1628,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
       const healthy = await ctx.wallet.createAction(protectedArgs(3600))
       const malformedTarget = verifyOne(await ctx.active.findTransactions({ partial: { txid: malformed.txid } }))
       const healthyTarget = verifyOne(await ctx.active.findTransactions({ partial: { txid: healthy.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(malformedTarget.transactionId, {
         noSendExpiryDeadline: 0,
         noSendExpiryReclaimRawTx: [0]
@@ -1626,6 +1654,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
       const missingDeadlineTarget = verifyOne(
         await ctx.active.findTransactions({ partial: { txid: missingDeadline.txid } })
       )
+      await services.mineBlock()
       await ctx.active.updateTransaction(incompleteTarget.transactionId, {
         noSendExpiryDeadline: 0,
         noSendExpiryReclaimRawTx: null as any
@@ -1659,6 +1688,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
             partial: signed ? { txid: created.txid } : { reference: created.signableTransaction!.reference }
           })
         )
+        await services.mineBlock()
         await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
         const user = verifyOne(await ctx.active.findUsers({ partial: { identityKey: ctx.wallet.identityKey } }))
         const changeRole = async () => {
@@ -1711,6 +1741,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     try {
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       const target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       const anchor = await anchorOf(ctx, created.txid!)
       const user = verifyOne(await ctx.active.findUsers({ partial: { identityKey: ctx.wallet.identityKey } }))
@@ -1757,6 +1788,7 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     try {
       const created = await ctx.wallet.createAction(protectedArgs(3600))
       const target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await services.mineBlock()
       await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
       const status = services.getStatusForTxids.bind(services)
       jest.spyOn(services, 'getStatusForTxids').mockImplementationOnce(async txids => {
