@@ -145,8 +145,8 @@
     },
     {
       "name": "@bsv/overlay",
-      "publishedVersion": "2.8.1",
-      "releaseType": "patch",
+      "publishedVersion": "2.8.2",
+      "releaseType": "none",
       "summary": "GASP replays each transaction once when a graph contains several of its outputs. Validation and finalisation process each funding transaction before its spenders.",
       "migration": "No consumer migration is required."
     },
@@ -173,8 +173,8 @@
     },
     {
       "name": "@bsv/paymail",
-      "publishedVersion": "2.5.1",
-      "releaseType": "patch",
+      "publishedVersion": "2.5.2",
+      "releaseType": "none",
       "summary": "Fixes browser imports of `@bsv/paymail/client`: capability identifiers are now derived with `toHex` from `@bsv/sdk` instead of the Node.js global `Buffer`, so constructing a capability no longer throws `ReferenceError: Buffer is not defined` in browsers. Generated codes are unchanged.",
       "migration": "No consumer migration is required."
     },
@@ -194,8 +194,8 @@
     },
     {
       "name": "@bsv/sdk",
-      "publishedVersion": "4.2.0",
-      "releaseType": "patch",
+      "publishedVersion": "4.2.1",
+      "releaseType": "none",
       "summary": "createAction refuses an input that omits unlockingScript and sets unlockingScriptLength to 0. The field is a BRC-100 PositiveInteger (minimum 1); lengths of 1 and above remain accepted. An empty unlockingScript is still refused as a hexadecimal string, before the length check.",
       "migration": "No wire, storage or schema migration is required. A caller that sent unlockingScriptLength 0 must send a length of at least 1 or supply the script."
     },
@@ -243,22 +243,22 @@
     },
     {
       "name": "@bsv/wallet-toolbox",
-      "publishedVersion": "2.18.1",
-      "releaseType": "patch",
+      "publishedVersion": "2.18.2",
+      "releaseType": "none",
       "summary": "Knex storage now advances `updated_at` when it reserves change inputs, so wallet sync sends the reservation and a backup no longer keeps that coin spendable.",
       "migration": "No consumer migration is required. Rows already reserved without a new `updated_at` stay unchanged until a later write touches them."
     },
     {
       "name": "@bsv/wallet-toolbox-client",
-      "publishedVersion": "2.18.1",
-      "releaseType": "patch",
+      "publishedVersion": "2.18.2",
+      "releaseType": "none",
       "summary": "Knex storage now advances `updated_at` when it reserves change inputs, so wallet sync sends the reservation and a backup no longer keeps that coin spendable.",
       "migration": "No consumer migration is required. Rows already reserved without a new `updated_at` stay unchanged until a later write touches them."
     },
     {
       "name": "@bsv/wallet-toolbox-mobile",
-      "publishedVersion": "2.18.1",
-      "releaseType": "patch",
+      "publishedVersion": "2.18.2",
+      "releaseType": "none",
       "summary": "Knex storage now advances `updated_at` when it reserves change inputs, so wallet sync sends the reservation and a backup no longer keeps that coin spendable.",
       "migration": "No consumer migration is required. Rows already reserved without a new `updated_at` stay unchanged until a later write touches them."
     },

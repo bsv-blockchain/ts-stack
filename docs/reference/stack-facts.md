@@ -92,16 +92,16 @@ the separately released and verified image digest.
 | Service | Package | Manifest version | Node engine | Runtime targets | Release | Source |
 | --- | --- | --- | --- | --- | --- | --- |
 | BTMS | `@bsv/btms-frontend` | `0.0.1` | — | browser, linux/amd64 | ghcr-keyless | [packages/ui/btms-frontend](https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/btms-frontend) |
-| BSV Chaintracks Server | `chaintracks-server` | `1.1.37` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/chaintracks-server](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/chaintracks-server) |
-| BSV Message Box Server | `@bsv/messagebox-server` | `1.1.62` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/message-box-server](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/message-box-server) |
-| BSV Overlay Server | `@bsv/overlay-express-examples` | `2.1.57` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/overlay-server](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/overlay-server) |
+| BSV Chaintracks Server | `chaintracks-server` | `1.1.38` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/chaintracks-server](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/chaintracks-server) |
+| BSV Message Box Server | `@bsv/messagebox-server` | `1.1.63` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/message-box-server](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/message-box-server) |
+| BSV Overlay Server | `@bsv/overlay-express-examples` | `2.1.58` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/overlay-server](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/overlay-server) |
 | Registrant | `registrant` | `1.0.0` | — | browser, linux/amd64 | ghcr-keyless | [packages/ui/registrant/frontend](https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/registrant/frontend) |
-| BSV UHRP Basic Server | `@bsv/uhrp-lite` | `0.1.58` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/uhrp-server-basic](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/uhrp-server-basic) |
-| BSV UHRP Cloud Bucket Server | `@bsv/uhrp-storage-server` | `0.2.63` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/uhrp-server-cloud-bucket](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/uhrp-server-cloud-bucket) |
+| BSV UHRP Basic Server | `@bsv/uhrp-lite` | `0.1.59` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/uhrp-server-basic](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/uhrp-server-basic) |
+| BSV UHRP Cloud Bucket Server | `@bsv/uhrp-storage-server` | `0.2.64` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/uhrp-server-cloud-bucket](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/uhrp-server-cloud-bucket) |
 | UHRP UI | `uhrp-example-ui` | `0.2.45` | — | browser, linux/amd64 | ghcr-keyless | [packages/ui/uhrp-ui/frontend](https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/uhrp-ui/frontend) |
-| Wallet Authentication Backend | `@bsv/wab-server` | `1.8.22` | `>=24 <25` | node, linux/amd64 | ghcr-and-aws-marketplace-keyless | [infra/wab](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/wab) |
-| BSV Wallet Infrastructure | `@bsv/wallet-infra` | `2.0.61` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/wallet-infra](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/wallet-infra) |
-| BSV WebRTPay Signalling Relay | `@bsv/webrtpay-relay` | `0.2.6` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/webrtpay-relay](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/webrtpay-relay) |
+| Wallet Authentication Backend | `@bsv/wab-server` | `1.8.23` | `>=24 <25` | node, linux/amd64 | ghcr-and-aws-marketplace-keyless | [infra/wab](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/wab) |
+| BSV Wallet Infrastructure | `@bsv/wallet-infra` | `2.0.62` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/wallet-infra](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/wallet-infra) |
+| BSV WebRTPay Signalling Relay | `@bsv/webrtpay-relay` | `0.2.7` | `>=24 <25` | node, linux/amd64 | ghcr-keyless | [infra/webrtpay-relay](https://github.com/bsv-blockchain/ts-stack/tree/main/infra/webrtpay-relay) |
 | Wallet UI | `@bsv/wui-frontend` | `1.0.0` | — | browser, linux/amd64 | ghcr-keyless | [packages/ui/wui/frontend](https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/wui/frontend) |
 
 ## Governed project and release inventory
