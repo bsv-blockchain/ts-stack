@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
 import { CurrencyConverter } from '@bsv/amountinator'
-import useAsyncEffect from 'use-async-effect'
 import { FormatOptions, normalizeDisplayAmount } from '../utils/amountDisplayFormatting'
 
 const useCurrencyDisplay = (amount: string | number, formatOptions?: FormatOptions) => {
@@ -10,35 +9,36 @@ const useCurrencyDisplay = (amount: string | number, formatOptions?: FormatOptio
   const currencyConverter = useMemo(() => new CurrencyConverter(), [])
 
   useEffect(() => {
-    // Initialize the currency converter
+    let active = true
     const initialize = async () => {
       try {
         await currencyConverter.initialize()
-        setIsInitialized(true)
+        if (active) setIsInitialized(true)
       } catch (err) {
-        setError(err as Error)
+        if (active) setError(err as Error)
       }
     }
 
     void initialize()
 
     return () => {
+      active = false
       currencyConverter.dispose()
     }
   }, [currencyConverter])
 
-  useAsyncEffect(async () => {
-    if (isInitialized) {
-      try {
-        const finalAmountToDisplay = await normalizeDisplayAmount(
-          currencyConverter,
-          amount,
-          formatOptions
-        )
-        setDisplayAmount(finalAmountToDisplay.formattedAmount)
-      } catch (err) {
-        setError(err as Error)
-      }
+  useEffect(() => {
+    if (!isInitialized) return
+    let active = true
+    void normalizeDisplayAmount(currencyConverter, amount, formatOptions)
+      .then(result => {
+        if (active) setDisplayAmount(result.formattedAmount)
+      })
+      .catch(err => {
+        if (active) setError(err as Error)
+      })
+    return () => {
+      active = false
     }
   }, [amount, formatOptions, isInitialized, currencyConverter])
 
