@@ -43,7 +43,10 @@ test('dependency and release governance is internally complete', () => {
     overrides.find(entry => entry.selector === 'brace-expansion@<5.0.12')?.value,
     '5.0.12'
   )
-  assert.equal(overrides.filter(entry => entry.selector.startsWith('engine.io')).length, 0)
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector.split('@')[0] === 'engine.io'),
+    []
+  )
   assert.equal(
     overrides.find(entry => entry.selector === 'puppeteer-core@25.11.0>chromium-bidi')?.value,
     "'-'"
