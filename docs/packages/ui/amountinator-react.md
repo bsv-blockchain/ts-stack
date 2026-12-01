@@ -4,7 +4,7 @@ title: '@bsv/amountinator-react'
 kind: package
 domain: ui
 npm: '@bsv/amountinator-react'
-version: '1.0.1'
+version: '1.0.2'
 last_updated: '2026-11-24'
 last_verified: '2026-11-24'
 review_cadence_days: 30

@@ -22,6 +22,24 @@ describe('Capability', () => {
     expect(first.getMethod()).toBe('GET')
   })
 
+  it('derives identifiers without a global Buffer (browser environments)', () => {
+    const globalWithBuffer = globalThis as Omit<typeof globalThis, 'Buffer'> & {
+      Buffer?: typeof Buffer
+    }
+    const originalBuffer = globalWithBuffer.Buffer
+    globalWithBuffer.Buffer = undefined
+    try {
+      const capability = new Capability({
+        title: 'Browser capability',
+        authors: ['Alice'],
+        version: '1'
+      })
+      expect(capability.getCode()).toMatch(/^[0-9a-f]{12}$/)
+    } finally {
+      globalWithBuffer.Buffer = originalBuffer
+    }
+  })
+
   it('preserves explicit identifiers and methods', () => {
     const capability = new Capability({
       code: 'example',
