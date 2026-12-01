@@ -280,8 +280,8 @@
       "name": "@bsv/amountinator-react",
       "publishedVersion": "1.0.1",
       "releaseType": "patch",
-      "summary": "Moves the UI libraries and their packaging into TS Stack. UHRP React and the Metanet App Catalog include the SDK 4 work from their original repositories. Amountinator React handles signs and digit grouping in displayed amounts.",
-      "migration": "Keep the existing npm import names, including `metanet-apps`. Consult each library's README for its supported dependencies and browser usage. BRC-100 React UI hosts need SDK 4.1.2 or newer within SDK 4 and wallet-toolbox client 2.18 or newer within major 2. Identity React hosts supply SDK 4, React, MUI and Emotion, and the package uses UHRP React 2. Amountinator React shares React, MUI and Emotion with the host. BTMS permission prompts provide both ESM and CommonJS entry points with matching TypeScript declarations."
+      "summary": "Moves the UI libraries and their packaging into TS Stack. UHRP React and the Metanet App Catalog include the SDK 4 work from their original repositories. Amountinator React handles signs and digit grouping in displayed amounts. Amountinator React uses native React effects so npm can install the library with either supported React major, including React 19.",
+      "migration": "Keep the existing npm import names, including `metanet-apps`. Consult each library's README for its supported dependencies and browser usage. BRC-100 React UI hosts need SDK 4.1.2 or newer within SDK 4 and wallet-toolbox client 2.18 or newer within major 2. Identity React hosts supply SDK 4, React, MUI and Emotion, and the package uses UHRP React 2. Amountinator React shares React, MUI and Emotion with the host. BTMS permission prompts provide both ESM and CommonJS entry points with matching TypeScript declarations. Existing imports and component props remain compatible."
     },
     {
       "name": "@bsv/brc100-ui-react-components",
