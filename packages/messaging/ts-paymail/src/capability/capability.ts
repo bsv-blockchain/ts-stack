@@ -1,4 +1,5 @@
 import { SHA256 } from '@bsv/sdk/primitives/Hash'
+import { toHex } from '@bsv/sdk/primitives/utils'
 
 /**
  * Represents a capability in the BSV Paymail protocol.
@@ -118,7 +119,7 @@ export default class Capability {
       .trim()
     const bufferHash = new SHA256().update(new SHA256().update(stringToHash).digest()).digest()
     const hash = bufferHash.toReversed()
-    return Buffer.from(hash).toString('hex').substring(0, 12)
+    return toHex(hash).substring(0, 12)
   }
 
   private isStringArray(
