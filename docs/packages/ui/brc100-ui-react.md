@@ -4,7 +4,7 @@ title: '@bsv/brc100-ui-react-components'
 kind: package
 domain: ui
 npm: '@bsv/brc100-ui-react-components'
-version: '0.2.3'
+version: '0.3.0'
 last_updated: '2026-11-24'
 last_verified: '2026-11-24'
 review_cadence_days: 30

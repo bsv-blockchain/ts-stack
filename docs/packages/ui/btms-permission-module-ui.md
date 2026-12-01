@@ -4,7 +4,7 @@ title: '@bsv/btms-permission-module-ui'
 kind: package
 domain: ui
 npm: '@bsv/btms-permission-module-ui'
-version: '1.0.0'
+version: '1.0.1'
 last_updated: '2026-11-24'
 last_verified: '2026-11-24'
 review_cadence_days: 30

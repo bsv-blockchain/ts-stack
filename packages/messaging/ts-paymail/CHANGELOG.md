@@ -69,6 +69,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.5.2] - 2026-12-01
+
+- Fixes browser imports of `@bsv/paymail/client`: capability identifiers are now derived with `toHex` from `@bsv/sdk` instead of the Node.js global `Buffer`, so constructing a capability no longer throws `ReferenceError: Buffer is not defined` in browsers. Generated codes are unchanged.
+
+  Migration: No consumer migration is required.
+
 ## [1.0.1] - 2024-08-05
 
 ### Fixed
