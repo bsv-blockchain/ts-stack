@@ -266,9 +266,12 @@ Node engine range are the same. `react-router` 8.5.3 replaces 8.4.0 in the
 documentation site for
 [GHSA-2rq8-3rm6-2w8f](https://github.com/advisories/GHSA-2rq8-3rm6-2w8f) and
 [GHSA-qhgm-jj2j-75wj](https://github.com/advisories/GHSA-qhgm-jj2j-75wj), and
-the site manifest floor moves to `^8.5.3`. Its peer and Node requirements fit
-the existing toolchain; the two new type peers are optional and already
-present. `cross-spawn` 7.1.2 was two days old at review; release age is an
+the site manifest floor moves to `^8.5.3`. The reviewed
+[changelog](https://github.com/remix-run/react-router/blob/main/CHANGELOG.md#v853)
+lists router fixes and stricter path and session validation for 8.5.1 to
+8.5.3; the site build and its built-link check pass. Its peer and Node
+requirements fit the existing toolchain; the two new type peers are optional
+and already present. `cross-spawn` 7.1.2 was two days old at review; release age is an
 advisory reminder and the provenance policy accepted the install. No override
 is added. No public npm package changes, and this source change does not
 release packages or deploy service images.
