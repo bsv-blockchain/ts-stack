@@ -128,11 +128,31 @@ candidate; this record does not claim a publication or deployment. A deployed
 rollback uses a previously verified complete image digest; it must not restore
 the vulnerable base libraries by removing the pins.
 
-Wallet Infrastructure and the frontend images use `nginx=1.30.8-r0`
+The December 1, 2026 source refresh advances `libcrypto3` and `libssl3` to
+`3.5.9-r2` in every governed service and frontend image. The governed base
+already contains `3.5.9-r0`, so the earlier pin installed nothing, and Alpine
+no longer serves that build. Alpine `3.5.9-r1` backports the fixes for
+CVE-2026-88822, CVE-2026-88823, CVE-2026-95691, CVE-2026-95692 and
+CVE-2026-107496. Alpine `3.5.9-r2` adds the fixes for CVE-2026-107493 and
+CVE-2026-124709 in aports commit
+[`451182c954b0df3bb2cfa3072612dddd3563dbe1`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/451182c954b0df3bb2cfa3072612dddd3563dbe1).
+The Alpine v3.24 x86_64 package index retrieved at review names both packages
+at `3.5.9-r2`; `libssl3` requires that exact `libcrypto3` version. The OpenSSL
+version and the `.so.3` ABI do not change. This patch changes neither the
+immutable Node base nor service APIs, configuration or persistence, and it
+does not claim a publication or deployment.
+
+Wallet Infrastructure and the frontend images use `nginx=1.30.8-r1`
 from Alpine v3.24 main. That build includes the HTTP/2 fixes for
 CVE-2026-123633 and CVE-2026-123007. Wallet Infrastructure explicitly disables
 h2c. The frontend serves HTTP on port 8080. Keep the pins current when Alpine
 replaces a build or the governed base moves to another Alpine branch.
+
+Alpine replaced `1.30.8-r0` with `1.30.8-r1` on December 1, 2026, and the
+exact-version install of the earlier build then failed. Aports commit
+[`df82b790b98cfd0c510137ddc8e0440225ff55b0`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/df82b790b98cfd0c510137ddc8e0440225ff55b0)
+removes an unsafe file-migration loop from the package upgrade scripts. The
+nginx version, its modules and its configuration contract do not change.
 
 The frontend build uses the frozen workspace `pnpm-lock.yaml` and builds its
 workspace dependencies from the same checkout. Its `rev-<source-commit>` tag

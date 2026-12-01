@@ -31,7 +31,7 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 27)
+  assert.equal(overrides.length, 26)
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'nodemon'),
     []
@@ -43,7 +43,7 @@ test('dependency and release governance is internally complete', () => {
     overrides.find(entry => entry.selector === 'brace-expansion@<5.0.12')?.value,
     '5.0.12'
   )
-  assert.equal(overrides.find(entry => entry.selector === 'engine.io@<6.6.10')?.value, '6.6.10')
+  assert.equal(overrides.filter(entry => entry.selector.startsWith('engine.io')).length, 0)
   assert.equal(
     overrides.find(entry => entry.selector === 'puppeteer-core@25.11.0>chromium-bidi')?.value,
     "'-'"

@@ -29,11 +29,11 @@ FROM node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f
 WORKDIR /app
 
 # Install better-sqlite3 native build tools (see builder stage). Install the
-# reviewed Alpine libcrypto3/libssl3 3.5.9-r0 pin for CVE-2026-84782 alongside
+# reviewed Alpine libcrypto3/libssl3 3.5.9-r2 pin for CVE-2026-124709 alongside
 # the disposable toolchain. The toolchain is removed after npm ci below while
 # the pinned runtime libraries remain.
 RUN apk add --no-cache --virtual .build-deps g++ make python3 \
- && apk add --no-cache libcrypto3=3.5.9-r0 libssl3=3.5.9-r0
+ && apk add --no-cache libcrypto3=3.5.9-r2 libssl3=3.5.9-r2
 
 # Copy package files
 COPY package*.json ./

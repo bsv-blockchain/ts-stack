@@ -27,8 +27,8 @@ LABEL org.bsvblockchain.license.notice="/usr/share/licenses/ts-stack/THIRD_PARTY
 
 # The service starts directly with Node, so the runtime image does not retain
 # npm or its unrelated dependency graph. Install the reviewed Alpine
-# libcrypto3/libssl3 3.5.9-r0 pin for CVE-2026-84782.
-RUN apk add --no-cache libcrypto3=3.5.9-r0 libssl3=3.5.9-r0 \
+# libcrypto3/libssl3 3.5.9-r2 pin for CVE-2026-124709.
+RUN apk add --no-cache libcrypto3=3.5.9-r2 libssl3=3.5.9-r2 \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 USER node

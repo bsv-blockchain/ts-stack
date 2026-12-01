@@ -239,6 +239,47 @@ that no longer matches an installed version. Key a patch by package name in
 `patchedDependencies`, and keep `ignorePatchFailures: false`, so that a version
 update keeps the patch and a patch that no longer applies fails the install.
 
+## Retired Engine.IO substitution and December 1 audit remediation
+
+The workspace selector `engine.io@<6.6.10` matched the `socket.io` range
+`~6.6.0` and replaced it with the exact 6.6.10 release. That release is
+affected by [GHSA-v775-f652-7rv6](https://github.com/advisories/GHSA-v775-f652-7rv6),
+and the substitution stopped the frozen graph from taking a later patch. Its
+removal condition was met, so the selector, its exception and its registry row
+are retired together. The unmodified `socket.io` 4.8.3 range now resolves
+`engine.io` 6.6.13 in the workspace and the Message Box server. The reviewed
+[6.6.11](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.11),
+[6.6.12](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.12) and
+[6.6.13](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.13)
+releases contain fixes only and keep the server API that AuthSocket consumes.
+Release 6.6.13 moves its own `ws` dependency to 8.23.1 for
+[GHSA-37g9-w4hg-h9qr](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr);
+other `ws` consumers keep their resolution.
+
+The same change selects two more patched releases within existing ranges.
+`cross-spawn` 7.1.2 replaces 7.0.6 for the critical
+[GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) in the
+workspace and in the Message Box, both UHRP, WAB and WebRTPay relay locks. Its
+[changelog](https://github.com/moxystudio/node-cross-spawn/blob/master/CHANGELOG.md)
+limits the 7.1 changes to Windows batch-file handling; dependencies and the
+Node engine range are the same. `react-router` 8.5.3 replaces 8.4.0 in the
+documentation site for
+[GHSA-2rq8-3rm6-2w8f](https://github.com/advisories/GHSA-2rq8-3rm6-2w8f) and
+[GHSA-qhgm-jj2j-75wj](https://github.com/advisories/GHSA-qhgm-jj2j-75wj), and
+the site manifest floor moves to `^8.5.3`. Its peer and Node requirements fit
+the existing toolchain; the two new type peers are optional and already
+present. `cross-spawn` 7.1.2 was two days old at review; release age is an
+advisory reminder and the provenance policy accepted the install. No override
+is added. No public npm package changes, and this source change does not
+release packages or deploy service images.
+
+Moderate and low findings remain in both graphs and do not fail the
+high-severity gate. The `minimatch` and `glob` findings in the Jest, Stryker
+and Swagger tooling graphs have no patched release inside the declared
+ranges. The `qs@<6.16.0` substitution selects 6.16.0, which is affected by the
+moderate [GHSA-6pq8-jhm2-2vcw](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw);
+its floor needs a separate review.
+
 ## Temporary standalone service watcher repair
 
 The basic and cloud UHRP services and WAB use Nodemon 3.1.14 with a parent-scoped
@@ -360,10 +401,6 @@ The combined workspace and standalone registries carry 30 audited dependency ove
   and existing standalone substitutions select 5.0.12 until every supported
   path resolves it natively. The release preserves the existing module exports,
   types and Node engine range.
-- `socket.io` in `@bsv/authsocket` still admits `engine.io` releases below
-  6.6.10. The workspace now retains upstream's explicit first-patched-release
-  substitution, matching this branch's already-selected 6.6.10 resolution.
-  Its existing public API and tested consumer behavior remain unchanged.
 - Express/body-parser, Superagent, and Stryker's `typed-rest-client@2.3.1` can
   retain vulnerable `qs` releases. A version-bounded substitution selects
   6.16.0, the first release that also fixes the bracket/comma array-limit bypass

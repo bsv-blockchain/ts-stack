@@ -14,13 +14,13 @@
       "runtimePackagePins": [
         {
           "name": "libcrypto3",
-          "version": "3.5.9-r0",
-          "reason": "CVE-2026-84782"
+          "version": "3.5.9-r2",
+          "reason": "CVE-2026-124709"
         },
         {
           "name": "libssl3",
-          "version": "3.5.9-r0",
-          "reason": "CVE-2026-84782"
+          "version": "3.5.9-r2",
+          "reason": "CVE-2026-124709"
         }
       ]
     }
