@@ -1726,9 +1726,6 @@ importers:
       '@bsv/amountinator':
         specifier: workspace:^
         version: link:../../helpers/amountinator
-      use-async-effect:
-        specifier: ^2.2.7
-        version: 2.2.7(react@19.3.1)
     devDependencies:
       '@emotion/react':
         specifier: ^11.14.0
@@ -26966,10 +26963,6 @@ snapshots:
   use-async-effect@2.2.7(react@18.3.1):
     dependencies:
       react: 18.3.1
-
-  use-async-effect@2.2.7(react@19.3.1):
-    dependencies:
-      react: 19.3.1
 
   use-callback-ref@1.3.3(@types/react@19.3.3)(react@19.3.1):
     dependencies:

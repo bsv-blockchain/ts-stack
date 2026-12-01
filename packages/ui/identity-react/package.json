@@ -1,6 +1,6 @@
 {
   "name": "@bsv/identity-react",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "React components for resolving identity information on the MetaNet.",
   "repository": {
     "type": "git",
