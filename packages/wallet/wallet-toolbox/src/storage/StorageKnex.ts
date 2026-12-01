@@ -4834,11 +4834,18 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
 
   override async markChangeInputsSpent(outputIds: number[], transactionId: number, trx: TrxToken): Promise<number> {
     if (outputIds.length === 0) return 0
+    // Sync chunk reads and EntityOutput merges both key off updated_at. A
+    // reservation that only flips spendable and spentBy never reaches a backup.
     return await this.toDb(trx)<TableOutput>('outputs')
       .whereIn('outputId', outputIds)
       .where('spendable', true)
       .whereNull('spentBy')
-      .update({ spendable: false, spentBy: transactionId })
+      .update(
+        this.validatePartialForUpdate<TableOutput>({
+          spendable: false,
+          spentBy: transactionId
+        })
+      )
   }
 
   /** Convert null→undefined and Buffer→number[] on a retrieved entity in-place. */
