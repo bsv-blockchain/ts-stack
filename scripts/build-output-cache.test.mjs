@@ -78,6 +78,12 @@ test('package outputs exclude node_modules and nested packages', () => {
       'packages/wallet/mobile/dist',
       'packages/wallet/mobile/tsconfig.tsbuildinfo'
     ])
+    const uiPath = 'packages/ui/example/frontend'
+    for (const directory of ['build/assets', 'src/build', 'node_modules/dep/build'])
+      mkdirSync(path.join(root, uiPath, directory), { recursive: true })
+    assert.deepEqual(packageOutputs([{ name: 'example-ui', path: uiPath }], 'example-ui', root), [
+      uiPath + '/build'
+    ])
     // A reference application's server bundles are restored with its client build.
     for (const directory of ['dist', 'dist-proposals', 'dist-server', 'src'])
       mkdirSync(path.join(root, 'apps/reference', directory), { recursive: true })
