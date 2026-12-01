@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { CurrencyConverter } from '@bsv/amountinator'
-import useAsyncEffect from 'use-async-effect'
 import { Tooltip, Typography } from '@mui/material'
 import {
   DisplayAmount,
@@ -25,18 +24,24 @@ const AmountDisplay = ({ paymentAmount, formatOptions }: AmountDisplayProps) => 
     }
   }, [currencyConverter])
 
-  useAsyncEffect(async () => {
-    try {
-      await currencyConverter.initialize()
-      const convertedAmount = await normalizeDisplayAmount(
-        currencyConverter,
-        paymentAmount,
-        formatOptions
-      )
-      setDisplayAmount(convertedAmount)
-    } catch (error) {
-      console.error('Failed to convert amount:', error)
-      // setDisplayAmount('Error')
+  useEffect(() => {
+    let active = true
+    const updateDisplay = async () => {
+      try {
+        await currencyConverter.initialize()
+        const convertedAmount = await normalizeDisplayAmount(
+          currencyConverter,
+          paymentAmount,
+          formatOptions
+        )
+        if (active) setDisplayAmount(convertedAmount)
+      } catch (error) {
+        console.error('Failed to convert amount:', error)
+      }
+    }
+    void updateDisplay()
+    return () => {
+      active = false
     }
   }, [currencyConverter, paymentAmount, formatOptions])
 

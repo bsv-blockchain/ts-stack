@@ -39,6 +39,8 @@ test('the shared build archive carries application browser and server bundles', 
     'packages/example/dist/index.js',
     'packages/example/out/cjs/index.js',
     'packages/example/build.tsbuildinfo',
+    'packages/ui/btms-frontend/build/index.html',
+    'packages/ui/registrant/frontend/build/assets/bundle.js',
     'apps/reference/dist/assets/main.js',
     'apps/reference/dist-server/server.js',
     'apps/reference/dist-proposals/proposalNodeServer.js',
@@ -46,6 +48,8 @@ test('the shared build archive carries application browser and server bundles', 
     'apps/another app/dist/index.html'
   ]
   const excluded = [
+    'packages/ui/example/src/build/source.js',
+    'packages/ui/registrant/frontend/node_modules/dep/build/index.html',
     'apps/reference/src/main.ts',
     'apps/reference/node_modules/dependency/dist/index.js',
     'apps/reference/.stryker-tmp/sandbox/dist/index.js'
