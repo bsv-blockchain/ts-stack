@@ -3,7 +3,7 @@ id: bsv-sdk
 title: '@bsv/sdk'
 kind: package
 domain: sdk
-version: '4.2.0'
+version: '4.2.1'
 npm: '@bsv/sdk'
 last_updated: '2026-11-22'
 last_verified: '2026-11-22'
@@ -64,6 +64,15 @@ or poll the service. A bare 2xx, `OK` or any other body is unchanged. `ARC`
 reads `competingTxs: null`, which ARC sends when no transaction competes, as no
 competing transactions; it used to refuse that response with
 `ERR_INVALID_RESPONSE`. No code migration is required.
+
+## createAction unlockingScriptLength
+
+The next SDK patch release refuses a `createAction` input that omits
+`unlockingScript` and sets `unlockingScriptLength` to 0. BRC-100 and
+`CreateActionInput` type that field as `PositiveInteger` (minimum 1). An empty
+`unlockingScript` is still refused as a hexadecimal string, before the length
+check. Callers that already pass a script or a length of at least 1 are
+unchanged.
 
 ## Script ASM for data outputs
 

@@ -23,6 +23,14 @@ Existing ARC and WhatsOnChain adapters are deprecated. A nonempty legacy
 configuration passed as the second argument to `defaultBroadcaster` keeps its
 original GorillaPool endpoint, including callback, header and credential routing.
 
+## createAction unlockingScriptLength
+
+`createAction` inputs type `unlockingScriptLength` as a positive integer.
+Omitting `unlockingScript` and sending `unlockingScriptLength: 0` is refused
+with `WERR_INVALID_PARAMETER`. Send a length of at least 1 when the script will
+arrive later through `signAction`, or supply the script itself. An empty
+`unlockingScript` is still refused as a hexadecimal string.
+
 ## LocalKVStore removal (4.1.1 patch candidate)
 
 `LocalKVStore.remove` rejects if the wallet reports a positive `totalOutputs`

@@ -14,6 +14,7 @@ import {
 import { Brc38StagingAdmissionNode, type Brc38StagingReservation } from './Brc38StagingAdmissionNode'
 import { semanticStageFixture } from './Brc38SemanticStageFixture'
 import { brc38StageTables } from './Brc38SemanticStage'
+import { waitForNativeTestExpiry } from './Brc38NativeTestClock'
 import { brc38PrivateDestinationLease, registerBrc38PrivateDestinationLease } from './Brc38PrivateDestinationLeaseNode'
 
 const MIN_PROPERTY_RUNS = 300
@@ -200,8 +201,9 @@ describe('actual claimed and authenticated private destination lease lifecycle',
         const wrapper = storage(target.value)
         registerBrc38PrivateDestinationLease(wrapper, target.value.store)
         const lease = brc38PrivateDestinationLease(wrapper)!
-        const remaining = target.expiry - Date.now()
-        if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining + 1))
+        // A single timer wake can run before the UTC millisecond in expiresAt.
+        // Recheck the clock; do not move or renew the original deadline.
+        await waitForNativeTestExpiry(target.expiry)
         let entered = 0
         await fc.assert(
           fc.asyncProperty(fc.integer({ min: 0, max: 31 }), async reads => {
