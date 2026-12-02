@@ -298,7 +298,7 @@ import { Utils } from '@bsv/sdk'
 import type { Transaction, WalletInterface } from '@bsv/sdk'
 import { ConnectWallet } from './ConnectWallet.js'
 import { BSV_NETWORK } from './config.js'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { P2PKH, TransactionBuilder, dataScript, getAddress, internalizePayment } from './transactions.js'
 import { explorerTxUrl, findOutputByScript, parseTransaction, summarizeTransaction } from './txUtils.js'
 

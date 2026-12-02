@@ -17,7 +17,7 @@ export async function createSignedRequest (
 
 const USE_SIGNED_REQUEST = `// Hook: signedFetch attaches a proof bound to the route + JSON body.
 import { useCallback } from 'react'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { createSignedRequest } from './signedRequest.js'
 import { getServerIdentity, requireIdentityKey } from './serverIdentity.js'
 import { apiFetch } from './apiClient.js'

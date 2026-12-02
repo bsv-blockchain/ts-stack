@@ -169,7 +169,7 @@ export const BSV_NETWORK = configuredNetwork
 
 // Default home: connect a wallet, then link out to each installed capability's demo page.
 export const HOME_TEMPLATE = `import { ConnectWallet } from './ConnectWallet.js'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 /*{{home.imports}}*/
 
 export function Home () {

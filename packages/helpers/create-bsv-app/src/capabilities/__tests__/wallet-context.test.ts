@@ -88,7 +88,8 @@ function mount(relay: FakeRelay, desktop: FakeWallet) {
     './walletAcquisition.js': {
       connectDesktopWallet: async () => ({ wallet: desktop, identityKey: 'desktop-key' })
     },
-    './WalletConnectionContext.js': { useWalletConnection: () => relay }
+    './useWalletConnection.js': { useWalletConnection: () => relay },
+    './useWallet.js': { WalletCtx: { Provider: 'Provider' } }
   }
   const exports: Record<string, unknown> = {}
   new Function('require', 'exports', compiled)((id: string) => modules[id], exports)

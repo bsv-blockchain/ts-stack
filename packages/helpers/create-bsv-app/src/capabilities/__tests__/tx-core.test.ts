@@ -323,7 +323,7 @@ function mountDemo(connected: boolean, hold = false, fail = false, options: Moun
     'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-router-dom': { Link: 'Link' },
     './ConnectWallet.js': { ConnectWallet: 'ConnectWallet' },
-    './WalletContext.js': { useWallet: () => ({ wallet: connected ? current : null, connected }) },
+    './useWallet.js': { useWallet: () => ({ wallet: connected ? current : null, connected }) },
     './transactions.js': loadGenerated(TRANSACTIONS_SOURCE),
     './config.js': { BSV_NETWORK: options.config ?? 'test' },
     './txUtils.js': utils

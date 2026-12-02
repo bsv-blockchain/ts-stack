@@ -253,35 +253,41 @@ export async function getServerIdentity (endpoint = '/api/identity'): Promise<st
 
 const RELAY_CONTEXT = `// Relay-session context: wraps @bsv/wallet-relay's hook so a single relay client
 // (mobile QR / remote wallet) lives above the router. Port/extend from your app as needed.
-import { createContext, useContext, type ReactNode } from 'react'
+// Read it with the useWalletConnection hook (useWalletConnection.ts).
+import type { ReactNode } from 'react'
 import { useWalletRelayClient } from '@bsv/wallet-relay/react'
 import { API_BASE_URL } from './config.js'
-
-type RelayValue = ReturnType<typeof useWalletRelayClient>
-const Ctx = createContext<RelayValue | null>(null)
+import { WalletConnectionCtx } from './useWalletConnection.js'
 
 export function WalletConnectionProvider ({ children, apiUrl = API_BASE_URL }: { children: ReactNode, apiUrl?: string }) {
   // apiUrl points at the server running the WalletRelayService (REST /api/session + WS /ws).
   // Dev builds accept the server's ws://<LAN IP> relay URL so a phone can pair over the LAN.
   const relay = useWalletRelayClient({ apiUrl, autoCreate: false, allowLocalNetworkHttp: import.meta.env.DEV })
-  return <Ctx.Provider value={relay}>{children}</Ctx.Provider>
+  return <WalletConnectionCtx.Provider value={relay}>{children}</WalletConnectionCtx.Provider>
 }
+`
+
+// Context and hook live apart from the provider so React Fast Refresh (and its lint rule) keep working.
+const USE_RELAY = `// The relay session from WalletConnectionProvider (WalletConnectionContext.tsx).
+import { createContext, useContext } from 'react'
+import type { useWalletRelayClient } from '@bsv/wallet-relay/react'
+
+export type RelayValue = ReturnType<typeof useWalletRelayClient>
+export const WalletConnectionCtx = createContext<RelayValue | null>(null)
 
 export function useWalletConnection (): RelayValue {
-  const v = useContext(Ctx)
+  const v = useContext(WalletConnectionCtx)
   if (v === null) throw new Error('useWalletConnection must be used within WalletConnectionProvider')
   return v
 }
 `
 
-const WALLET_CONTEXT = `// App-wide wallet state + connect state machine (desktop-first, relay fallback).
-import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react'
+const USE_WALLET = `// App-wide wallet state from WalletProvider (WalletContext.tsx): const { wallet, connected } = useWallet().
+import { createContext, useContext } from 'react'
 import type { WalletInterface } from '@bsv/sdk'
-import { connectDesktopWallet } from './walletAcquisition.js'
-import { useWalletConnection } from './WalletConnectionContext.js'
 
 export type ConnectStatus = 'disconnected' | 'connecting' | 'choosing' | 'pairing' | 'connected'
-interface WalletState {
+export interface WalletState {
   wallet: WalletInterface | null
   identityKey: string | null
   connected: boolean
@@ -290,7 +296,21 @@ interface WalletState {
   connectMobile: () => Promise<void>    // relay QR -> 'pairing'
   cancel: () => void
 }
-const Ctx = createContext<WalletState | null>(null)
+export const WalletCtx = createContext<WalletState | null>(null)
+
+export function useWallet (): WalletState {
+  const v = useContext(WalletCtx)
+  if (v === null) throw new Error('useWallet must be used within WalletProvider')
+  return v
+}
+`
+
+const WALLET_CONTEXT = `// App-wide wallet state + connect state machine (desktop-first, relay fallback). Read it with the useWallet hook.
+import { useState, useCallback, useEffect, type ReactNode } from 'react'
+import type { WalletInterface } from '@bsv/sdk'
+import { connectDesktopWallet } from './walletAcquisition.js'
+import { useWalletConnection } from './useWalletConnection.js'
+import { WalletCtx } from './useWallet.js'
 
 export function WalletProvider ({ children }: { children: ReactNode }) {
   const relay = useWalletConnection()
@@ -338,12 +358,7 @@ export function WalletProvider ({ children }: { children: ReactNode }) {
     return () => { current = false }
   }, [relayWallet, wallet])
 
-  return <Ctx.Provider value={{ wallet, identityKey, connected: wallet !== null, status, connect, connectMobile, cancel }}>{children}</Ctx.Provider>
-}
-export function useWallet (): WalletState {
-  const v = useContext(Ctx)
-  if (v === null) throw new Error('useWallet must be used within WalletProvider')
-  return v
+  return <WalletCtx.Provider value={{ wallet, identityKey, connected: wallet !== null, status, connect, connectMobile, cancel }}>{children}</WalletCtx.Provider>
 }
 `
 
@@ -415,8 +430,8 @@ export function WalletProviders ({ children }: { children: ReactNode }) {
 `
 
 const CONNECT_WALLET = `// Connect button + desktop-fail modal (mobile QR / install link). Built on useWallet + the relay session.
-import { useWallet } from './WalletContext.js'
-import { useWalletConnection } from './WalletConnectionContext.js'
+import { useWallet } from './useWallet.js'
+import { useWalletConnection } from './useWalletConnection.js'
 
 const INSTALL_URL = 'https://desktop.bsvb.tech'
 
@@ -463,7 +478,7 @@ const CLIENT_USAGE = `- \`config.ts\` (client) — \`API_BASE_URL\` (from \`VITE
 - \`apiClient.ts\` (client) — the shared bounded, redirect-free client used by generated identity, login, and signed-request calls.
 - \`serverIdentity.ts\` (client) — \`getServerIdentity()\` fetches + caches the server's identity key from \`GET /api/identity\`.
 - \`walletAcquisition.ts\` (client) — \`connectDesktopWallet()\`.
-- \`WalletConnectionContext.tsx\` / \`WalletContext.tsx\` / \`WalletProviders.tsx\` (client) — relay session + wallet state; consume via \`useWallet()\`.
+- \`WalletConnectionContext.tsx\` / \`WalletContext.tsx\` / \`WalletProviders.tsx\` (client) — relay session + wallet state providers; consume them via \`useWallet()\` (\`useWallet.ts\`) and \`useWalletConnection()\` (\`useWalletConnection.ts\`), kept in their own files so React Fast Refresh works.
 - \`ConnectWallet.tsx\` (client) — the connect button + desktop-fail modal.
 - New projects (glue on): the client's \`src/main.tsx\` wraps \`<App/>\` in \`<WalletProviders>\`, and a generated \`Home.tsx\` hub links to each installed capability's page once a wallet connects. With \`--no-glue\` / add mode: wrap your root in \`<WalletProviders>\` and build your own home.`
 // Relay setup and SERVER_ORIGIN live in the server entry, so they are described only with a server.
@@ -534,7 +549,9 @@ export const walletConnect: Capability = {
       { path: 'apiClient.ts', content: API_CLIENT },
       { path: 'serverIdentity.ts', content: SERVER_IDENTITY },
       { path: 'WalletConnectionContext.tsx', content: RELAY_CONTEXT },
+      { path: 'useWalletConnection.ts', content: USE_RELAY },
       { path: 'WalletContext.tsx', content: WALLET_CONTEXT },
+      { path: 'useWallet.ts', content: USE_WALLET },
       { path: 'WalletProviders.tsx', content: PROVIDERS },
       { path: 'ConnectWallet.tsx', content: CONNECT_WALLET },
       { path: 'config.ts', content: clientConfig(ctx) },

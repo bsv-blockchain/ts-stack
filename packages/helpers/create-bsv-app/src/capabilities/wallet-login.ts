@@ -7,7 +7,7 @@ import { sectionLines } from './section-lines.js'
 const WALLET_LOGIN_PAGE = `import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ConnectWallet } from './ConnectWallet.js'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { createAuthProof } from './auth.js'
 import { getServerIdentity, readIdentityKeyResponse } from './serverIdentity.js'
 import { apiFetch } from './apiClient.js'
@@ -61,7 +61,7 @@ export function WalletLogin () {
 
 const HOOK = `// Wallet login: prove identity with the connected wallet, then POST the proof.
 import { useCallback } from 'react'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { createAuthProof } from './auth.js'
 import { getServerIdentity, readIdentityKeyResponse, requireIdentityKey } from './serverIdentity.js'
 import { apiFetch } from './apiClient.js'
