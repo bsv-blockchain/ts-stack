@@ -419,7 +419,10 @@ function nextSteps(res: RunResult): string[] {
   if (getStarter(res.starter ?? '')?.kind === 'repository')
     return [...steps, 'Follow the starter README for its development commands.']
   if (res.installed === false && res.installCommand !== undefined) steps.push(res.installCommand)
-  return [...steps, `${res.packageManager ?? 'npm'} run dev`]
+  steps.push(`${res.packageManager ?? 'npm'} run dev`)
+  if (res.needsApiUrl === true)
+    steps.push("Before a production build, set VITE_API_URL to your API's HTTPS URL.")
+  return steps
 }
 
 /** Where main() prints, and the run it calls; tests replace them. */

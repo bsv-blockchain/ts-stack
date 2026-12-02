@@ -362,3 +362,18 @@ test.each([
     expect(md).not.toContain(hidden)
   }
 )
+
+test('applyConfig says whether the client reads VITE_API_URL', () => {
+  const noop: RunCommand = () => {}
+  expect(applyConfig({ ...newConfig, mode: 'add' }, dir, { runCommand: noop }).needsApiUrl).toBe(
+    true
+  )
+  const backendOnly: ProjectConfig = {
+    ...newConfig,
+    mode: 'add',
+    stack: { backend: { framework: 'express' } },
+    targets: { server: '' },
+    capabilities: ['wallet-connect', 'tx-core'] // wallet-connect has no client here
+  }
+  expect(applyConfig(backendOnly, dir, { runCommand: noop }).needsApiUrl).toBe(false)
+})

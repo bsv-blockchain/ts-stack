@@ -84,6 +84,14 @@ describe('main', () => {
     expect(out).not.toContain('Written:\n  src/bsv/a.ts\n  src/bsv/b.ts')
   })
 
+  test('Next names VITE_API_URL for a production build only when the client reads it', async () => {
+    const { out } = await runMain(['--yes'], { ...base, needsApiUrl: true })
+    expect(out).toContain(
+      "  npm run dev\n  Before a production build, set VITE_API_URL to your API's HTTPS URL."
+    )
+    expect((await runMain(['--yes'], base)).out).not.toContain('VITE_API_URL')
+  })
+
   test('lists hook files that re-export older provider files, and how to migrate', async () => {
     const { out } = await runMain(['add', '--yes'], {
       ...base,

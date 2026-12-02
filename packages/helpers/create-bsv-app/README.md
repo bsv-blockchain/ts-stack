@@ -34,7 +34,7 @@ cd my-meter-app
 # Follow the copied starter's README for its development commands.
 ```
 
-Dependencies are installed before the command finishes. Pass `--skip-install` when another tool or CI job will install them; the summary's next steps then name the install command (`npm run install:apps` for a full-stack project). The summary lists the files written, overwritten (with `--force`) and skipped.
+Dependencies are installed before the command finishes. Pass `--skip-install` when another tool or CI job will install them; the summary's next steps then name the install command (`npm run install:apps` for a full-stack project). When the generated client reads `VITE_API_URL`, the next steps also say that a production build needs it. The summary lists the files written, overwritten (with `--force`) and skipped.
 
 ## Starter catalogue
 

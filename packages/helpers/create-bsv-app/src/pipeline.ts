@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { FileSpec } from './types.js'
 import type { TargetKey, WriteResult } from './engine.js'
-import { writeFiles, planPlacement } from './engine.js'
+import { writeFiles, planPlacement, layoutHasRole } from './engine.js'
 import { resolveCapabilities } from './registry.js'
 import { renderAgentsMd } from './agents-md.js'
 import {
@@ -31,6 +31,8 @@ export interface RunResult {
   overwritten?: string[]
   /** Hook files written as re-exports from older provider files that still own the hooks (add mode). */
   legacy?: string[]
+  /** The client's generated config.ts reads VITE_API_URL, which a production build needs. */
+  needsApiUrl?: boolean
   dependencyChanges: DependencyChange[]
   /** Capabilities added because a selected one requires them. */
   pulled: PulledCapability[]
@@ -119,6 +121,15 @@ function skippedInstallCommand(config: ProjectConfig): string | undefined {
   return layoutOf(config.stack) === 'monorepo' ? `${pm} run install:apps` : `${pm} install`
 }
 
+// wallet-connect writes the client's config.ts, which reads VITE_API_URL
+function needsApiUrl(config: ProjectConfig): boolean {
+  const layout = layoutOf(config.stack)
+  return (
+    layoutHasRole(layout, 'client') &&
+    resolveCapabilities(config.capabilities, { layout }).some(c => c.id === 'wallet-connect')
+  )
+}
+
 export function applyConfig(
   config: ProjectConfig,
   targetDir: string,
@@ -139,6 +150,7 @@ export function applyConfig(
       pulled: config.pulled ?? [],
       installed: config.install,
       installCommand: skippedInstallCommand(config),
+      needsApiUrl: needsApiUrl(config),
       packageManager: config.packageManager,
       starter: config.starter
     }
@@ -156,6 +168,7 @@ export function applyConfig(
     skipped: r.skipped,
     overwritten: r.overwritten,
     legacy: r.legacy,
+    needsApiUrl: needsApiUrl(config),
     dependencyChanges: r.dependencyChanges,
     pulled: config.pulled ?? [],
     installed: config.install,
