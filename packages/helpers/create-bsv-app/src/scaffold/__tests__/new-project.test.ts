@@ -274,3 +274,20 @@ describe('scaffoldNewProject names and docs', () => {
       expect(readme).not.toContain(s)
   })
 })
+
+test('README env groups are separate paragraphs, so the client heading is not part of the server list', () => {
+  const dir = join(base, 'full')
+  scaffoldNewProject(
+    cfg({
+      name: 'my-app',
+      stack: {
+        frontend: { framework: 'react', variant: 'react-ts' },
+        backend: { framework: 'express' }
+      },
+      glue: true
+    }),
+    dir,
+    { runCommand: () => {} }
+  )
+  expect(readFileSync(join(dir, 'README.md'), 'utf8')).toMatch(/BSV_NETWORK`\.\n\nClient \(/)
+})

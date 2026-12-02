@@ -29,20 +29,25 @@ function walletSection(config: ProjectConfig): string {
 }
 
 function envSection(config: ProjectConfig, client: boolean, server: boolean): string {
-  const lines: string[] = []
+  // One paragraph per side: a heading line followed by a list.
+  const groups: string[] = []
   if (server)
-    lines.push(
-      `Server (\`${at(config, 'server', '.env')}\`, loaded by \`dev\`, gitignored; \`.env.example\` lists them all):`,
-      "- `SERVER_PRIVATE_KEY`: the server's identity key. A random one was generated for development; production requires your own.",
-      '- `PORT` (default 3000), `CLIENT_ORIGIN` (the browser origin allowed by CORS), `SERVER_ORIGIN` (the address a phone uses to pair; HTTPS in production), `BSV_NETWORK`.'
+    groups.push(
+      [
+        `Server (\`${at(config, 'server', '.env')}\`, loaded by \`${config.packageManager} run dev\`, gitignored; \`.env.example\` lists them all):`,
+        "- `SERVER_PRIVATE_KEY`: the server's identity key. A random one was generated for development; production requires your own.",
+        '- `PORT` (default 3000), `CLIENT_ORIGIN` (the browser origin allowed by CORS), `SERVER_ORIGIN` (the address a phone uses to pair; HTTPS in production), `BSV_NETWORK`.'
+      ].join('\n')
     )
   if (client)
-    lines.push(
-      `Client (\`${at(config, 'client', '.env')}\`, or the build environment):`,
-      "- `VITE_API_URL`: the server's public HTTPS URL. A production build fails without it.",
-      '- `VITE_BSV_NETWORK`: the network the app expects the wallet to be on.'
+    groups.push(
+      [
+        `Client (\`${at(config, 'client', '.env')}\`, or the build environment):`,
+        "- `VITE_API_URL`: the server's public HTTPS URL. A production build fails without it.",
+        '- `VITE_BSV_NETWORK`: the network the app expects the wallet to be on.'
+      ].join('\n')
     )
-  return `## Environment\n\n${lines.join('\n')}\n`
+  return `## Environment\n\n${groups.join('\n\n')}\n`
 }
 
 /** The human README at the root of a new generated project. AGENTS.md stays the detailed guide. */
