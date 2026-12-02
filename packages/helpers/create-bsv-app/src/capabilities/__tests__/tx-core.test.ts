@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals'
+import { afterEach, describe, expect, jest, test } from '@jest/globals'
 import {
   LockingScript,
   P2PKH,
@@ -62,14 +62,15 @@ describe('tx-core registry and placement', () => {
     expect(txCore.requires).toEqual([{ id: 'wallet-connect', role: 'client' }])
     expect(txCore.title).toBe('Transactions (build, send, read)')
   })
-  test('monorepo: shared helpers on both sides, demo on the client only', () => {
+  test('monorepo: everything on the client, nothing on the server that nothing imports', () => {
     const p = paths(monorepo)
     for (const f of ['txUtils.ts', 'transactions.ts', 'TransactionsDemo.tsx']) {
       expect(p).toContain(`client/src/bsv/${f}`)
     }
-    expect(p).toContain('server/src/bsv/txUtils.ts')
-    expect(p).toContain('server/src/bsv/transactions.ts')
-    expect(p).not.toContain('server/src/bsv/TransactionsDemo.tsx')
+    expect(
+      p.filter(f => f.startsWith('server/') && /txUtils|transactions|TransactionsDemo/.test(f))
+    ).toEqual([])
+    expect(planPlacement(monorepo, caps).deps.server).not.toHaveProperty('@bsv/wallet-helper')
   })
   test('frontend-only gets all three under src/bsv', () => {
     const p = paths(frontendOnly)
@@ -84,7 +85,7 @@ describe('tx-core registry and placement', () => {
     expect(p.some(f => f.includes('TransactionsDemo'))).toBe(false)
   })
   test.each([
-    ['monorepo', monorepo, ['client', 'server']],
+    ['monorepo', monorepo, ['client']],
     ['frontend-only', frontendOnly, ['client']],
     ['backend-only', backendOnly, ['server']]
   ] as const)('%s: sdk and wallet-helper ranges on each target', (_n, config, targets) => {
@@ -125,7 +126,9 @@ describe('tx-core generated app', () => {
   test('App routes /transactions and Home links to it', () => {
     const app = assembleBaseFile(APP_TEMPLATE, builder, ctx)
     expect(app).toContain('<Route path="/transactions" element={<TransactionsDemo />} />')
-    expect(app).toContain("import { TransactionsDemo } from './bsv/TransactionsDemo'")
+    expect(app).toContain(
+      "const TransactionsDemo = lazy(async () => ({ default: (await import('./bsv/TransactionsDemo')).TransactionsDemo }))"
+    )
     expect(assembleBaseFile(HOME_TEMPLATE, builder, ctx)).toContain(
       '<Link to="/transactions">Transactions →</Link>'
     )
@@ -196,6 +199,8 @@ interface MountOptions {
   returns?: 'tx' | 'no-tx' | 'no-txid' | 'garbage' | 'without-outputs'
   /** internalizeAction throws 'wallet refused'. */
   internalizeFails?: boolean
+  /** Whether the page renders inside a React Router (useInRouterContext). Default true. */
+  inRouter?: boolean
 }
 
 const demoSource = (
@@ -321,9 +326,9 @@ function mountDemo(connected: boolean, hold = false, fail = false, options: Moun
   const modules = {
     react,
     'react/jsx-runtime': { jsx, jsxs: jsx },
-    'react-router-dom': { Link: 'Link' },
+    'react-router-dom': { Link: 'Link', useInRouterContext: () => options.inRouter ?? true },
     './ConnectWallet.js': { ConnectWallet: 'ConnectWallet' },
-    './WalletContext.js': { useWallet: () => ({ wallet: connected ? current : null, connected }) },
+    './useWallet.js': { useWallet: () => ({ wallet: connected ? current : null, connected }) },
     './transactions.js': loadGenerated(TRANSACTIONS_SOURCE),
     './config.js': { BSV_NETWORK: options.config ?? 'test' },
     './txUtils.js': utils
@@ -436,12 +441,62 @@ const sendToSelfOnce = async (m: Mounted): Promise<El> => {
 }
 
 describe('TransactionsDemo', () => {
-  test('not connected: no actions', () => {
+  test('not connected: publish and send are shown disabled with a connect note', () => {
     const m = mountDemo(false)
+    // Filled in, so only the missing wallet keeps them disabled.
+    const [note, dest, amt] = m.inputs(m.render())
+    typeInto(note, 'hello')
+    typeInto(dest, DEST)
+    typeInto(amt, '10')
     const tree = m.render()
-    expect(m.buttons(tree)).toHaveLength(0)
-    expect(m.inputs(tree)).toHaveLength(0)
     expect(walkTypes(tree)).toContain('ConnectWallet')
+    for (const label of ['Publish', 'Send', 'Send to myself'])
+      expect(m.button(tree, label).props.disabled).toBe(true)
+    expect(m.texts(tree)).toContain('Connect a wallet to')
+  })
+
+  test('not connected: the reader still reads a pasted transaction', async () => {
+    const m = mountDemo(false)
+    const area = m.inputs(m.render()).find(i => i.type === 'textarea') as El
+    typeInto(area, makeTx(42).toHex())
+    await click(m.button(m.render(), 'Read'))
+    expect(m.reader(m.render())).toContain('"satoshis": 42')
+  })
+
+  test('outside a React Router the back link is a plain anchor, not a Link that would throw', () => {
+    const m = mountDemo(false, false, false, { inRouter: false })
+    const tree = m.render()
+    expect(walkTypes(tree)).not.toContain('Link')
+    expect(m.anchors(tree).some(a => a.props.href === '/')).toBe(true)
+    expect(walkTypes(mountDemo(false).render())).toContain('Link')
+  })
+
+  test.each([
+    ['HTTPWalletJSON createAction failed with HTTP status 400'],
+    ['Invalid wallet error envelope']
+  ])('a generic sdk wallet error (%s) is shown in plain English', async raw => {
+    const m = mountDemo(true, false, false, {
+      walletExtra: {
+        createAction: async () => {
+          throw new Error(raw)
+        }
+      }
+    })
+    const text = m.texts(await publishOnce(m))
+    expect(text).toContain('The wallet refused the request or does not have enough funds')
+  })
+
+  test('a wallet error with a real message is shown as is', async () => {
+    const m = mountDemo(true, false, false, {
+      walletExtra: {
+        createAction: async () => {
+          throw new Error('WERR_INSUFFICIENT_FUNDS: 10 more satoshis are needed')
+        }
+      }
+    })
+    const text = m.texts(await publishOnce(m))
+    expect(text).toContain('WERR_INSUFFICIENT_FUNDS: 10 more satoshis are needed')
+    expect(text).not.toContain('does not have enough funds')
   })
 
   test('publish stays disabled for a whitespace-only note', () => {
@@ -836,107 +891,135 @@ describe('TransactionsDemo', () => {
     expect(m.texts(tree)).not.toContain('scriptType')
   })
 
-  test('the wallet network wins over the config network', async () => {
+  test('a wallet on mainnet is refused in a testnet app: nothing is built and the error says why', async () => {
     const getNetwork = async () => ({ network: 'mainnet' })
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
-    const [link] = m.anchors(await publishOnce(m))
-    expect(link.props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
+    const tree = await publishOnce(m)
+    expect(m.calls.actions).toHaveLength(0)
+    expect(m.texts(tree)).toContain('Your wallet is on mainnet but this app is set to testnet')
+    await sendOnce(m)
+    await sendToSelfOnce(m)
+    expect(m.calls.actions).toHaveLength(0)
+    expect(m.calls.keyRequests).toHaveLength(0)
   })
 
-  test('a testnet wallet gives the test explorer even when config says main', async () => {
+  test('a wallet on testnet is refused in a mainnet app', async () => {
     const getNetwork = async () => ({ network: 'testnet' })
     const m = mountDemo(true, false, false, { config: 'main', walletExtra: { getNetwork } })
-    const [link] = m.anchors(await publishOnce(m))
-    expect(link.props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.texts(await publishOnce(m))).toContain(
+      'Your wallet is on testnet but this app is set to mainnet'
+    )
+    expect(m.calls.actions).toHaveLength(0)
   })
 
-  test('a throwing getNetwork falls back to the config network', async () => {
-    const getNetwork = async () => {
-      throw new Error('not supported over relay')
+  test('a matching wallet publishes with no network notice, linked to its explorer', async () => {
+    const getNetwork = async () => ({ network: 'testnet' })
+    const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
+    const tree = await publishOnce(m)
+    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.texts(tree)).not.toContain('Check your wallet is on')
+  })
+
+  test.each([
+    [
+      'throws',
+      {
+        getNetwork: async () => {
+          throw new Error('not supported over relay')
+        }
+      }
+    ],
+    ['is missing (a paired phone)', {}]
+  ])(
+    'when getNetwork %s the action goes ahead and a check-your-wallet notice shows',
+    async (_label, walletExtra) => {
+      const m = mountDemo(true, false, false, { config: 'test', walletExtra })
+      m.render()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(m.texts(m.render())).toContain('Check your wallet is on testnet')
+      const tree = await publishOnce(m)
+      expect(m.calls.actions).toHaveLength(1)
+      expect(m.texts(tree)).not.toContain('not supported over relay')
     }
-    const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
-    const tree = await publishOnce(m)
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    expect(m.texts(tree)).not.toContain('not supported over relay')
-  })
+  )
 
-  test('a getNetwork that never resolves blocks nothing: txid links to the config network and Publish re-enables', async () => {
-    const getNetwork = () => new Promise<never>(() => {})
+  test('a mismatched wallet shows a banner as soon as it answers, before any click', async () => {
+    const getNetwork = async () => ({ network: 'mainnet' })
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
-    typeInto(m.inputs(m.render())[0], 'hello')
-    // Not awaited: if publish ever waits on getNetwork this would hang, so the test flushes a fixed time and asserts instead.
-    void (m.button(m.render(), 'Publish').props.onClick as () => unknown)()
-    await new Promise(resolve => setTimeout(resolve, 20))
-    const tree = m.render()
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    expect(m.button(tree, 'Publish').props.disabled).toBe(false)
-  })
-
-  test("switching wallets drops the previous wallet's network until the new wallet answers", async () => {
-    let answerA: (v: { network: string }) => void = () => {}
-    let answerB: (v: { network: string }) => void = () => {}
-    const getNetwork = () =>
-      new Promise<{ network: string }>(resolve => {
-        answerA = resolve
-      })
-    const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
-    const tree = await publishOnce(m)
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    answerA({ network: 'mainnet' })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
-    m.switchWallet({
-      name: 'other-wallet',
-      getNetwork: () =>
-        new Promise<{ network: string }>(resolve => {
-          answerB = resolve
-        })
-    })
-    // The first render with the new wallet already ignores the old wallet's answer.
-    expect(m.anchors(m.render())[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    answerB({ network: 'mainnet' })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
-  })
-
-  test("a late answer from a wallet that was switched away does not overwrite the new wallet's answer", async () => {
-    let answerA: (v: { network: string }) => void = () => {}
-    const getNetwork = () =>
-      new Promise<{ network: string }>(resolve => {
-        answerA = resolve
-      })
-    const m = mountDemo(true, false, false, { config: 'main', walletExtra: { getNetwork } })
-    await publishOnce(m)
-    m.switchWallet({ name: 'other-wallet', getNetwork: async () => ({ network: 'testnet' }) })
     m.render()
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    // The first wallet answers only now; the link stays on the current wallet's network.
+    expect(m.texts(m.render())).toContain(
+      'Your wallet is on mainnet but this app is set to testnet'
+    )
+  })
+
+  describe('with fake timers', () => {
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+    test('a getNetwork that never answers delays an action only until the guard gives up', async () => {
+      jest.useFakeTimers()
+      const getNetwork = () => new Promise<never>(() => {})
+      const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
+      typeInto(m.inputs(m.render())[0], 'hello')
+      void (m.button(m.render(), 'Publish').props.onClick as () => unknown)()
+      await jest.advanceTimersByTimeAsync(100)
+      expect(m.calls.actions).toHaveLength(0)
+      await jest.advanceTimersByTimeAsync(5000)
+      expect(m.calls.actions).toHaveLength(1)
+      const tree = m.render()
+      expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+      expect(m.button(tree, 'Publish').props.disabled).toBe(false)
+    })
+  })
+
+  test('switching to a wallet on another network is refused even after a matching one published', async () => {
+    const m = mountDemo(true, false, false, {
+      config: 'test',
+      walletExtra: { getNetwork: async () => ({ network: 'testnet' }) }
+    })
+    await publishOnce(m)
+    expect(m.calls.actions).toHaveLength(1)
+    m.switchWallet({
+      ...m.wallet,
+      name: 'other-wallet',
+      getNetwork: async () => ({ network: 'mainnet' })
+    })
+    expect(m.texts(await publishOnce(m))).toContain('Your wallet is on mainnet')
+    expect(m.calls.actions).toHaveLength(1)
+  })
+
+  test('a late answer from a wallet that was switched away does not show its banner', async () => {
+    let answerA: (v: { network: string }) => void = () => {}
+    const m = mountDemo(true, false, false, {
+      config: 'test',
+      walletExtra: {
+        getNetwork: () =>
+          new Promise<{ network: string }>(resolve => {
+            answerA = resolve
+          })
+      }
+    })
+    m.render()
+    m.switchWallet({
+      ...m.wallet,
+      name: 'other-wallet',
+      getNetwork: async () => ({ network: 'testnet' })
+    })
+    m.render()
     answerA({ network: 'mainnet' })
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.texts(m.render())).not.toContain('Your wallet is on mainnet')
   })
 
-  test('a getNetwork that resolves later to mainnet updates the link', async () => {
-    let answer: (v: { network: string }) => void = () => {}
-    const getNetwork = () =>
-      new Promise<{ network: string }>(resolve => {
-        answer = resolve
-      })
-    const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
-    const tree = await publishOnce(m)
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    answer({ network: 'mainnet' })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
-  })
-
-  test('ttn config stays ttn even when the wallet says testnet', async () => {
+  test('ttn config with a wallet that says testnet goes ahead and asks to check Teratestnet', async () => {
     const getNetwork = async () => ({ network: 'testnet' })
     const m = mountDemo(true, false, false, { config: 'ttn', walletExtra: { getNetwork } })
     const tree = await publishOnce(m)
+    expect(m.calls.actions).toHaveLength(1)
     expect(m.anchors(tree)).toHaveLength(0)
     expect(m.texts(tree)).toContain(m.txid())
+    expect(m.texts(tree)).toContain('Check your wallet is on Teratestnet')
   })
 
   test('ttn has no explorer: the txid is plain text, not a link', async () => {
@@ -1042,11 +1125,12 @@ describe('tx-core AGENTS section', () => {
   ])('mentions %s', term => {
     expect(section).toContain(term)
   })
-  test('points paid APIs at 402-pay and payments to others at BRC-29 derivation', () => {
-    expect(section).toContain('@bsv/402-pay')
-    expect(section).toContain('createPaymentMiddleware')
-    expect(section).toContain('create402Fetch')
-    expect(section).toContain('browser or Node')
+  test('points payments at tx-core internalizePayment (hand-built BRC-29), 402-pay only as an alternative', () => {
+    expect(section).toContain('internalizePayment(serverWallet, {')
+    expect(section).toContain('Alternatives: `@bsv/402-pay`')
+    expect(section).toContain('`@bsv/payment-express-middleware`')
+    expect(section).not.toContain("Don't hand-build")
+    expect(section).not.toContain('use `@bsv/402-pay`')
     expect(section).toContain('getAddress(wallet, 1, payerIdentityKey)')
     expect(section).toContain('internalizePayment(wallet, {')
     expect(section).toContain('senderIdentityKey: payerIdentityKey')

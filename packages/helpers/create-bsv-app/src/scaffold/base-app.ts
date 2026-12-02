@@ -6,6 +6,7 @@ import type { Capability, CapabilityContext, BaseBuilder, RouteDef } from '../ty
 export const BASE_FILES = {
   main: 'src/main.tsx',
   app: 'src/App.tsx',
+  viteConfig: 'vite.config.ts',
   server: 'src/index.ts'
 } as const
 
@@ -39,27 +40,56 @@ createRoot(document.getElementById('root')!).render(
 )
 `
 
-export const APP_TEMPLATE = `import { BrowserRouter, Routes, Route } from 'react-router-dom'
+// Demo pages load on demand (React.lazy), so the first page does not carry every demo's code.
+export const APP_TEMPLATE = `import { lazy, Suspense } from 'react'
+import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { Home } from './bsv/Home'
 /*{{app.imports}}*/
 
 export default function App () {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Home />} />
-        {/*{{app.routes}}*/}
-      </Routes>
+      <Suspense fallback={<main className="bsv-page"><p>Loading…</p></main>}>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          {/*{{app.routes}}*/}
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   )
 }
+`
+
+// Replaces create-vite's vite.config.ts in new glued projects: same React plugin, plus a production-build check
+// for VITE_API_URL and @bsv/sdk in its own chunk.
+export const VITE_CONFIG_TEMPLATE = `import { defineConfig, loadEnv } from 'vite'
+import react from '@vitejs/plugin-react'
+
+// https://vite.dev/config/
+export default defineConfig(({ command, mode }) => {
+  // A production build bakes in the API's URL. Fail here rather than ship a page with no server to call.
+  if (command === 'build' && mode === 'production' && (loadEnv(mode, process.cwd(), 'VITE_').VITE_API_URL ?? '') === '') {
+    throw new Error('VITE_API_URL is required for a production build: set it to your API\\'s HTTPS URL, e.g. VITE_API_URL=https://api.example.com npm run build')
+  }
+  return {
+    plugins: [react()],
+    build: {
+      rolldownOptions: {
+        output: {
+          // @bsv/sdk changes less often than the app, so in its own chunk browsers keep it cached.
+          codeSplitting: { groups: [{ name: 'bsv-sdk', test: /node_modules[\\\\/]@bsv[\\\\/]sdk[\\\\/]/ }] }
+        }
+      }
+    }
+  }
+})
 `
 
 export const SERVER_TEMPLATE = `import http from 'node:http'
 import express from 'express'
 import cors from 'cors'
 import { ProtoWallet, PrivateKey } from '@bsv/sdk'
-import { SERVER_PRIVATE_KEY, PORT, CLIENT_ORIGIN } from './bsv/config.js'
+import { SERVER_PRIVATE_KEY, PORT, CLIENT_ORIGIN, BSV_NETWORK } from './bsv/config.js'
 /*{{server.imports}}*/
 
 const app = express()
@@ -83,7 +113,21 @@ app.get('/api/identity', async (_req, res) => {
 // Raw HTTP server so capabilities can attach WebSocket upgrades (e.g. the wallet relay).
 const server = http.createServer(app)
 /*{{server.setup}}*/
-server.listen(PORT, () => { console.log(\`server on http://localhost:\${PORT}\`) })
+
+// Last: errors answer JSON, never Express's HTML page with a stack trace. Client errors (4xx, such as a
+// malformed JSON body) keep their status and message; anything else is logged and answered with a plain 500.
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) { next(err); return }
+  const status = typeof err === 'object' && err !== null && 'status' in err ? err.status : undefined
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    res.status(status).json({ error: err instanceof Error ? err.message : 'Bad request' })
+    return
+  }
+  console.error(err)
+  res.status(500).json({ error: 'Internal server error' })
+})
+
+server.listen(PORT, () => { console.log(\`server on http://localhost:\${PORT} (BSV network: \${BSV_NETWORK})\`) })
 `
 
 // SERVER_ORIGIN + RELAY_URL with their checks. Shared verbatim by the generated bsv/config.ts and
@@ -167,9 +211,9 @@ export const BSV_NETWORK = configuredNetwork
 `
 }
 
-// Default home: connect a wallet, then link out to each installed capability's demo page.
+// Default home: connect a wallet and link out to each installed capability's demo page (shown before connecting too).
 export const HOME_TEMPLATE = `import { ConnectWallet } from './ConnectWallet.js'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 /*{{home.imports}}*/
 
 export function Home () {
@@ -179,12 +223,11 @@ export function Home () {
       <h1>BSV app</h1>
       <p>Connect a wallet to get started, then try the installed demos.</p>
       <ConnectWallet />
-      {connected && (
-        <nav className="bsv-nav">
-          <h2 className="bsv-label">Demos</h2>
-          {/*{{home.links}}*/}
-        </nav>
-      )}
+      <nav className="bsv-nav">
+        <h2 className="bsv-label">Demos</h2>
+        {!connected && <p className="bsv-note">Most demos sign or send with your wallet: connect a wallet to use them.</p>}
+        {/*{{home.links}}*/}
+      </nav>
     </main>
   )
 }
@@ -204,6 +247,16 @@ function wrappedApp(wraps: Array<{ open: string; close: string }>): string {
 // Render route descriptors → named imports + <Route> JSX (scaffolder owns the JSX).
 export function routeImports(routes: RouteDef[]): string {
   return routes.map(r => `import { ${r.component} } from '${r.importPath}'`).join('\n')
+}
+
+// The same pages as React.lazy components, for the generated App.tsx.
+function lazyRouteImports(routes: RouteDef[]): string {
+  return routes
+    .map(
+      r =>
+        `const ${r.component} = lazy(async () => ({ default: (await import('${r.importPath}')).${r.component} }))`
+    )
+    .join('\n')
 }
 
 export function routeJsx(routes: RouteDef[]): string {
@@ -231,7 +284,7 @@ export function assembleBaseFile(template: string, b: BaseBuilder, ctx: Capabili
     }
   }
   // app imports = explicit imports + one generated import per route descriptor
-  const appImports = [...b.app.imports, routeImports(b.app.routes)]
+  const appImports = [...b.app.imports, lazyRouteImports(b.app.routes)]
     .filter(s => s.length > 0)
     .join('\n')
   // Generated base files (Home, server entry) live at <target>/src/ but import glue from bsvDir.
@@ -292,6 +345,7 @@ export function assembleAndWrite(
       assembleBaseFile(HOME_TEMPLATE, builder, ctx),
       result.client
     )
+    write(dirs.clientDir, BASE_FILES.viteConfig, VITE_CONFIG_TEMPLATE, result.client)
   }
   if (dirs.serverDir != null) {
     write(

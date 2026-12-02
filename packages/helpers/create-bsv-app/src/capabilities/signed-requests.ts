@@ -17,7 +17,7 @@ export async function createSignedRequest (
 
 const USE_SIGNED_REQUEST = `// Hook: signedFetch attaches a proof bound to the route + JSON body.
 import { useCallback } from 'react'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { createSignedRequest } from './signedRequest.js'
 import { getServerIdentity, requireIdentityKey } from './serverIdentity.js'
 import { apiFetch } from './apiClient.js'
@@ -155,7 +155,7 @@ export const signedRequests: Capability = {
       `import { consumeNonce } from '${bsvImport(ctx, 'nonceStore.js')}'`
     )
     builder.server.routes.push(
-      "app.post('/api/echo', async (req, res) => { const { proof, body } = req.body; const r = await verifySignedRequest(serverWallet, proof, { action: 'echo', body }, consumeNonce); if (!r.valid) { res.status(401).json({ error: 'invalid proof' }); return }; res.json({ valid: true, identityKey: r.identityKey }) })"
+      "app.post('/api/echo', async (req, res) => { if (req.body == null || typeof req.body !== 'object' || req.body.proof == null) { res.status(400).json({ error: 'expected a JSON body { proof, body }' }); return }; const { proof, body } = req.body; const r = await verifySignedRequest(serverWallet, proof, { action: 'echo', body }, consumeNonce); if (!r.valid) { res.status(401).json({ error: 'invalid proof' }); return }; res.json({ valid: true, identityKey: r.identityKey }) })"
     )
   },
   npmDependencies: () => ({

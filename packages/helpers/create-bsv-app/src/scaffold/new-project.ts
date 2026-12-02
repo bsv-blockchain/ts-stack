@@ -1,6 +1,6 @@
 // src/scaffold/new-project.ts
 import { existsSync, readdirSync, mkdirSync, rmdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { ProjectConfig, Layout, PulledCapability } from '../config/model.js'
 
 type BeforeInstall = (report: {
@@ -25,6 +25,8 @@ import { getStarter } from '../starters.js'
 import { scaffoldRepositoryStarter } from './repository.js'
 import { writeRootRunner } from './root-runner.js'
 import { installProject } from './install.js'
+import { renderReadme } from './readme.js'
+import { readUtf8FileIfExists, writeUtf8FileAtomic } from '../file-system.js'
 
 // Entries that don't count against an "empty" target dir:
 // - .git: a fresh `git init` (or cloned empty repo) is a common pre-scaffold step.
@@ -59,12 +61,29 @@ function scaffoldFrameworks(
       join(targetDir, targetFolder(config, 'client')),
       opts
     )
-  if (be != null)
-    scaffolderFor('express').scaffold(
-      { kind: 'backend', target: be },
-      join(targetDir, targetFolder(config, 'server')),
-      opts
-    )
+  if (be != null) {
+    // A server at the project root is the project, so it takes the project's name (not the folder's, e.g. ".").
+    const folder = targetFolder(config, 'server')
+    scaffolderFor('express').scaffold({ kind: 'backend', target: be }, join(targetDir, folder), {
+      ...opts,
+      name: folder === '' ? config.name : basename(folder)
+    })
+  }
+}
+
+const escapeHtml = (text: string): string =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+// create-vite titles the page after its folder ("client"); use the project name.
+function setPageTitle(config: ProjectConfig, targetDir: string): void {
+  if (config.stack.frontend == null) return
+  const file = join(targetDir, targetFolder(config, 'client'), 'index.html')
+  const html = readUtf8FileIfExists(file)
+  if (html === undefined) return
+  writeUtf8FileAtomic(
+    file,
+    html.replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtml(config.name)}</title>`)
+  )
 }
 
 function resolveClientDir(
@@ -168,6 +187,7 @@ function scaffoldInto(
   }
 
   scaffoldFrameworks(config, targetDir, runCommand)
+  setPageTitle(config, targetDir)
   const rootRunner =
     layout === 'monorepo' ? writeRootRunner(config.name, targetDir, config.packageManager) : []
 
@@ -175,8 +195,12 @@ function scaffoldInto(
   const placement = planPlacement(config, caps)
   const util = writeFiles(placement.utilFiles, targetDir, { force: false })
   const glue = writeFiles(placement.glueFiles, targetDir, { force: true })
+  // README.md replaces create-vite's stock one in a frontend-only project (the client is the root).
   const agents = writeFiles(
-    [{ path: 'AGENTS.md', content: renderAgentsMd(config, caps) }],
+    [
+      { path: 'AGENTS.md', content: renderAgentsMd(config, caps) },
+      { path: 'README.md', content: renderReadme(config, caps) }
+    ],
     targetDir,
     { force: true }
   )

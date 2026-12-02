@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals'
 import ts from 'typescript'
 import { walletConnect } from '../wallet-connect'
 import { assembleBaseFile, newBuilder, SERVER_TEMPLATE } from '../../scaffold/base-app'
+import { loadGenerated } from '../../__tests__/helpers/generated-module'
 
 const ctx = {
   name: 'demo',
@@ -62,7 +63,6 @@ describe('wallet-connect', () => {
     expect(apiClient?.content).toContain("response.headers.get('content-encoding')")
     expect(apiClient?.content).toContain('API request body must be a string')
     expect(apiClient?.content).toContain("new TextDecoder('utf-8', { fatal: true })")
-    expect(config?.content).toContain('VITE_API_URL is required in production')
     expect(config?.content).toContain("parsedApiUrl.protocol !== 'https:'")
     expect(config?.content).toContain('VITE_BSV_NETWORK must be main, test, or ttn')
   })
@@ -94,7 +94,8 @@ describe('wallet-connect', () => {
     const sources: Record<string, string> = {
       'apiClient.ts': apiClient?.content ?? '',
       'config.ts':
-        "export const API_BASE_URL = 'http://localhost:3000'\nexport const API_ORIGIN = 'http://localhost:3000'\n"
+        "export const API_BASE_URL = 'http://localhost:3000'\nexport const API_ORIGIN = 'http://localhost:3000'\n" +
+        'export const API_CONFIG_ERROR: string | null = null\n'
     }
     const options: ts.CompilerOptions = {
       target: ts.ScriptTarget.ES2022,
@@ -298,5 +299,126 @@ describe('wallet-connect', () => {
     expect(md).toContain('### How it works')
     expect(md).toContain("### How it's used")
     expect(md).toContain('### Future integrations')
+  })
+})
+
+// Renders the generated ConnectWallet with a recording jsx and stubbed hooks.
+interface Node {
+  type: unknown
+  props: Record<string, unknown>
+}
+function renderConnect(
+  layout: 'frontend-only' | 'monorepo',
+  wallet: { status: string; error?: string | null; identityKey?: string },
+  session: unknown = null
+) {
+  const source = walletConnect
+    .files({ ...ctx, layout })
+    .client?.find(f => f.path === 'ConnectWallet.tsx')?.content as string
+  const jsx = (type: unknown, props: Record<string, unknown>): Node => ({ type, props })
+  const actions = { connect: async () => {}, connectMobile: async () => {}, cancel: () => {} }
+  const exports = loadGenerated(
+    source,
+    {
+      'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+      '@bsv/wallet-relay/react': { QRDisplay: 'QRDisplay' },
+      './useWallet.js': {
+        useWallet: () => ({ error: null, identityKey: null, ...actions, ...wallet })
+      },
+      './useWalletConnection.js': { useWalletConnection: () => ({ session }) }
+    },
+    { jsx: true }
+  )
+  const tree = (exports.ConnectWallet as () => Node)()
+  const all: Node[] = []
+  const walk = (n: unknown): void => {
+    if (Array.isArray(n)) n.forEach(walk)
+    else if (n !== null && typeof n === 'object') {
+      all.push(n as Node)
+      walk((n as Node).props.children)
+    }
+  }
+  walk(tree)
+  const text = (n: unknown): string =>
+    Array.isArray(n)
+      ? n.map(text).join('')
+      : typeof n === 'string'
+        ? n
+        : n !== null && typeof n === 'object'
+          ? text((n as Node).props.children)
+          : ''
+  return { all, text: text(tree) }
+}
+
+describe('generated ConnectWallet', () => {
+  test('shows the real connect error instead of a fixed "No desktop wallet found"', () => {
+    const r = renderConnect('monorepo', {
+      status: 'choosing',
+      error: 'IP address originators are not permitted'
+    })
+    expect(r.text).toContain('IP address originators are not permitted')
+    expect(r.text).not.toContain('No desktop wallet found')
+  })
+  test('links the recommended wallet (BSV Browser), not BSV Desktop', () => {
+    const r = renderConnect('monorepo', { status: 'choosing' })
+    const link = r.all.find(n => n.type === 'a')
+    expect(link?.props.href).toBe('https://browser.bsvb.tech/')
+    expect(r.text).toContain('BSV Browser')
+  })
+  test('frontend-only explains that mobile pairing needs your backend; full-stack does not', () => {
+    expect(renderConnect('frontend-only', { status: 'choosing' }).text).toContain(
+      '@bsv/wallet-relay'
+    )
+    expect(renderConnect('monorepo', { status: 'choosing' }).text).not.toContain(
+      '@bsv/wallet-relay'
+    )
+  })
+  test('pairing uses the relay QRDisplay, which shows expiry and a refresh button', () => {
+    const session = { status: 'expired', qrDataUrl: 'data:image/png;base64,AA' }
+    const r = renderConnect('monorepo', { status: 'pairing' }, session)
+    const qr = r.all.find(n => n.type === 'QRDisplay')
+    expect(qr?.props.session).toBe(session)
+    expect(typeof qr?.props.onRefresh).toBe('function')
+    expect(r.all.some(n => n.type === 'img')).toBe(false)
+    expect(r.text).toContain('Scan QR Code')
+  })
+})
+
+describe('bsv.css', () => {
+  test('styles the identity key inside the connected chip (readable in light and dark schemes)', () => {
+    const css = walletConnect.files(ctx).client?.find(f => f.path === 'bsv.css')?.content as string
+    expect(css).toMatch(/\.bsv-connected code \{[^}]*background: (none|transparent)/)
+    expect(css).toMatch(/\.bsv-connected code \{[^}]*color: inherit/)
+  })
+})
+
+describe('generated client config without VITE_API_URL in a production build', () => {
+  // Evaluates config.ts and apiClient.ts with import.meta.env as a production build without VITE_API_URL sees it.
+  const files = walletConnect.files(ctx).client ?? []
+  const evaluate = (name: string, modules: Record<string, unknown>) => {
+    const source = String(files.find(f => f.path === name)?.content).replace(
+      /import\.meta\.env/g,
+      '__env'
+    )
+    const code = ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+    }).outputText
+    const exports: Record<string, unknown> = {}
+    new Function('require', 'exports', '__env', code)((id: string) => modules[id], exports, {
+      PROD: true,
+      DEV: false
+    })
+    return exports
+  }
+  test('config.ts loads (no module-level throw for the bundler to fold into a blank page)', () => {
+    const config = evaluate('config.ts', {})
+    expect(config.API_CONFIG_ERROR).toEqual(expect.stringContaining('VITE_API_URL'))
+  })
+  test('every API call then fails with that message', async () => {
+    const config = evaluate('config.ts', {})
+    const client = evaluate('apiClient.ts', { './config.js': config })
+    await expect(
+      (client.apiFetch as (p: string) => Promise<unknown>)('/api/identity')
+    ).rejects.toThrow('VITE_API_URL')
   })
 })

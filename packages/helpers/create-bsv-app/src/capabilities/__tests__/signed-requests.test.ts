@@ -87,3 +87,56 @@ describe('signed-requests (variant)', () => {
       expect(signedRequests.agentsSection({ ...ctx, layout })).not.toContain(line)
   })
 })
+
+describe('/api/echo route', () => {
+  // Runs the generated route line against a recording app and response.
+  function echo(body: unknown, verify: () => Promise<unknown> = async () => ({ valid: true })) {
+    const b = newBuilder()
+    signedRequests.baseEdits?.({ builder: b, ctx })
+    const handlers: Array<(req: unknown, res: unknown) => Promise<void>> = []
+    const app = {
+      post: (_path: string, h: (req: unknown, res: unknown) => Promise<void>) => handlers.push(h)
+    }
+    new Function(
+      'app',
+      'verifySignedRequest',
+      'serverWallet',
+      'consumeNonce',
+      b.server.routes.join('\n')
+    )(app, verify, {}, () => true)
+    const sent: { status: number; json?: unknown } = { status: 200 }
+    const res = {
+      status(code: number) {
+        sent.status = code
+        return res
+      },
+      json(value: unknown) {
+        sent.json = value
+        return res
+      }
+    }
+    return { run: async () => await handlers[0]({ body }, res), sent }
+  }
+  test.each([[undefined], [null], ['text'], [{}], [{ body: 1 }]])(
+    'answers 400 JSON for a request without a proof (%j), without verifying',
+    async body => {
+      let verified = false
+      const r = echo(body, async () => {
+        verified = true
+        return { valid: true }
+      })
+      await r.run()
+      expect(r.sent.status).toBe(400)
+      expect(r.sent.json).toEqual({ error: expect.any(String) })
+      expect(verified).toBe(false)
+    }
+  )
+  test('a request with a proof is verified as before', async () => {
+    const r = echo({ proof: { p: 1 }, body: { hello: 'world' } }, async () => ({
+      valid: true,
+      identityKey: 'k'
+    }))
+    await r.run()
+    expect(r.sent).toEqual({ status: 200, json: { valid: true, identityKey: 'k' } })
+  })
+})

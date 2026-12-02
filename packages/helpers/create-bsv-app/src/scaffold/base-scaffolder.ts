@@ -17,11 +17,13 @@ export interface BaseScaffolder {
   scaffold: (
     spec: TargetSpec,
     absDir: string,
+    /** name: the package.json name, for scaffolders that write one (default: the folder name). */
     opts: {
       packageManager: PackageManager
       runCommand: RunCommand
       /** A command's `--version` output; tests replace it. */
       readVersion?: (command: string) => string | undefined
+      name?: string
     }
   ) => void
 }
