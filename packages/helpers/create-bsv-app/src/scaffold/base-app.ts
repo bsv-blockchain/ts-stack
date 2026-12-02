@@ -59,7 +59,7 @@ export const SERVER_TEMPLATE = `import http from 'node:http'
 import express from 'express'
 import cors from 'cors'
 import { ProtoWallet, PrivateKey } from '@bsv/sdk'
-import { SERVER_PRIVATE_KEY, PORT, CLIENT_ORIGIN } from './bsv/config.js'
+import { SERVER_PRIVATE_KEY, PORT, CLIENT_ORIGIN, BSV_NETWORK } from './bsv/config.js'
 /*{{server.imports}}*/
 
 const app = express()
@@ -83,7 +83,21 @@ app.get('/api/identity', async (_req, res) => {
 // Raw HTTP server so capabilities can attach WebSocket upgrades (e.g. the wallet relay).
 const server = http.createServer(app)
 /*{{server.setup}}*/
-server.listen(PORT, () => { console.log(\`server on http://localhost:\${PORT}\`) })
+
+// Last: errors answer JSON, never Express's HTML page with a stack trace. Client errors (4xx, such as a
+// malformed JSON body) keep their status and message; anything else is logged and answered with a plain 500.
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) { next(err); return }
+  const status = typeof err === 'object' && err !== null && 'status' in err ? err.status : undefined
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    res.status(status).json({ error: err instanceof Error ? err.message : 'Bad request' })
+    return
+  }
+  console.error(err)
+  res.status(500).json({ error: 'Internal server error' })
+})
+
+server.listen(PORT, () => { console.log(\`server on http://localhost:\${PORT} (BSV network: \${BSV_NETWORK})\`) })
 `
 
 // SERVER_ORIGIN + RELAY_URL with their checks. Shared verbatim by the generated bsv/config.ts and

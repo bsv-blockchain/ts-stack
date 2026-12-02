@@ -630,6 +630,13 @@ const CUSTOM_SPEND = `- Spend your own script outputs with \`TransactionBuilder.
 // The relay's phone wallet is reachable only through the client's wallet-connect.
 const PHONE_WALLET_ABORT = `- A paired phone wallet (wallet-relay ${WALLET_RELAY_RANGE}) cannot abort a failed custom spend, so its inputs stay unavailable until the phone wallet expires the action.`
 
+// Where the helpers were written, and how to use them on a side that did not get them.
+function placement(ctx: CapabilityContext): string {
+  if (ctx.layout === 'monorepo')
+    return 'They are written to the client, which the demo uses; copy them to the server\'s `src/bsv` (and add `@bsv/wallet-helper` there) when the server builds transactions too.'
+  return `They are written to the ${layoutHasRole(ctx.layout, 'client') ? 'client' : 'server'}.`
+}
+
 function agentsSection(ctx: CapabilityContext): string {
   const demo = layoutHasRole(ctx.layout, 'client')
   // without a client there is no connected wallet: server code passes its own
@@ -643,7 +650,7 @@ Build, send and read BSV transactions. Wraps \`@bsv/wallet-helper\`'s \`Transact
 ### How it works
 - \`transactions.ts\` holds the building blocks: \`TransactionBuilder\` and script support, plus \`getAddress\` and two small helpers. A \`TransactionBuilder\` hands your outputs to ${wallet}, which selects inputs, adds change, signs and returns the transaction as AtomicBEEF.
 - \`txUtils.ts\` reads what comes back (and anything you paste): BEEF, AtomicBEEF or a raw transaction, as bytes, hex or base64.
-- Both files are plain functions with no React in them, so they are copied to every side of your app that gets \`src/bsv\` (client, server, or both).${demo ? TX_DEMO_HOW : ''}
+- Both files are plain functions with no React in them. ${placement(ctx)}${demo ? TX_DEMO_HOW : ''}
 
 ### How it's used
 Core (\`transactions.ts\`):
@@ -691,13 +698,16 @@ export const txCore: Capability = {
   requires: [{ id: 'wallet-connect', role: 'client' }],
   roles: ['shared', 'client'],
   defaultSelected: true,
-  files: () => ({
-    shared: [
+  // In a full-stack app only the client (the demo) uses the helpers, so the server gets none it never imports;
+  // a backend-only app gets them on the server.
+  files: ctx => {
+    const helpers = [
       { path: 'txUtils.ts', content: TX_UTILS_SOURCE },
       { path: 'transactions.ts', content: TRANSACTIONS_SOURCE }
-    ],
-    client: [{ path: 'TransactionsDemo.tsx', content: TRANSACTIONS_DEMO_SOURCE }]
-  }),
+    ]
+    const demo = { path: 'TransactionsDemo.tsx', content: TRANSACTIONS_DEMO_SOURCE }
+    return ctx.layout === 'monorepo' ? { client: [...helpers, demo] } : { shared: helpers, client: [demo] }
+  },
   baseEdits: ({ builder, ctx }: { builder: BaseBuilder; ctx: CapabilityContext }) => {
     builder.app.routes.push({
       path: '/transactions',
@@ -706,8 +716,9 @@ export const txCore: Capability = {
       label: 'Transactions'
     })
   },
-  npmDependencies: () => ({
-    shared: { '@bsv/sdk': BSV_SDK_RANGE, '@bsv/wallet-helper': WALLET_HELPER_RANGE }
-  }),
+  npmDependencies: ctx => {
+    const deps = { '@bsv/sdk': BSV_SDK_RANGE, '@bsv/wallet-helper': WALLET_HELPER_RANGE }
+    return ctx.layout === 'monorepo' ? { client: deps } : { shared: deps }
+  },
   agentsSection
 }

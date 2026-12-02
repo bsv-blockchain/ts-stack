@@ -62,14 +62,13 @@ describe('tx-core registry and placement', () => {
     expect(txCore.requires).toEqual([{ id: 'wallet-connect', role: 'client' }])
     expect(txCore.title).toBe('Transactions (build, send, read)')
   })
-  test('monorepo: shared helpers on both sides, demo on the client only', () => {
+  test('monorepo: everything on the client, nothing on the server that nothing imports', () => {
     const p = paths(monorepo)
     for (const f of ['txUtils.ts', 'transactions.ts', 'TransactionsDemo.tsx']) {
       expect(p).toContain(`client/src/bsv/${f}`)
     }
-    expect(p).toContain('server/src/bsv/txUtils.ts')
-    expect(p).toContain('server/src/bsv/transactions.ts')
-    expect(p).not.toContain('server/src/bsv/TransactionsDemo.tsx')
+    expect(p.filter(f => f.startsWith('server/') && /txUtils|transactions|TransactionsDemo/.test(f))).toEqual([])
+    expect(planPlacement(monorepo, caps).deps.server).not.toHaveProperty('@bsv/wallet-helper')
   })
   test('frontend-only gets all three under src/bsv', () => {
     const p = paths(frontendOnly)
@@ -84,7 +83,7 @@ describe('tx-core registry and placement', () => {
     expect(p.some(f => f.includes('TransactionsDemo'))).toBe(false)
   })
   test.each([
-    ['monorepo', monorepo, ['client', 'server']],
+    ['monorepo', monorepo, ['client']],
     ['frontend-only', frontendOnly, ['client']],
     ['backend-only', backendOnly, ['server']]
   ] as const)('%s: sdk and wallet-helper ranges on each target', (_n, config, targets) => {

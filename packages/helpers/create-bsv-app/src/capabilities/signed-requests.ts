@@ -155,7 +155,7 @@ export const signedRequests: Capability = {
       `import { consumeNonce } from '${bsvImport(ctx, 'nonceStore.js')}'`
     )
     builder.server.routes.push(
-      "app.post('/api/echo', async (req, res) => { const { proof, body } = req.body; const r = await verifySignedRequest(serverWallet, proof, { action: 'echo', body }, consumeNonce); if (!r.valid) { res.status(401).json({ error: 'invalid proof' }); return }; res.json({ valid: true, identityKey: r.identityKey }) })"
+      "app.post('/api/echo', async (req, res) => { if (req.body == null || typeof req.body !== 'object' || req.body.proof == null) { res.status(400).json({ error: 'expected a JSON body { proof, body }' }); return }; const { proof, body } = req.body; const r = await verifySignedRequest(serverWallet, proof, { action: 'echo', body }, consumeNonce); if (!r.valid) { res.status(401).json({ error: 'invalid proof' }); return }; res.json({ valid: true, identityKey: r.identityKey }) })"
     )
   },
   npmDependencies: () => ({

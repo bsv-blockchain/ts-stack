@@ -11,6 +11,7 @@ import {
   MAIN_TEMPLATE,
   APP_TEMPLATE,
   HOME_TEMPLATE,
+  SERVER_TEMPLATE,
   serverConfig
 } from '../base-app.js'
 import { loadGenerated } from '../../__tests__/helpers/generated-module'
@@ -280,5 +281,57 @@ describe('generated Home', () => {
     expect(JSON.stringify(found.map(e => e.props.children))).toContain(
       'connect a wallet to use them'
     )
+  })
+})
+
+describe('generated server entry', () => {
+  const source = assembleBaseFile(SERVER_TEMPLATE, newBuilder(), CTX)
+  test('ends with a JSON error handler, after every route and the setup, before listen', () => {
+    const handler = source.indexOf('app.use((err: unknown')
+    expect(handler).toBeGreaterThan(source.indexOf("app.get('/api/identity'"))
+    expect(handler).toBeLessThan(source.indexOf('server.listen('))
+    const b = newBuilder()
+    b.server.setup.push('attachWs(server)')
+    const withSetup = assembleBaseFile(SERVER_TEMPLATE, b, CTX)
+    expect(withSetup.indexOf('attachWs(server)')).toBeLessThan(withSetup.indexOf('app.use((err: unknown'))
+  })
+  test('the error handler answers JSON with the 4xx status, and a generic 500 otherwise', () => {
+    const start = source.indexOf('app.use((err: unknown')
+    const code = ts.transpileModule(source.slice(start, source.indexOf('\n})', start) + 3), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+    }).outputText
+    let handler: (err: unknown, req: unknown, res: unknown, next: unknown) => void = () => {}
+    new Function('app', code)({ use: (h: typeof handler) => (handler = h) })
+    const call = (err: unknown) => {
+      const sent: { status?: number; json?: unknown } = {}
+      const res = {
+        headersSent: false,
+        status(c: number) {
+          sent.status = c
+          return res
+        },
+        json(v: unknown) {
+          sent.json = v
+          return res
+        }
+      }
+      handler(err, {}, res, () => {})
+      return sent
+    }
+    const parse = Object.assign(new Error('Unexpected token'), { status: 400 })
+    expect(call(parse)).toEqual({ status: 400, json: { error: 'Unexpected token' } })
+    expect(call(Object.assign(new Error('upstream down'), { status: 503 }))).toEqual({
+      status: 500,
+      json: { error: 'Internal server error' }
+    })
+    expect(call(new Error('/home/me/secret/path.ts exploded'))).toEqual({
+      status: 500,
+      json: { error: 'Internal server error' }
+    })
+  })
+  test('uses BSV_NETWORK from config: the startup line names the network', () => {
+    expect(source).toMatch(/import \{[^}]*BSV_NETWORK[^}]*\} from '\.\/bsv\/config\.js'/)
+    expect(source).toContain('BSV_NETWORK')
+    expect(source.match(/BSV_NETWORK/g)?.length).toBeGreaterThan(1)
   })
 })
