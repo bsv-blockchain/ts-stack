@@ -10,8 +10,10 @@ import {
   newBuilder,
   MAIN_TEMPLATE,
   APP_TEMPLATE,
+  HOME_TEMPLATE,
   serverConfig
 } from '../base-app.js'
+import { loadGenerated } from '../../__tests__/helpers/generated-module'
 
 const CTX = {
   name: 'd',
@@ -245,5 +247,38 @@ describe('assembleAndWrite', () => {
     const home = readFileSync(join(dir, 'client/src/bsv/Home.tsx'), 'utf8')
     expect(home).toContain('No capability demos installed.')
     expect(home).not.toContain('import { Link }')
+  })
+})
+
+describe('generated Home', () => {
+  test('shows the demo links before a wallet connects, with a note on what needs one', () => {
+    const b = newBuilder()
+    b.app.routes.push({ path: '/x', component: 'X', importPath: './bsv/X', label: 'X demo' })
+    const source = assembleBaseFile(HOME_TEMPLATE, b, CTX)
+    const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+    const Home = loadGenerated(
+      source,
+      {
+        'react/jsx-runtime': { jsx, jsxs: jsx },
+        'react-router-dom': { Link: 'Link' },
+        './ConnectWallet.js': { ConnectWallet: 'ConnectWallet' },
+        './useWallet.js': { useWallet: () => ({ connected: false }) }
+      },
+      { jsx: true }
+    ).Home as () => unknown
+    const found: Array<{ type: unknown; props: Record<string, unknown> }> = []
+    const walk = (n: unknown): void => {
+      if (Array.isArray(n)) n.forEach(walk)
+      else if (n !== null && typeof n === 'object') {
+        const el = n as { type: unknown; props: Record<string, unknown> }
+        found.push(el)
+        walk(el.props.children)
+      }
+    }
+    walk(Home())
+    expect(found.some(e => e.type === 'Link' && e.props.to === '/x')).toBe(true)
+    expect(JSON.stringify(found.map(e => e.props.children))).toContain(
+      'connect a wallet to use them'
+    )
   })
 })

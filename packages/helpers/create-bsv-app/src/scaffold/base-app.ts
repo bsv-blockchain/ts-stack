@@ -167,7 +167,7 @@ export const BSV_NETWORK = configuredNetwork
 `
 }
 
-// Default home: connect a wallet, then link out to each installed capability's demo page.
+// Default home: connect a wallet and link out to each installed capability's demo page (shown before connecting too).
 export const HOME_TEMPLATE = `import { ConnectWallet } from './ConnectWallet.js'
 import { useWallet } from './useWallet.js'
 /*{{home.imports}}*/
@@ -179,12 +179,11 @@ export function Home () {
       <h1>BSV app</h1>
       <p>Connect a wallet to get started, then try the installed demos.</p>
       <ConnectWallet />
-      {connected && (
-        <nav className="bsv-nav">
-          <h2 className="bsv-label">Demos</h2>
-          {/*{{home.links}}*/}
-        </nav>
-      )}
+      <nav className="bsv-nav">
+        <h2 className="bsv-label">Demos</h2>
+        {!connected && <p className="bsv-note">Most demos sign or send with your wallet: connect a wallet to use them.</p>}
+        {/*{{home.links}}*/}
+      </nav>
     </main>
   )
 }
