@@ -107,7 +107,10 @@ const VALUE_FLAGS: Record<string, ValueFlagHandler> = {
     args.draft.bsvDir = v
   },
   '--capabilities': (args, v) => {
-    args.draft.capabilities = (v ?? '').split(',').filter(Boolean)
+    args.draft.capabilities = (v ?? '')
+      .split(',')
+      .map(id => id.trim())
+      .filter(Boolean)
   },
   '--package-manager': (args, v) => {
     if (!['npm', 'pnpm', 'yarn', 'bun'].includes(v ?? ''))

@@ -94,7 +94,10 @@ export function requestedCapabilityIds(raw: Record<string, unknown>): string[] {
   const capabilities: string[] = []
   for (const c of capsRaw) {
     if (typeof c !== 'string') throw new ConfigError('capabilities must be strings')
-    if (getCapability(c) === undefined) throw new ConfigError(`unknown capability: ${c}`)
+    if (getCapability(c) === undefined) {
+      const valid = listCapabilities().map(capability => capability.id)
+      throw new ConfigError(`unknown capability: ${c} (valid: ${valid.join(', ')})`)
+    }
     if (!capabilities.includes(c)) capabilities.push(c)
   }
   return capabilities

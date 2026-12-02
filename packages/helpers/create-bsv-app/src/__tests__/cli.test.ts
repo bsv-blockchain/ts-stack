@@ -118,6 +118,21 @@ describe('parseArgs', () => {
     expect(a.draft.capabilities).toEqual(['wallet-login', 'another-cap'])
   })
 
+  test('--capabilities trims spaces around each id', () => {
+    expect(parseArgs(['--capabilities', 'tx-core, wallet-login ,']).draft.capabilities).toEqual([
+      'tx-core',
+      'wallet-login'
+    ])
+  })
+
+  test('an unknown capability lists the valid ids', async () => {
+    await expect(
+      run(['new', join(dir, 'app'), '--frontend', 'react', '--capabilities', 'nope', '--yes'])
+    ).rejects.toThrow(
+      'unknown capability: nope (valid: wallet-connect, wallet-login, signed-requests, tx-core)'
+    )
+  })
+
   test('--network main sets draft.network=main', () => {
     const a = parseArgs(['--network', 'main'])
     expect(a.draft.network).toBe('main')
