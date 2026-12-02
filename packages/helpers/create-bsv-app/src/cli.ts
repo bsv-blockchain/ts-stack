@@ -402,7 +402,11 @@ function fileListLines(res: RunResult): string[] {
   const groups: Array<[string, string[]]> = [
     ['Written:', res.written.filter(path => !overwritten.includes(path))],
     ['Overwritten:', overwritten],
-    ['Skipped (already present; pass --force to overwrite):', res.skipped]
+    ['Skipped (already present; pass --force to overwrite):', res.skipped],
+    [
+      'Legacy wiring (re-exports the hook from the 1.3.0 provider file; AGENTS.md says how to migrate):',
+      res.legacy ?? []
+    ]
   ]
   return groups
     .filter(([, paths]) => paths.length > 0)

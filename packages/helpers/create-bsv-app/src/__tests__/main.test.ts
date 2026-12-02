@@ -84,6 +84,20 @@ describe('main', () => {
     expect(out).not.toContain('Written:\n  src/bsv/a.ts\n  src/bsv/b.ts')
   })
 
+  test('lists hook files that re-export older provider files, and how to migrate', async () => {
+    const { out } = await runMain(['add', '--yes'], {
+      ...base,
+      mode: 'add',
+      legacy: ['src/bsv/useWallet.ts']
+    })
+    expect(out).toContain(
+      'Legacy wiring (re-exports the hook from the 1.3.0 provider file; AGENTS.md says how to migrate):\n  src/bsv/useWallet.ts'
+    )
+    expect((await runMain(['add', '--yes'], { ...base, mode: 'add' })).out).not.toContain(
+      'Legacy wiring'
+    )
+  })
+
   test('after --skip-install, Next names the install command before the dev command', async () => {
     const { out } = await runMain(['--skip-install', '--yes'], {
       ...base,

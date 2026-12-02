@@ -202,7 +202,12 @@ export interface AgentsMdOptions {
   targetDir?: string
   /** Overrides the detection; undefined with no targetDir means unknown. */
   hasRouter?: boolean
+  /** Add mode kept provider files that still own the wallet hooks, so the hook files re-export them. */
+  legacyHooks?: boolean
 }
+
+const LEGACY_HOOKS_NOTE =
+  '## Legacy wallet wiring\n\n`WalletContext.tsx` and `WalletConnectionContext.tsx` come from create-bsv-app 1.3.0 or earlier and still create the contexts and export the hooks, so `useWallet.ts` and `useWalletConnection.ts` re-export them and every page shares one context. To migrate to the current split (providers export only components, which React Fast Refresh and its lint rule need), back up your edits, re-run create-bsv-app with `--force` (it regenerates every capability file under the bsv folder), then point any remaining `useWallet` / `useWalletConnection` imports, such as the generated `Home.tsx`, at `./useWallet.js` / `./useWalletConnection.js`.\n\n'
 
 // The server's generated .env, described only for new projects (the express skeleton writes it).
 function envNote(config: ProjectConfig): string {
@@ -237,7 +242,13 @@ export function renderAgentsMd(
     opts.hasRouter ?? (clientDir == null ? undefined : detectReactRouter(clientDir, config.bsvDir))
   const wiring = wiringSection(config, capabilities, ctx, hasRouter)
   const sections = capabilities.map(c => c.agentsSection(ctx).trimEnd())
+  const legacy = opts.legacyHooks === true ? LEGACY_HOOKS_NOTE : ''
   return (
-    header + depsSection + (wiring.length > 0 ? wiring + '\n' : '') + sections.join('\n\n') + '\n'
+    header +
+    depsSection +
+    (wiring.length > 0 ? wiring + '\n' : '') +
+    legacy +
+    sections.join('\n\n') +
+    '\n'
   )
 }

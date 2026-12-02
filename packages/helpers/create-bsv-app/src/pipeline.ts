@@ -1,5 +1,8 @@
 import type { Mode, ProjectConfig, PulledCapability } from './config/model.js'
 import { layoutOf } from './config/model.js'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { FileSpec } from './types.js'
 import type { TargetKey, WriteResult } from './engine.js'
 import { writeFiles, planPlacement } from './engine.js'
 import { resolveCapabilities } from './registry.js'
@@ -12,6 +15,7 @@ import {
 import { scaffoldNewProject } from './scaffold/new-project.js'
 import { applyCapabilityDeps, type DependencyChange } from './scaffold/package-json.js'
 import { OWNED_PACKAGES } from './capabilities/versions.js'
+import { LEGACY_HOOKS } from './capabilities/wallet-connect.js'
 import type { RunCommand } from './scaffold/base-scaffolder.js'
 import { defaultRunCommand } from './scaffold/run-command.js'
 import { installProject } from './scaffold/install.js'
@@ -25,6 +29,8 @@ export interface RunResult {
   skipped: string[]
   /** Paths in `written` that replaced an existing file (add mode). */
   overwritten?: string[]
+  /** Hook files written as re-exports from older provider files that still own the hooks (add mode). */
+  legacy?: string[]
   dependencyChanges: DependencyChange[]
   /** Capabilities added because a selected one requires them. */
   pulled: PulledCapability[]
@@ -42,6 +48,23 @@ export interface InstallReport {
 }
 export type BeforeInstall = (report: InstallReport) => void
 
+// A kept provider file that still exports its hook gets a re-exporting hook file, so pages share its context.
+function legacyHookFiles(
+  specs: FileSpec[],
+  targetDir: string
+): { specs: FileSpec[]; legacy: string[] } {
+  const legacy: string[] = []
+  const out = specs.map(spec => {
+    const entry = LEGACY_HOOKS.find(h => spec.path.endsWith(`/${h.hook}`))
+    if (entry == null) return spec
+    const provider = join(targetDir, dirname(spec.path), entry.provider)
+    if (!existsSync(provider) || !entry.exported.test(readFileSync(provider, 'utf8'))) return spec
+    legacy.push(spec.path)
+    return { path: spec.path, content: entry.shim }
+  })
+  return { specs: out, legacy }
+}
+
 export function addCapabilities(
   config: ProjectConfig,
   targetDir: string,
@@ -49,13 +72,22 @@ export function addCapabilities(
 ): {
   deps: Record<TargetKey, Record<string, string>>
   dependencyChanges: DependencyChange[]
-} & WriteResult {
+} & WriteResult & { legacy: string[] } {
   const caps = resolveCapabilities(config.capabilities, { layout: layoutOf(config.stack) })
   const placement = planPlacement(config, caps)
-  const util = writeFiles(placement.utilFiles, targetDir, { force: opts.force })
+  // --force overwrites the provider files too, so only a kept provider needs the re-export
+  const { specs: utilFiles, legacy } = opts.force
+    ? { specs: placement.utilFiles, legacy: [] }
+    : legacyHookFiles(placement.utilFiles, targetDir)
+  const util = writeFiles(utilFiles, targetDir, { force: opts.force })
   const glue = writeFiles(placement.glueFiles, targetDir, { force: true })
   const agents = writeFiles(
-    [{ path: 'AGENTS.md', content: renderAgentsMd(config, caps) }],
+    [
+      {
+        path: 'AGENTS.md',
+        content: renderAgentsMd(config, caps, { legacyHooks: legacy.length > 0 })
+      }
+    ],
     targetDir,
     { force: true }
   )
@@ -75,7 +107,8 @@ export function addCapabilities(
     written: [...util.written, ...glue.written, ...agents.written, MANIFEST_FILE],
     skipped: util.skipped,
     // AGENTS.md and the manifest are always regenerated, so only capability files count
-    overwritten: [...util.overwritten, ...glue.overwritten]
+    overwritten: [...util.overwritten, ...glue.overwritten],
+    legacy
   }
 }
 
@@ -122,6 +155,7 @@ export function applyConfig(
     written: r.written,
     skipped: r.skipped,
     overwritten: r.overwritten,
+    legacy: r.legacy,
     dependencyChanges: r.dependencyChanges,
     pulled: config.pulled ?? [],
     installed: config.install,
