@@ -85,7 +85,7 @@ export function addCapabilities(
     [
       {
         path: 'AGENTS.md',
-        content: renderAgentsMd(config, caps, { legacyHooks: legacy.length > 0 })
+        content: renderAgentsMd(config, caps, { targetDir, legacyHooks: legacy.length > 0 })
       }
     ],
     targetDir,

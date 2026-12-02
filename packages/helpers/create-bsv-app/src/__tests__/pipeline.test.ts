@@ -337,3 +337,28 @@ test('add mode over current provider files writes the current hook files', () =>
   expect(clientBsv('useWallet.ts')).toContain('createContext')
   expect(res.legacy ?? []).toEqual([])
 })
+
+test.each([
+  [
+    false,
+    'export default function App () { return <main /> }',
+    'has no router yet',
+    'Add inside <Routes>'
+  ],
+  [
+    true,
+    "import { BrowserRouter } from 'react-router-dom'\nexport default function App () { return <BrowserRouter /> }",
+    'Add inside <Routes>',
+    'No router in'
+  ]
+])(
+  'add mode AGENTS.md routes snippet follows the app (router: %s)',
+  (_router, app, shown, hidden) => {
+    mkdirSync(join(dir, 'src'), { recursive: true })
+    writeFileSync(join(dir, 'src', 'App.tsx'), app, 'utf8')
+    applyConfig({ ...newConfig, mode: 'add' }, dir, { runCommand: () => {}, force: false })
+    const md = readFileSync(join(dir, 'AGENTS.md'), 'utf8')
+    expect(md).toContain(shown)
+    expect(md).not.toContain(hidden)
+  }
+)
