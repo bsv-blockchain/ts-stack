@@ -680,6 +680,49 @@ describe('run --file add mode with an existing manifest', () => {
 })
 
 describe('run interactive (no --yes)', () => {
+  // scripted answers through the real prompt flow; records the keys asked
+  function answers(name: string, asked: string[]): ConfigProvider {
+    const ask: Ask = async (field, _options, initial) => {
+      asked.push(field.key)
+      if (field.key === 'name') return name
+      if (field.key === 'frontend') return 'none'
+      return initial
+    }
+    return async ctx => await runPrompts(ctx, ask)
+  }
+
+  describe('with no target directory', () => {
+    const cwd = process.cwd()
+    beforeEach(() => process.chdir(dir))
+    afterEach(() => process.chdir(cwd))
+
+    test('scaffolds into a folder named after the project', async () => {
+      const res = await run(['--skip-install'], answers('my-app', []), { runCommand: () => {} })
+      expect(res.targetDir).toBe('my-app')
+      expect(existsSync(join(dir, 'my-app', 'bsv-scaffold.json'))).toBe(true)
+      expect(existsSync(join(dir, 'bsv-scaffold.json'))).toBe(false)
+    })
+
+    test('stops right after the name when that folder is not empty', async () => {
+      mkdirSync(join(dir, 'my-app'))
+      writeFileSync(join(dir, 'my-app', 'keep.txt'), 'x')
+      const asked: string[] = []
+      await expect(run([], answers('my-app', asked), { runCommand: () => {} })).rejects.toThrow(
+        /target directory is not empty: my-app/
+      )
+      expect(asked).toEqual(['starter', 'name'])
+    })
+  })
+
+  test('a non-empty target directory fails before any question', async () => {
+    writeFileSync(join(dir, 'keep.txt'), 'x')
+    const asked: string[] = []
+    await expect(run(['new', dir], answers('demo', asked))).rejects.toThrow(
+      /target directory is not empty/
+    )
+    expect(asked).toEqual([])
+  })
+
   test('throws if no provider given', async () => {
     await expect(run(['--dir', dir])).rejects.toThrow(/interactive run requires a config provider/)
   })

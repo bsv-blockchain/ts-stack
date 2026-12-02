@@ -126,6 +126,8 @@ Every input method resolves the same `ProjectConfig` and runs the same pipeline.
 npx create-bsv-app
 ```
 
+A new project first asks for a starter (the generated starters and the complete examples), then the project name. Without a directory argument, the project goes in a folder named after it, as with create-vite; the CLI checks that the folder is empty right after the name, before the remaining questions. The capabilities prompt names the capabilities every generated project includes (`wallet-connect` and `tx-core`). With no terminal, the command exits 1 and asks for `--yes` or `--file`.
+
 New projects default to the full custom stack: React frontend, Express backend, and every capability selected. Deselect what you do not need. The `--ui` form starts from the same defaults. These defaults apply to the interactive terminal and `--ui` flows only; `--yes` resolves from flags alone, so it still needs `--frontend` or `--backend`. In add mode, no new capabilities are pre-selected; a capability you select brings the capabilities it requires (for example `tx-core` brings `wallet-connect` when the project has a frontend, since only its demo page uses it; a backend-only project gets `tx-core` alone), and the CLI says which it added.
 
 ### Non-interactive flags

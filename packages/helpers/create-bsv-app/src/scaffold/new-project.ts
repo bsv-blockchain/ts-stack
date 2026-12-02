@@ -26,7 +26,8 @@ import { installProject } from './install.js'
 // - bsv-scaffold.json: the spec a new project can be reproduced from; rewritten at the end.
 const IGNORED_WHEN_EMPTY = new Set(['.git', MANIFEST_FILE])
 
-function ensureEmpty(dir: string): void {
+/** Throws unless `dir` is missing or holds only entries a new project may scaffold over. */
+export function ensureEmpty(dir: string): void {
   if (!existsSync(dir)) return
   const blocking = readdirSync(dir).filter(e => !IGNORED_WHEN_EMPTY.has(e))
   if (blocking.length > 0) {

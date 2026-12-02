@@ -32,6 +32,7 @@ import {
 } from './config/validate.js'
 import { formatPulledNotice } from './config/requires.js'
 import { getStarter } from './starters.js'
+import { ensureEmpty } from './scaffold/new-project.js'
 
 export type StartUi = (opts: {
   existing: ProjectManifest | null
@@ -55,6 +56,7 @@ export interface CliArgs {
 export const CLI_HELP = `Usage: create-bsv-app [new|add] [directory] [options]
 
 Create a new BSV application or add capabilities to an existing project.
+Without a directory, an interactive new project goes in a folder named after it.
 
 Options:
   --dir <path>                 Target directory
@@ -286,6 +288,12 @@ function stackedDraft(draft: SeededDraft): SeededDraft {
   return draft
 }
 
+// with no directory given, an interactive new project goes in a folder named after it
+function interactiveTarget(args: CliArgs, config: ProjectConfig): string {
+  if (args.dir !== undefined) return args.dir
+  return config.mode === 'new' ? config.name : config.dir
+}
+
 async function resolveCliConfig(
   args: CliArgs,
   targetDir: string,
@@ -300,11 +308,20 @@ async function resolveCliConfig(
       stackedDraft(seedDraft(existing, flagsWithDefaultName(args, existing, targetDir)))
     )
   if (provider === undefined) throw new Error('interactive run requires a config provider')
+  // fail before the questions, not after them, when a new project cannot go where asked
+  if (args.dir !== undefined && existing == null && args.draft.mode !== 'add') ensureEmpty(args.dir)
   // ask before a cross-major raise, unless the flag already said yes
   const majorUpgrades = args.upgradeBsvDeps
     ? undefined
-    : (config: ProjectConfig) => pendingBsvUpgrades(config, args.dir ?? config.dir)
-  return await provider({ existing, flags: args.draft, majorUpgrades })
+    : (config: ProjectConfig) => pendingBsvUpgrades(config, interactiveTarget(args, config))
+  const checkName =
+    args.dir === undefined
+      ? (name: string) => {
+          if (name.trim().length === 0) throw new ConfigError('name is required')
+          ensureEmpty(name.trim())
+        }
+      : undefined
+  return await provider({ existing, flags: args.draft, majorUpgrades, checkName })
 }
 
 /** Pulled-notice lines for the run summary; prompts and `--ui` show them before generating. */
@@ -371,7 +388,8 @@ export async function run(
     deps?.warn ?? (() => {})
   )
   const config = args.upgradeBsvDeps ? { ...resolved, upgradeBsvDeps: true } : resolved
-  const targetDir = args.dir ?? config.dir
+  const prompted = !args.yes && args.file === undefined
+  const targetDir = prompted ? interactiveTarget(args, config) : (args.dir ?? config.dir)
   return applyConfig(config, targetDir, {
     runCommand: deps?.runCommand,
     force: args.force,
