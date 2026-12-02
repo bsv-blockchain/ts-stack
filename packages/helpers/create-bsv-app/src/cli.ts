@@ -16,6 +16,8 @@ import {
   applyConfig,
   formatDependencyChanges,
   pendingBsvUpgrades,
+  type BeforeInstall,
+  type InstallReport,
   type RunResult
 } from './pipeline.js'
 import {
@@ -276,16 +278,26 @@ async function resolveCliConfig(
 }
 
 /** Pulled-notice lines for the run summary; prompts and `--ui` show them before generating. */
-export function summaryNotice(argv: string[], result: RunResult): string[] {
+export function summaryNotice(argv: string[], result: Pick<RunResult, 'pulled'>): string[] {
   const args = parseArgs(argv)
   const prompted = !args.yes && args.file === undefined
   return args.ui || prompted ? [] : formatPulledNotice(result.pulled)
 }
 
+function reportLines(argv: string[], report: InstallReport): string[] {
+  const lines = summaryNotice(argv, report)
+  if (report.dependencyChanges.length > 0)
+    lines.push(
+      '\nDependency ranges:',
+      ...formatDependencyChanges(report.dependencyChanges).map(line => `  ${line}`)
+    )
+  return lines
+}
+
 export async function run(
   argv: string[],
   provider?: ConfigProvider,
-  deps?: { runCommand?: RunCommand; startUi?: StartUi }
+  deps?: { runCommand?: RunCommand; startUi?: StartUi; beforeInstall?: BeforeInstall }
 ): Promise<RunResult> {
   const args = parseArgs(argv)
   const initialTargetDir = args.dir ?? '.'
@@ -320,7 +332,11 @@ export async function run(
   const resolved = await resolveCliConfig(args, initialTargetDir, provider)
   const config = args.upgradeBsvDeps ? { ...resolved, upgradeBsvDeps: true } : resolved
   const targetDir = args.dir ?? config.dir
-  return applyConfig(config, targetDir, { runCommand: deps?.runCommand, force: args.force })
+  return applyConfig(config, targetDir, {
+    runCommand: deps?.runCommand,
+    force: args.force,
+    beforeInstall: deps?.beforeInstall
+  })
 }
 
 function fileListLines(res: RunResult): string[] {
@@ -369,17 +385,19 @@ export async function main(
     return 0
   }
   try {
-    const res = await io.run(argv, provider)
+    // shown before install too, so a failed install cannot hide them
+    let reported = false
+    const beforeInstall: BeforeInstall = report => {
+      reported = true
+      for (const line of reportLines(argv, report)) log(line)
+    }
+    const res = await io.run(argv, provider, { beforeInstall })
     const scaffolded = res.mode !== 'add' && res.skipped.length === 0 && res.written.length > 0
     log(
       `\n${scaffolded ? 'Scaffolded' : 'Updated'} ${res.targetDir} (${res.written.length} file(s) written).`
     )
     for (const line of fileListLines(res)) log(line)
-    for (const line of summaryNotice(argv, res)) log(line)
-    if (res.dependencyChanges.length > 0) {
-      log('\nDependency ranges:')
-      for (const line of formatDependencyChanges(res.dependencyChanges)) log(`  ${line}`)
-    }
+    if (!reported) for (const line of reportLines(argv, res)) log(line)
     if (res.installed === false) {
       log(
         '\nDependencies were not installed. Run your package manager install command before starting.'

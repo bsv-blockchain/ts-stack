@@ -35,10 +35,17 @@ export interface RunResult {
   starter?: string
 }
 
+/** What a run reports before installing, so a failed install cannot hide it. */
+export interface InstallReport {
+  pulled: PulledCapability[]
+  dependencyChanges: DependencyChange[]
+}
+export type BeforeInstall = (report: InstallReport) => void
+
 export function addCapabilities(
   config: ProjectConfig,
   targetDir: string,
-  opts: { force: boolean; runCommand?: RunCommand }
+  opts: { force: boolean; runCommand?: RunCommand; beforeInstall?: BeforeInstall }
 ): {
   deps: Record<TargetKey, Record<string, string>>
   dependencyChanges: DependencyChange[]
@@ -59,7 +66,9 @@ export function addCapabilities(
   const dependencyChanges = applyCapabilityDeps(targetDir, config, placement.deps, {
     upgradeOwned: config.upgradeBsvDeps === true
   })
-  installProject(config, targetDir, opts.runCommand ?? defaultRunCommand)
+  installProject(config, targetDir, opts.runCommand ?? defaultRunCommand, () =>
+    opts.beforeInstall?.({ pulled: config.pulled ?? [], dependencyChanges })
+  )
   return {
     deps: placement.deps,
     dependencyChanges,
@@ -80,10 +89,13 @@ function skippedInstallCommand(config: ProjectConfig): string | undefined {
 export function applyConfig(
   config: ProjectConfig,
   targetDir: string,
-  opts: { runCommand?: RunCommand; force?: boolean }
+  opts: { runCommand?: RunCommand; force?: boolean; beforeInstall?: BeforeInstall }
 ): RunResult {
   if (config.mode === 'new') {
-    const r = scaffoldNewProject(config, targetDir, { runCommand: opts.runCommand })
+    const r = scaffoldNewProject(config, targetDir, {
+      runCommand: opts.runCommand,
+      beforeInstall: opts.beforeInstall
+    })
     return {
       mode: 'new',
       targetDir,
@@ -100,7 +112,8 @@ export function applyConfig(
   }
   const r = addCapabilities(config, targetDir, {
     force: opts.force ?? false,
-    runCommand: opts.runCommand
+    runCommand: opts.runCommand,
+    beforeInstall: opts.beforeInstall
   })
   return {
     mode: 'add',

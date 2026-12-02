@@ -152,6 +152,48 @@ describe('main', () => {
   })
 })
 
+describe('main before install', () => {
+  const held = {
+    target: 'client' as const,
+    name: '@bsv/sdk',
+    from: '^1.2.0',
+    to: '^4.0.1',
+    action: 'left' as const,
+    reason: 'majorUpgrade' as const
+  }
+  const pulled = [{ id: 'wallet-connect', requiredBy: ['tx-core'] }]
+
+  async function mainWith(install: 'fails' | 'succeeds') {
+    const out: string[] = []
+    const err: string[] = []
+    const code = await main(['add', '--capabilities', 'tx-core', '--yes'], undefined, {
+      log: line => out.push(line),
+      error: line => err.push(line),
+      run: async (_argv, _provider, deps) => {
+        deps?.beforeInstall?.({ pulled, dependencyChanges: [held] })
+        if (install === 'fails') throw new Error('command failed (1): npm install')
+        return { ...base, mode: 'add', pulled, dependencyChanges: [held], installed: true }
+      }
+    })
+    return { code, out: out.join('\n'), err: err.join('\n') }
+  }
+
+  test('a failed install still shows the dependency warning and the pulled notice', async () => {
+    const { code, out, err } = await mainWith('fails')
+    expect(code).toBe(1)
+    expect(out).toContain('Also adding wallet-connect (required by tx-core).')
+    expect(out).toContain('re-run with --upgrade-bsv-deps')
+    expect(err).toContain('command failed (1): npm install')
+  })
+
+  test('a report shown before install is not repeated in the summary', async () => {
+    const { code, out } = await mainWith('succeeds')
+    expect(code).toBe(0)
+    expect(out.split('Also adding wallet-connect').length).toBe(2)
+    expect(out.split('Dependency ranges:').length).toBe(2)
+  })
+})
+
 describe('start', () => {
   afterEach(() => {
     process.exitCode = undefined

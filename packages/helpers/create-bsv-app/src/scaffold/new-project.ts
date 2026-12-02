@@ -1,7 +1,7 @@
 // src/scaffold/new-project.ts
 import { existsSync, readdirSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ProjectConfig, Layout } from '../config/model.js'
+import type { ProjectConfig, Layout, PulledCapability } from '../config/model.js'
 import { layoutOf, targetFolder } from '../config/model.js'
 import { planPlacement, writeFiles, type TargetKey } from '../engine.js'
 import { resolveCapabilities } from '../registry.js'
@@ -112,7 +112,13 @@ function writeBaseAppGlue(
 export function scaffoldNewProject(
   config: ProjectConfig,
   targetDir: string,
-  deps: { runCommand?: RunCommand } = {}
+  deps: {
+    runCommand?: RunCommand
+    beforeInstall?: (report: {
+      pulled: PulledCapability[]
+      dependencyChanges: DependencyChange[]
+    }) => void
+  } = {}
 ): {
   written: string[]
   deps: Record<TargetKey, Record<string, string>>
@@ -129,7 +135,9 @@ export function scaffoldNewProject(
     const source = scaffoldRepositoryStarter(starter, targetDir, runCommand)
     const manifest = manifestFromConfig(config, source)
     writeProjectManifest(targetDir, manifest)
-    installProject(config, targetDir, runCommand)
+    installProject(config, targetDir, runCommand, () =>
+      deps.beforeInstall?.({ pulled: [], dependencyChanges: [] })
+    )
     return {
       written: [MANIFEST_FILE],
       deps: { root: {}, client: {}, server: {} },
@@ -165,7 +173,9 @@ export function scaffoldNewProject(
   })
   written.push(MANIFEST_FILE)
   const dependencyChanges = applyCapabilityDeps(targetDir, config, placement.deps)
-  installProject(config, targetDir, runCommand)
+  installProject(config, targetDir, runCommand, () =>
+    deps.beforeInstall?.({ pulled: config.pulled ?? [], dependencyChanges })
+  )
 
   return { written, deps: placement.deps, dependencyChanges }
 }

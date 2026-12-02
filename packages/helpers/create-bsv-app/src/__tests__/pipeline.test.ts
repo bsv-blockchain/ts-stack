@@ -78,6 +78,54 @@ test('applyConfig add-mode keeps an installed wallet-connect file unless forced'
   expect(forced.mode).toBe('add')
 })
 
+test('applyConfig reports dependency changes and pulled capabilities before install runs', () => {
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({ dependencies: { '@bsv/sdk': '^1.2.0' } }),
+    'utf8'
+  )
+  const events: string[] = []
+  const pulled = [{ id: 'wallet-connect', requiredBy: ['tx-core'] }]
+  const failingInstall: RunCommand = () => {
+    events.push('install')
+    throw new Error('ERESOLVE')
+  }
+  expect(() =>
+    applyConfig(
+      {
+        ...newConfig,
+        mode: 'add',
+        install: true,
+        capabilities: ['wallet-connect', 'tx-core'],
+        pulled
+      },
+      dir,
+      {
+        runCommand: failingInstall,
+        beforeInstall: report => {
+          events.push('report')
+          expect(report.pulled).toEqual(pulled)
+          expect(report.dependencyChanges).toContainEqual(
+            expect.objectContaining({ name: '@bsv/sdk', action: 'left', reason: 'majorUpgrade' })
+          )
+        }
+      }
+    )
+  ).toThrow('ERESOLVE')
+  expect(events).toEqual(['report', 'install'])
+})
+
+test('applyConfig does not report before install when the install is skipped', () => {
+  let reported = false
+  applyConfig({ ...newConfig, mode: 'add' }, dir, {
+    runCommand: () => {},
+    beforeInstall: () => {
+      reported = true
+    }
+  })
+  expect(reported).toBe(false)
+})
+
 test('applyConfig names the install command a skipped install leaves to run', () => {
   const noop: RunCommand = () => {}
   const fullStack: ProjectConfig = {
