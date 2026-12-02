@@ -3,7 +3,13 @@ import type { ProjectConfig, PackageManager } from './config/model.js'
 import { readValidManifest, type ProjectManifest } from './config/project-manifest.js'
 import { detectExistingProject } from './config/detect.js'
 import { readConfigFile } from './config/file.js'
-import { draftToConfigInput, resolveDraft, seedDraft, type ConfigDraft } from './config/draft.js'
+import {
+  draftToConfigInput,
+  resolveDraft,
+  seedDraft,
+  type ConfigDraft,
+  type SeededDraft
+} from './config/draft.js'
 import type { RunCommand } from './scaffold/base-scaffolder.js'
 import type { ConfigProvider } from './prompts.js'
 import {
@@ -235,6 +241,20 @@ function resolveFileConfig(file: string, args: CliArgs): ProjectConfig {
   return resolveConfig({ ...raw, ...fromManifest, capabilities: seeded.capabilities }, opts)
 }
 
+const NO_STACK =
+  'a new project needs at least a frontend or a backend: pass --starter full-stack (or --frontend react --backend express)'
+
+// --yes has no prompt defaults to fall back on, so a stackless new draft names the flags to pass
+function stackedDraft(draft: SeededDraft): SeededDraft {
+  const stackless =
+    draft.mode === 'new' &&
+    draft.starter === 'custom' &&
+    draft.frontend !== 'react' &&
+    draft.backend !== 'express'
+  if (stackless) throw new ConfigError(NO_STACK)
+  return draft
+}
+
 async function resolveCliConfig(
   args: CliArgs,
   targetDir: string,
@@ -244,7 +264,9 @@ async function resolveCliConfig(
 
   const existing = existingProject(targetDir)
   if (args.yes)
-    return resolveDraft(seedDraft(existing, flagsWithDefaultName(args, existing, targetDir)))
+    return resolveDraft(
+      stackedDraft(seedDraft(existing, flagsWithDefaultName(args, existing, targetDir)))
+    )
   if (provider === undefined) throw new Error('interactive run requires a config provider')
   // ask before a cross-major raise, unless the flag already said yes
   const majorUpgrades = args.upgradeBsvDeps

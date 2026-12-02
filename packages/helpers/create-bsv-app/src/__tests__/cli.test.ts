@@ -160,6 +160,12 @@ describe('parseArgs', () => {
 })
 
 describe('run --yes new (flags)', () => {
+  test('with no stack flags, the error names the flags that pick a stack', async () => {
+    await expect(run(['new', join(dir, 'app'), '--yes'])).rejects.toThrow(
+      'a new project needs at least a frontend or a backend: pass --starter full-stack (or --frontend react --backend express)'
+    )
+  })
+
   test('modern new <dir> form derives the project name from the target', async () => {
     const target = join(dir, 'friendly-name')
     await run(['new', target, '--starter', 'express', '--skip-install', '--yes'], undefined, {
