@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals'
 import { walletLogin } from '../wallet-login'
 import { newBuilder } from '../../scaffold/base-app'
+import { loadGenerated } from '../../__tests__/helpers/generated-module'
 
 const ctx = {
   name: 'd',
@@ -54,6 +55,39 @@ describe('wallet-login', () => {
     expect(route?.content).toContain("json({ error: 'invalid proof' })")
     expect(route?.content).not.toContain('result.error')
   })
+  test('server route answers a missing or non-object body with a 400 JSON error', async () => {
+    const route = (walletLogin.files(ctx).server ?? []).find(f => f.path === 'loginRoute.ts')
+    const verified: unknown[] = []
+    const { loginRoute } = loadGenerated(route?.content ?? '', {
+      './auth.js': {
+        verifyAuthProof: async (_w: unknown, proof: { nonce: string }) => {
+          verified.push(proof)
+          return { valid: proof.nonce === 'ok', identityKey: '02ab' }
+        }
+      },
+      './nonceStore.js': { consumeNonce: () => true }
+    }) as { loginRoute: (w: unknown) => (req: unknown, res: unknown) => Promise<void> }
+    const send = async (body: unknown) => {
+      const out: { status: number; json?: unknown } = { status: 200 }
+      const res = {
+        status(code: number) {
+          out.status = code
+          return res
+        },
+        json(value: unknown) {
+          out.json = value
+          return res
+        }
+      }
+      await loginRoute({})({ body }, res)
+      return out
+    }
+    for (const body of [undefined, null, 'proof'])
+      expect(await send(body)).toEqual({ status: 400, json: { error: expect.any(String) } })
+    expect(verified).toEqual([])
+    expect(await send({ nonce: 'ok' })).toEqual({ status: 200, json: { identityKey: '02ab' } })
+  })
+
   test('wallet-login adds a WalletLogin page + route descriptor + server route via baseEdits', () => {
     expect((walletLogin.files(ctx).client ?? []).map(f => f.path)).toContain('WalletLogin.tsx')
     const b = newBuilder()

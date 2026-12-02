@@ -94,6 +94,7 @@ import { consumeNonce } from './nonceStore.js'
 
 export function loginRoute (serverWallet: ProofVerifierWallet) {
   return async (req: Request, res: Response): Promise<void> => {
+    if (req.body == null || typeof req.body !== 'object') { res.status(400).json({ error: 'expected a JSON auth proof' }); return }
     const result = await verifyAuthProof(serverWallet, req.body, { action: 'login' }, consumeNonce)
     if (!result.valid) { res.status(401).json({ error: 'invalid proof' }); return }
     res.json({ identityKey: result.identityKey })
