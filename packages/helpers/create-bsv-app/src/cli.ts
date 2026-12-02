@@ -323,6 +323,27 @@ export async function run(
   return applyConfig(config, targetDir, { runCommand: deps?.runCommand, force: args.force })
 }
 
+function fileListLines(res: RunResult): string[] {
+  const overwritten = res.overwritten ?? []
+  const groups: Array<[string, string[]]> = [
+    ['Written:', res.written.filter(path => !overwritten.includes(path))],
+    ['Overwritten:', overwritten],
+    ['Skipped (already present; pass --force to overwrite):', res.skipped]
+  ]
+  return groups
+    .filter(([, paths]) => paths.length > 0)
+    .flatMap(([title, paths]) => [title, ...paths.map(path => `  ${path}`)])
+}
+
+// no `cd .`: a run in the current directory needs no cd step
+function nextSteps(res: RunResult): string[] {
+  const steps = resolve(res.targetDir) === process.cwd() ? [] : [`cd ${res.targetDir}`]
+  if (getStarter(res.starter ?? '')?.kind === 'repository')
+    return [...steps, 'Follow the starter README for its development commands.']
+  if (res.installed === false && res.installCommand !== undefined) steps.push(res.installCommand)
+  return [...steps, `${res.packageManager ?? 'npm'} run dev`]
+}
+
 /** Where main() prints, and the run it calls; tests replace them. */
 export interface MainIo {
   log: (line: string) => void
@@ -349,8 +370,11 @@ export async function main(
   }
   try {
     const res = await io.run(argv, provider)
-    const verb = res.skipped.length === 0 && res.written.length > 0 ? 'Scaffolded' : 'Updated'
-    log(`\n${verb} ${res.targetDir} (${res.written.length} file(s) written).`)
+    const scaffolded = res.mode !== 'add' && res.skipped.length === 0 && res.written.length > 0
+    log(
+      `\n${scaffolded ? 'Scaffolded' : 'Updated'} ${res.targetDir} (${res.written.length} file(s) written).`
+    )
+    for (const line of fileListLines(res)) log(line)
     for (const line of summaryNotice(argv, res)) log(line)
     if (res.dependencyChanges.length > 0) {
       log('\nDependency ranges:')
@@ -363,13 +387,11 @@ export async function main(
     } else if (res.installed === true) {
       log('\nDependencies installed.')
     }
-    if (getStarter(res.starter ?? '')?.kind === 'repository') {
-      log(
-        `\nNext:\n  cd ${res.targetDir}\n  Follow the starter README for its development commands.`
-      )
-    } else {
-      log(`\nNext:\n  cd ${res.targetDir}\n  ${res.packageManager ?? 'npm'} run dev`)
-    }
+    log(
+      `\nNext:\n${nextSteps(res)
+        .map(step => `  ${step}`)
+        .join('\n')}`
+    )
     log(
       '\nSee the generated README/AGENTS.md when present and bsv-scaffold.json for exact provenance.'
     )

@@ -31,6 +31,13 @@ describe('writeFiles', () => {
     writeFiles([{ path: 'a.txt', content: 'one' }], dir)
     const res = writeFiles([{ path: 'a.txt', content: 'two' }], dir, { force: true })
     expect(res.written).toEqual(['a.txt'])
+    expect(res.overwritten).toEqual(['a.txt'])
     expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('two')
+  })
+
+  test('a forced write of a new file is not reported as overwritten', () => {
+    const res = writeFiles([{ path: 'new.txt', content: 'x' }], dir, { force: true })
+    expect(res.written).toEqual(['new.txt'])
+    expect(res.overwritten).toEqual([])
   })
 })

@@ -72,6 +72,29 @@ test('applyConfig add-mode keeps an installed wallet-connect file unless forced'
   const forced = applyConfig(addConfig, dir, { runCommand: () => {}, force: true })
   expect(forced.written).toContain('src/bsv/auth.ts')
   expect(readFileSync(join(dir, 'src', 'bsv', 'auth.ts'), 'utf8')).not.toBe('// SENTINEL')
+  expect(kept.overwritten).toEqual([])
+  expect(forced.overwritten).toContain('src/bsv/auth.ts')
+  expect(forced.overwritten).not.toContain('src/bsv/useTransactions.ts')
+  expect(forced.mode).toBe('add')
+})
+
+test('applyConfig names the install command a skipped install leaves to run', () => {
+  const noop: RunCommand = () => {}
+  const fullStack: ProjectConfig = {
+    ...newConfig,
+    packageManager: 'pnpm',
+    stack: { ...newConfig.stack, backend: { framework: 'express' } },
+    targets: { client: 'client', server: 'server' }
+  }
+  const multi = applyConfig(fullStack, join(dir, 'multi'), { runCommand: noop })
+  expect(multi.installCommand).toBe('pnpm run install:apps')
+  expect(multi.mode).toBe('new')
+  const single = applyConfig(newConfig, join(dir, 'single'), { runCommand: noop })
+  expect(single.installCommand).toBe('npm install')
+  const installed = applyConfig({ ...newConfig, install: true }, join(dir, 'installed'), {
+    runCommand: noop
+  })
+  expect(installed.installCommand).toBeUndefined()
 })
 
 test('applyConfig carries the resolved pulled list on the result', () => {

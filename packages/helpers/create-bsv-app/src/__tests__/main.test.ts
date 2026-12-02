@@ -56,6 +56,44 @@ describe('main', () => {
     expect(none.out).toContain('  npm run dev')
   })
 
+  test('a run in the current directory prints no cd line', async () => {
+    for (const targetDir of ['.', process.cwd()]) {
+      const { out } = await runMain(['--yes'], { ...base, targetDir })
+      expect(out).toContain('Next:\n  npm run dev')
+      expect(out).not.toContain('cd ')
+    }
+  })
+
+  test('an add run prints Updated even when every file was written', async () => {
+    const { out } = await runMain(['add', '--yes'], { ...base, mode: 'add' })
+    expect(out).toContain('Updated my-app (1 file(s) written).')
+    expect(out).not.toContain('Scaffolded')
+  })
+
+  test('lists the files written, overwritten and skipped', async () => {
+    const { out } = await runMain(['add', '--force', '--yes'], {
+      ...base,
+      mode: 'add',
+      written: ['src/bsv/a.ts', 'src/bsv/b.ts'],
+      overwritten: ['src/bsv/b.ts'],
+      skipped: ['src/bsv/c.ts']
+    })
+    expect(out).toContain('Written:\n  src/bsv/a.ts\n')
+    expect(out).toContain('Overwritten:\n  src/bsv/b.ts\n')
+    expect(out).toContain('Skipped (already present; pass --force to overwrite):\n  src/bsv/c.ts')
+    expect(out).not.toContain('Written:\n  src/bsv/a.ts\n  src/bsv/b.ts')
+  })
+
+  test('after --skip-install, Next names the install command before the dev command', async () => {
+    const { out } = await runMain(['--skip-install', '--yes'], {
+      ...base,
+      installed: false,
+      packageManager: 'pnpm',
+      installCommand: 'pnpm run install:apps'
+    })
+    expect(out).toContain('Next:\n  cd my-app\n  pnpm run install:apps\n  pnpm run dev')
+  })
+
   test('prints the pulled notice and dependency changes after the summary', async () => {
     const { out } = await runMain(['--capabilities', 'tx-core', '--yes'], {
       ...base,

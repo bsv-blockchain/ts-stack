@@ -1,4 +1,4 @@
-import type { ProjectConfig, PulledCapability } from './config/model.js'
+import type { Mode, ProjectConfig, PulledCapability } from './config/model.js'
 import { layoutOf } from './config/model.js'
 import type { TargetKey, WriteResult } from './engine.js'
 import { writeFiles, planPlacement } from './engine.js'
@@ -15,16 +15,22 @@ import { OWNED_PACKAGES } from './capabilities/versions.js'
 import type { RunCommand } from './scaffold/base-scaffolder.js'
 import { defaultRunCommand } from './scaffold/run-command.js'
 import { installProject } from './scaffold/install.js'
+import { getStarter } from './starters.js'
 
 export interface RunResult {
+  mode?: Mode
   targetDir: string
   deps: Record<TargetKey, Record<string, string>>
   written: string[]
   skipped: string[]
+  /** Paths in `written` that replaced an existing file (add mode). */
+  overwritten?: string[]
   dependencyChanges: DependencyChange[]
   /** Capabilities added because a selected one requires them. */
   pulled: PulledCapability[]
   installed?: boolean
+  /** The command a skipped install leaves to run from the project root (new generated projects). */
+  installCommand?: string
   packageManager?: ProjectConfig['packageManager']
   starter?: string
 }
@@ -58,8 +64,17 @@ export function addCapabilities(
     deps: placement.deps,
     dependencyChanges,
     written: [...util.written, ...glue.written, ...agents.written, MANIFEST_FILE],
-    skipped: util.skipped
+    skipped: util.skipped,
+    // AGENTS.md and the manifest are always regenerated, so only capability files count
+    overwritten: [...util.overwritten, ...glue.overwritten]
   }
+}
+
+// a generated full-stack project installs both apps through its root runner
+function skippedInstallCommand(config: ProjectConfig): string | undefined {
+  if (config.install || getStarter(config.starter)?.kind === 'repository') return undefined
+  const pm = config.packageManager
+  return layoutOf(config.stack) === 'monorepo' ? `${pm} run install:apps` : `${pm} install`
 }
 
 export function applyConfig(
@@ -70,6 +85,7 @@ export function applyConfig(
   if (config.mode === 'new') {
     const r = scaffoldNewProject(config, targetDir, { runCommand: opts.runCommand })
     return {
+      mode: 'new',
       targetDir,
       deps: r.deps,
       written: r.written,
@@ -77,6 +93,7 @@ export function applyConfig(
       dependencyChanges: r.dependencyChanges,
       pulled: config.pulled ?? [],
       installed: config.install,
+      installCommand: skippedInstallCommand(config),
       packageManager: config.packageManager,
       starter: config.starter
     }
@@ -86,10 +103,12 @@ export function applyConfig(
     runCommand: opts.runCommand
   })
   return {
+    mode: 'add',
     targetDir,
     deps: r.deps,
     written: r.written,
     skipped: r.skipped,
+    overwritten: r.overwritten,
     dependencyChanges: r.dependencyChanges,
     pulled: config.pulled ?? [],
     installed: config.install,
