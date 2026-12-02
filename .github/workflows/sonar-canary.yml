@@ -1,0 +1,33 @@
+name: Sonar CI scan canary
+
+# Temporary measurement only. This workflow exists on one draft branch and is
+# never merged. It does not change the repository analysis gate.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+
+permissions: {}
+
+jobs:
+  scan:
+    name: Canary / CI-based Sonar scan
+    if: github.head_ref == 'claude/sonar-ci-scan-canary' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record runner capacity
+        run: nproc && free -g
+      - uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_SCANNER_JAVA_OPTS: -Xmx4g
+      - name: Record peak memory
+        if: always()
+        run: free -g
