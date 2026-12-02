@@ -17,7 +17,6 @@ allowBuilds:
   better-sqlite3: true
   esbuild: true
   mongodb-memory-server: true
-  sqlite3: true
   unrs-resolver: true
 # Reject registry-bypassing git, URL, and local references introduced by
 # transitive dependencies. Workspace-owned direct links remain explicit.

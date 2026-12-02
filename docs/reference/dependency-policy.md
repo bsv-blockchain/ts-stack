@@ -303,10 +303,14 @@ Two paths have no compatible upstream release:
   in `tar` 8. A parent-scoped `tar` 8.0.2 selector was rehearsed and
   withdrawn: `node-gyp` downloads Node headers through the `tar` 7 stream
   API, which `tar` 8 removes (`TypeError: extract needs input or file`), so
-  the WAB `better-sqlite3` build failed. These advisories stay open in the
-  workspace and WAB until `sqlite3` and `node-gyp` admit `tar` 8. Both parents
-  run `tar` only to extract their own source or Node header archives during a
-  native build.
+  the WAB `better-sqlite3` build failed. The repair removes `sqlite3`, the
+  only package that brought `tar` and `node-gyp` into either graph. The
+  private wallet-toolbox examples package listed it as an unused development
+  dependency. WAB used it only as the knex client for development and tests;
+  those now use `better-sqlite3`, which WAB already installs through
+  `@bsv/wallet-toolbox`, and the WAB image rebuilds only that binding. A WAB
+  deployment that sets `DB_CLIENT=sqlite3` must set `better-sqlite3`;
+  production deployments use `mysql2`.
 
 No public npm package changes.
 

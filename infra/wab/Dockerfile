@@ -4,7 +4,7 @@
 # Base version 24.22.3-alpine3.24; the digest is the authoritative build input.
 FROM node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS builder
 
-# Install build tools for native modules (sqlite3, etc.)
+# Install build tools for native modules (better-sqlite3)
 RUN apk add --no-cache g++ make python3
 
 WORKDIR /app
@@ -13,7 +13,7 @@ WORKDIR /app
 COPY package*.json ./
 COPY tsconfig.json ./
 RUN npm ci --ignore-scripts \
- && npm rebuild better-sqlite3 sqlite3
+ && npm rebuild better-sqlite3
 
 # Copy the source needed for the build
 COPY src ./src
