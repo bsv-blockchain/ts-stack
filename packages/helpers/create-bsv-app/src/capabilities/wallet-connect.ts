@@ -47,9 +47,11 @@ function clientConfig(ctx: CapabilityContext): string {
 // Base URL of the server API. Defaults to the dev server; set VITE_API_URL in production
 // (or whenever the client is served from a different origin than the API).
 const configuredApiUrl = import.meta.env.VITE_API_URL
-if (import.meta.env.PROD && configuredApiUrl == null) {
-  throw new Error('VITE_API_URL is required in production')
-}
+// vite.config.ts fails a production build without VITE_API_URL. A build that skipped that check still loads (a
+// throw here would leave the bundler only the throw, so a blank page), and every API call reports this instead.
+export const API_CONFIG_ERROR = import.meta.env.PROD && configuredApiUrl == null
+  ? 'VITE_API_URL was not set when this app was built: set it to your API\\'s HTTPS URL and build again'
+  : null
 const parsedApiUrl = new URL(configuredApiUrl ?? 'http://localhost:3000')
 const localDevelopment = parsedApiUrl.protocol === 'http:' &&
   (parsedApiUrl.hostname === 'localhost' || parsedApiUrl.hostname === '127.0.0.1' || parsedApiUrl.hostname === '[::1]')
@@ -65,13 +67,13 @@ const configuredNetwork = import.meta.env.VITE_BSV_NETWORK ?? '${ctx.network}'
 if (configuredNetwork !== 'main' && configuredNetwork !== 'test' && configuredNetwork !== 'ttn') {
   throw new Error('VITE_BSV_NETWORK must be main, test, or ttn')
 }
-export const BSV_NETWORK = configuredNetwork
+export const BSV_NETWORK: 'main' | 'test' | 'ttn' = configuredNetwork
 `
 }
 
 const API_CLIENT = `// One bounded client for every generated API request. It refuses redirects so
 // proofs, identities, and future credentials never move to another network authority.
-import { API_BASE_URL, API_ORIGIN } from './config.js'
+import { API_BASE_URL, API_CONFIG_ERROR, API_ORIGIN } from './config.js'
 
 const API_TIMEOUT_MS = 10_000
 const MAX_API_REQUEST_BYTES = 1024 * 1024
@@ -129,6 +131,7 @@ async function readBoundedBody (response: Response): Promise<Uint8Array<ArrayBuf
 }
 
 export async function apiFetch (path: string, init: RequestInit = {}): Promise<Response> {
+  if (API_CONFIG_ERROR !== null) throw new Error(API_CONFIG_ERROR)
   if (init.body != null && typeof init.body !== 'string') {
     throw new TypeError('API request body must be a string')
   }
@@ -312,7 +315,7 @@ import { useState, useCallback, useEffect, type ReactNode } from 'react'
 import type { WalletInterface } from '@bsv/sdk'
 import { connectDesktopWallet } from './walletAcquisition.js'
 import { useWalletConnection } from './useWalletConnection.js'
-import { WalletCtx } from './useWallet.js'
+import { WalletCtx, type ConnectStatus } from './useWallet.js'
 
 function errorMessage (e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -508,7 +511,7 @@ export function ConnectWallet () {
 
 // Client files and React behaviour are described only when the layout writes the client.
 const CLIENT_HOW = `- Connecting is a small state machine: it tries the desktop/extension wallet first; if that fails it opens a modal that shows the wallet's own error and offers to pair a mobile wallet over a relay (QR, with expiry and a refresh) or to get BSV Browser. The connected wallet lives in React context, reachable anywhere via \`useWallet()\`.`
-const CLIENT_API = `- Every generated API call uses \`apiClient.ts\`: safe fixed-origin paths, no redirects or credentials, a 10-second whole-response deadline, 1 MiB request/response ceilings, validated unencoded lengths, and strict UTF-8 JSON. Production requires an explicit HTTPS \`VITE_API_URL\`.`
+const CLIENT_API = `- Every generated API call uses \`apiClient.ts\`: safe fixed-origin paths, no redirects or credentials, a 10-second whole-response deadline, 1 MiB request/response ceilings, validated unencoded lengths, and strict UTF-8 JSON. Production requires an explicit HTTPS \`VITE_API_URL\` (set it in the build environment or a \`.env.production\` file in the client); in new glued projects the generated \`vite.config.ts\` fails \`npm run build\` without it, and splits \`@bsv/sdk\` into its own chunk.`
 const CLIENT_USAGE = `- \`config.ts\` (client) — \`API_BASE_URL\` (from \`VITE_API_URL\`, default \`http://localhost:3000\`); the server base every fetch helper targets.
 - \`apiClient.ts\` (client) — the shared bounded, redirect-free client used by generated identity, login, and signed-request calls.
 - \`serverIdentity.ts\` (client) — \`getServerIdentity()\` fetches + caches the server's identity key from \`GET /api/identity\`.

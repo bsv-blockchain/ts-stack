@@ -6,6 +6,7 @@ import type { Capability, CapabilityContext, BaseBuilder, RouteDef } from '../ty
 export const BASE_FILES = {
   main: 'src/main.tsx',
   app: 'src/App.tsx',
+  viteConfig: 'vite.config.ts',
   server: 'src/index.ts'
 } as const
 
@@ -39,20 +40,49 @@ createRoot(document.getElementById('root')!).render(
 )
 `
 
-export const APP_TEMPLATE = `import { BrowserRouter, Routes, Route } from 'react-router-dom'
+// Demo pages load on demand (React.lazy), so the first page does not carry every demo's code.
+export const APP_TEMPLATE = `import { lazy, Suspense } from 'react'
+import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { Home } from './bsv/Home'
 /*{{app.imports}}*/
 
 export default function App () {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Home />} />
-        {/*{{app.routes}}*/}
-      </Routes>
+      <Suspense fallback={<main className="bsv-page"><p>Loading…</p></main>}>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          {/*{{app.routes}}*/}
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   )
 }
+`
+
+// Replaces create-vite's vite.config.ts in new glued projects: same React plugin, plus a production-build check
+// for VITE_API_URL and @bsv/sdk in its own chunk.
+export const VITE_CONFIG_TEMPLATE = `import { defineConfig, loadEnv } from 'vite'
+import react from '@vitejs/plugin-react'
+
+// https://vite.dev/config/
+export default defineConfig(({ command, mode }) => {
+  // A production build bakes in the API's URL. Fail here rather than ship a page with no server to call.
+  if (command === 'build' && mode === 'production' && (loadEnv(mode, process.cwd(), 'VITE_').VITE_API_URL ?? '') === '') {
+    throw new Error('VITE_API_URL is required for a production build: set it to your API\\'s HTTPS URL, e.g. VITE_API_URL=https://api.example.com npm run build')
+  }
+  return {
+    plugins: [react()],
+    build: {
+      rolldownOptions: {
+        output: {
+          // @bsv/sdk changes less often than the app, so in its own chunk browsers keep it cached.
+          codeSplitting: { groups: [{ name: 'bsv-sdk', test: /node_modules[\\\\/]@bsv[\\\\/]sdk[\\\\/]/ }] }
+        }
+      }
+    }
+  }
+})
 `
 
 export const SERVER_TEMPLATE = `import http from 'node:http'
@@ -219,6 +249,16 @@ export function routeImports(routes: RouteDef[]): string {
   return routes.map(r => `import { ${r.component} } from '${r.importPath}'`).join('\n')
 }
 
+// The same pages as React.lazy components, for the generated App.tsx.
+function lazyRouteImports(routes: RouteDef[]): string {
+  return routes
+    .map(
+      r =>
+        `const ${r.component} = lazy(async () => ({ default: (await import('${r.importPath}')).${r.component} }))`
+    )
+    .join('\n')
+}
+
 export function routeJsx(routes: RouteDef[]): string {
   return routes.map(r => `<Route path="${r.path}" element={<${r.component} />} />`).join('\n')
 }
@@ -244,7 +284,7 @@ export function assembleBaseFile(template: string, b: BaseBuilder, ctx: Capabili
     }
   }
   // app imports = explicit imports + one generated import per route descriptor
-  const appImports = [...b.app.imports, routeImports(b.app.routes)]
+  const appImports = [...b.app.imports, lazyRouteImports(b.app.routes)]
     .filter(s => s.length > 0)
     .join('\n')
   // Generated base files (Home, server entry) live at <target>/src/ but import glue from bsvDir.
@@ -305,6 +345,7 @@ export function assembleAndWrite(
       assembleBaseFile(HOME_TEMPLATE, builder, ctx),
       result.client
     )
+    write(dirs.clientDir, BASE_FILES.viteConfig, VITE_CONFIG_TEMPLATE, result.client)
   }
   if (dirs.serverDir != null) {
     write(

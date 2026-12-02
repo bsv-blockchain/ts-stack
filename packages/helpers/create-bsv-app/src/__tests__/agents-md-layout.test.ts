@@ -69,6 +69,7 @@ function existingPaths(config: ProjectConfig, caps: Capability[]): Set<string> {
     paths.add(rel(client, 'src/main.tsx'))
     paths.add(rel(client, 'src/App.tsx'))
     if (glued) paths.add(rel(client, `${config.bsvDir}/Home.tsx`))
+    if (glued) paths.add(rel(client, 'vite.config.ts'))
   }
   if (server != null) {
     paths.add(rel(server, 'src/index.ts'))

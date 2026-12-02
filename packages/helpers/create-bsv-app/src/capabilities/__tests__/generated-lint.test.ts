@@ -58,3 +58,31 @@ describe('generated client .tsx files', () => {
     }
   )
 })
+
+describe('generated client files', () => {
+  // Unresolved identifiers (TS2304), e.g. a type left behind when code moves between files. Module
+  // resolution is not set up here, so only that diagnostic is checked; the scaffold's own tsc covers the rest.
+  const clientFiles = registry.flatMap(cap =>
+    (cap.files(ctx).client ?? []).filter(f => /\.tsx?$/.test(f.path))
+  )
+  test.each(clientFiles.map(f => [f.path, f.content]))('%s names nothing it does not declare or import', (path, content) => {
+    const options: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      jsx: ts.JsxEmit.Preserve,
+      noEmit: true,
+      noResolve: true,
+      types: []
+    }
+    const host = ts.createCompilerHost(options)
+    const getSourceFile = host.getSourceFile.bind(host)
+    host.getSourceFile = (fileName, version) =>
+      fileName === path ? ts.createSourceFile(fileName, content, version) : getSourceFile(fileName, version)
+    const program = ts.createProgram([path], options, host)
+    const unresolved = ts
+      .getPreEmitDiagnostics(program)
+      .filter(d => d.code === 2304 && d.file?.fileName === path)
+      .map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
+    expect(unresolved).toEqual([])
+  })
+})

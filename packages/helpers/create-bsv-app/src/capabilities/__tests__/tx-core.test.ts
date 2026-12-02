@@ -124,7 +124,9 @@ describe('tx-core generated app', () => {
   test('App routes /transactions and Home links to it', () => {
     const app = assembleBaseFile(APP_TEMPLATE, builder, ctx)
     expect(app).toContain('<Route path="/transactions" element={<TransactionsDemo />} />')
-    expect(app).toContain("import { TransactionsDemo } from './bsv/TransactionsDemo'")
+    expect(app).toContain(
+      "const TransactionsDemo = lazy(async () => ({ default: (await import('./bsv/TransactionsDemo')).TransactionsDemo }))"
+    )
     expect(assembleBaseFile(HOME_TEMPLATE, builder, ctx)).toContain(
       '<Link to="/transactions">Transactions →</Link>'
     )

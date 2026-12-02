@@ -63,7 +63,6 @@ describe('wallet-connect', () => {
     expect(apiClient?.content).toContain("response.headers.get('content-encoding')")
     expect(apiClient?.content).toContain('API request body must be a string')
     expect(apiClient?.content).toContain("new TextDecoder('utf-8', { fatal: true })")
-    expect(config?.content).toContain('VITE_API_URL is required in production')
     expect(config?.content).toContain("parsedApiUrl.protocol !== 'https:'")
     expect(config?.content).toContain('VITE_BSV_NETWORK must be main, test, or ttn')
   })
@@ -95,7 +94,8 @@ describe('wallet-connect', () => {
     const sources: Record<string, string> = {
       'apiClient.ts': apiClient?.content ?? '',
       'config.ts':
-        "export const API_BASE_URL = 'http://localhost:3000'\nexport const API_ORIGIN = 'http://localhost:3000'\n"
+        "export const API_BASE_URL = 'http://localhost:3000'\nexport const API_ORIGIN = 'http://localhost:3000'\n" +
+        'export const API_CONFIG_ERROR: string | null = null\n'
     }
     const options: ts.CompilerOptions = {
       target: ts.ScriptTarget.ES2022,
@@ -389,5 +389,37 @@ describe('bsv.css', () => {
     const css = walletConnect.files(ctx).client?.find(f => f.path === 'bsv.css')?.content as string
     expect(css).toMatch(/\.bsv-connected code \{[^}]*background: (none|transparent)/)
     expect(css).toMatch(/\.bsv-connected code \{[^}]*color: inherit/)
+  })
+})
+
+describe('generated client config without VITE_API_URL in a production build', () => {
+  // Evaluates config.ts and apiClient.ts with import.meta.env as a production build without VITE_API_URL sees it.
+  const files = walletConnect.files(ctx).client ?? []
+  const evaluate = (name: string, modules: Record<string, unknown>) => {
+    const source = (files.find(f => f.path === name)?.content as string).replace(
+      /import\.meta\.env/g,
+      '__env'
+    )
+    const code = ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+    }).outputText
+    const exports: Record<string, unknown> = {}
+    new Function('require', 'exports', '__env', code)(
+      (id: string) => modules[id],
+      exports,
+      { PROD: true, DEV: false }
+    )
+    return exports
+  }
+  test('config.ts loads (no module-level throw for the bundler to fold into a blank page)', () => {
+    const config = evaluate('config.ts', {})
+    expect(config.API_CONFIG_ERROR).toEqual(expect.stringContaining('VITE_API_URL'))
+  })
+  test('every API call then fails with that message', async () => {
+    const config = evaluate('config.ts', {})
+    const client = evaluate('apiClient.ts', { './config.js': config })
+    await expect((client.apiFetch as (p: string) => Promise<unknown>)('/api/identity')).rejects.toThrow(
+      'VITE_API_URL'
+    )
   })
 })
