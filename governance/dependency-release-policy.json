@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-01",
+  "lastReviewed": "2026-12-02",
   "owner": "ts-stack-maintainers",
   "routineUpdates": {
     "dependabotConfig": ".github/dependabot.yml",
@@ -156,11 +156,11 @@
     "closeImplementationWaveAfterPublication": false
   },
   "overrideRemovalReview": {
-    "reviewedAt": "2026-12-01",
-    "method": "Rehearsed removal of the engine.io substitution after GHSA-v775-f652-7rv6 made its selected 6.6.10 release vulnerable. The selector engine.io@<6.6.10 matched the socket.io range ~6.6.0 and replaced it with the exact 6.6.10 release, so the frozen graph could not take a later patch. Removed the selector, its exception and its registry row together. The unmodified socket.io 4.8.3 range then resolves engine.io 6.6.13 with ws 8.23.1. The other 26 selector/value registrations remain unchanged with their existing removal evidence.",
-    "retainedCount": 26,
-    "result": "One temporary repair retired with no advisory exclusion, threshold change, provenance exception or public application-wallet API change. The AuthSocket suite, the frozen graph and the unexcluded high-severity audit qualify the retirement. The Puppeteer/Chromium-BiDi and Zod 4 repairs from the 2026-10-23 rehearsal remain open. The qs 6.16.0 substitution selects a release affected by the moderate advisory GHSA-6pq8-jhm2-2vcw and needs its own review.",
-    "nextReview": "Rehearse removal monthly and after changes to the governed upstream dependencies; the recheck of Puppeteer/Chromium-BiDi provenance and the mutation-server-protocol/Zod security floor was due by 2026-12-01 and is not part of this rehearsal; review the qs floor by 2027-01-01."
+    "reviewedAt": "2026-12-02",
+    "method": "Rehearsed removal of the engine.io substitution after GHSA-v775-f652-7rv6 made its selected 6.6.10 release vulnerable. The selector engine.io@<6.6.10 matched the socket.io range ~6.6.0 and replaced it with the exact 6.6.10 release, so the frozen graph could not take a later patch. Removed the selector, its exception and its registry row together. The unmodified socket.io 4.8.3 range then resolves engine.io 6.6.13 with ws 8.23.1. On 2026-12-02, GHSA-37g9-w4hg-h9qr and the tar 7 advisory family arrived with no compatible upstream release: engine.io-client 6.6.8 constrains ws to ~8.21.0, and sqlite3 6.0.1 and node-gyp 13.1.0 constrain tar to ^7. A lockfile refresh within declared ranges cleared every other path. Six parent-scoped selectors were added under two registered exceptions; the other 26 selector/value registrations remain unchanged with their existing removal evidence.",
+    "retainedCount": 32,
+    "result": "One temporary repair retired and two parent-scoped repairs added, with no advisory exclusion, threshold change, provenance exception or public application-wallet API change. The frozen graphs and the unexcluded high-severity audits of the workspace and all eight infrastructure locks qualify the change; the WAB Linux image build qualifies tar 8 under sqlite3 and node-gyp. The Puppeteer/Chromium-BiDi and Zod 4 repairs from the 2026-10-23 rehearsal remain open. The qs 6.16.0 substitution selects a release affected by the moderate advisory GHSA-6pq8-jhm2-2vcw and needs its own review.",
+    "nextReview": "Rehearse removal monthly and after changes to the governed upstream dependencies; the recheck of Puppeteer/Chromium-BiDi provenance and the mutation-server-protocol/Zod security floor was due by 2026-12-01 and is not part of this rehearsal; review the qs floor by 2027-01-01; rehearse removal of the engine.io-client ws and sqlite3/node-gyp tar selectors after each upstream release, and by 2027-01-02."
   },
   "overrideRegistry": [
     {
@@ -323,6 +323,48 @@
       "selector": "zod@>=4.0.0 <4.6.6",
       "value": "4.6.7",
       "exceptionId": "zod4-mutation-protocol-security-floor"
+    },
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "engine.io-client>ws",
+      "value": "8.23.1",
+      "exceptionId": "engine-io-client-ws-advisory-override"
+    },
+    {
+      "source": "infra/message-box-server/package.json",
+      "selector": "engine.io-client",
+      "value": {
+        "ws": "8.23.1"
+      },
+      "exceptionId": "engine-io-client-ws-advisory-override"
+    },
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "sqlite3>tar",
+      "value": "8.0.2",
+      "exceptionId": "sqlite3-node-gyp-tar-advisory-override"
+    },
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "node-gyp>tar",
+      "value": "8.0.2",
+      "exceptionId": "sqlite3-node-gyp-tar-advisory-override"
+    },
+    {
+      "source": "infra/wab/package.json",
+      "selector": "sqlite3",
+      "value": {
+        "tar": "8.0.2"
+      },
+      "exceptionId": "sqlite3-node-gyp-tar-advisory-override"
+    },
+    {
+      "source": "infra/wab/package.json",
+      "selector": "node-gyp",
+      "value": {
+        "tar": "8.0.2"
+      },
+      "exceptionId": "sqlite3-node-gyp-tar-advisory-override"
     }
   ],
   "scheduledVerification": {

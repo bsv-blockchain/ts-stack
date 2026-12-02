@@ -272,9 +272,45 @@ lists router fixes and stricter path and session validation for 8.5.1 to
 8.5.3; the site build and its built-link check pass. Its peer and Node
 requirements fit the existing toolchain; the two new type peers are optional
 and already present. `cross-spawn` 7.1.2 was two days old at review; release age is an
-advisory reminder and the provenance policy accepted the install. No override
-is added. No public npm package changes, and this source change does not
-release packages or deploy service images.
+advisory reminder and the provenance policy accepted the install. No public
+npm package changes, and this source change does not release packages or
+deploy service images.
+
+## December 2 ws and tar advisory repair
+
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+affects `ws` releases below 7.5.14 and 8.0.0 to 8.22.2. The workspace lock
+selects `ws` 7.5.14 under Metro and 8.23.1 for the WebRTPay, wallet relay and
+wallet-toolbox importers, Puppeteer and jsdom, all within their declared
+ranges. `socket.io-adapter` 2.5.9 declares `ws` `^8.23.0`, so the workspace
+and Message Box take it in place of 2.5.8. Six infrastructure locks select
+`ws` 8.23.1. Message Box also takes `websocket-driver` 0.8.3 for the critical
+[GHSA-c4gv-fww2-jp3r](https://github.com/advisories/GHSA-c4gv-fww2-jp3r),
+[GHSA-v36f-rjg3-3v46](https://github.com/advisories/GHSA-v36f-rjg3-3v46) and
+[GHSA-9g4r-f5gq-qjrr](https://github.com/advisories/GHSA-9g4r-f5gq-qjrr).
+
+Two paths have no compatible upstream release, so they add parent-scoped
+overrides under two registered exceptions:
+
+- `engine.io-client` 6.6.8, its newest release, constrains `ws` to `~8.21.0`.
+  The workspace selector `engine.io-client>ws` and the Message Box override
+  `engine.io-client: { ws }` select 8.23.1, the release that `engine.io`
+  6.6.13 already uses. The `ws` 8 client API is unchanged. Exception:
+  `engine-io-client-ws-advisory-override`.
+- `sqlite3` 6.0.1 and `node-gyp` 12 and 13 constrain `tar` to `^7`. The
+  [GHSA-mhqm-9wj8-w7r4](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4)
+  symlink-escape family and the related PAX parser advisories are fixed only
+  in `tar` 8, and 8.0.2 is the first release that fixes all of them. The
+  workspace selectors `sqlite3>tar` and `node-gyp>tar` and the matching WAB
+  overrides select 8.0.2. Both parents run `tar` only for a from-source
+  `sqlite3` build, and the prebuilt install does not run it. `tar` 8 removes
+  the `sync` option and stream extraction that those build paths use, so the
+  WAB Linux image build is the compatibility proof. `tar` 8.0.2 was four days
+  old at review and carries SLSA provenance from the `isaacs/node-tar`
+  workflow. Exception: `sqlite3-node-gyp-tar-advisory-override`.
+
+Remove each selector when its parent declares a range that admits the patched
+release. No public npm package changes.
 
 Moderate and low findings remain in both graphs and do not fail the
 high-severity gate. The `minimatch` and `glob` findings in the Jest, Stryker
@@ -395,7 +431,7 @@ retains the middleware API used here; Node and Express peer requirements fit the
 existing toolchain. Only that importer reference is added to the generated lock.
 No package resolution, production route, runtime dependency or wallet graph changes.
 
-The combined workspace and standalone registries carry 30 audited dependency overrides, including:
+The combined workspace and standalone registries carry 36 audited dependency overrides, including:
 
 - Jest 30.4.2 still constrains parts of its reporting and coverage graph to
   minimatch releases with older `brace-expansion` ranges. The follow-up
