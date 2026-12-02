@@ -200,7 +200,9 @@ describe('assembleAndWrite', () => {
     })
     const appTsx = readFileSync(join(dir, 'client/src/App.tsx'), 'utf8')
     expect(appTsx).toContain('<Route path="/x" element={<X />} />') // generated from the descriptor
-    expect(appTsx).toContain("const X = lazy(async () => ({ default: (await import('./bsv/X')).X }))") // lazy import generated too
+    expect(appTsx).toContain(
+      "const X = lazy(async () => ({ default: (await import('./bsv/X')).X }))"
+    ) // lazy import generated too
     expect(appTsx).toContain('<Suspense fallback=')
     expect(appTsx).toContain("import { lazy, Suspense } from 'react'")
     const serverIndex = readFileSync(join(dir, 'server/src/index.ts'), 'utf8')
@@ -297,7 +299,9 @@ describe('generated server entry', () => {
     const b = newBuilder()
     b.server.setup.push('attachWs(server)')
     const withSetup = assembleBaseFile(SERVER_TEMPLATE, b, CTX)
-    expect(withSetup.indexOf('attachWs(server)')).toBeLessThan(withSetup.indexOf('app.use((err: unknown'))
+    expect(withSetup.indexOf('attachWs(server)')).toBeLessThan(
+      withSetup.indexOf('app.use((err: unknown')
+    )
   })
   test('the error handler answers JSON with the 4xx status, and a generic 500 otherwise', () => {
     const start = source.indexOf('app.use((err: unknown')
@@ -354,7 +358,11 @@ describe('generated vite.config.ts', () => {
     new Function('require', 'exports', code)((id: string) => modules[id], exports)
     return exports.default as (o: { command: string; mode: string }) => {
       plugins: unknown[]
-      build: { rolldownOptions: { output: { codeSplitting: { groups: Array<{ name: string; test: RegExp }> } } } }
+      build: {
+        rolldownOptions: {
+          output: { codeSplitting: { groups: Array<{ name: string; test: RegExp }> } }
+        }
+      }
     }
   }
   afterEach(() => {

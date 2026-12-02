@@ -633,7 +633,7 @@ const PHONE_WALLET_ABORT = `- A paired phone wallet (wallet-relay ${WALLET_RELAY
 // Where the helpers were written, and how to use them on a side that did not get them.
 function placement(ctx: CapabilityContext): string {
   if (ctx.layout === 'monorepo')
-    return 'They are written to the client, which the demo uses; copy them to the server\'s `src/bsv` (and add `@bsv/wallet-helper` there) when the server builds transactions too.'
+    return "They are written to the client, which the demo uses; copy them to the server's `src/bsv` (and add `@bsv/wallet-helper` there) when the server builds transactions too."
   return `They are written to the ${layoutHasRole(ctx.layout, 'client') ? 'client' : 'server'}.`
 }
 
@@ -706,7 +706,9 @@ export const txCore: Capability = {
       { path: 'transactions.ts', content: TRANSACTIONS_SOURCE }
     ]
     const demo = { path: 'TransactionsDemo.tsx', content: TRANSACTIONS_DEMO_SOURCE }
-    return ctx.layout === 'monorepo' ? { client: [...helpers, demo] } : { shared: helpers, client: [demo] }
+    return ctx.layout === 'monorepo'
+      ? { client: [...helpers, demo] }
+      : { shared: helpers, client: [demo] }
   },
   baseEdits: ({ builder, ctx }: { builder: BaseBuilder; ctx: CapabilityContext }) => {
     builder.app.routes.push({

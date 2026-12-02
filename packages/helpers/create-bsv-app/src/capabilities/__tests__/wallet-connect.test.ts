@@ -312,9 +312,9 @@ function renderConnect(
   wallet: { status: string; error?: string | null; identityKey?: string },
   session: unknown = null
 ) {
-  const source = (
-    walletConnect.files({ ...ctx, layout }).client?.find(f => f.path === 'ConnectWallet.tsx')
-  )?.content as string
+  const source = walletConnect
+    .files({ ...ctx, layout })
+    .client?.find(f => f.path === 'ConnectWallet.tsx')?.content as string
   const jsx = (type: unknown, props: Record<string, unknown>): Node => ({ type, props })
   const actions = { connect: async () => {}, connectMobile: async () => {}, cancel: () => {} }
   const exports = loadGenerated(
@@ -404,11 +404,10 @@ describe('generated client config without VITE_API_URL in a production build', (
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
     }).outputText
     const exports: Record<string, unknown> = {}
-    new Function('require', 'exports', '__env', code)(
-      (id: string) => modules[id],
-      exports,
-      { PROD: true, DEV: false }
-    )
+    new Function('require', 'exports', '__env', code)((id: string) => modules[id], exports, {
+      PROD: true,
+      DEV: false
+    })
     return exports
   }
   test('config.ts loads (no module-level throw for the bundler to fold into a blank page)', () => {
@@ -418,8 +417,8 @@ describe('generated client config without VITE_API_URL in a production build', (
   test('every API call then fails with that message', async () => {
     const config = evaluate('config.ts', {})
     const client = evaluate('apiClient.ts', { './config.js': config })
-    await expect((client.apiFetch as (p: string) => Promise<unknown>)('/api/identity')).rejects.toThrow(
-      'VITE_API_URL'
-    )
+    await expect(
+      (client.apiFetch as (p: string) => Promise<unknown>)('/api/identity')
+    ).rejects.toThrow('VITE_API_URL')
   })
 })

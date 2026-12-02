@@ -44,13 +44,18 @@ describe('expressSkeletonScaffolder server env', () => {
     throw new Error('should not run a command')
   }
   const scaffold = (target: string, name?: string): void =>
-    expressSkeletonScaffolder.scaffold({ kind: 'backend', target: { framework: 'express' } }, target, {
-      packageManager: 'npm',
-      runCommand: noCommand,
-      ...(name === undefined ? {} : { name })
-    })
+    expressSkeletonScaffolder.scaffold(
+      { kind: 'backend', target: { framework: 'express' } },
+      target,
+      {
+        packageManager: 'npm',
+        runCommand: noCommand,
+        ...(name === undefined ? {} : { name })
+      }
+    )
   const keyIn = (target: string): string =>
-    /^SERVER_PRIVATE_KEY=([0-9a-f]{64})$/m.exec(readFileSync(join(target, '.env'), 'utf8'))?.[1] ?? ''
+    /^SERVER_PRIVATE_KEY=([0-9a-f]{64})$/m.exec(readFileSync(join(target, '.env'), 'utf8'))?.[1] ??
+    ''
 
   test('writes .env with a random, canonical SERVER_PRIVATE_KEY, different on each scaffold', () => {
     scaffold(dir)

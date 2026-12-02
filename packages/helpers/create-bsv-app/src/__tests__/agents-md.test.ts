@@ -189,7 +189,9 @@ describe('add-mode App.tsx wiring and React Router', () => {
   test('without a router: a BrowserRouter wrapper with the routes in it', () => {
     const snippet = appSnippet(renderAgentsMd(fullStack, caps, { hasRouter: false }))
     expect(snippet).toContain("import { BrowserRouter, Routes, Route } from 'react-router-dom'")
-    expect(snippet).toMatch(/<BrowserRouter>\n\s*<Routes>\n\s*<Route path="\/" element=\{<YourHome \/>\} \/>\n\s*<Route path="\/transactions"/)
+    expect(snippet).toMatch(
+      /<BrowserRouter>\n\s*<Routes>\n\s*<Route path="\/" element=\{<YourHome \/>\} \/>\n\s*<Route path="\/transactions"/
+    )
     expect(snippet).not.toContain('Add inside <Routes>')
   })
   test('unknown: both, so the snippet is right either way', () => {
@@ -201,13 +203,20 @@ describe('add-mode App.tsx wiring and React Router', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cba-router-'))
     try {
       mkdirSync(join(dir, 'client/src'), { recursive: true })
-      writeFileSync(join(dir, 'client/src/App.tsx'), 'export default function App () { return <p /> }\n')
-      expect(appSnippet(renderAgentsMd(fullStack, caps, { targetDir: dir }))).not.toContain('Add inside <Routes>')
+      writeFileSync(
+        join(dir, 'client/src/App.tsx'),
+        'export default function App () { return <p /> }\n'
+      )
+      expect(appSnippet(renderAgentsMd(fullStack, caps, { targetDir: dir }))).not.toContain(
+        'Add inside <Routes>'
+      )
       writeFileSync(
         join(dir, 'client/src/main.tsx'),
         "import { BrowserRouter } from 'react-router-dom'\n"
       )
-      expect(appSnippet(renderAgentsMd(fullStack, caps, { targetDir: dir }))).not.toContain('<BrowserRouter>')
+      expect(appSnippet(renderAgentsMd(fullStack, caps, { targetDir: dir }))).not.toContain(
+        '<BrowserRouter>'
+      )
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -217,7 +226,10 @@ describe('add-mode App.tsx wiring and React Router', () => {
     try {
       mkdirSync(join(dir, 'src/bsv'), { recursive: true })
       mkdirSync(join(dir, 'node_modules/x'), { recursive: true })
-      writeFileSync(join(dir, 'src/bsv/TransactionsDemo.tsx'), "import { BrowserRouter } from 'react-router-dom'\n")
+      writeFileSync(
+        join(dir, 'src/bsv/TransactionsDemo.tsx'),
+        "import { BrowserRouter } from 'react-router-dom'\n"
+      )
       writeFileSync(join(dir, 'node_modules/x/a.tsx'), 'BrowserRouter\n')
       expect(detectReactRouter(dir, 'src/bsv')).toBe(false)
       writeFileSync(join(dir, 'src/router.ts'), 'export const router = createBrowserRouter([])\n')

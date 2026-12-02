@@ -74,7 +74,10 @@ function setPageTitle(config: ProjectConfig, targetDir: string): void {
   const file = join(targetDir, targetFolder(config, 'client'), 'index.html')
   const html = readUtf8FileIfExists(file)
   if (html === undefined) return
-  writeUtf8FileAtomic(file, html.replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtml(config.name)}</title>`))
+  writeUtf8FileAtomic(
+    file,
+    html.replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtml(config.name)}</title>`)
+  )
 }
 
 function resolveClientDir(

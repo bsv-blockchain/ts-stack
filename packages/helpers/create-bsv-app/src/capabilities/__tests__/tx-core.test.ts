@@ -67,7 +67,9 @@ describe('tx-core registry and placement', () => {
     for (const f of ['txUtils.ts', 'transactions.ts', 'TransactionsDemo.tsx']) {
       expect(p).toContain(`client/src/bsv/${f}`)
     }
-    expect(p.filter(f => f.startsWith('server/') && /txUtils|transactions|TransactionsDemo/.test(f))).toEqual([])
+    expect(
+      p.filter(f => f.startsWith('server/') && /txUtils|transactions|TransactionsDemo/.test(f))
+    ).toEqual([])
     expect(planPlacement(monorepo, caps).deps.server).not.toHaveProperty('@bsv/wallet-helper')
   })
   test('frontend-only gets all three under src/bsv', () => {
@@ -946,7 +948,9 @@ describe('TransactionsDemo', () => {
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
     m.render()
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.texts(m.render())).toContain('Your wallet is on mainnet but this app is set to testnet')
+    expect(m.texts(m.render())).toContain(
+      'Your wallet is on mainnet but this app is set to testnet'
+    )
   })
 
   describe('with fake timers', () => {

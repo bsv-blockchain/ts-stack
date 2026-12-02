@@ -33,13 +33,13 @@ function envSection(config: ProjectConfig, client: boolean, server: boolean): st
   if (server)
     lines.push(
       `Server (\`${at(config, 'server', '.env')}\`, loaded by \`dev\`, gitignored; \`.env.example\` lists them all):`,
-      '- `SERVER_PRIVATE_KEY`: the server\'s identity key. A random one was generated for development; production requires your own.',
+      "- `SERVER_PRIVATE_KEY`: the server's identity key. A random one was generated for development; production requires your own.",
       '- `PORT` (default 3000), `CLIENT_ORIGIN` (the browser origin allowed by CORS), `SERVER_ORIGIN` (the address a phone uses to pair; HTTPS in production), `BSV_NETWORK`.'
     )
   if (client)
     lines.push(
       `Client (\`${at(config, 'client', '.env')}\`, or the build environment):`,
-      '- `VITE_API_URL`: the server\'s public HTTPS URL. A production build fails without it.',
+      "- `VITE_API_URL`: the server's public HTTPS URL. A production build fails without it.",
       '- `VITE_BSV_NETWORK`: the network the app expects the wallet to be on.'
     )
   return `## Environment\n\n${lines.join('\n')}\n`

@@ -70,7 +70,8 @@ function mainBlock(builder: BaseBuilder, path: string | null): string | null {
   return `### \`${path}\`\n\n\`\`\`tsx\n${lines.join('\n')}\n\`\`\``
 }
 
-const ROUTER_USE = /\b(?:BrowserRouter|HashRouter|MemoryRouter|RouterProvider|createBrowserRouter|createHashRouter)\b/
+const ROUTER_USE =
+  /\b(?:BrowserRouter|HashRouter|MemoryRouter|RouterProvider|createBrowserRouter|createHashRouter)\b/
 
 /**
  * Whether the app in `dir` already renders a React Router: a router component or data router in its own
@@ -84,7 +85,8 @@ export function detectReactRouter(dir: string, bsvDir: string): boolean {
       const path = join(folder, entry.name)
       if (entry.isDirectory()) {
         if (scan(path, depth + 1)) return true
-      } else if (/\.[jt]sx?$/.test(entry.name) && ROUTER_USE.test(readFileSync(path, 'utf8'))) return true
+      } else if (/\.[jt]sx?$/.test(entry.name) && ROUTER_USE.test(readFileSync(path, 'utf8')))
+        return true
     }
     return false
   }
@@ -93,7 +95,11 @@ export function detectReactRouter(dir: string, bsvDir: string): boolean {
 
 // App.tsx: route imports + <Route> JSX. hasRouter: whether App.tsx already has a router (undefined: unknown,
 // so both snippets are shown). The demo pages use <Link>, which needs a router around them.
-function appBlock(builder: BaseBuilder, path: string | null, hasRouter: boolean | undefined): string | null {
+function appBlock(
+  builder: BaseBuilder,
+  path: string | null,
+  hasRouter: boolean | undefined
+): string | null {
   if (path == null) return null
   if (builder.app.routes.length === 0 && builder.app.imports.length === 0) return null
   const lines: string[] = []
@@ -105,11 +111,16 @@ function appBlock(builder: BaseBuilder, path: string | null, hasRouter: boolean 
   if (allImports.length > 0) lines.push(allImports.join('\n'))
   const jsx = routeJsx(builder.app.routes)
   if (jsx.length > 0) {
-    const indented = jsx.split('\n').map(l => '    ' + l).join('\n')
+    const indented = jsx
+      .split('\n')
+      .map(l => '    ' + l)
+      .join('\n')
     const wrapper = `<BrowserRouter>\n  <Routes>\n    <Route path="/" element={<YourHome />} />\n${indented}\n  </Routes>\n</BrowserRouter>`
     if (hasRouter !== false) lines.push(`// Add inside <Routes> in ${path}:\n${jsx}`)
     if (hasRouter === false)
-      lines.push(`// ${path} has no router yet: render this, with your current page as YourHome:\n${wrapper}`)
+      lines.push(
+        `// ${path} has no router yet: render this, with your current page as YourHome:\n${wrapper}`
+      )
     if (hasRouter === undefined)
       lines.push(
         `// No router in ${path} yet? Import BrowserRouter, Routes and Route from 'react-router-dom' and render\n// this instead, with your current page as YourHome:\n${wrapper}`

@@ -94,13 +94,16 @@ describe('/api/echo route', () => {
     const b = newBuilder()
     signedRequests.baseEdits?.({ builder: b, ctx })
     const handlers: Array<(req: unknown, res: unknown) => Promise<void>> = []
-    const app = { post: (_path: string, h: (req: unknown, res: unknown) => Promise<void>) => handlers.push(h) }
-    new Function('app', 'verifySignedRequest', 'serverWallet', 'consumeNonce', b.server.routes.join('\n'))(
-      app,
-      verify,
-      {},
-      () => true
-    )
+    const app = {
+      post: (_path: string, h: (req: unknown, res: unknown) => Promise<void>) => handlers.push(h)
+    }
+    new Function(
+      'app',
+      'verifySignedRequest',
+      'serverWallet',
+      'consumeNonce',
+      b.server.routes.join('\n')
+    )(app, verify, {}, () => true)
     const sent: { status: number; json?: unknown } = { status: 200 }
     const res = {
       status(code: number) {
