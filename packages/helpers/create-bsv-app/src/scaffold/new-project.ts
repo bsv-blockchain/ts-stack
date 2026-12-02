@@ -72,7 +72,11 @@ function scaffoldFrameworks(
 }
 
 const escapeHtml = (text: string): string =>
-  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
 
 // create-vite titles the page after its folder ("client"); use the project name.
 function setPageTitle(config: ProjectConfig, targetDir: string): void {

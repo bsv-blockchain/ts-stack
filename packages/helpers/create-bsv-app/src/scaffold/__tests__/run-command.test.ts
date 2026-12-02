@@ -1,5 +1,8 @@
 import { describe, expect, jest, test } from '@jest/globals'
-import type { SpawnSyncOptions } from 'node:child_process'
+import { spawnSync, type SpawnSyncOptions } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { makeCommandOutput, makeRunCommand } from '../run-command'
 
 test('runs with stdin NOT inherited so interactive generators stay non-interactive', () => {
@@ -59,6 +62,31 @@ describe('on Windows', () => {
         options: expect.objectContaining({ shell: true })
       }
     ])
+  })
+
+  // CommandLineToArgvW reads \" as a literal quote, so a trailing backslash run is doubled before the closing quote
+  // .\rs\   my dir\\   a\b c
+  const backslashArgs = ['.\\rs\\', 'my dir\\\\', 'a\\b c']
+  test('doubles trailing backslashes in a quoted argument', () => {
+    const { calls, run } = capture()
+    run('git', ['clone', 'https://example.com/r.git', ...backslashArgs], { cwd: '.' })
+    // ".\rs\\"   "my dir\\\\"   "a\b c"
+    expect(calls[0].command).toBe(
+      'git clone https://example.com/r.git ".\\rs\\\\" "my dir\\\\\\\\" "a\\b c"'
+    )
+  })
+
+  const onWindows = process.platform === 'win32' ? test : test.skip
+  onWindows('a child process receives a trailing-backslash argument unchanged', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cba-argv-'))
+    try {
+      const script = join(dir, 'argv.js')
+      writeFileSync(script, 'console.log(JSON.stringify(process.argv.slice(2)))')
+      const read = makeCommandOutput((c, a, o) => spawnSync(c, a, o), 'win32')
+      expect(JSON.parse(read('node', [script, ...backslashArgs]) ?? 'null')).toEqual(backslashArgs)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('refuses an argument the shell would expand or split', () => {

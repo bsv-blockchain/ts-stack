@@ -69,7 +69,7 @@ import react from '@vitejs/plugin-react'
 export default defineConfig(({ command, mode }) => {
   // A production build bakes in the API's URL. Fail here rather than ship a page with no server to call.
   if (command === 'build' && mode === 'production' && (loadEnv(mode, process.cwd(), 'VITE_').VITE_API_URL ?? '') === '') {
-    throw new Error('VITE_API_URL is required for a production build: set it to your API\\'s HTTPS URL, e.g. VITE_API_URL=https://api.example.com npm run build')
+    throw new Error("VITE_API_URL is required for a production build: set it to your API's HTTPS URL, e.g. VITE_API_URL=https://api.example.com npm run build")
   }
   return {
     plugins: [react()],
@@ -77,7 +77,8 @@ export default defineConfig(({ command, mode }) => {
       rolldownOptions: {
         output: {
           // @bsv/sdk changes less often than the app, so in its own chunk browsers keep it cached.
-          codeSplitting: { groups: [{ name: 'bsv-sdk', test: /node_modules[\\\\/]@bsv[\\\\/]sdk[\\\\/]/ }] }
+          // "." matches either path separator.
+          codeSplitting: { groups: [{ name: 'bsv-sdk', test: /node_modules.@bsv.sdk./ }] }
         }
       }
     }

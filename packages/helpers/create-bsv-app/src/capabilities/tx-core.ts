@@ -443,7 +443,7 @@ function errorText (e: unknown): string {
 // wallet's own (such as WERR_INSUFFICIENT_FUNDS) and is shown as is.
 function walletErrorText (e: unknown): string {
   const message = errorText(e)
-  if (/^HTTPWalletJSON \\w+ failed with HTTP status \\d+$/.test(message) || message === 'Invalid wallet error envelope') {
+  if (/^HTTPWalletJSON [A-Za-z]+ failed with HTTP status [0-9]+$/.test(message) || message === 'Invalid wallet error envelope') {
     return 'The wallet refused the request or does not have enough funds (' + message + ').'
   }
   return message
@@ -630,13 +630,6 @@ const CUSTOM_SPEND = `- Spend your own script outputs with \`TransactionBuilder.
 // The relay's phone wallet is reachable only through the client's wallet-connect.
 const PHONE_WALLET_ABORT = `- A paired phone wallet (wallet-relay ${WALLET_RELAY_RANGE}) cannot abort a failed custom spend, so its inputs stay unavailable until the phone wallet expires the action.`
 
-// Where the helpers were written, and how to use them on a side that did not get them.
-function placement(ctx: CapabilityContext): string {
-  if (ctx.layout === 'monorepo')
-    return "They are written to the client, which the demo uses; copy them to the server's `src/bsv` (and add `@bsv/wallet-helper` there) when the server builds transactions too."
-  return `They are written to the ${layoutHasRole(ctx.layout, 'client') ? 'client' : 'server'}.`
-}
-
 function agentsSection(ctx: CapabilityContext): string {
   const demo = layoutHasRole(ctx.layout, 'client')
   // without a client there is no connected wallet: server code passes its own
@@ -650,7 +643,7 @@ Build, send and read BSV transactions. Wraps \`@bsv/wallet-helper\`'s \`Transact
 ### How it works
 - \`transactions.ts\` holds the building blocks: \`TransactionBuilder\` and script support, plus \`getAddress\` and two small helpers. A \`TransactionBuilder\` hands your outputs to ${wallet}, which selects inputs, adds change, signs and returns the transaction as AtomicBEEF.
 - \`txUtils.ts\` reads what comes back (and anything you paste): BEEF, AtomicBEEF or a raw transaction, as bytes, hex or base64.
-- Both files are plain functions with no React in them. ${placement(ctx)}${demo ? TX_DEMO_HOW : ''}
+- Both files are plain functions with no React in them, so they are copied to every side of your app that gets \`src/bsv\` (client, server, or both).${demo ? TX_DEMO_HOW : ''}
 
 ### How it's used
 Core (\`transactions.ts\`):
@@ -683,7 +676,7 @@ Helpers (\`txUtils.ts\`):
 ${sectionLines(CUSTOM_SPEND, demo && PHONE_WALLET_ABORT)}
 
 ### Future integrations
-- Accept payments (an order, a paid API call) with tx-core's own blocks, a BRC-29 quote and pay: the server answers a quote with a fresh \`derivationPrefix\` and \`derivationSuffix\` (random base64) and its identity key; the client derives the server's key and pays it as in "To pay someone else's wallet" above, with \`acceptDelayedBroadcast: false\`, then sends the AtomicBEEF (base64), the output index found by script, the prefix and suffix, and its identity key; the server checks the amount and calls \`internalizePayment(serverWallet, { tx, outputIndex, derivationPrefix, derivationSuffix, senderIdentityKey: payerIdentityKey })\`. The server needs a wallet that can hold coins (a wallet-toolbox wallet with its own storage), not the generated verify-only \`ProtoWallet\`. Save the prefix, suffix and transaction before you internalize, so a failed call can be retried instead of stranding the coins. Alternatives: \`@bsv/402-pay\` (BRC-121 Simple 402 Payments) and \`@bsv/payment-express-middleware\`.
+- Accept payments (an order, a paid API call) with tx-core's own blocks, a BRC-29 quote and pay: the server answers a quote with a fresh \`derivationPrefix\` and \`derivationSuffix\` (random base64) and its identity key; the client derives the server's key and pays it as in "To pay someone else's wallet" above, with \`acceptDelayedBroadcast: false\`, then sends the AtomicBEEF (base64), the output index found by script, the prefix and suffix, and its identity key; the server checks the amount and calls \`internalizePayment(serverWallet, { tx, outputIndex, derivationPrefix, derivationSuffix, senderIdentityKey: payerIdentityKey })\`. The server needs a wallet that can hold coins (a wallet-toolbox wallet with its own storage), not the generated verify-only \`ProtoWallet\`. Give it local storage (\`Setup.createWalletSQLite\` from \`@bsv/wallet-toolbox\`) for testnet, or a \`storageUrl\` on the same chain as \`BSV_NETWORK\`; don't rely on wallet-toolbox's default remote storage, whose non-main host (staging-storage.babbage.systems) now runs Teratestnet. Save the prefix, suffix and transaction before you internalize, so a failed call can be retried instead of stranding the coins. Alternatives: \`@bsv/402-pay\` (BRC-121 Simple 402 Payments) and \`@bsv/payment-express-middleware\`.
 - Receiving a payment from someone (an invoice): \`const [{ address, walletParams }] = await getAddress(wallet, 1, payerIdentityKey)\` gives an address you control; split \`walletParams.keyID\` into \`derivationPrefix\` / \`derivationSuffix\` and send all three to the payer. The payer pays the address with \`TransactionBuilder\` (\`acceptDelayedBroadcast: false\`) and sends back the AtomicBEEF. You then call \`internalizePayment(wallet, { tx, outputIndex, derivationPrefix, derivationSuffix, senderIdentityKey: payerIdentityKey })\`. Plain payments to an address you never internalize don't count toward the balance. Verifying a payment (SPV \`tx.verify\`) is a separate step.
 - Tokens: build token outputs with \`TransactionBuilder\` custom outputs and track them with \`listAllOutputs\`.
 `
@@ -698,18 +691,13 @@ export const txCore: Capability = {
   requires: [{ id: 'wallet-connect', role: 'client' }],
   roles: ['shared', 'client'],
   defaultSelected: true,
-  // In a full-stack app only the client (the demo) uses the helpers, so the server gets none it never imports;
-  // a backend-only app gets them on the server.
-  files: ctx => {
-    const helpers = [
+  files: () => ({
+    shared: [
       { path: 'txUtils.ts', content: TX_UTILS_SOURCE },
       { path: 'transactions.ts', content: TRANSACTIONS_SOURCE }
-    ]
-    const demo = { path: 'TransactionsDemo.tsx', content: TRANSACTIONS_DEMO_SOURCE }
-    return ctx.layout === 'monorepo'
-      ? { client: [...helpers, demo] }
-      : { shared: helpers, client: [demo] }
-  },
+    ],
+    client: [{ path: 'TransactionsDemo.tsx', content: TRANSACTIONS_DEMO_SOURCE }]
+  }),
   baseEdits: ({ builder, ctx }: { builder: BaseBuilder; ctx: CapabilityContext }) => {
     builder.app.routes.push({
       path: '/transactions',
@@ -718,9 +706,8 @@ export const txCore: Capability = {
       label: 'Transactions'
     })
   },
-  npmDependencies: ctx => {
-    const deps = { '@bsv/sdk': BSV_SDK_RANGE, '@bsv/wallet-helper': WALLET_HELPER_RANGE }
-    return ctx.layout === 'monorepo' ? { client: deps } : { shared: deps }
-  },
+  npmDependencies: () => ({
+    shared: { '@bsv/sdk': BSV_SDK_RANGE, '@bsv/wallet-helper': WALLET_HELPER_RANGE }
+  }),
   agentsSection
 }

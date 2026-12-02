@@ -273,6 +273,20 @@ describe('scaffoldNewProject names and docs', () => {
       expect(readme).toContain(s)
   })
 
+  test('a Teratestnet README names the Teratestnet faucet, says no wallet is known and points at testnet', () => {
+    const dir = join(base, 'ttn')
+    scaffoldNewProject(cfg({ name: 'my-app', stack: fullStack, glue: true, network: 'ttn' }), dir, {
+      runCommand: fakeVite
+    })
+    const readme = readFileSync(join(dir, 'README.md'), 'utf8')
+    expect(readme).toContain('Teratestnet')
+    expect(readme).toContain('https://faucet-ttn.bsvblockchain.tech/')
+    expect(readme).toContain('No public wallet is currently known to support Teratestnet')
+    expect(readme).toContain('`VITE_BSV_NETWORK=test`')
+    for (const s of ['BSV Browser', 'bsvfaucet.com', 'free testnet coins'])
+      expect(readme).not.toContain(s)
+  })
+
   test('the README follows the layout and package manager', () => {
     const dir = join(base, 'api')
     scaffoldNewProject(

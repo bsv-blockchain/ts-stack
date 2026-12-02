@@ -20,7 +20,10 @@ function windowsArg(arg: string): string {
   if (PLAIN_ARG.test(arg)) return arg
   // inside quotes cmd.exe still expands %VAR% and a " would end the quoting
   if (/["%]/.test(arg)) throw new Error(`unsupported character in command argument: ${arg}`)
-  return `"${arg}"`
+  // a backslash run before the closing quote would escape it (CommandLineToArgvW), so double it
+  let end = arg.length
+  while (end > 0 && arg[end - 1] === '\\') end--
+  return `"${arg}${arg.slice(end)}"`
 }
 
 /**

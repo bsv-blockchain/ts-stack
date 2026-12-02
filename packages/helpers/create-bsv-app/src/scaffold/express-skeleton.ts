@@ -44,6 +44,7 @@ function files(name: string): FileSpec[] {
       build: 'tsc',
       start: 'node dist/index.js'
     },
+    engines: { node: '>=22.9' },
     dependencies: { express: '^5.0.0', cors: '^2.8.5' },
     devDependencies: {
       '@types/express': '^5.0.0',
@@ -82,7 +83,8 @@ app.listen(PORT, () => {
   return [
     { path: 'package.json', content: JSON.stringify(pkg, null, 2) + '\n' },
     { path: 'tsconfig.json', content: JSON.stringify(tsconfig, null, 2) + '\n' },
-    { path: '.gitignore', content: 'node_modules\ndist\n.env\n' },
+    // a server wallet's local storage and payment log, as the payments guide creates them
+    { path: '.gitignore', content: 'node_modules\ndist\n.env\nwallet-*.sqlite*\npayments.jsonl\n' },
     { path: '.env', content: envFile() },
     { path: '.env.example', content: ENV_EXAMPLE },
     { path: 'src/index.ts', content: index }

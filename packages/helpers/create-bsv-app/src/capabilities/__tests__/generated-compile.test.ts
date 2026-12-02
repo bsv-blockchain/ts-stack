@@ -23,11 +23,7 @@ let files: Record<string, string>
 beforeAll(() => {
   root = mkdtempSync(join(pkgDir, '.tmp-compile-'))
   files = {}
-  // In a monorepo the helpers are client files; the demo page (.tsx) is not part of this check.
-  const emitted = txCore.files(ctx)
-  for (const spec of [...(emitted.shared ?? []), ...(emitted.client ?? [])].filter(
-    f => !f.path.endsWith('.tsx')
-  )) {
+  for (const spec of txCore.files(ctx).shared ?? []) {
     files[spec.path.split('/').pop() as string] = spec.content
   }
 })

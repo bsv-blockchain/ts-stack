@@ -28,7 +28,9 @@ describe('expressSkeletonScaffolder', () => {
     expect(readFileSync(join(dir, 'src/index.ts'), 'utf8')).toContain("from 'express'")
     expect(existsSync(join(dir, 'tsconfig.json'))).toBe(true)
     const ignored = readFileSync(join(dir, '.gitignore'), 'utf8').split('\n')
-    expect(ignored).toEqual(expect.arrayContaining(['node_modules', 'dist', '.env']))
+    expect(ignored).toEqual(
+      expect.arrayContaining(['node_modules', 'dist', '.env', 'wallet-*.sqlite*', 'payments.jsonl'])
+    )
   })
 })
 
@@ -83,6 +85,12 @@ describe('expressSkeletonScaffolder server env', () => {
     scaffold(dir)
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     expect(pkg.scripts.dev).toBe('tsx watch --env-file-if-exists=.env src/index.ts')
+  })
+  test('requires Node 22.9+, which --env-file-if-exists needs', () => {
+    scaffold(dir)
+    expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).engines).toEqual({
+      node: '>=22.9'
+    })
   })
   test('names the package from opts.name, else the folder', () => {
     scaffold(dir, 'my-api')

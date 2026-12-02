@@ -62,15 +62,14 @@ describe('tx-core registry and placement', () => {
     expect(txCore.requires).toEqual([{ id: 'wallet-connect', role: 'client' }])
     expect(txCore.title).toBe('Transactions (build, send, read)')
   })
-  test('monorepo: everything on the client, nothing on the server that nothing imports', () => {
+  test('monorepo: shared helpers on both sides (the server internalizes payments), demo on the client only', () => {
     const p = paths(monorepo)
     for (const f of ['txUtils.ts', 'transactions.ts', 'TransactionsDemo.tsx']) {
       expect(p).toContain(`client/src/bsv/${f}`)
     }
-    expect(
-      p.filter(f => f.startsWith('server/') && /txUtils|transactions|TransactionsDemo/.test(f))
-    ).toEqual([])
-    expect(planPlacement(monorepo, caps).deps.server).not.toHaveProperty('@bsv/wallet-helper')
+    expect(p).toContain('server/src/bsv/txUtils.ts')
+    expect(p).toContain('server/src/bsv/transactions.ts')
+    expect(p).not.toContain('server/src/bsv/TransactionsDemo.tsx')
   })
   test('frontend-only gets all three under src/bsv', () => {
     const p = paths(frontendOnly)
@@ -85,7 +84,7 @@ describe('tx-core registry and placement', () => {
     expect(p.some(f => f.includes('TransactionsDemo'))).toBe(false)
   })
   test.each([
-    ['monorepo', monorepo, ['client']],
+    ['monorepo', monorepo, ['client', 'server']],
     ['frontend-only', frontendOnly, ['client']],
     ['backend-only', backendOnly, ['server']]
   ] as const)('%s: sdk and wallet-helper ranges on each target', (_n, config, targets) => {
@@ -1139,6 +1138,11 @@ describe('tx-core AGENTS section', () => {
     expect(section).not.toContain('forSelf')
     expect(section).not.toContain('take payment for an API call')
   })
+  test('tells the server wallet to use local or same-chain storage, not the default remote storage', () => {
+    expect(section).toContain('`Setup.createWalletSQLite`')
+    expect(section).toContain('`storageUrl` on the same chain as `BSV_NETWORK`')
+    expect(section).toContain('staging-storage.babbage.systems')
+  })
   test('does not present the removed helpers as core exports', () => {
     expect(section).not.toContain('sendSatoshis')
     expect(section).not.toContain('publishData')
@@ -1147,6 +1151,23 @@ describe('tx-core AGENTS section', () => {
     expect(section).toContain('cannot abort a failed custom spend')
     expect(section).not.toContain('completeBoundAction')
     expect(section).toContain('wallet-relay ' + WALLET_RELAY_RANGE)
+  })
+})
+
+describe('tx-core AGENTS section in a full-stack app', () => {
+  const section = txCore.agentsSection({
+    name: 'demo',
+    network: 'test',
+    bsvDir: 'src/bsv',
+    stack: {
+      frontend: { framework: 'react', variant: 'react-ts' },
+      backend: { framework: 'express' }
+    },
+    layout: 'monorepo'
+  })
+  test('says the helpers are on both sides, since the server calls internalizePayment', () => {
+    expect(section).toContain('client, server, or both')
+    expect(section).not.toContain('copy them to the server')
   })
 })
 

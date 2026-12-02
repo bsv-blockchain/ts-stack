@@ -8,6 +8,7 @@ import { WALLET_NAME, WALLET_URL } from '../capabilities/wallet-connect.js'
 
 const DOCS_URL = 'https://www.createbsvapp.com'
 const FAUCET_URL = 'https://bsvfaucet.com/'
+const TTN_FAUCET_URL = 'https://faucet-ttn.bsvblockchain.tech/'
 const NETWORK_NAMES = { main: 'mainnet', test: 'testnet', ttn: 'Teratestnet' } as const
 
 // '<folder>/<file>', or just the file when the target is the project root.
@@ -18,6 +19,8 @@ function at(config: ProjectConfig, t: 'client' | 'server', file: string): string
 
 function walletSection(config: ProjectConfig): string {
   const network = NETWORK_NAMES[config.network]
+  if (config.network === 'ttn')
+    return `## A ${network} wallet\n\nNo public wallet is currently known to support Teratestnet. Teratestnet coins come from the [Teratestnet faucet](${TTN_FAUCET_URL}). Unless you run your own Teratestnet wallet, build on testnet: set \`VITE_BSV_NETWORK=test\` (client) and \`BSV_NETWORK=test\` (server).\n`
   const steps = [
     `1. Install [${WALLET_NAME}](${WALLET_URL}) (desktop and phone) and switch it to ${network}.`,
     config.network === 'main'
