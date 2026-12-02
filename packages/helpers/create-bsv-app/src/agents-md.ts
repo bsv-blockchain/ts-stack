@@ -1,6 +1,8 @@
 // src/agents-md.ts
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ProjectConfig } from './config/model.js'
-import { layoutOf } from './config/model.js'
+import { layoutOf, targetFolder } from './config/model.js'
 import type { Capability, CapabilityContext, BaseBuilder, Role } from './types.js'
 import { planPlacement, roleTargetsFor, targetPath, type TargetKey } from './engine.js'
 import { BASE_FILES, newBuilder, routeImports, routeJsx } from './scaffold/base-app.js'
@@ -68,17 +70,51 @@ function mainBlock(builder: BaseBuilder, path: string | null): string | null {
   return `### \`${path}\`\n\n\`\`\`tsx\n${lines.join('\n')}\n\`\`\``
 }
 
-// App.tsx: route imports + <Route> JSX
-function appBlock(builder: BaseBuilder, path: string | null): string | null {
+const ROUTER_USE = /\b(?:BrowserRouter|HashRouter|MemoryRouter|RouterProvider|createBrowserRouter|createHashRouter)\b/
+
+/**
+ * Whether the app in `dir` already renders a React Router: a router component or data router in its own
+ * source (not `bsvDir`, whose demo pages import react-router-dom, nor node_modules).
+ */
+export function detectReactRouter(dir: string, bsvDir: string): boolean {
+  const skip = new Set([join(dir, bsvDir), join(dir, 'node_modules')])
+  const scan = (folder: string, depth: number): boolean => {
+    if (depth > 6 || skip.has(folder) || !existsSync(folder)) return false
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name)
+      if (entry.isDirectory()) {
+        if (scan(path, depth + 1)) return true
+      } else if (/\.[jt]sx?$/.test(entry.name) && ROUTER_USE.test(readFileSync(path, 'utf8'))) return true
+    }
+    return false
+  }
+  return scan(join(dir, 'src'), 0)
+}
+
+// App.tsx: route imports + <Route> JSX. hasRouter: whether App.tsx already has a router (undefined: unknown,
+// so both snippets are shown). The demo pages use <Link>, which needs a router around them.
+function appBlock(builder: BaseBuilder, path: string | null, hasRouter: boolean | undefined): string | null {
   if (path == null) return null
   if (builder.app.routes.length === 0 && builder.app.imports.length === 0) return null
   const lines: string[] = []
   const allImports = [...builder.app.imports]
   const generatedImports = routeImports(builder.app.routes)
   if (generatedImports.length > 0) allImports.push(generatedImports)
+  if (hasRouter === false && builder.app.routes.length > 0)
+    allImports.unshift("import { BrowserRouter, Routes, Route } from 'react-router-dom'")
   if (allImports.length > 0) lines.push(allImports.join('\n'))
   const jsx = routeJsx(builder.app.routes)
-  if (jsx.length > 0) lines.push(`// Add inside <Routes> in ${path}:\n${jsx}`)
+  if (jsx.length > 0) {
+    const indented = jsx.split('\n').map(l => '    ' + l).join('\n')
+    const wrapper = `<BrowserRouter>\n  <Routes>\n    <Route path="/" element={<YourHome />} />\n${indented}\n  </Routes>\n</BrowserRouter>`
+    if (hasRouter !== false) lines.push(`// Add inside <Routes> in ${path}:\n${jsx}`)
+    if (hasRouter === false)
+      lines.push(`// ${path} has no router yet: render this, with your current page as YourHome:\n${wrapper}`)
+    if (hasRouter === undefined)
+      lines.push(
+        `// No router in ${path} yet? Import BrowserRouter, Routes and Route from 'react-router-dom' and render\n// this instead, with your current page as YourHome:\n${wrapper}`
+      )
+  }
   return `### \`${path}\`\n\n\`\`\`tsx\n${lines.join('\n')}\n\`\`\``
 }
 
@@ -111,7 +147,8 @@ function serverBlock(builder: BaseBuilder, path: string | null): string | null {
 function wiringSection(
   config: ProjectConfig,
   capabilities: Capability[],
-  ctx: CapabilityContext
+  ctx: CapabilityContext,
+  hasRouter: boolean | undefined
 ): string {
   const builder = newBuilder()
   for (const cap of capabilities) cap.baseEdits?.({ builder, ctx })
@@ -128,7 +165,7 @@ function wiringSection(
 
   const blocks = [
     mainBlock(builder, paths.main),
-    appBlock(builder, paths.app),
+    appBlock(builder, paths.app, hasRouter),
     serverBlock(builder, paths.server)
   ].filter((b): b is string => b !== null)
   if (blocks.length === 0) return ''
@@ -148,7 +185,27 @@ function wiringSection(
   return out
 }
 
-export function renderAgentsMd(config: ProjectConfig, capabilities: Capability[]): string {
+/** Options for `renderAgentsMd`. */
+export interface AgentsMdOptions {
+  /** The project folder, so add mode can tell whether the client already has a React Router. */
+  targetDir?: string
+  /** Overrides the detection; undefined with no targetDir means unknown. */
+  hasRouter?: boolean
+}
+
+// The server's generated .env, described only for new projects (the express skeleton writes it).
+function envNote(config: ProjectConfig): string {
+  if (config.mode !== 'new' || config.stack.backend == null) return ''
+  const folder = targetFolder(config, 'server')
+  const file = folder === '' ? '.env' : `${folder}/.env`
+  return `The server reads \`${file}\` in development (\`dev\` loads it; gitignored): it holds a generated \`SERVER_PRIVATE_KEY\`, the server's identity, so logins and signed requests survive restarts. \`.env.example\` lists every variable. Production requires its own \`SERVER_PRIVATE_KEY\` in the environment.\n\n`
+}
+
+export function renderAgentsMd(
+  config: ProjectConfig,
+  capabilities: Capability[],
+  opts: AgentsMdOptions = {}
+): string {
   const layout = layoutOf(config.stack)
   const ctx: CapabilityContext = {
     name: config.name,
@@ -159,9 +216,15 @@ export function renderAgentsMd(config: ProjectConfig, capabilities: Capability[]
   }
   const { deps } = planPlacement(config, capabilities)
 
-  const header = `# ${config.name} — agent guide\n\nScaffolded by \`create-bsv-app\` (layout: **${layout}**, network: **${config.network}**). BSV capabilities live under \`${config.bsvDir}\`. Re-run \`npx create-bsv-app\` inside this folder to add more capabilities.\n\n`
+  const header = `# ${config.name} — agent guide\n\nScaffolded by \`create-bsv-app\` (layout: **${layout}**, network: **${config.network}**). BSV capabilities live under \`${config.bsvDir}\`. Re-run \`npx create-bsv-app\` inside this folder to add more capabilities.\n\n${envNote(config)}`
   const depsSection = '## Install dependencies\n\n' + installBlocks(config, deps)
-  const wiring = wiringSection(config, capabilities, ctx)
+  const clientDir =
+    opts.targetDir == null || config.stack.frontend == null
+      ? undefined
+      : join(opts.targetDir, targetFolder(config, 'client'))
+  const hasRouter =
+    opts.hasRouter ?? (clientDir == null ? undefined : detectReactRouter(clientDir, config.bsvDir))
+  const wiring = wiringSection(config, capabilities, ctx, hasRouter)
   const sections = capabilities.map(c => c.agentsSection(ctx).trimEnd())
   return (
     header + depsSection + (wiring.length > 0 ? wiring + '\n' : '') + sections.join('\n\n') + '\n'

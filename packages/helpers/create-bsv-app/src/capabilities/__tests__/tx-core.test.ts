@@ -1121,11 +1121,12 @@ describe('tx-core AGENTS section', () => {
   ])('mentions %s', term => {
     expect(section).toContain(term)
   })
-  test('points paid APIs at 402-pay and payments to others at BRC-29 derivation', () => {
-    expect(section).toContain('@bsv/402-pay')
-    expect(section).toContain('createPaymentMiddleware')
-    expect(section).toContain('create402Fetch')
-    expect(section).toContain('browser or Node')
+  test('points payments at tx-core internalizePayment (hand-built BRC-29), 402-pay only as an alternative', () => {
+    expect(section).toContain('internalizePayment(serverWallet, {')
+    expect(section).toContain('Alternatives: `@bsv/402-pay`')
+    expect(section).toContain('`@bsv/payment-express-middleware`')
+    expect(section).not.toContain("Don't hand-build")
+    expect(section).not.toContain('use `@bsv/402-pay`')
     expect(section).toContain('getAddress(wallet, 1, payerIdentityKey)')
     expect(section).toContain('internalizePayment(wallet, {')
     expect(section).toContain('senderIdentityKey: payerIdentityKey')

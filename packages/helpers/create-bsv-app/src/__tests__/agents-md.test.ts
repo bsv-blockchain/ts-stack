@@ -1,10 +1,13 @@
 // src/__tests__/agents-md.test.ts
 import { describe, expect, test } from '@jest/globals'
-import { dirname } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import ts from 'typescript'
-import { renderAgentsMd } from '../agents-md'
+import { detectReactRouter, renderAgentsMd } from '../agents-md'
 import { walletConnect } from '../capabilities/wallet-connect'
 import { walletLogin } from '../capabilities/wallet-login'
+import { txCore } from '../capabilities/tx-core'
 import type { ProjectConfig } from '../config/model'
 
 const config: ProjectConfig = {
@@ -167,5 +170,75 @@ describe('renderAgentsMd', () => {
     expect(md).not.toContain('<Route path="/login" element={<WalletLogin />} />')
     // Should NOT dump the server/src/index.ts wiring block
     expect(md).not.toContain('### `server/src/index.ts`')
+  })
+})
+
+describe('add-mode App.tsx wiring and React Router', () => {
+  const appSnippet = (md: string): string => {
+    const match = /### `client\/src\/App\.tsx`\n\n```tsx\n([\s\S]*?)\n```/.exec(md)
+    if (match == null) throw new Error('no App.tsx snippet')
+    return match[1]
+  }
+  const caps = [walletConnect, txCore]
+  test('with a router: only the routes to add inside <Routes>', () => {
+    const snippet = appSnippet(renderAgentsMd(fullStack, caps, { hasRouter: true }))
+    expect(snippet).toContain('Add inside <Routes>')
+    expect(snippet).toContain('<Route path="/transactions" element={<TransactionsDemo />} />')
+    expect(snippet).not.toContain('<BrowserRouter>')
+  })
+  test('without a router: a BrowserRouter wrapper with the routes in it', () => {
+    const snippet = appSnippet(renderAgentsMd(fullStack, caps, { hasRouter: false }))
+    expect(snippet).toContain("import { BrowserRouter, Routes, Route } from 'react-router-dom'")
+    expect(snippet).toMatch(/<BrowserRouter>\n\s*<Routes>\n\s*<Route path="\/" element=\{<YourHome \/>\} \/>\n\s*<Route path="\/transactions"/)
+    expect(snippet).not.toContain('Add inside <Routes>')
+  })
+  test('unknown: both, so the snippet is right either way', () => {
+    const snippet = appSnippet(renderAgentsMd(fullStack, caps))
+    expect(snippet).toContain('Add inside <Routes>')
+    expect(snippet).toContain('<BrowserRouter>')
+  })
+  test('targetDir: detects a router from the client source', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cba-router-'))
+    try {
+      mkdirSync(join(dir, 'client/src'), { recursive: true })
+      writeFileSync(join(dir, 'client/src/App.tsx'), 'export default function App () { return <p /> }\n')
+      expect(appSnippet(renderAgentsMd(fullStack, caps, { targetDir: dir }))).not.toContain('Add inside <Routes>')
+      writeFileSync(
+        join(dir, 'client/src/main.tsx'),
+        "import { BrowserRouter } from 'react-router-dom'\n"
+      )
+      expect(appSnippet(renderAgentsMd(fullStack, caps, { targetDir: dir }))).not.toContain('<BrowserRouter>')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test('detectReactRouter ignores the bsv folder and node_modules, and finds data routers', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cba-router-'))
+    try {
+      mkdirSync(join(dir, 'src/bsv'), { recursive: true })
+      mkdirSync(join(dir, 'node_modules/x'), { recursive: true })
+      writeFileSync(join(dir, 'src/bsv/TransactionsDemo.tsx'), "import { BrowserRouter } from 'react-router-dom'\n")
+      writeFileSync(join(dir, 'node_modules/x/a.tsx'), 'BrowserRouter\n')
+      expect(detectReactRouter(dir, 'src/bsv')).toBe(false)
+      writeFileSync(join(dir, 'src/router.ts'), 'export const router = createBrowserRouter([])\n')
+      expect(detectReactRouter(dir, 'src/bsv')).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('AGENTS.md header: server env file', () => {
+  test('a new project with a server names its generated .env and SERVER_PRIVATE_KEY', () => {
+    const md = renderAgentsMd({ ...fullStack, mode: 'new', glue: true }, [walletConnect])
+    const header = md.slice(0, md.indexOf('## Install dependencies'))
+    expect(header).toContain('`server/.env`')
+    expect(header).toContain('SERVER_PRIVATE_KEY')
+  })
+  test('add mode and frontend-only claim no generated .env', () => {
+    for (const c of [fullStack, { ...config, mode: 'new' as const, glue: true }]) {
+      const md = renderAgentsMd(c, [walletConnect])
+      expect(md.slice(0, md.indexOf('## Install dependencies'))).not.toContain('.env')
+    }
   })
 })

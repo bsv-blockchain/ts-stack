@@ -333,6 +333,14 @@ describe('wallet-connect relay text follows the layout', () => {
     expect(section).toContain('SERVER_ORIGIN=http://<your LAN IP>:<your server port>')
   })
 
+  test('a physical phone needs HTTPS: one tunnel recipe and where to scan in BSV Browser', () => {
+    const section = render('monorepo')
+    expect(section).toContain('needs an HTTPS')
+    expect(section).toContain('cloudflared tunnel --url http://localhost:3000')
+    expect(section).toContain('Connections → Scan QR Code')
+    expect(section).not.toContain('enable local-network HTTP (e.g. a developer setting)')
+  })
+
   test('monorepo: the client side of the relay is still described', () => {
     const section = render('monorepo')
     for (const term of CLIENT_TERMS) expect(section).toContain(term)

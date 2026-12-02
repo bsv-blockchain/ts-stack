@@ -396,7 +396,7 @@ describe('generated client config without VITE_API_URL in a production build', (
   // Evaluates config.ts and apiClient.ts with import.meta.env as a production build without VITE_API_URL sees it.
   const files = walletConnect.files(ctx).client ?? []
   const evaluate = (name: string, modules: Record<string, unknown>) => {
-    const source = (files.find(f => f.path === name)?.content as string).replace(
+    const source = String(files.find(f => f.path === name)?.content).replace(
       /import\.meta\.env/g,
       '__env'
     )
