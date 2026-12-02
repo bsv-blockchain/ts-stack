@@ -145,8 +145,10 @@ function isLocalDevelopmentHost (host: string): boolean {
 }
 
 // The address a phone uses to reach this server: embedded in the wallet pairing QR, and the
-// relay WebSocket URL is derived from it. To pair a phone on your network in development set
-// SERVER_ORIGIN=http://<your LAN IP>:<PORT>; public hosts and production require HTTPS.
+// relay WebSocket URL is derived from it. To pair a phone in development, set it to an HTTPS tunnel
+// URL (e.g. cloudflared). http://<your LAN IP>:<PORT> is accepted in development but pairs only with
+// wallets that enable local-network HTTP, which most released wallet builds do not. Public hosts and
+// production require HTTPS.
 const configuredServerOrigin = process.env.SERVER_ORIGIN
 if (process.env.NODE_ENV === 'production' && configuredServerOrigin == null) {
   throw new Error('SERVER_ORIGIN is required in production')

@@ -181,7 +181,7 @@ describe('wallet-connect', () => {
   test.each([
     ['development', true],
     ['production', false]
-  ])('startup log in %s: LAN pairing hint %s', (nodeEnv, hint) => {
+  ])('startup log in %s: phone pairing hint %s', (nodeEnv, hint) => {
     const b = newBuilder()
     walletConnect.baseEdits?.({ builder: b, ctx })
     const js = ts.transpileModule(b.server.setup.join('\n'), {
@@ -211,7 +211,8 @@ describe('wallet-connect', () => {
     )
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain('https://api.example.com')
-    expect(logs[0].includes('LAN address')).toBe(hint)
+    expect(logs[0].includes('HTTPS tunnel')).toBe(hint)
+    expect(logs[0]).not.toContain('LAN address')
   })
   test('server relay allows private-network HTTP only outside production', () => {
     const b = newBuilder()

@@ -41,13 +41,15 @@ export function useSignedRequest (serverIdentityKey?: string) {
 `
 
 const SIGNED_REQUEST_DEMO = `import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useInRouterContext } from 'react-router-dom'
 import { ConnectWallet } from './ConnectWallet.js'
 import { useSignedRequest } from './useSignedRequest.js'
 import { readApiJson } from './apiClient.js'
 
 export function SignedRequestDemo () {
   const { signedFetch, connected } = useSignedRequest()
+  // Link needs a React Router; outside one (an app without routes) the back link is a plain anchor.
+  const inRouter = useInRouterContext()
   const [result, setResult] = useState<unknown>(null)
   const [error, setError] = useState<string | null>(null)
   // --- demo activity log (safe to delete) ---
@@ -67,7 +69,7 @@ export function SignedRequestDemo () {
   }
   return (
     <main className="bsv-page">
-      <Link className="bsv-back" to="/">← Back to home</Link>
+      {inRouter ? <Link className="bsv-back" to="/">← Back to home</Link> : <a className="bsv-back" href="/">← Back to home</a>}
       <h1>Signed Request Demo</h1>
       <p>Authenticate a single API call: sign the request with your wallet, verify it server-side.</p>
       <ConnectWallet />

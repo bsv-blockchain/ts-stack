@@ -24,7 +24,8 @@ Generated projects:
 - A Teratestnet project's README points at the Teratestnet faucet and says no public wallet is known to support Teratestnet, instead of pointing at the testnet wallet and faucet.
 - A fresh project passes `npm run lint`. `/api/echo` and `/api/login` answer bad bodies with 400 JSON.
 - `addressForNetwork` and the network helpers are exported from `txUtils.ts`.
-- AGENTS.md recommends tx-core `internalizePayment` for payments, with a server wallet on local SQLite storage or a `storageUrl` on the same chain, notes that a physical phone needs an HTTPS origin, and gives router-aware wiring for add mode.
+- AGENTS.md recommends tx-core `internalizePayment` for payments, with a server wallet on local SQLite storage or an explicit same-chain `storageUrl` (BSVA's Go wallet storage hosts per network), pairs a physical phone through an HTTPS tunnel, and gives router-aware wiring for add mode.
+- The wallet-login and signed-requests demos no longer crash in an app without a router.
 
 ## Migration
 

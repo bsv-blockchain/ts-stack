@@ -1140,8 +1140,12 @@ describe('tx-core AGENTS section', () => {
   })
   test('tells the server wallet to use local or same-chain storage, not the default remote storage', () => {
     expect(section).toContain('`Setup.createWalletSQLite`')
-    expect(section).toContain('`storageUrl` on the same chain as `BSV_NETWORK`')
+    expect(section).toContain('explicit `storageUrl` on the same chain as `BSV_NETWORK`')
+    expect(section).toContain('testnet `https://go-wallet-testnet-us-1.bsvblockchain.tech`')
+    expect(section).toContain('mainnet `https://go-wallet-us-1.bsvblockchain.tech`')
+    expect(section).toContain('Teratestnet `https://go-wallet-ttn-us-1.bsvblockchain.tech`')
     expect(section).toContain('staging-storage.babbage.systems')
+    expect(section).not.toContain('for testnet, or a `storageUrl`')
   })
   test('does not present the removed helpers as core exports', () => {
     expect(section).not.toContain('sendSatoshis')

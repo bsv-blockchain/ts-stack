@@ -188,7 +188,7 @@ function wiringSection(
     out +=
       '\n> **`SERVER_PRIVATE_KEY`** — add to `.env`: the server template initialises `serverWallet` from this variable (e.g. `SERVER_PRIVATE_KEY=<your-private-key>`).' +
       (builder.server.config.length > 0
-        ? ' **`SERVER_ORIGIN`** — the address a phone uses to reach the server for wallet pairing, and the origin the wallet shows the user; required and HTTPS in production (in development, e.g. `SERVER_ORIGIN=http://<your LAN IP>:<your server port>`).'
+        ? ' **`SERVER_ORIGIN`** — the address a phone uses to reach the server for wallet pairing, and the origin the wallet shows the user; required and HTTPS in production (to pair a phone in development, use an HTTPS tunnel URL; `http://<your LAN IP>:<your server port>` pairs only with wallets that enable local-network HTTP).'
         : '') +
       '\n'
   }

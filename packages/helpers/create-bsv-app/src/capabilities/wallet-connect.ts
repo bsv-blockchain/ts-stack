@@ -549,8 +549,8 @@ const CLIENT_USAGE = `- \`config.ts\` (client) — \`API_BASE_URL\` (from \`VITE
 const SERVER_RELAY = `- The **mobile/relay path needs a server**: the base server entry runs \`new WalletRelayService({ app, server, wallet: serverWallet, origin: SERVER_ORIGIN, relayUrl: RELAY_URL, allowLocalNetworkHttp: process.env.NODE_ENV !== 'production' })\` from \`@bsv/wallet-relay\`, which registers \`GET /api/session/:id\`, \`POST /api/request/:id\`, \`DELETE /api/session/:id\` and a \`/ws\` WebSocket upgrade on the raw HTTP server; the app's own \`GET /api/session\` (registered first) puts \`SERVER_ORIGIN\` in the QR, and the phone pairs over \`/ws\`.`
 // The client half of the relay, described only when the layout writes the client.
 const CLIENT_RELAY = `- The client (\`useWalletRelayClient\`, pointed at \`API_BASE_URL\`) creates that session and shows its QR.`
-const SERVER_PAIRING = `- A physical phone needs an HTTPS \`SERVER_ORIGIN\`: BSV Browser rejects an \`http://\` origin ("origin must be https://"). In development, run a tunnel such as \`cloudflared tunnel --url http://localhost:3000\` (your server port), set \`SERVER_ORIGIN\` to the \`https://…trycloudflare.com\` URL it prints, and restart the server. In BSV Browser, scan from **Connections → Scan QR Code**.
-- The server also accepts \`SERVER_ORIGIN=http://<your LAN IP>:<your server port>\`, for wallets that allow local-network HTTP: HTTP works only for \`localhost\` / \`*.localhost\` names and loopback or private-network IP addresses, and LAN HTTP only in development (the server passes \`allowLocalNetworkHttp\` only outside production). Public hosts need HTTPS.`
+const SERVER_PAIRING = `- To pair a physical phone in development, use an HTTPS tunnel: run \`cloudflared tunnel --url http://localhost:3000\` (your server port), set \`SERVER_ORIGIN\` to the \`https://…trycloudflare.com\` URL it prints, and restart the server. In BSV Browser, scan from **Connections → Scan QR Code**.
+- \`SERVER_ORIGIN=http://<your LAN IP>:<your server port>\` pairs only with wallets that enable local-network HTTP, which most released wallet builds currently do not (they reject it with "origin must be https://"). The server accepts HTTP only for \`localhost\` / \`*.localhost\` names and loopback or private-network IP addresses, and only outside production, where it passes \`allowLocalNetworkHttp\`. Public hosts need HTTPS.`
 const CLIENT_PAIRING = `- While a phone pairs over the LAN, the browser keeps using localhost; \`useWalletRelayClient\` passes \`allowLocalNetworkHttp\` only in \`import.meta.env.DEV\`.`
 const SERVER_ORIGIN_SHOWN = `- \`SERVER_ORIGIN\` is also the origin the wallet shows the user when they approve the connection, so in production set it to the app's public HTTPS origin users recognise; with separate app and API hosts the wallet shows the API host.`
 // Without a server the client's relay pairing still targets API_BASE_URL, so the user's backend must serve it.
@@ -652,7 +652,7 @@ export const walletConnect: Capability = {
       'const relay = new WalletRelayService({ app, server, wallet: serverWallet, origin: SERVER_ORIGIN, relayUrl: RELAY_URL,',
       "  allowLocalNetworkHttp: process.env.NODE_ENV !== 'production' })",
       'console.log(`wallet pairing: phones reach ${SERVER_ORIGIN} (relay ${RELAY_URL})` +',
-      "  (process.env.NODE_ENV === 'production' ? '' : '; set SERVER_ORIGIN to your LAN address to pair a phone'))"
+      "  (process.env.NODE_ENV === 'production' ? '' : '; to pair a phone, set SERVER_ORIGIN to an HTTPS tunnel to this server (see AGENTS.md)'))"
     )
   },
   npmDependencies: () => ({

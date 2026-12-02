@@ -111,6 +111,12 @@ describe('generated server config: SERVER_ORIGIN', () => {
     expect(cfg.SERVER_ORIGIN).toBe(new URL(origin).origin)
     expect(cfg.RELAY_URL).toBe(relay)
   })
+  test('the comment leads with an HTTPS tunnel and says LAN HTTP needs a wallet that allows it', () => {
+    const source = serverConfig(CTX)
+    expect(source).toContain('HTTPS tunnel')
+    expect(source.indexOf('HTTPS tunnel')).toBeLessThan(source.indexOf('<your LAN IP>'))
+    expect(source).toContain('most released wallet builds do not')
+  })
   test('defaults to http://localhost:<PORT> with a matching ws relay', () => {
     expect(loadServerConfig({ PORT: '3100' })).toMatchObject({
       SERVER_ORIGIN: 'http://localhost:3100',

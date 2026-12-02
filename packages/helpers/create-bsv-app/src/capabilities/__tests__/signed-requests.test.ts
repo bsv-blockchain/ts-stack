@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals'
 import { signedRequests } from '../signed-requests'
 import { newBuilder } from '../../scaffold/base-app'
+import { renderPage, walk } from '../../__tests__/helpers/render-page'
 
 const ctx = {
   name: 'demo',
@@ -70,6 +71,24 @@ describe('signed-requests (variant)', () => {
     )
     expect(page?.content).toContain('demo activity log (safe to delete)')
     expect(page?.content).toContain('Signing a request proof')
+  })
+  test('outside a React Router the back link is a plain anchor, not a Link that would throw', () => {
+    const page = (signedRequests.files(ctx).client ?? []).find(
+      f => f.path === 'SignedRequestDemo.tsx'
+    )
+    const modules = {
+      './ConnectWallet.js': { ConnectWallet: 'ConnectWallet' },
+      './useSignedRequest.js': {
+        useSignedRequest: () => ({ signedFetch: null, connected: false })
+      },
+      './apiClient.js': {}
+    }
+    const render = (inRouter: boolean) =>
+      walk(renderPage(page?.content ?? '', 'SignedRequestDemo', modules, inRouter))
+    const outside = render(false)
+    expect(outside.map(e => e.type)).not.toContain('Link')
+    expect(outside.some(e => e.type === 'a' && e.props.href === '/')).toBe(true)
+    expect(render(true).map(e => e.type)).toContain('Link')
   })
   test('agentsSection has the How it works / Future integrations structure', () => {
     const md = signedRequests.agentsSection(ctx)

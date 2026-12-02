@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals'
 import { walletLogin } from '../wallet-login'
 import { newBuilder } from '../../scaffold/base-app'
 import { loadGenerated } from '../../__tests__/helpers/generated-module'
+import { renderPage, walk } from '../../__tests__/helpers/render-page'
 
 const ctx = {
   name: 'd',
@@ -106,6 +107,24 @@ describe('wallet-login', () => {
     expect(page?.content).toContain('demo activity log (safe to delete)')
     expect(page?.content).toContain('Signing a login proof')
     expect(page?.content).toContain('the server trusts this identity')
+  })
+  test('outside a React Router the back link is a plain anchor, not a Link that would throw', () => {
+    const page = (walletLogin.files(ctx).client ?? []).find(f => f.path === 'WalletLogin.tsx')
+    const modules = {
+      './ConnectWallet.js': { ConnectWallet: 'ConnectWallet' },
+      './useWallet.js': {
+        useWallet: () => ({ wallet: null, connected: false, identityKey: null })
+      },
+      './auth.js': {},
+      './serverIdentity.js': {},
+      './apiClient.js': {}
+    }
+    const render = (inRouter: boolean) =>
+      walk(renderPage(page?.content ?? '', 'WalletLogin', modules, inRouter))
+    const outside = render(false)
+    expect(outside.map(e => e.type)).not.toContain('Link')
+    expect(outside.some(e => e.type === 'a' && e.props.href === '/')).toBe(true)
+    expect(render(true).map(e => e.type)).toContain('Link')
   })
   test("agentsSection has the How it works / How it's used / Future integrations structure + JWT session sketch", () => {
     const md = walletLogin.agentsSection(ctx)
