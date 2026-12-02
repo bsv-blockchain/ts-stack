@@ -146,6 +146,15 @@ at `3.5.10-r0`; `libssl3` requires that exact `libcrypto3` version. The
 immutable Node base nor service APIs, configuration or persistence, and it
 does not claim a publication or deployment.
 
+The same refresh pins `busybox`, `busybox-binsh` and `ssl_client` to
+`1.37.0-r32` in every governed service and frontend image. The governed base
+contains `1.37.0-r31`, which the image scan reports for CVE-2026-140044
+(information disclosure through the BusyBox HTTP daemon document root). The
+Alpine v3.24 x86_64 package index retrieved at review names all three
+packages at `1.37.0-r32`; `busybox-binsh` requires that exact `busybox`
+version. The images do not run the BusyBox HTTP daemon, but the scan gate
+rejects every fixed high finding.
+
 Wallet Infrastructure and the frontend images use `nginx=1.30.8-r1`
 from Alpine v3.24 main. That build includes the HTTP/2 fixes for
 CVE-2026-123633 and CVE-2026-123007. Wallet Infrastructure explicitly disables
