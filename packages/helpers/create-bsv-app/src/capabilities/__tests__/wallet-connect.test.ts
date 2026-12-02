@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals'
 import ts from 'typescript'
 import { walletConnect } from '../wallet-connect'
 import { assembleBaseFile, newBuilder, SERVER_TEMPLATE } from '../../scaffold/base-app'
+import { loadGenerated } from '../../__tests__/helpers/generated-module'
 
 const ctx = {
   name: 'demo',
@@ -298,5 +299,95 @@ describe('wallet-connect', () => {
     expect(md).toContain('### How it works')
     expect(md).toContain("### How it's used")
     expect(md).toContain('### Future integrations')
+  })
+})
+
+// Renders the generated ConnectWallet with a recording jsx and stubbed hooks.
+interface Node {
+  type: unknown
+  props: Record<string, unknown>
+}
+function renderConnect(
+  layout: 'frontend-only' | 'monorepo',
+  wallet: { status: string; error?: string | null; identityKey?: string },
+  session: unknown = null
+) {
+  const source = (
+    walletConnect.files({ ...ctx, layout }).client?.find(f => f.path === 'ConnectWallet.tsx')
+  )?.content as string
+  const jsx = (type: unknown, props: Record<string, unknown>): Node => ({ type, props })
+  const actions = { connect: async () => {}, connectMobile: async () => {}, cancel: () => {} }
+  const exports = loadGenerated(
+    source,
+    {
+      'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+      '@bsv/wallet-relay/react': { QRDisplay: 'QRDisplay' },
+      './useWallet.js': {
+        useWallet: () => ({ error: null, identityKey: null, ...actions, ...wallet })
+      },
+      './useWalletConnection.js': { useWalletConnection: () => ({ session }) }
+    },
+    { jsx: true }
+  )
+  const tree = (exports.ConnectWallet as () => Node)()
+  const all: Node[] = []
+  const walk = (n: unknown): void => {
+    if (Array.isArray(n)) n.forEach(walk)
+    else if (n !== null && typeof n === 'object') {
+      all.push(n as Node)
+      walk((n as Node).props.children)
+    }
+  }
+  walk(tree)
+  const text = (n: unknown): string =>
+    Array.isArray(n)
+      ? n.map(text).join('')
+      : typeof n === 'string'
+        ? n
+        : n !== null && typeof n === 'object'
+          ? text((n as Node).props.children)
+          : ''
+  return { all, text: text(tree) }
+}
+
+describe('generated ConnectWallet', () => {
+  test('shows the real connect error instead of a fixed "No desktop wallet found"', () => {
+    const r = renderConnect('monorepo', {
+      status: 'choosing',
+      error: 'IP address originators are not permitted'
+    })
+    expect(r.text).toContain('IP address originators are not permitted')
+    expect(r.text).not.toContain('No desktop wallet found')
+  })
+  test('links the recommended wallet (BSV Browser), not BSV Desktop', () => {
+    const r = renderConnect('monorepo', { status: 'choosing' })
+    const link = r.all.find(n => n.type === 'a')
+    expect(link?.props.href).toBe('https://browser.bsvb.tech/')
+    expect(r.text).toContain('BSV Browser')
+  })
+  test('frontend-only explains that mobile pairing needs your backend; full-stack does not', () => {
+    expect(renderConnect('frontend-only', { status: 'choosing' }).text).toContain(
+      '@bsv/wallet-relay'
+    )
+    expect(renderConnect('monorepo', { status: 'choosing' }).text).not.toContain(
+      '@bsv/wallet-relay'
+    )
+  })
+  test('pairing uses the relay QRDisplay, which shows expiry and a refresh button', () => {
+    const session = { status: 'expired', qrDataUrl: 'data:image/png;base64,AA' }
+    const r = renderConnect('monorepo', { status: 'pairing' }, session)
+    const qr = r.all.find(n => n.type === 'QRDisplay')
+    expect(qr?.props.session).toBe(session)
+    expect(typeof qr?.props.onRefresh).toBe('function')
+    expect(r.all.some(n => n.type === 'img')).toBe(false)
+    expect(r.text).toContain('Scan QR Code')
+  })
+})
+
+describe('bsv.css', () => {
+  test('styles the identity key inside the connected chip (readable in light and dark schemes)', () => {
+    const css = walletConnect.files(ctx).client?.find(f => f.path === 'bsv.css')?.content as string
+    expect(css).toMatch(/\.bsv-connected code \{[^}]*background: (none|transparent)/)
+    expect(css).toMatch(/\.bsv-connected code \{[^}]*color: inherit/)
   })
 })

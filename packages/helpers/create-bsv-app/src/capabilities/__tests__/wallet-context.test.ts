@@ -21,7 +21,10 @@ interface WalletValue {
   identityKey: string | null
   connected: boolean
   status: string
+  error: string | null
   connect: () => Promise<void>
+  connectMobile: () => Promise<void>
+  cancel: () => void
 }
 
 const ctx = {
@@ -46,7 +49,8 @@ const wallet = (publicKey: string): FakeWallet => ({
   getPublicKey: async () => ({ publicKey })
 })
 
-function mount(relay: FakeRelay, desktop: FakeWallet) {
+// desktop: the wallet connectDesktopWallet finds, or the error it throws.
+function mount(relay: FakeRelay, desktop: FakeWallet | Error) {
   const states: unknown[] = []
   const effects: Array<{ deps: unknown[]; cleanup?: () => void }> = []
   const queued: Array<() => void> = []
@@ -86,7 +90,10 @@ function mount(relay: FakeRelay, desktop: FakeWallet) {
     react,
     'react/jsx-runtime': { jsx: (_type: unknown, props: { value: WalletValue }) => props },
     './walletAcquisition.js': {
-      connectDesktopWallet: async () => ({ wallet: desktop, identityKey: 'desktop-key' })
+      connectDesktopWallet: async () => {
+        if (desktop instanceof Error) throw desktop
+        return { wallet: desktop, identityKey: 'desktop-key' }
+      }
     },
     './useWalletConnection.js': { useWalletConnection: () => relay },
     './useWallet.js': { WalletCtx: { Provider: 'Provider' } }
@@ -270,5 +277,38 @@ describe('generated WalletContext follows the relay session', () => {
       identityKey: 'desktop-key',
       status: 'connected'
     })
+  })
+})
+
+describe('generated WalletContext keeps the real connect error', () => {
+  test('a failed desktop connect opens the choice with the wallet error, not a generic one', async () => {
+    const { settle } = mount(newRelay(), new Error('IP address originators are not permitted'))
+    await (await settle()).connect()
+    expect(await settle()).toMatchObject({
+      status: 'choosing',
+      error: 'IP address originators are not permitted'
+    })
+  })
+
+  test('a failed mobile pairing goes back to the choice with the relay error', async () => {
+    const relay = newRelay()
+    relay.createSession = async () => {
+      throw new Error('failed to create a session: 500')
+    }
+    const { settle } = mount(relay, new Error('no wallet'))
+    await (await settle()).connect()
+    await (await settle()).connectMobile()
+    expect(await settle()).toMatchObject({
+      status: 'choosing',
+      error: 'failed to create a session: 500'
+    })
+  })
+
+  test('a retry that connects, and cancel, clear the error', async () => {
+    const { settle } = mount(newRelay(), new Error('no wallet'))
+    await (await settle()).connect()
+    expect((await settle()).error).toBe('no wallet')
+    ;(await settle()).cancel()
+    expect(await settle()).toMatchObject({ status: 'disconnected', error: null })
   })
 })

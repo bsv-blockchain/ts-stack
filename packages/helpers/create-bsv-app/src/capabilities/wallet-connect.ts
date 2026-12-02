@@ -292,6 +292,8 @@ export interface WalletState {
   identityKey: string | null
   connected: boolean
   status: ConnectStatus
+  /** Why the last connect or pairing attempt failed, as the wallet or relay said it; null otherwise. */
+  error: string | null
   connect: () => Promise<void>          // desktop-first; on failure -> 'choosing'
   connectMobile: () => Promise<void>    // relay QR -> 'pairing'
   cancel: () => void
@@ -312,33 +314,38 @@ import { connectDesktopWallet } from './walletAcquisition.js'
 import { useWalletConnection } from './useWalletConnection.js'
 import { WalletCtx } from './useWallet.js'
 
+function errorMessage (e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 export function WalletProvider ({ children }: { children: ReactNode }) {
   const relay = useWalletConnection()
   const [wallet, setWallet] = useState<WalletInterface | null>(null)
   const [identityKey, setIdentityKey] = useState<string | null>(null)
   const [status, setStatus] = useState<ConnectStatus>('disconnected')
+  const [error, setError] = useState<string | null>(null)
   const [source, setSource] = useState<'desktop' | 'relay' | null>(null)
 
   const connect = useCallback(async () => {
-    setStatus('connecting')
+    setStatus('connecting'); setError(null)
     try {
       const { wallet, identityKey } = await connectDesktopWallet()
       setWallet(wallet); setIdentityKey(identityKey); setSource('desktop'); setStatus('connected')
-    } catch {
-      setStatus('choosing')   // no desktop wallet -> show modal
+    } catch (e) {
+      setError(errorMessage(e)); setStatus('choosing')   // no desktop wallet -> show modal with the reason
     }
   }, [])
 
   const connectMobile = useCallback(async () => {
-    setStatus('pairing')
+    setStatus('pairing'); setError(null)
     try {
-      await relay.createSession()   // shows QR via relay.session.qrDataUrl
-    } catch {
-      setStatus('choosing')         // relay unavailable -> back to the choice modal
+      await relay.createSession()   // ConnectWallet shows its QR
+    } catch (e) {
+      setError(errorMessage(e)); setStatus('choosing')   // relay unavailable -> back to the choice modal
     }
   }, [relay])
 
-  const cancel = useCallback(() => { relay.cancelSession?.(); setStatus('disconnected') }, [relay])
+  const cancel = useCallback(() => { relay.cancelSession?.(); setError(null); setStatus('disconnected') }, [relay])
 
   // bridge: when the relay session ends (phone disconnected, session expired or cancelled),
   // drop the wallet adopted from it. Adjusted during render, not in an effect; a desktop
@@ -358,7 +365,7 @@ export function WalletProvider ({ children }: { children: ReactNode }) {
     return () => { current = false }
   }, [relayWallet, wallet])
 
-  return <WalletCtx.Provider value={{ wallet, identityKey, connected: wallet !== null, status, connect, connectMobile, cancel }}>{children}</WalletCtx.Provider>
+  return <WalletCtx.Provider value={{ wallet, identityKey, connected: wallet !== null, status, error, connect, connectMobile, cancel }}>{children}</WalletCtx.Provider>
 }
 `
 
@@ -398,6 +405,7 @@ code { font-family: var(--bsv-mono); color: var(--bsv-strong); }
 .bsv-connect button:hover { filter: brightness(1.07); }
 .bsv-connect button:disabled { opacity: .5; cursor: default; filter: none; }
 .bsv-connected { display: inline-block; margin: 20px 0; padding: 10px 14px; border: 1px solid #1d3d28; border-radius: 8px; background: #0f2418; color: var(--bsv-green); font: 500 13px/1.4 system-ui; }
+.bsv-connected code { background: none; padding: 0; color: inherit; }
 .bsv-page button + button, .bsv-page .bsv-btn { margin-top: 4px; }
 .bsv-label { margin: 0 0 4px; font: 600 11px/1 system-ui; letter-spacing: .1em; text-transform: uppercase; color: var(--bsv-muted); }
 .bsv-nav { margin-top: 28px; display: grid; gap: 9px; }
@@ -411,6 +419,9 @@ code { font-family: var(--bsv-mono); color: var(--bsv-strong); }
 .bsv-modal-card h3 { margin: 0 0 16px; font: 600 17px/1.3 system-ui; color: var(--bsv-strong); }
 .bsv-modal-card .bsv-btn, .bsv-modal-card .bsv-btn-ghost { display: block; width: 100%; margin-top: 9px; }
 .bsv-modal-card a { display: inline-block; margin-top: 12px; color: var(--bsv-accent); font-size: 13px; }
+.bsv-modal-card p { margin: 0 0 10px; color: var(--bsv-muted); font-size: 13px; }
+.bsv-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--bsv-muted); font-size: 13px; }
+.bsv-qr > button:first-child { padding: 0; border: 0; background: none; cursor: pointer; }
 .bsv-modal-card img { width: 210px; height: 210px; margin-top: 6px; border-radius: 10px; background: #fff; padding: 8px; }
 `
 
@@ -429,14 +440,26 @@ export function WalletProviders ({ children }: { children: ReactNode }) {
 }
 `
 
-const CONNECT_WALLET = `// Connect button + desktop-fail modal (mobile QR / install link). Built on useWallet + the relay session.
+// The recommended wallet, for desktop and phone; keep in step with the create-bsv-app docs.
+export const WALLET_NAME = 'BSV Browser'
+export const WALLET_URL = 'https://browser.bsvb.tech/'
+
+// Without a generated server the relay must come from the user's own backend, so the modal says so.
+function connectWallet(ctx: CapabilityContext): string {
+  const backendNote = layoutHasRole(ctx.layout, 'server')
+    ? ''
+    : `
+                <p>Mobile pairing needs your backend to run @bsv/wallet-relay at VITE_API_URL (see AGENTS.md).</p>`
+  return `// Connect button + desktop-fail modal (mobile QR / install link). Built on useWallet + the relay session.
+import { QRDisplay } from '@bsv/wallet-relay/react'
 import { useWallet } from './useWallet.js'
 import { useWalletConnection } from './useWalletConnection.js'
 
-const INSTALL_URL = 'https://desktop.bsvb.tech'
+const WALLET_NAME = '${WALLET_NAME}'
+const WALLET_URL = '${WALLET_URL}'
 
 export function ConnectWallet () {
-  const { status, identityKey, connect, connectMobile, cancel } = useWallet()
+  const { status, identityKey, error, connect, connectMobile, cancel } = useWallet()
   const relay = useWalletConnection()
   if (status === 'connected') {
     return <div className="bsv-connected">Connected: <code>{identityKey?.slice(0, 16)}…</code></div>
@@ -451,15 +474,25 @@ export function ConnectWallet () {
           <div className="bsv-modal-card">
             {status === 'choosing' && (
               <>
-                <h3>No desktop wallet found</h3>
-                <button className="bsv-btn" onClick={() => { void connectMobile() }}>Connect with a mobile wallet</button>
-                <a href={INSTALL_URL} target="_blank" rel="noreferrer">Install a desktop wallet</a>
+                <h3>Could not connect a wallet</h3>
+                {error != null && <p className="bsv-err">{error}</p>}
+                <button className="bsv-btn" onClick={() => { void connectMobile() }}>Connect with a mobile wallet</button>${backendNote}
+                <a href={WALLET_URL} target="_blank" rel="noreferrer">Get {WALLET_NAME}</a>
               </>
             )}
             {status === 'pairing' && (
               <>
                 <h3>Scan with your mobile wallet</h3>
-                {relay.session?.qrDataUrl != null ? <img src={relay.session.qrDataUrl} alt="Pairing QR" /> : <p>Generating code…</p>}
+                <p>In {WALLET_NAME}: Connections → Scan QR Code.</p>
+                {/* Shows the session status; once the code expires it offers a new one. */}
+                <QRDisplay
+                  session={relay.session}
+                  onRefresh={() => { void connectMobile() }}
+                  className="bsv-qr"
+                  loadingProps={{ className: 'bsv-qr', children: 'Generating code…' }}
+                  qrProps={{ imageProps: { alt: 'Pairing QR' } }}
+                  refreshButtonProps={{ className: 'bsv-btn' }}
+                />
               </>
             )}
             <button className="bsv-btn-ghost" onClick={cancel}>Cancel</button>
@@ -470,9 +503,10 @@ export function ConnectWallet () {
   )
 }
 `
+}
 
 // Client files and React behaviour are described only when the layout writes the client.
-const CLIENT_HOW = `- Connecting is a small state machine: it tries the desktop/extension wallet first; if none is found it opens a modal to pair a mobile wallet over a relay (QR) or install a desktop one. The connected wallet lives in React context, reachable anywhere via \`useWallet()\`.`
+const CLIENT_HOW = `- Connecting is a small state machine: it tries the desktop/extension wallet first; if that fails it opens a modal that shows the wallet's own error and offers to pair a mobile wallet over a relay (QR, with expiry and a refresh) or to get BSV Browser. The connected wallet lives in React context, reachable anywhere via \`useWallet()\`.`
 const CLIENT_API = `- Every generated API call uses \`apiClient.ts\`: safe fixed-origin paths, no redirects or credentials, a 10-second whole-response deadline, 1 MiB request/response ceilings, validated unencoded lengths, and strict UTF-8 JSON. Production requires an explicit HTTPS \`VITE_API_URL\`.`
 const CLIENT_USAGE = `- \`config.ts\` (client) — \`API_BASE_URL\` (from \`VITE_API_URL\`, default \`http://localhost:3000\`); the server base every fetch helper targets.
 - \`apiClient.ts\` (client) — the shared bounded, redirect-free client used by generated identity, login, and signed-request calls.
@@ -553,7 +587,7 @@ export const walletConnect: Capability = {
       { path: 'WalletContext.tsx', content: WALLET_CONTEXT },
       { path: 'useWallet.ts', content: USE_WALLET },
       { path: 'WalletProviders.tsx', content: PROVIDERS },
-      { path: 'ConnectWallet.tsx', content: CONNECT_WALLET },
+      { path: 'ConnectWallet.tsx', content: connectWallet(ctx) },
       { path: 'config.ts', content: clientConfig(ctx) },
       { path: 'bsv.css', content: BSV_CSS }
     ],
