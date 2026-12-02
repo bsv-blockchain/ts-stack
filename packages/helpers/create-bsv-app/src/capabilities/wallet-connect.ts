@@ -414,6 +414,7 @@ code { font-family: var(--bsv-mono); color: var(--bsv-strong); }
 .bsv-log { margin: 20px 0 0; padding: 14px 16px 14px 36px; list-style: decimal; background: var(--bsv-surface-deep); border: 1px solid #1d242d; border-radius: 8px; font: 400 12.5px/1.9 var(--bsv-mono); color: #9aa6b2; }
 .bsv-result { margin-top: 16px; padding: 14px 16px; background: var(--bsv-surface-deep); border: 1px solid #1d242d; border-radius: 8px; font: 400 12.5px/1.7 var(--bsv-mono); color: var(--bsv-text); white-space: pre-wrap; word-break: break-word; }
 .bsv-err { margin-top: 14px; color: var(--bsv-err); font-size: 13px; }
+.bsv-note { margin: 10px 0; padding: 10px 14px; border: 1px solid #4a3d1a; border-radius: 8px; background: #1f1a0c; color: #e8c872; font-size: 13px; }
 .bsv-modal { position: fixed; inset: 0; background: rgba(4,6,9,.82); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }
 .bsv-modal-card { width: 100%; max-width: 380px; background: #0e141b; border: 1px solid var(--bsv-border-soft); border-radius: 14px; padding: 26px; text-align: center; box-shadow: 0 24px 70px rgba(0,0,0,.55); }
 .bsv-modal-card h3 { margin: 0 0 16px; font: 600 17px/1.3 system-ui; color: var(--bsv-strong); }

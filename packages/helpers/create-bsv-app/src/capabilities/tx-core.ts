@@ -120,8 +120,62 @@ export function findOutputByScript (tx: Transaction, lockingScriptHex: string, s
   return matches[0]
 }
 
+/** The networks an app can be set to: mainnet, testnet, or Teratestnet. */
+export type Network = 'main' | 'test' | 'ttn'
+
+export const NETWORK_NAMES: Record<Network, string> = { main: 'mainnet', test: 'testnet', ttn: 'Teratestnet' }
+
+/**
+ * A wallet-derived address (getAddress returns mainnet format) in the format of network: test and ttn use the
+ * testnet prefix. Anything that is not a base58check address comes back unchanged.
+ */
+export function addressForNetwork (address: string, network: Network): string {
+  if (network === 'main') return address
+  try {
+    return Utils.toBase58Check(Utils.fromBase58Check(address).data as number[], [0x6f])
+  } catch {
+    return address
+  }
+}
+
+/**
+ * The network the wallet says it is on: 'main', 'test' (testnet, which is also what a Teratestnet wallet says),
+ * or null when it does not answer within timeoutMs. Paired phone wallets (wallet-relay) never answer.
+ */
+export async function walletNetwork (wallet: WalletInterface, timeoutMs = 3000): Promise<'main' | 'test' | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const gaveUp = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs) })
+  try {
+    const asked = wallet.getNetwork({}).then(({ network }) => network === 'mainnet' ? 'main' : network === 'testnet' ? 'test' : null)
+    return await Promise.race([asked, gaveUp])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Why a wallet on walletNetwork must not spend for an app set to network, or null when it may (or the wallet did not say). */
+export function networkMismatch (walletNetwork: 'main' | 'test' | null, network: Network): string | null {
+  if (walletNetwork === null || walletNetwork === (network === 'main' ? 'main' : 'test')) return null
+  return \`Your wallet is on \${NETWORK_NAMES[walletNetwork]} but this app is set to \${NETWORK_NAMES[network]}. \` +
+    \`Switch your wallet to \${NETWORK_NAMES[network]}, or change the app's network (VITE_BSV_NETWORK in the client, BSV_NETWORK on the server).\`
+}
+
+/**
+ * Call before building or paying: throws when the wallet reports another network than the app's, so test coins
+ * never pay a mainnet app and real coins never go to a testnet one. Returns the wallet's answer; null means it did
+ * not say, so tell the user to check their wallet is on NETWORK_NAMES[network].
+ */
+export async function requireWalletNetwork (wallet: WalletInterface, network: Network, timeoutMs?: number): Promise<'main' | 'test' | null> {
+  const answer = await walletNetwork(wallet, timeoutMs)
+  const mismatch = networkMismatch(answer, network)
+  if (mismatch !== null) throw new Error(mismatch)
+  return answer
+}
+
 /** WhatsOnChain page for a transaction. undefined for ttn (no public explorer) or a txid that is not 64 hex characters. */
-export function explorerTxUrl (txid: string, network: 'main' | 'test' | 'ttn'): string | undefined {
+export function explorerTxUrl (txid: string, network: Network): string | undefined {
   if (!/^[0-9a-fA-F]{64}$/.test(txid) || network === 'ttn') return undefined
   return (network === 'main' ? 'https://whatsonchain.com/tx/' : 'https://test.whatsonchain.com/tx/') + txid.toLowerCase()
 }
@@ -293,16 +347,16 @@ export async function internalizePayment (wallet: WalletInterface, args: Interna
 `
 
 const TRANSACTIONS_DEMO_SOURCE = `import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Utils } from '@bsv/sdk'
+import { Link, useInRouterContext } from 'react-router-dom'
 import type { Transaction, WalletInterface } from '@bsv/sdk'
 import { ConnectWallet } from './ConnectWallet.js'
 import { BSV_NETWORK } from './config.js'
 import { useWallet } from './useWallet.js'
 import { P2PKH, TransactionBuilder, dataScript, getAddress, internalizePayment } from './transactions.js'
-import { explorerTxUrl, findOutputByScript, parseTransaction, summarizeTransaction } from './txUtils.js'
-
-type Network = 'main' | 'test' | 'ttn'
+import {
+  NETWORK_NAMES, addressForNetwork, explorerTxUrl, findOutputByScript, networkMismatch, parseTransaction,
+  requireWalletNetwork, summarizeTransaction, walletNetwork
+} from './txUtils.js'
 
 interface Recovery {
   address: string
@@ -376,33 +430,23 @@ async function sendToSelf (wallet: WalletInterface, satoshis: number): Promise<{
   }
 }
 
-// The wallet derives a mainnet-format address; on test and ttn show the same key's testnet address.
-function addressForNetwork (address: string, network: Network): string {
-  if (network === 'main') return address
-  try {
-    return Utils.toBase58Check(Utils.fromBase58Check(address).data as number[], [0x6f])
-  } catch {
-    return address
-  }
-}
-
-// Ask the wallet which network it is on: 'mainnet' is main, anything else is test. Paired phone wallets
-// do not forward getNetwork, so null means "unknown" and the app's configured network is used instead.
-async function askWalletNetwork (wallet: WalletInterface): Promise<'main' | 'test' | null> {
-  try {
-    const { network } = await wallet.getNetwork({})
-    return network === 'mainnet' ? 'main' : 'test'
-  } catch {
-    return null
-  }
-}
-
 function show (value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
 function errorText (e: unknown): string {
   return e instanceof Error ? e.message : String(e)
+}
+
+// @bsv/sdk reports most wallet refusals (a denied prompt, too few funds) only as "HTTPWalletJSON <call> failed with
+// HTTP status N" or "Invalid wallet error envelope", so say what that usually means. Any other message is the
+// wallet's own (such as WERR_INSUFFICIENT_FUNDS) and is shown as is.
+function walletErrorText (e: unknown): string {
+  const message = errorText(e)
+  if (/^HTTPWalletJSON \\w+ failed with HTTP status \\d+$/.test(message) || message === 'Invalid wallet error envelope') {
+    return 'The wallet refused the request or does not have enough funds (' + message + ').'
+  }
+  return message
 }
 
 // A whole number of satoshis above zero, or null. Nothing is sent until this is a number.
@@ -414,6 +458,8 @@ function readAmount (text: string): number | null {
 
 export function TransactionsDemo () {
   const { wallet, connected } = useWallet()
+  // Link needs a React Router; outside one (an app without routes) the back link is a plain anchor.
+  const inRouter = useInRouterContext()
 
   // Publish a note
   const [note, setNote] = useState('')
@@ -439,19 +485,20 @@ export function TransactionsDemo () {
   // Also a ref: a second click can arrive before the re-render that disables the button.
   const inFlight = useRef(false)
 
-  // The wallet's own network, asked once per connected wallet. It never blocks a result: until it
-  // arrives (or if it never does) links use the configured network.
+  // The wallet's own network, asked once per connected wallet, for the banner and notice below. Each action
+  // asks again through requireWalletNetwork, which refuses a wallet on another network.
   // The answer is stored with the wallet it came from, so a different wallet never shows it.
   const [answer, setAnswer] = useState<{ wallet: WalletInterface, network: 'main' | 'test' | null } | null>(null)
   useEffect(() => {
     if (wallet === null) return
     let stale = false
-    void askWalletNetwork(wallet).then(network => { if (!stale) setAnswer({ wallet, network }) })
+    void walletNetwork(wallet).then(network => { if (!stale) setAnswer({ wallet, network }) })
     return () => { stale = true }
   }, [wallet])
-  const walletNetwork = answer !== null && answer.wallet === wallet ? answer.network : null
-  // ttn has no explorer, so a wallet answer never replaces it.
-  const network: Network = BSV_NETWORK === 'ttn' ? 'ttn' : walletNetwork ?? BSV_NETWORK
+  const reported = answer !== null && answer.wallet === wallet ? answer.network : undefined
+  const mismatch = reported === undefined ? null : networkMismatch(reported, BSV_NETWORK)
+  // A wallet that did not say, or says testnet in a Teratestnet app, may still be on the wrong network.
+  const unsure = reported === null || (reported === 'test' && BSV_NETWORK === 'ttn')
 
   const amount = readAmount(amountText)
   const canSend = to.trim() !== '' && amount !== null
@@ -462,9 +509,10 @@ export function TransactionsDemo () {
     inFlight.current = true
     setBusy(true)
     try {
+      await requireWalletNetwork(wallet, BSV_NETWORK)
       const result = await publishNote(wallet, note)
       setNoteResult({ txid: result.txid, tx: result.tx })
-    } catch (e) { setNoteError(errorText(e)) } finally { inFlight.current = false; setBusy(false) }
+    } catch (e) { setNoteError(walletErrorText(e)) } finally { inFlight.current = false; setBusy(false) }
   }
 
   const send = async () => {
@@ -474,6 +522,7 @@ export function TransactionsDemo () {
     inFlight.current = true
     setBusy(true)
     try {
+      await requireWalletNetwork(wallet, BSV_NETWORK)
       if (toSelf) {
         const result = await sendToSelf(wallet, amount)
         setSendResult({ txid: result.txid, tx: result.tx, self: { internalized: result.internalized, recovery: result.recovery } })
@@ -481,7 +530,7 @@ export function TransactionsDemo () {
         const result = await sendSats(wallet, to.trim(), amount)
         setSendResult({ txid: result.txid, tx: result.tx })
       }
-    } catch (e) { setSendError(errorText(e)) } finally { inFlight.current = false; setBusy(false) }
+    } catch (e) { setSendError(walletErrorText(e)) } finally { inFlight.current = false; setBusy(false) }
   }
 
   // Reading is local: it never touches the wallet.
@@ -502,7 +551,7 @@ export function TransactionsDemo () {
 
   // The txid as a link that opens the explorer in a new tab (plain text when the network has no explorer), plus the reader button.
   const resultView = (result: TxResult) => {
-    const url = explorerTxUrl(result.txid, network)
+    const url = explorerTxUrl(result.txid, BSV_NETWORK)
     const tx = result.tx
     return (
       <p className="bsv-result">
@@ -516,53 +565,51 @@ export function TransactionsDemo () {
 
   return (
     <main className="bsv-page">
-      <Link className="bsv-back" to="/">← Back to home</Link>
+      {inRouter ? <Link className="bsv-back" to="/">← Back to home</Link> : <a className="bsv-back" href="/">← Back to home</a>}
       <h1>Transactions</h1>
       <p>Publish data, send satoshis and read transactions with your wallet.</p>
       <ConnectWallet />
-      {connected && (
-        <section>
-          <h2>Publish a note</h2>
-          <input className="bsv-input" value={note} placeholder="Text to publish on-chain" onChange={e => setNote(e.target.value)} />
-          <button className="bsv-btn" disabled={busy || note.trim() === ''} onClick={() => { void publish() }}>Publish</button>
-          {noteResult != null && resultView(noteResult)}
-          {noteError != null && <p className="bsv-err">{noteError}</p>}
-        </section>
-      )}
-      {connected && (
-        <section>
-          <h2>Send satoshis</h2>
-          <input className="bsv-input" value={to} placeholder="Address" onChange={e => { setTo(e.target.value); setConfirming(false) }} />
-          <input className="bsv-input" value={amountText} placeholder="Satoshis" onChange={e => { setAmountText(e.target.value); setConfirming(false) }} />
-          {!confirming && <button className="bsv-btn" disabled={busy || !canSend} onClick={() => { setToSelf(false); setConfirming(true) }}>Send</button>}
-          {!confirming && <button className="bsv-btn" disabled={busy || amount === null} onClick={() => { setToSelf(true); setConfirming(true) }}>Send to myself</button>}
-          {confirming && (
-            <div>
-              <p>{toSelf ? 'Send ' + String(amount) + ' satoshis to yourself?' : 'Send ' + String(amount) + ' satoshis to ' + to.trim() + '?'}</p>
-              {toSelf
-                ? <p>Your wallet derives a fresh address and adds the payment back to your balance.</p>
-                : <p>Plain payments to an address or identity key are not detected by BRC-100 wallets unless the recipient internalizes them.</p>}
-              <button className="bsv-btn" disabled={busy} onClick={() => { void send() }}>Confirm</button>
-              <button className="bsv-btn-ghost" onClick={() => setConfirming(false)}>Cancel</button>
-            </div>
-          )}
-          {sendResult != null && resultView(sendResult)}
-          {sendResult?.self?.internalized === true && <p>Added back to your wallet balance.</p>}
-          {sendResult?.self?.internalized === false && sendResult.self.recovery !== undefined && (
-            <p className="bsv-err">{'Your wallet did not take the payment back: ' + sendResult.self.recovery.error + '. The sats are at ' + addressForNetwork(sendResult.self.recovery.address, network) + '; derivation prefix/suffix: ' + sendResult.self.recovery.derivationPrefix + ' / ' + sendResult.self.recovery.derivationSuffix + ' (BRC-29, counterparty self).' + (sendResult.self.recovery.outpoint === undefined ? '' : ' Look for output ' + sendResult.self.recovery.outpoint + '.')}</p>
-          )}
-          {sendError != null && <p className="bsv-err">{sendError}</p>}
-        </section>
-      )}
-      {connected && (
-        <section id="tx-reader">
-          <h2>Read a transaction</h2>
-          <textarea className="bsv-input" value={raw} placeholder="Paste a transaction as hex or base64 (BEEF, AtomicBEEF or raw)" onChange={e => setRaw(e.target.value)} />
-          <button className="bsv-btn" disabled={raw.trim() === ''} onClick={read}>Read</button>
-          {readResult != null && <pre className="bsv-result">{readResult}</pre>}
-          {readError != null && <p className="bsv-err">{readError}</p>}
-        </section>
-      )}
+      {mismatch !== null && <p className="bsv-err">{mismatch}</p>}
+      {connected && unsure && <p className="bsv-note">{'Check your wallet is on ' + NETWORK_NAMES[BSV_NETWORK] + (reported === null ? ': it did not say which network it is on.' : ': it says testnet, which is also what Teratestnet wallets say.')}</p>}
+      <section>
+        <h2>Publish a note</h2>
+        {!connected && <p className="bsv-note">Connect a wallet to publish.</p>}
+        <input className="bsv-input" value={note} placeholder="Text to publish on-chain" onChange={e => setNote(e.target.value)} />
+        <button className="bsv-btn" disabled={!connected || busy || note.trim() === ''} onClick={() => { void publish() }}>Publish</button>
+        {noteResult != null && resultView(noteResult)}
+        {noteError != null && <p className="bsv-err">{noteError}</p>}
+      </section>
+      <section>
+        <h2>Send satoshis</h2>
+        {!connected && <p className="bsv-note">Connect a wallet to send.</p>}
+        <input className="bsv-input" value={to} placeholder="Address" onChange={e => { setTo(e.target.value); setConfirming(false) }} />
+        <input className="bsv-input" value={amountText} placeholder="Satoshis" onChange={e => { setAmountText(e.target.value); setConfirming(false) }} />
+        {!confirming && <button className="bsv-btn" disabled={!connected || busy || !canSend} onClick={() => { setToSelf(false); setConfirming(true) }}>Send</button>}
+        {!confirming && <button className="bsv-btn" disabled={!connected || busy || amount === null} onClick={() => { setToSelf(true); setConfirming(true) }}>Send to myself</button>}
+        {confirming && (
+          <div>
+            <p>{toSelf ? 'Send ' + String(amount) + ' satoshis to yourself?' : 'Send ' + String(amount) + ' satoshis to ' + to.trim() + '?'}</p>
+            {toSelf
+              ? <p>Your wallet derives a fresh address and adds the payment back to your balance.</p>
+              : <p>Plain payments to an address or identity key are not detected by BRC-100 wallets unless the recipient internalizes them.</p>}
+            <button className="bsv-btn" disabled={busy} onClick={() => { void send() }}>Confirm</button>
+            <button className="bsv-btn-ghost" onClick={() => setConfirming(false)}>Cancel</button>
+          </div>
+        )}
+        {sendResult != null && resultView(sendResult)}
+        {sendResult?.self?.internalized === true && <p>Added back to your wallet balance.</p>}
+        {sendResult?.self?.internalized === false && sendResult.self.recovery !== undefined && (
+          <p className="bsv-err">{'Your wallet did not take the payment back: ' + sendResult.self.recovery.error + '. The sats are at ' + addressForNetwork(sendResult.self.recovery.address, BSV_NETWORK) + '; derivation prefix/suffix: ' + sendResult.self.recovery.derivationPrefix + ' / ' + sendResult.self.recovery.derivationSuffix + ' (BRC-29, counterparty self).' + (sendResult.self.recovery.outpoint === undefined ? '' : ' Look for output ' + sendResult.self.recovery.outpoint + '.')}</p>
+        )}
+        {sendError != null && <p className="bsv-err">{sendError}</p>}
+      </section>
+      <section id="tx-reader">
+        <h2>Read a transaction</h2>
+        <textarea className="bsv-input" value={raw} placeholder="Paste a transaction as hex or base64 (BEEF, AtomicBEEF or raw)" onChange={e => setRaw(e.target.value)} />
+        <button className="bsv-btn" disabled={raw.trim() === ''} onClick={read}>Read</button>
+        {readResult != null && <pre className="bsv-result">{readResult}</pre>}
+        {readError != null && <p className="bsv-err">{readError}</p>}
+      </section>
     </main>
   )
 }
@@ -577,7 +624,7 @@ Demo (\`TransactionsDemo.tsx\`, client page at \`/transactions\`), three example
 - \`publishNote(wallet, text)\` — \`dataScript([text])\` as a 0-satoshi \`addCustomOutput\`, \`build\`, then \`findOutputByScript\` to locate the data output; resolves \`{ txid, vout, tx }\`.
 - \`sendSats(wallet, to, satoshis)\` — \`TransactionBuilder.pay\` to a base58 address or 66-hex public key. Plain P2PKH payments to an address or identity key are not detected by BRC-100 wallets unless the recipient internalizes them.
 - \`sendToSelf(wallet, satoshis)\` — \`getAddress\`, \`pay\` it with \`acceptDelayedBroadcast: false\`, then \`internalizePayment\` the output found by script. It never throws once the payment is sent; if internalizing fails it returns the address, derivation prefix/suffix, error and (when found) the outpoint needed to recover the sats.
-- The page has a confirm step before any send, shows each txid as a WhatsOnChain link (new tab) with a "Try with the tx reader" button, and reads a pasted transaction.`
+- The page checks the wallet's network before every action (\`requireWalletNetwork\`) and shows a banner when it differs, or a check-your-wallet notice when the wallet does not say. It has a confirm step before any send, shows each txid as a WhatsOnChain link (new tab) with a "Try with the tx reader" button, reads a pasted transaction without a wallet, and turns the sdk's generic wallet errors ("HTTP status 400") into plain English.`
 
 const CUSTOM_SPEND = `- Spend your own script outputs with \`TransactionBuilder.addCustomInput\`; get the source transaction from the BEEF that \`listOutputs\` returns with \`include: 'entire transactions'\`.`
 // The relay's phone wallet is reachable only through the client's wallet-connect.
@@ -602,7 +649,7 @@ Build, send and read BSV transactions. Wraps \`@bsv/wallet-helper\`'s \`Transact
 Core (\`transactions.ts\`):
 - \`TransactionBuilder\`, \`WalletP2PKH\`, \`getScriptType\`, \`isP2PKH\`, \`extractOpReturnData\` (from \`@bsv/wallet-helper\`) and \`Script\`, \`LockingScript\`, \`UnlockingScript\`, \`OP\`, \`P2PKH\`, \`Transaction\`, \`Beef\`, \`Utils\` (from \`@bsv/sdk\`), re-exported so one import covers building and sending. The comments above each re-export in transactions.ts explain how it works, with short examples.
 - \`dataScript(fields)\` — an OP_FALSE OP_RETURN script carrying UTF-8 fields, for a 0-satoshi data output.
-- \`getAddress(wallet, amount?, counterparty?)\` — re-exported from wallet-helper and documented in transactions.ts: \`const [{ address, walletParams }] = await getAddress(wallet)\` is an address your own wallet controls (BRC-29, counterparty \`self\`); split \`walletParams.keyID\` on a space for the derivation prefix and suffix. The address is mainnet-format; convert it for a test network. Payments to it only count toward your balance once internalized.
+- \`getAddress(wallet, amount?, counterparty?)\` — re-exported from wallet-helper and documented in transactions.ts: \`const [{ address, walletParams }] = await getAddress(wallet)\` is an address your own wallet controls (BRC-29, counterparty \`self\`); split \`walletParams.keyID\` on a space for the derivation prefix and suffix. The address is mainnet-format: for testnet or Teratestnet show \`addressForNetwork(address, BSV_NETWORK)\` (txUtils). Payments to it only count toward your balance once internalized.
 - \`internalizePayment(wallet, { tx, outputIndex, derivationPrefix, derivationSuffix })\` — \`internalizeAction\` with protocol \`wallet payment\`, so the wallet adds the output to its balance. The sender defaults to your own identity key.
 
 Helpers (\`txUtils.ts\`):
@@ -610,11 +657,14 @@ Helpers (\`txUtils.ts\`):
 - \`summarizeTransaction(tx)\` — \`{ txid, inputs, outputs }\` with script types and decoded OP_RETURN data.
 - \`findOutputByScript(tx, lockingScriptHex, satoshis?)\` — the vout of the output you made.
 - \`explorerTxUrl(txid, network)\` — WhatsOnChain link for a transaction (\`undefined\` on ttn or for a bad txid).
+- \`addressForNetwork(address, network)\` — a wallet-derived (mainnet-format) address in the format of \`network\`; use it to show a testnet address.
+- \`requireWalletNetwork(wallet, network)\` — call before building or paying: throws when the wallet reports another network than the app's. It resolves \`null\` when the wallet does not say (some wallets never do); then tell the user to check their wallet is on \`NETWORK_NAMES[network]\`. \`walletNetwork(wallet)\` and \`networkMismatch(walletNetwork, network)\` are its parts, for a banner.
 - \`formatOutpoint\` / \`parseOutpoint\` — \`txid.vout\` strings.
 - \`encodeBeef\` / \`decodeBeef\` / \`mergeBeefs\` — BEEF as base64 for transport; merge several into one.
 - \`listAllOutputs(wallet, args)\` — every page of \`listOutputs\`.${demo ? TX_DEMO_SECTION : ''}
 
 ### Transaction rules
+- Check the network before you spend: \`await requireWalletNetwork(wallet, BSV_NETWORK)\` before every \`build()\` or \`pay()\`. When it resolves \`null\`, show a "check your wallet is on <network>" notice.
 - Never assume a vout. Wallets may reorder outputs and add change; find yours with \`findOutputByScript\`.
 - BEEF travels as base64 in JSON, never as a number array.
 - \`listOutputs\` is paginated; use \`listAllOutputs\` instead of reading one page.
