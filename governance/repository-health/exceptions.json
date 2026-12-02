@@ -461,24 +461,6 @@
       "created": "2026-12-02",
       "reviewBy": "2027-01-02",
       "removeWhen": "Remove from each source when engine.io-client declares a ws range that admits 8.23.0 or newer and the frozen audit, AuthSocket tests and Message Box image checks remain green without the selector."
-    },
-    {
-      "id": "sqlite3-node-gyp-tar-advisory-override",
-      "category": "override",
-      "target": "pnpm-workspace.yaml and the WAB manifest override the tar release selected under sqlite3 and node-gyp",
-      "owner": "ts-stack-maintainers",
-      "reason": "sqlite3 6.0.1 and node-gyp 12 and 13, their newest releases, constrain tar to ^7. tar 7 is affected by the GHSA-mhqm-9wj8-w7r4 symlink-escape family and related PAX parser advisories, which only tar 8 fixes; tar 8.0.2 is the first release that fixes all of them. Both parents call tar only to extract sqlite3 sources or Node headers for a from-source sqlite3 build; the prebuilt sqlite3 install does not run tar. tar 8 removes the sync option and stream extraction that those build paths use, so the selector is limited to these two parents and the WAB Linux image build is the compatibility proof.",
-      "evidence": [
-        "pnpm-workspace.yaml#overrides",
-        "infra/wab/package.json#overrides",
-        "https://github.com/advisories/GHSA-mhqm-9wj8-w7r4",
-        "https://github.com/advisories/GHSA-7c32-79xj-j3jp",
-        "https://github.com/TryGhost/node-sqlite3/blob/master/deps/extract.js",
-        "https://github.com/nodejs/node-gyp/blob/main/package.json"
-      ],
-      "created": "2026-12-02",
-      "reviewBy": "2027-01-02",
-      "removeWhen": "Remove from each source when sqlite3 and node-gyp declare tar 8 support, or when the sqlite3 consumers are replaced, and the frozen audit and WAB image build remain green without the selector."
     }
   ]
 }

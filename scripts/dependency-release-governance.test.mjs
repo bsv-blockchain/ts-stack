@@ -31,19 +31,17 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 32)
+  assert.equal(overrides.length, 28)
   assert.equal(overrides.find(entry => entry.selector === 'engine.io-client>ws')?.value, '8.23.1')
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'engine.io-client').map(entry => entry.value),
     [{ ws: '8.23.1' }]
   )
-  for (const parent of ['sqlite3', 'node-gyp']) {
-    assert.equal(overrides.find(entry => entry.selector === `${parent}>tar`)?.value, '8.0.2')
-    assert.deepEqual(
-      overrides.filter(entry => entry.selector === parent).map(entry => entry.value),
-      [{ tar: '8.0.2' }]
-    )
-  }
+  // node-gyp's header download uses the tar 7 stream API that tar 8 removes.
+  assert.deepEqual(
+    overrides.filter(entry => /(^|>)tar$/.test(entry.selector) || entry.value?.tar),
+    []
+  )
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'nodemon'),
     []

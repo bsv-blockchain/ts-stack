@@ -289,28 +289,26 @@ and Message Box take it in place of 2.5.8. Six infrastructure locks select
 [GHSA-v36f-rjg3-3v46](https://github.com/advisories/GHSA-v36f-rjg3-3v46) and
 [GHSA-9g4r-f5gq-qjrr](https://github.com/advisories/GHSA-9g4r-f5gq-qjrr).
 
-Two paths have no compatible upstream release, so they add parent-scoped
-overrides under two registered exceptions:
+Two paths have no compatible upstream release:
 
 - `engine.io-client` 6.6.8, its newest release, constrains `ws` to `~8.21.0`.
   The workspace selector `engine.io-client>ws` and the Message Box override
   `engine.io-client: { ws }` select 8.23.1, the release that `engine.io`
   6.6.13 already uses. The `ws` 8 client API is unchanged. Exception:
-  `engine-io-client-ws-advisory-override`.
+  `engine-io-client-ws-advisory-override`. Remove the selector when
+  `engine.io-client` declares a range that admits `ws` 8.23.0 or newer.
 - `sqlite3` 6.0.1 and `node-gyp` 12 and 13 constrain `tar` to `^7`. The
   [GHSA-mhqm-9wj8-w7r4](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4)
   symlink-escape family and the related PAX parser advisories are fixed only
-  in `tar` 8, and 8.0.2 is the first release that fixes all of them. The
-  workspace selectors `sqlite3>tar` and `node-gyp>tar` and the matching WAB
-  overrides select 8.0.2. Both parents run `tar` only for a from-source
-  `sqlite3` build, and the prebuilt install does not run it. `tar` 8 removes
-  the `sync` option and stream extraction that those build paths use, so the
-  WAB Linux image build is the compatibility proof. `tar` 8.0.2 was four days
-  old at review and carries SLSA provenance from the `isaacs/node-tar`
-  workflow. Exception: `sqlite3-node-gyp-tar-advisory-override`.
+  in `tar` 8. A parent-scoped `tar` 8.0.2 selector was rehearsed and
+  withdrawn: `node-gyp` downloads Node headers through the `tar` 7 stream
+  API, which `tar` 8 removes (`TypeError: extract needs input or file`), so
+  the WAB `better-sqlite3` build failed. These advisories stay open in the
+  workspace and WAB until `sqlite3` and `node-gyp` admit `tar` 8. Both parents
+  run `tar` only to extract their own source or Node header archives during a
+  native build.
 
-Remove each selector when its parent declares a range that admits the patched
-release. No public npm package changes.
+No public npm package changes.
 
 Moderate and low findings remain in both graphs and do not fail the
 high-severity gate. The `minimatch` and `glob` findings in the Jest, Stryker
@@ -431,7 +429,7 @@ retains the middleware API used here; Node and Express peer requirements fit the
 existing toolchain. Only that importer reference is added to the generated lock.
 No package resolution, production route, runtime dependency or wallet graph changes.
 
-The combined workspace and standalone registries carry 36 audited dependency overrides, including:
+The combined workspace and standalone registries carry 32 audited dependency overrides, including:
 
 - Jest 30.4.2 still constrains parts of its reporting and coverage graph to
   minimatch releases with older `brace-expansion` ranges. The follow-up

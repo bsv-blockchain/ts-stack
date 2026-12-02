@@ -54,11 +54,6 @@ overrides:
   # affected by GHSA-37g9-w4hg-h9qr (unbounded automatic pong replies). Select
   # the patched 8.23.1 already used by engine.io; the ws 8 API is unchanged.
   'engine.io-client>ws': 8.23.1
-  # sqlite3 6.0.1 and node-gyp 12/13 still constrain tar to ^7, affected by the
-  # GHSA-mhqm-9wj8-w7r4 symlink-escape family that only tar 8 fixes. Both use
-  # tar only for a from-source sqlite3 build; the prebuilt install does not.
-  'sqlite3>tar': 8.0.2
-  'node-gyp>tar': 8.0.2
   # VeriFast's private browser harness uses CDP exclusively. Remove the unused
   # BiDi adapter and its vulnerable Zod 3 closure; retain provenance checks.
   'puppeteer-core@25.11.0>chromium-bidi': '-'
