@@ -13,6 +13,7 @@ const POLICY_PATH = path.join(ROOT, 'governance/dependency-release-policy.json')
 const PROJECTS_PATH = path.join(ROOT, 'governance/repository-health/projects.json')
 const EXCEPTIONS_PATH = path.join(ROOT, 'governance/repository-health/exceptions.json')
 const RELEASE_NOTES_PATH = path.join(ROOT, 'governance/package-release-notes.json')
+const REACT_HOST_PACKAGES = ['react', 'react-dom']
 const DEPENDENCY_FIELDS = [
   'dependencies',
   'devDependencies',
@@ -575,7 +576,15 @@ export async function verifyPublishedPackages() {
     const baseline = baselines.get(project.name)
     const metadata = await npmView(
       project.name,
-      ['name', 'version', 'dist.integrity', 'dist.attestations', 'gitHead'],
+      [
+        'name',
+        'version',
+        'dist.integrity',
+        'dist.attestations',
+        'gitHead',
+        'peerDependencies',
+        'peerDependenciesMeta'
+      ],
       baseline === '0.0.0'
     )
     if (metadata.registryNotFound === true) {
@@ -601,7 +610,14 @@ export async function verifyPublishedPackages() {
         metadata['dist.attestations']?.provenance?.predicateType ===
         'https://slsa.dev/provenance/v1',
       provenanceUrl: metadata['dist.attestations']?.url,
-      gitHead: metadata.gitHead
+      gitHead: metadata.gitHead,
+      reactHostPeers: Object.fromEntries(
+        REACT_HOST_PACKAGES.filter(
+          name =>
+            metadata.peerDependencies?.[name] !== undefined &&
+            metadata.peerDependenciesMeta?.[name]?.optional !== true
+        ).map(name => [name, metadata.peerDependencies[name]])
+      )
     }
   })
   const errors = []
@@ -720,6 +736,26 @@ function checkGovernance() {
   )
 }
 
+// Model an application's declared React host explicitly. Otherwise npm can
+// select React through a broader transitive styling peer before it sees the
+// published package's narrower peer contract.
+function publishedReactHostPeers(item) {
+  const peers = item.reactHostPeers ?? {}
+  const dependencies = {}
+  for (const name of REACT_HOST_PACKAGES) {
+    if (!Object.hasOwn(peers, name)) continue
+    const range = peers[name]
+    if (
+      typeof range !== 'string' ||
+      !/^[\d*xX<>=^~][\dA-Za-z*.<>=^~|+ -]{0,127}$/.test(range.trim())
+    ) {
+      throw new Error(`Published install report contains an invalid ${name} peer range`)
+    }
+    dependencies[name] = range
+  }
+  return dependencies
+}
+
 export function publishedInstallContexts(
   report,
   expectedNames = readJson(PROJECTS_PATH)
@@ -793,7 +829,7 @@ export function publishedInstallContexts(
         manifest: {
           name: 'ts-stack-published-verification',
           private: true,
-          dependencies: { [item.name]: item.publishedLatest }
+          dependencies: { ...publishedReactHostPeers(item), [item.name]: item.publishedLatest }
         }
       }
     })

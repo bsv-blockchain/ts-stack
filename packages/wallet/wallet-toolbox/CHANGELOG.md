@@ -304,6 +304,12 @@ This document captures the history of significant changes to the wallet-toolbox 
 The git commit history contains the details but is unable to draw
 attention to changes that materially alter behavior or extend functionality.
 
+## wallet-toolbox 2.18.2
+
+- Knex storage now advances `updated_at` when it reserves change inputs, so wallet sync sends the reservation and a backup no longer keeps that coin spendable.
+
+  Migration: No consumer migration is required. Rows already reserved without a new `updated_at` stay unchanged until a later write touches them.
+
 ## wallet-toolbox 2.18.1
 
 - The ARC broadcaster treats HTTP 401 and 403 as service errors, as Arcade does
