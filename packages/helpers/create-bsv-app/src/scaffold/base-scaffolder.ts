@@ -12,7 +12,8 @@ export interface BaseScaffolder {
   scaffold: (
     spec: TargetSpec,
     absDir: string,
-    opts: { packageManager: PackageManager; runCommand: RunCommand }
+    /** name: the package.json name, for scaffolders that write one (default: the folder name). */
+    opts: { packageManager: PackageManager; runCommand: RunCommand; name?: string }
   ) => void
 }
 
