@@ -184,3 +184,79 @@ describe('scaffoldNewProject: explicit single-target folder', () => {
     expect(existsSync(join(dir, 'src'))).toBe(false)
   })
 })
+
+describe('scaffoldNewProject names and docs', () => {
+  const fullStack = {
+    frontend: { framework: 'react' as const, variant: 'react-ts' },
+    backend: { framework: 'express' as const }
+  }
+  // Writes create-vite's index.html, as the real command would.
+  const fakeVite: RunCommand = (_command, args, opts) => {
+    const name = args.find((_a, i) => args[i - 1]?.startsWith('vite@')) as string
+    mkdirSync(join(opts.cwd, name), { recursive: true })
+    writeFileSync(join(opts.cwd, name, 'index.html'), '<head>\n    <title>client</title>\n</head>\n')
+  }
+
+  test('backend-only uses the project name for package.json, not the folder (e.g. ".")', () => {
+    const dir = join(base, 'api')
+    scaffoldNewProject(cfg({ name: 'my-api', stack: { backend: { framework: 'express' } } }), dir, {
+      runCommand: () => {}
+    })
+    expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name).toBe('my-api')
+  })
+
+  test('monorepo keeps the server package named server', () => {
+    const dir = join(base, 'full')
+    scaffoldNewProject(cfg({ name: 'my-app', stack: fullStack }), dir, { runCommand: fakeVite })
+    expect(JSON.parse(readFileSync(join(dir, 'server/package.json'), 'utf8')).name).toBe('server')
+  })
+
+  test('sets the page title to the project name, HTML-escaped', () => {
+    const dir = join(base, 'full')
+    scaffoldNewProject(cfg({ name: 'my <app>', stack: fullStack }), dir, { runCommand: fakeVite })
+    const html = readFileSync(join(dir, 'client/index.html'), 'utf8')
+    expect(html).toContain('<title>my &lt;app&gt;</title>')
+    expect(html).not.toContain('<title>client</title>')
+  })
+
+  test('writes a root README for people: run, ports, demos, wallet, env, docs', () => {
+    const dir = join(base, 'full')
+    scaffoldNewProject(
+      cfg({ name: 'my-app', stack: fullStack, glue: true, capabilities: ['wallet-connect', 'tx-core'] }),
+      dir,
+      { runCommand: fakeVite }
+    )
+    const readme = readFileSync(join(dir, 'README.md'), 'utf8')
+    for (const s of [
+      '# my-app',
+      'npm run dev',
+      'npm run install:apps',
+      'http://localhost:5173',
+      'http://localhost:3000',
+      '/transactions',
+      'BSV Browser',
+      'https://browser.bsvb.tech/',
+      'https://bsvfaucet.com/',
+      'testnet',
+      'SERVER_PRIVATE_KEY',
+      'server/.env',
+      'VITE_API_URL',
+      'https://www.createbsvapp.com',
+      'AGENTS.md'
+    ])
+      expect(readme).toContain(s)
+  })
+
+  test('the README follows the layout and package manager', () => {
+    const dir = join(base, 'api')
+    scaffoldNewProject(
+      cfg({ name: 'my-api', stack: { backend: { framework: 'express' } }, packageManager: 'pnpm', glue: true }),
+      dir,
+      { runCommand: () => {} }
+    )
+    const readme = readFileSync(join(dir, 'README.md'), 'utf8')
+    expect(readme).toContain('pnpm run dev')
+    expect(readme).toContain('`.env`')
+    for (const s of ['5173', 'VITE_API_URL', 'install:apps', 'server/.env']) expect(readme).not.toContain(s)
+  })
+})
