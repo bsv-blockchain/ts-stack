@@ -201,6 +201,8 @@ The UI listens only on `127.0.0.1`, shows the same registry-backed choices, and 
 
 Unknown options, missing flag values, invalid enum values, conflicting modes, and extra positional arguments are rejected.
 
+Yarn 1 cannot run a pinned `yarn create vite@<version>`, so with Yarn 1 the React app is generated with `npx create-vite@<version>` and Yarn installs the dependencies. Yarn 2+, pnpm, npm and bun use their own `create`. create-vite's own next-step instructions are not shown, since the summary prints the project's; its output is shown if it fails.
+
 ## Generated project ergonomics
 
 Single-app generated starters run from their project root. A generated full-stack project keeps `client/` and `server/` independently installable and deployable, while its small private root package provides:

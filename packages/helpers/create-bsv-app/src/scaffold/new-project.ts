@@ -1,7 +1,12 @@
 // src/scaffold/new-project.ts
-import { existsSync, readdirSync, mkdirSync } from 'node:fs'
+import { existsSync, readdirSync, mkdirSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProjectConfig, Layout, PulledCapability } from '../config/model.js'
+
+type BeforeInstall = (report: {
+  pulled: PulledCapability[]
+  dependencyChanges: DependencyChange[]
+}) => void
 import { layoutOf, targetFolder } from '../config/model.js'
 import { planPlacement, writeFiles, type TargetKey } from '../engine.js'
 import { resolveCapabilities } from '../registry.js'
@@ -113,31 +118,47 @@ function writeBaseAppGlue(
 export function scaffoldNewProject(
   config: ProjectConfig,
   targetDir: string,
-  deps: {
-    runCommand?: RunCommand
-    beforeInstall?: (report: {
-      pulled: PulledCapability[]
-      dependencyChanges: DependencyChange[]
-    }) => void
-  } = {}
+  deps: { runCommand?: RunCommand; beforeInstall?: BeforeInstall } = {}
 ): {
   written: string[]
   deps: Record<TargetKey, Record<string, string>>
   dependencyChanges: DependencyChange[]
 } {
   const runCommand = deps.runCommand ?? defaultRunCommand
+  if (getStarter(config.starter) === undefined)
+    throw new Error(`unknown starter: ${config.starter}`)
+
+  ensureEmpty(targetDir)
+  const created = !existsSync(targetDir)
+  mkdirSync(targetDir, { recursive: true })
+  try {
+    return scaffoldInto(config, targetDir, runCommand, deps.beforeInstall)
+  } catch (error) {
+    // a failed generator (e.g. create-vite) leaves nothing behind in a folder this run made
+    if (created && readdirSync(targetDir).length === 0) rmdirSync(targetDir)
+    throw error
+  }
+}
+
+function scaffoldInto(
+  config: ProjectConfig,
+  targetDir: string,
+  runCommand: RunCommand,
+  beforeInstall: BeforeInstall | undefined
+): {
+  written: string[]
+  deps: Record<TargetKey, Record<string, string>>
+  dependencyChanges: DependencyChange[]
+} {
   const layout = layoutOf(config.stack)
   const starter = getStarter(config.starter)
   if (starter === undefined) throw new Error(`unknown starter: ${config.starter}`)
-
-  ensureEmpty(targetDir)
-  mkdirSync(targetDir, { recursive: true })
   if (starter.kind === 'repository') {
     const source = scaffoldRepositoryStarter(starter, targetDir, runCommand)
     const manifest = manifestFromConfig(config, source)
     writeProjectManifest(targetDir, manifest)
     installProject(config, targetDir, runCommand, () =>
-      deps.beforeInstall?.({ pulled: [], dependencyChanges: [] })
+      beforeInstall?.({ pulled: [], dependencyChanges: [] })
     )
     return {
       written: [MANIFEST_FILE],
@@ -175,7 +196,7 @@ export function scaffoldNewProject(
   written.push(MANIFEST_FILE)
   const dependencyChanges = applyCapabilityDeps(targetDir, config, placement.deps)
   installProject(config, targetDir, runCommand, () =>
-    deps.beforeInstall?.({ pulled: config.pulled ?? [], dependencyChanges })
+    beforeInstall?.({ pulled: config.pulled ?? [], dependencyChanges })
   )
 
   return { written, deps: placement.deps, dependencyChanges }

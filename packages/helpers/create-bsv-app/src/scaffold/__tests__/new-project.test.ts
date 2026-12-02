@@ -36,6 +36,24 @@ function cfg(over: Partial<ProjectConfig>): ProjectConfig {
 }
 
 describe('scaffoldNewProject', () => {
+  test('a failed base generator removes the empty folder it created, but not one it found', () => {
+    const failing: RunCommand = () => {
+      throw new Error('command failed (1): yarn create vite@9.1.1')
+    }
+    const react = cfg({ stack: { frontend: { framework: 'react', variant: 'react-ts' } } })
+    const created = join(base, 'fresh')
+    expect(() => scaffoldNewProject(react, created, { runCommand: failing })).toThrow(
+      /command failed/
+    )
+    expect(existsSync(created)).toBe(false)
+    const found = join(base, 'found')
+    mkdirSync(found)
+    expect(() => scaffoldNewProject(react, found, { runCommand: failing })).toThrow(
+      /command failed/
+    )
+    expect(existsSync(found)).toBe(true)
+  })
+
   test('frontend-only: runs vite (recorded), places react capability files', () => {
     const dir = join(base, 'app')
     const calls: string[][] = []
