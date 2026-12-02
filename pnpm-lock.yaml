@@ -962,7 +962,7 @@ importers:
     dependencies:
       ws:
         specifier: ^8.21.3
-        version: 8.21.3
+        version: 8.23.1
     devDependencies:
       '@bsv/message-box-client':
         specifier: workspace:^
@@ -2764,7 +2764,7 @@ importers:
         version: 2.4.0
       ws:
         specifier: ^8.21.3
-        version: 8.21.3
+        version: 8.23.1
     devDependencies:
       '@babel/plugin-transform-modules-commonjs':
         specifier: 8.0.1
@@ -2882,7 +2882,7 @@ importers:
         version: 3.24.4(@types/node@26.6.1)
       ws:
         specifier: ^8.21.3
-        version: 8.21.3
+        version: 8.23.1
     devDependencies:
       '@bsv/sdk':
         specifier: workspace:^
@@ -12848,8 +12848,8 @@ packages:
     resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
     engines: {node: '>= 18'}
 
-  socket.io-adapter@2.5.8:
-    resolution: {integrity: sha512-6Oy52pbg+kvdCVvjcN+FnY7BvxZ7cIHNScbvztT/It5d0vbwoJoVZmF2gjJmnV0/4WlXRfG15zc45ySk9Ah8bw==}
+  socket.io-adapter@2.5.9:
+    resolution: {integrity: sha512-SEuWaysGaqPiGApa6nvwVI5u/7k0U6em6XF4A4RbR8GY1kZUbNDAzw6v9HK/cZ0UQFcdayjLjBYxKjaB1/yPQw==}
 
   socket.io-client@4.8.3:
     resolution: {integrity: sha512-uP0bpjWrjQmUt5DTHq9RuoCBdFJF10cdX9X+a368j/Ft0wmaVgxlrjvK3kjvgCODOMMOz9lcaRzxmso0bTWZ/g==}
@@ -14186,8 +14186,8 @@ packages:
     resolution: {integrity: sha512-+QU2zd6OTD8XWIJCbffaiQeH9U73qIqafo1x6V1snCWYGJf6cVE0cDR4D8xRzcEnfI21IFrUPzPGtcPf8AC+Rw==}
     engines: {node: ^14.17.0 || ^16.13.0 || >=18.0.0}
 
-  ws@7.5.13:
-    resolution: {integrity: sha512-rsKI6xDBFVf4r/x8XyChGK04QR/XHroxs/jUcoWvtEZM8TPU/X/uIY9B1CsSzYws9ZJb/6bbBu7dPhFW00CAoA==}
+  ws@7.5.14:
+    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -23278,7 +23278,7 @@ snapshots:
       whatwg-encoding: 3.1.1
       whatwg-mimetype: 4.0.0
       whatwg-url: 14.2.0
-      ws: 8.21.3
+      ws: 8.23.1
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - bufferutil
@@ -24004,7 +24004,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.13
+      ws: 7.5.14
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -25044,7 +25044,7 @@ snapshots:
       devtools-protocol: 0.0.1680125
       typed-query-selector: 2.12.2
       webdriver-bidi-protocol: 0.4.3
-      ws: 8.21.3
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - proxy-agent
@@ -25978,10 +25978,10 @@ snapshots:
 
   smol-toml@1.9.1: {}
 
-  socket.io-adapter@2.5.8:
+  socket.io-adapter@2.5.9:
     dependencies:
       debug: 4.4.3
-      ws: 8.21.3
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -26012,7 +26012,7 @@ snapshots:
       cors: 2.8.6
       debug: 4.4.3
       engine.io: 6.6.13
-      socket.io-adapter: 2.5.8
+      socket.io-adapter: 2.5.9
       socket.io-parser: 4.2.7
     transitivePeerDependencies:
       - bufferutil
@@ -27569,7 +27569,7 @@ snapshots:
       imurmurhash: 0.1.4
       signal-exit: 4.1.0
 
-  ws@7.5.13: {}
+  ws@7.5.14: {}
 
   ws@8.21.3: {}
 

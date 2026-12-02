@@ -128,17 +128,21 @@ candidate; this record does not claim a publication or deployment. A deployed
 rollback uses a previously verified complete image digest; it must not restore
 the vulnerable base libraries by removing the pins.
 
-The December 1, 2026 source refresh advances `libcrypto3` and `libssl3` to
-`3.5.9-r2` in every governed service and frontend image. The governed base
+The December 2, 2026 source refresh advances `libcrypto3` and `libssl3` to
+`3.5.10-r0` in every governed service and frontend image. The governed base
 already contains `3.5.9-r0`, so the earlier pin installed nothing, and Alpine
-no longer serves that build. Alpine `3.5.9-r1` backports the fixes for
-CVE-2026-88822, CVE-2026-88823, CVE-2026-95691, CVE-2026-95692 and
-CVE-2026-107496. Alpine `3.5.9-r2` adds the fixes for CVE-2026-107493 and
-CVE-2026-124709 in aports commit
-[`451182c954b0df3bb2cfa3072612dddd3563dbe1`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/451182c954b0df3bb2cfa3072612dddd3563dbe1).
+no longer serves the `3.5.9` builds. Alpine `3.5.9-r1` and `3.5.9-r2`
+backported the fixes for CVE-2026-88822, CVE-2026-88823, CVE-2026-95691,
+CVE-2026-95692, CVE-2026-107496, CVE-2026-107493 and CVE-2026-124709 (aports
+commit
+[`451182c954b0df3bb2cfa3072612dddd3563dbe1`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/451182c954b0df3bb2cfa3072612dddd3563dbe1)).
+The [OpenSSL 3.5.10 release](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10)
+contains those fixes and adds the fixes for CVE-2026-84785, CVE-2026-84786,
+CVE-2026-107494, CVE-2026-120666 and CVE-2026-121482 (aports commit
+[`cfb6d6707229d0229667025f983ba271d3c02bec`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/cfb6d6707229d0229667025f983ba271d3c02bec)).
 The Alpine v3.24 x86_64 package index retrieved at review names both packages
-at `3.5.9-r2`; `libssl3` requires that exact `libcrypto3` version. The OpenSSL
-version and the `.so.3` ABI do not change. This patch changes neither the
+at `3.5.10-r0`; `libssl3` requires that exact `libcrypto3` version. The
+`.so.3` ABI does not change. This patch changes neither the
 immutable Node base nor service APIs, configuration or persistence, and it
 does not claim a publication or deployment.
 

@@ -35,11 +35,11 @@ WORKDIR /app
 # Copy package files and install production deps only.
 # better-sqlite3 compiles from source on Alpine; add the toolchain just for the
 # install, then remove it in the same layer to keep the image slim. Keep the
-# reviewed Alpine libcrypto3/libssl3 3.5.9-r2 pin for CVE-2026-124709 after
+# reviewed Alpine libcrypto3/libssl3 3.5.10-r0 pin for CVE-2026-121482 after
 # removing the disposable toolchain.
 COPY --chown=root:root --chmod=0444 package*.json ./
 RUN apk add --no-cache --virtual .build-deps g++ make python3 \
- && apk add --no-cache libcrypto3=3.5.9-r2 libssl3=3.5.9-r2 \
+ && apk add --no-cache libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
  && npm ci --omit=dev --ignore-scripts \
  && npm rebuild better-sqlite3 \
  && apk del .build-deps \
