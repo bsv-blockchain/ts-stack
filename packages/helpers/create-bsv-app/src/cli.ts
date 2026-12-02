@@ -25,6 +25,7 @@ import {
   formatConfigError,
   requestedCapabilityIds,
   resolveBsvDir,
+  unknownConfigKeys,
   resolveConfig,
   resolveDir,
   resolveMode
@@ -217,18 +218,46 @@ function flagsWithDefaultName(
   return mode === 'new' ? withDefaultName(args.draft, targetDir) : { ...args.draft }
 }
 
+/** Prints a non-fatal warning; main() sends it to stderr. */
+export type Warn = (message: string) => void
+
+// config key each flag sets, in help order; --mode is the one flag that overrides the file
+const FILE_KEY_FLAGS: Array<[keyof ConfigDraft, string, (value: unknown) => string]> = [
+  ['name', 'name', () => '--name'],
+  ['starter', 'starter', () => '--starter'],
+  ['frontend', 'stack', () => '--frontend'],
+  ['backend', 'stack', () => '--backend'],
+  ['frontendVariant', 'stack', () => '--variant'],
+  ['bsvDir', 'bsvDir', () => '--bsv-dir'],
+  ['capabilities', 'capabilities', () => '--capabilities'],
+  ['glue', 'glue', v => (v === false ? '--no-glue' : '--glue')],
+  ['install', 'install', v => (v === false ? '--skip-install' : '--install')],
+  ['packageManager', 'packageManager', () => '--package-manager'],
+  ['network', 'network', () => '--network']
+]
+
+function ignoredFileFlags(draft: ConfigDraft): Array<{ name: string; key: string }> {
+  return FILE_KEY_FLAGS.filter(([field]) => draft[field] !== undefined).map(
+    ([field, key, name]) => ({ name: name(draft[field]), key })
+  )
+}
+
 /**
- * The `--file` door. In add mode, every key the file leaves unset comes from the project's
+ * The `--file` door. Config flags other than `--mode` are ignored, with a warning each, as are
+ * unknown keys. In add mode, every key the file leaves unset comes from the project's
  * manifest, through `seedDraft` as for the other doors, and its capabilities are merged into the
  * recorded ones; keys the file sets win. Only a manifest counts, since `--file` is the way round a
  * layout that detection cannot infer.
  */
-function resolveFileConfig(file: string, args: CliArgs): ProjectConfig {
+function resolveFileConfig(file: string, args: CliArgs, warn: Warn): ProjectConfig {
   const input = readConfigFile(file)
   const opts = { overrideMode: args.draft.mode }
   if (input === null || typeof input !== 'object' || Array.isArray(input))
     return resolveConfig(input, opts) // throws the governed error
   const raw = input as Record<string, unknown>
+  for (const flag of ignoredFileFlags(args.draft))
+    warn(`${flag.name} is ignored: --file is authoritative (set "${flag.key}" in the file)`)
+  for (const key of unknownConfigKeys(raw)) warn(`unknown key in the --file config: "${key}"`)
   const manifest =
     resolveMode(raw, opts.overrideMode) === 'add'
       ? readValidManifest(args.dir ?? resolveDir(raw))
@@ -260,9 +289,10 @@ function stackedDraft(draft: SeededDraft): SeededDraft {
 async function resolveCliConfig(
   args: CliArgs,
   targetDir: string,
-  provider?: ConfigProvider
+  provider: ConfigProvider | undefined,
+  warn: Warn
 ): Promise<ProjectConfig> {
-  if (args.file !== undefined) return resolveFileConfig(args.file, args)
+  if (args.file !== undefined) return resolveFileConfig(args.file, args, warn)
 
   const existing = existingProject(targetDir)
   if (args.yes)
@@ -297,7 +327,12 @@ function reportLines(argv: string[], report: InstallReport): string[] {
 export async function run(
   argv: string[],
   provider?: ConfigProvider,
-  deps?: { runCommand?: RunCommand; startUi?: StartUi; beforeInstall?: BeforeInstall }
+  deps?: {
+    runCommand?: RunCommand
+    startUi?: StartUi
+    beforeInstall?: BeforeInstall
+    warn?: Warn
+  }
 ): Promise<RunResult> {
   const args = parseArgs(argv)
   const initialTargetDir = args.dir ?? '.'
@@ -329,7 +364,12 @@ export async function run(
     })
   }
 
-  const resolved = await resolveCliConfig(args, initialTargetDir, provider)
+  const resolved = await resolveCliConfig(
+    args,
+    initialTargetDir,
+    provider,
+    deps?.warn ?? (() => {})
+  )
   const config = args.upgradeBsvDeps ? { ...resolved, upgradeBsvDeps: true } : resolved
   const targetDir = args.dir ?? config.dir
   return applyConfig(config, targetDir, {
@@ -391,7 +431,8 @@ export async function main(
       reported = true
       for (const line of reportLines(argv, report)) log(line)
     }
-    const res = await io.run(argv, provider, { beforeInstall })
+    const warn: Warn = message => io.error(`Warning: ${message}`)
+    const res = await io.run(argv, provider, { beforeInstall, warn })
     const scaffolded = res.mode !== 'add' && res.skipped.length === 0 && res.written.length > 0
     log(
       `\n${scaffolded ? 'Scaffolded' : 'Updated'} ${res.targetDir} (${res.written.length} file(s) written).`

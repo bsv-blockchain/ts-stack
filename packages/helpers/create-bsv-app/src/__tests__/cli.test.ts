@@ -367,6 +367,45 @@ describe('run --yes add (existing manifest)', () => {
 })
 
 describe('run --file (direct manifest door)', () => {
+  test('warns for each flag the file overrides and each unknown key', async () => {
+    const cfgPath = join(dir, 'config.json')
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        mode: 'new',
+        name: 'demo',
+        stack: { backend: { framework: 'express' } },
+        install: false,
+        netwrk: 'main'
+      }),
+      'utf8'
+    )
+    const warnings: string[] = []
+    const res = await run(
+      [
+        '--dir',
+        join(dir, 'app'),
+        '--file',
+        cfgPath,
+        '--mode',
+        'new',
+        '--install',
+        '--network',
+        'main',
+        '--no-glue'
+      ],
+      undefined,
+      { runCommand: () => {}, warn: line => warnings.push(line) }
+    )
+    expect(warnings).toEqual([
+      '--no-glue is ignored: --file is authoritative (set "glue" in the file)',
+      '--install is ignored: --file is authoritative (set "install" in the file)',
+      '--network is ignored: --file is authoritative (set "network" in the file)',
+      'unknown key in the --file config: "netwrk"'
+    ])
+    expect(res.installed).toBe(false)
+  })
+
   test('new-mode config file scaffolds via fake runCommand', async () => {
     const calls: string[][] = []
     const fake: RunCommand = (command, args) => {

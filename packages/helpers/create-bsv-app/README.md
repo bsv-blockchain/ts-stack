@@ -164,7 +164,7 @@ npx create-bsv-app new my-app \
 npx create-bsv-app --dir my-app --file config.json
 ```
 
-The file is authoritative except that an explicit `--mode` flag overrides its mode. In add mode, keys the file leaves out (such as `network`, `bsvDir`, `stack` or `targets`) come from the project's `bsv-scaffold.json`, and the file's capabilities are added to the recorded ones. A new single-target project with an explicit non-root target folder (for example `"targets": { "client": "web" }` for a frontend-only project) scaffolds the framework into that folder, next to its capability files.
+The file is authoritative except that an explicit `--mode` flag overrides its mode. Other config flags given with `--file` (such as `--skip-install` or `--network`) are ignored with a warning each, and each unknown top-level key gets a warning. In add mode, keys the file leaves out (such as `network`, `bsvDir`, `stack` or `targets`) come from the project's `bsv-scaffold.json`, and the file's capabilities are added to the recorded ones. A new single-target project with an explicit non-root target folder (for example `"targets": { "client": "web" }` for a frontend-only project) scaffolds the framework into that folder, next to its capability files.
 
 ### Local browser UI
 

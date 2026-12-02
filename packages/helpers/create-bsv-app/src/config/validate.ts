@@ -164,6 +164,26 @@ export function resolveDir(raw: Record<string, unknown>): string {
   return typeof raw.dir === 'string' && raw.dir.length > 0 ? raw.dir : '.'
 }
 
+const CONFIG_KEYS = new Set([
+  'mode',
+  'name',
+  'dir',
+  'starter',
+  'stack',
+  'targets',
+  'bsvDir',
+  'capabilities',
+  'glue',
+  'install',
+  'packageManager',
+  'network'
+])
+
+/** Top-level keys of a config object that `resolveConfig` does not read. */
+export function unknownConfigKeys(raw: Record<string, unknown>): string[] {
+  return Object.keys(raw).filter(key => !CONFIG_KEYS.has(key))
+}
+
 export function resolveConfig(input: unknown, opts: { overrideMode?: Mode } = {}): ProjectConfig {
   const raw = asObject(input, 'config')
 

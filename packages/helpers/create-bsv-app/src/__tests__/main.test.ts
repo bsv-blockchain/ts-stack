@@ -152,6 +152,21 @@ describe('main', () => {
   })
 })
 
+test('main prints run warnings to stderr', async () => {
+  const out: string[] = []
+  const err: string[] = []
+  const code = await main(['--file', 'x.json'], undefined, {
+    log: line => out.push(line),
+    error: line => err.push(line),
+    run: async (_argv, _provider, deps) => {
+      deps?.warn?.('unknown key in the --file config: "netwrk"')
+      return base
+    }
+  })
+  expect(code).toBe(0)
+  expect(err).toEqual(['Warning: unknown key in the --file config: "netwrk"'])
+})
+
 describe('main before install', () => {
   const held = {
     target: 'client' as const,
