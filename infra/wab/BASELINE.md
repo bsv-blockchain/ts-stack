@@ -39,7 +39,7 @@
 ## Dependencies
 | Type | Count | Packages |
 |------|-------|---------|
-| Production | 10 | @bsv/sdk, @bsv/wallet-toolbox, dotenv, express, express-rate-limit, json-stable-stringify, knex, mysql2, sqlite3, twilio |
+| Production | 10 | @bsv/sdk, @bsv/wallet-toolbox, dotenv, express, express-rate-limit, json-stable-stringify, better-sqlite3, knex, mysql2, twilio |
 
 ## Known Issues & Incidents
 - Private package — not published to npm.
