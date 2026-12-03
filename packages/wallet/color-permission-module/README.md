@@ -131,7 +131,11 @@ the manager's `getVersion` string.
   value or authority basket and the BRC-207 receipt instructions. For assets
   without required profiles, the caller must already have submitted the
   transaction; the received output must be admitted and unspent, and every
-  input must unlock its source. The module relies on that admission for the
+  input must unlock its source, unless the transaction is proven: one whose
+  merkle path the wallet's block header for that height confirms
+  (`getHeaderForHeight`) is judged by its outputs, whose assets must be
+  supported, and its inputs are not checked. A merkle path the header does not
+  confirm is refused. The module relies on that admission for the
   transaction's token amounts rather than re-evaluating them. A receipt carries
   BRC-207 custody instructions only (`version`, `assetId`, `derivationPrefix`,
   `derivationSuffix`, `senderIdentityKey`, at most 1000 bytes). For an asset

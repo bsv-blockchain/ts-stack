@@ -1,6 +1,7 @@
 import {
   Beef,
   LockingScript,
+  MerklePath,
   OP,
   PrivateKey,
   ProtoWallet,
@@ -24,7 +25,7 @@ import { hash160, sha256 } from '@bsv/sdk/primitives/Hash'
 import Random from '@bsv/sdk/primitives/Random'
 import { toArray, toBase64, toHex } from '@bsv/sdk/primitives/utils'
 import { OneColor } from '@bsv/templates'
-import { sdk as toolbox } from '@bsv/wallet-toolbox-client'
+import { sdk as toolbox, utils as toolboxUtils } from '@bsv/wallet-toolbox-client'
 import { ColorPermissionModule } from '../ColorPermissionModule.js'
 import {
   assetBasket,
@@ -116,6 +117,16 @@ export class FakeWallet {
   getPublicKey: WalletInterface['getPublicKey'] = async args => await this.proto.getPublicKey(args)
 
   getVersion: WalletInterface['getVersion'] = async () => ({ version: 'fake-1.0.0' })
+
+  /** Block headers by height (80-byte hex), as `getHeaderForHeight` answers them. */
+  readonly headers = new Map<number, string>()
+
+  getHeaderForHeight: WalletInterface['getHeaderForHeight'] = async ({ height }) => {
+    const header = this.headers.get(height)
+    if (header === undefined) throw new Error(`fake wallet: no header at height ${height}`)
+    return { header }
+  }
+
   createSignature: WalletInterface['createSignature'] = async args =>
     await this.proto.createSignature(args)
   verifySignature: WalletInterface['verifySignature'] = async args =>
@@ -578,4 +589,41 @@ export function createModule(
   requestTokenAccess = async (_app: string, _message: string): Promise<boolean> => true
 ): ColorPermissionModule {
   return new ColorPermissionModule({ wallet: wallet.asWallet(), provider, requestTokenAccess })
+}
+
+/** The block height `mined` proves a transaction at. */
+export const MINED_HEIGHT = 1_000_000
+
+/** An 80-byte block header (hex) whose merkle root is `merkleRoot`. */
+export function headerWithRoot(merkleRoot: string): string {
+  return toHex(
+    toolboxUtils.serializeBaseBlockHeader({
+      version: 1,
+      previousHash: '00'.repeat(32),
+      merkleRoot,
+      time: 0,
+      bits: 0x1d00ffff,
+      nonce: 0
+    })
+  )
+}
+
+/**
+ * `tx` as a mined transaction arrives (BRC-95): its subject and merkle path only, each input
+ * naming its source txid. With `wallet`, that wallet holds the header that confirms the path.
+ */
+export function mined(tx: Transaction, wallet?: FakeWallet): Transaction {
+  const txid = tx.id('hex')
+  tx.merklePath = new MerklePath(MINED_HEIGHT, [
+    [
+      { offset: 0, hash: '11'.repeat(32) },
+      { offset: 1, hash: txid, txid: true }
+    ]
+  ])
+  wallet?.headers.set(MINED_HEIGHT, headerWithRoot(tx.merklePath.computeRoot(txid)))
+  tx.inputs.forEach(input => {
+    input.sourceTXID = input.sourceTransaction!.id('hex')
+    input.sourceTransaction = undefined
+  })
+  return Transaction.fromAtomicBEEF(tx.toAtomicBEEF())
 }
