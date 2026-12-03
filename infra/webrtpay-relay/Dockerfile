@@ -19,7 +19,12 @@ WORKDIR /app
 # The service starts directly with Node, so the runtime image does not retain
 # npm or its unrelated dependency graph. Install the reviewed Alpine
 # libcrypto3/libssl3 3.5.10-r0 pin for CVE-2026-121482 and the BusyBox 1.37.0-r32 pin for CVE-2026-140044.
-RUN apk add --no-cache libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
+RUN apk add --no-cache \
+    busybox=1.37.0-r32 \
+    busybox-binsh=1.37.0-r32 \
+    libcrypto3=3.5.10-r0 \
+    libssl3=3.5.10-r0 \
+    ssl_client=1.37.0-r32 \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Application files are owned by root and read-only to the runtime user: the

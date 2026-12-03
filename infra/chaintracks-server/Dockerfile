@@ -33,7 +33,12 @@ WORKDIR /app
 # the disposable toolchain. The toolchain is removed after npm ci below while
 # the pinned runtime libraries remain.
 RUN apk add --no-cache --virtual .build-deps g++ make python3 \
- && apk add --no-cache libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32
+ && apk add --no-cache \
+    busybox=1.37.0-r32 \
+    busybox-binsh=1.37.0-r32 \
+    libcrypto3=3.5.10-r0 \
+    libssl3=3.5.10-r0 \
+    ssl_client=1.37.0-r32
 
 # Copy package files
 COPY package*.json ./
