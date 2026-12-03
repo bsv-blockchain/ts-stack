@@ -917,6 +917,14 @@ replay, payment authorization, wire change or consumer migration is introduced.
 
   Migration: A caller that verifies a pre-fork signature through Transaction.verify() or Spend without verifyFlags must pass an explicit verifyFlags set that omits SIGHASH_FORKID. No other migration is required.
 
+- HTTPWalletJSON keeps typed isError envelopes, including WERR_REVIEW_ACTIONS, WERR_INVALID_PARAMETER and WERR_INSUFFICIENT_FUNDS. An HTTP 400 JSON object without isError and with a string message of at most 4096 UTF-8 bytes now throws an Error whose message includes that text and HTTP status 400. A string name and code of at most 128 characters are copied onto the error. Blank, non-string or oversized messages, non-400 statuses and isError envelopes keep their existing errors.
+
+  Migration: No wire or call migration is required.
+
+- Script.fromASM('') returns the empty script, so fromASM(toASM(script)) holds for a script with no chunks. An empty token from a leading, trailing or repeated space throws 'invalid ASM: empty token' instead of inserting an empty push. toASM() writes a zero-length push, including a non-minimal OP_PUSHDATA of length 0, as OP_0. In @bsv/wallet-helper, addOpReturnData writes an empty field as OP_0; the script bytes are unchanged.
+
+  Migration: Valid single-spaced ASM needs no migration. A caller that used a blank ASM token as an empty push must write OP_0, OP_FALSE or 0.
+
 ## [4.2.1] - 2026-12-01
 
 - createAction refuses an input that omits unlockingScript and sets unlockingScriptLength to 0. The field is a BRC-100 PositiveInteger (minimum 1); lengths of 1 and above remain accepted. An empty unlockingScript is still refused as a hexadecimal string, before the length check.
