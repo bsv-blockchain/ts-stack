@@ -323,14 +323,14 @@ jobs:
   sonar-scan:
     name: Sonar scan of the exact commit
     # CI analysis replaces SonarCloud Automatic Analysis; the two methods cannot
-    # run together. SONAR_CI_ENABLED is true only while a Sonar organization
+    # run together. SONAR_EXACT_SCAN_ENABLED is true only while a Sonar organization
     # admin keeps Automatic Analysis off. Fork and Dependabot pull requests
     # receive no Actions secrets, so they get no scan and their gate stays red
     # until a maintainer pushes the branch to this repository.
     # This job does not install or build the repository: the scanner reads
     # source only, and no repository code runs with the credential.
     if: >-
-      vars.SONAR_CI_ENABLED == 'true' && github.actor != 'dependabot[bot]' &&
+      vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.actor != 'dependabot[bot]' &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       github.event_name == 'merge_group')
     runs-on: ubuntu-latest
@@ -366,6 +366,11 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_SCANNER_JAVA_OPTS: -Xmx4g
+        with:
+          # This scan has no coverage report. Without this argument Sonar
+          # counts every new line as uncovered and fails the quality gate.
+          # Coverage is judged by the coverage jobs and the main-branch scan.
+          args: -Dsonar.coverage.exclusions=**/*
 
       - name: Scan the exact queue commit
         if: github.event_name == 'merge_group'
@@ -374,7 +379,7 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_SCANNER_JAVA_OPTS: -Xmx4g
         with:
-          args: ${{ steps.queue.outputs.arguments }}
+          args: ${{ steps.queue.outputs.arguments }} -Dsonar.coverage.exclusions=**/*
 
   sonar-zero-findings:
     name: Quality gate — zero new Sonar findings
@@ -1786,7 +1791,7 @@ jobs:
         # and without coverage. This step keeps the main-branch analysis and
         # its coverage data. It runs for a push to main only, so it cannot
         # overwrite the analysis that the gate reads or analyze another ref.
-        if: vars.SONAR_CI_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

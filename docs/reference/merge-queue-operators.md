@@ -19,7 +19,7 @@ replace combined-result evidence.
 
 Confirm that the genuine Sonar result belongs to the controller's owned draft
 and that the repository zero-findings gate passed on the same revision. Keep
-`SONAR_CI_ENABLED=true` and Automatic Analysis off; the queue CI run scans the
+`SONAR_EXACT_SCAN_ENABLED=true` and Automatic Analysis off; the queue CI run scans the
 exact queue commit itself. Missing analysis, a failed scan, an incomplete
 inventory or a neutral infrastructure result needs investigation and is not a
 successful security result.

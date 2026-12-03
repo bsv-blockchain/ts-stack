@@ -36,7 +36,7 @@ independent of this rollout.
 
 ## Sonar analysis of the exact queue commit
 
-Sonar analysis runs in CI. Keep `SONAR_CI_ENABLED=true` and keep Automatic
+Sonar analysis runs in CI. Keep `SONAR_EXACT_SCAN_ENABLED=true` and keep Automatic
 Analysis **off**; the two methods cannot run together. The method changed on
 December 2, 2026 because Automatic Analysis stopped its reports and SonarCloud
 switched the setting off again each time an operator switched it on. See
@@ -193,10 +193,22 @@ unreviewed hotspots.
 
 `sonar-project.properties` gives the scanner the scope of
 `.sonarcloud.properties`, which includes `infra`, `scripts` and the docs site.
-`scripts/sonar-config.test.mjs` keeps the two files aligned. Pull request and
-queue analyses carry no coverage data; the Sonar quality gate has no coverage
-condition, and Codecov enforces coverage. The `coverage-upload` job still scans
-`main` with coverage after each push, and for no other event.
+`scripts/sonar-config.test.mjs` keeps the two files aligned. The file also
+classifies `*.test.mjs`, `*.test.cjs`, `*.test.js` and `*.test.jsx` files as
+tests, as Automatic Analysis did; without that, rules for product code report
+findings in test files.
+
+Pull request and queue analyses carry no coverage data. The Sonar quality gate
+has a coverage condition for new code, so both scans pass
+`-Dsonar.coverage.exclusions=**/*`; without it Sonar counts each new line as
+uncovered and the gate fails. Automatic Analysis measured no coverage either.
+Codecov and the coverage jobs enforce coverage. The `coverage-upload` job still
+scans `main` with coverage after each push, and for no other event.
+
+`SONAR_EXACT_SCAN_ENABLED` is a new variable name on purpose. The older
+`SONAR_CI_ENABLED` also switched on a late scan with a narrower scope in the
+previous workflow, for each pull request branch that still holds that workflow.
+Keep `SONAR_CI_ENABLED=false`.
 
 Limits that an operator must know:
 
@@ -239,7 +251,7 @@ These prove the scanner and vendor behavior. They do not prove the complete
 production queue path: no real `merge_group` run used the scan job before this
 change merged. Inspect the first queued PR after the merge as an operator.
 
-To return to Automatic Analysis, set `SONAR_CI_ENABLED=false` and switch
+To return to Automatic Analysis, set `SONAR_EXACT_SCAN_ENABLED=false` and switch
 Automatic Analysis on. The gate then reads the Automatic Analysis result as it
 did before; no workflow change is necessary.
 

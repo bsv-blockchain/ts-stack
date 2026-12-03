@@ -429,7 +429,7 @@ test('merge queue workflows select the combined diff and preserve security admis
   // The coverage scan runs for pushes to main only, so never for a queue commit.
   assert.match(
     jobs['coverage-upload'],
-    /SONAR_CI_ENABLED == 'true' && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/
+    /SONAR_EXACT_SCAN_ENABLED == 'true' && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/
   )
   assert.match(jobs['merge-gate'], /CI_EVENT: \$\{\{ github\.event_name \}\}/)
 })
@@ -837,13 +837,20 @@ test('CI analysis scans the exact commit before the gate and cannot fail open', 
   )
   assert.doesNotMatch(gate, /SONAR_TOKEN|sonarqube-scan-action|continue-on-error/)
   // Only same-repository pull requests and queue commits receive the credential.
-  assert.match(scan, /vars\.SONAR_CI_ENABLED == 'true' && github\.actor != 'dependabot\[bot\]'/)
+  assert.match(scan, /vars\.SONAR_EXACT_SCAN_ENABLED == 'true' && github\.actor != 'dependabot\[bot\]'/)
   assert.match(
     scan,
     /github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/
   )
   assert.match(scan, /fetch-depth: 0\n          persist-credentials: false/)
   assert.doesNotMatch(scan, /: write|pnpm|npm |continue-on-error|download-artifact/)
+  // Neither scan has a coverage report, so neither may fail the coverage condition.
+  assert.match(scan, /\n {10}args: -Dsonar\.coverage\.exclusions=\*\*\/\*\n/)
+  assert.match(
+    scan,
+    /\n {10}args: \$\{\{ steps\.queue\.outputs\.arguments \}\} -Dsonar\.coverage\.exclusions=\*\*\/\*\n/
+  )
+  assert.doesNotMatch(jobs['coverage-upload'], /sonar\.coverage\.exclusions/)
   // The credential exists on the two scanner steps only.
   assert.equal(scan.match(/SONAR_TOKEN: \$\{\{ secrets\.SONAR_TOKEN \}\}/g).length, 2)
   assert.equal(
@@ -860,7 +867,7 @@ test('CI analysis scans the exact commit before the gate and cannot fail open', 
   // The late coverage scan analyzes pushes to main only.
   assert.match(
     jobs['coverage-upload'],
-    /if: vars\.SONAR_CI_ENABLED == 'true' && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\n        uses: SonarSource\/sonarqube-scan-action/
+    /if: vars\.SONAR_EXACT_SCAN_ENABLED == 'true' && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\n        uses: SonarSource\/sonarqube-scan-action/
   )
   assert.equal(workflow.match(/secrets\.SONAR_TOKEN/g).length, 3)
   // merge-gate requires the gate result, not the scan result.
