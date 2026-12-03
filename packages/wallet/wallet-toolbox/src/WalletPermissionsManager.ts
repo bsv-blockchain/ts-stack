@@ -237,7 +237,10 @@ const compareCodeUnits = (a: string, b: string): number => Number(a > b) - Numbe
  * carries are kept and their keys are not repeated; an invalid key or value, or one that would
  * exceed BRC-205's limits, is left out. With nothing to add the string is returned unchanged.
  */
-export function withBrc205Capabilities(version: string, modules: Readonly<Record<string, PermissionsModule>>): string {
+export function withBrc205Capabilities(
+  version: string,
+  modules: Readonly<Record<string, { readonly capabilities?: Readonly<Record<string, string>> } | undefined>>
+): string {
   const separator = version.indexOf(';')
   const base = separator === -1 ? version : version.slice(0, separator)
   const attributes =
@@ -284,6 +287,25 @@ const BRC263_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 const BRC263_REGISTERED_FLAGS = 48
 const BRC100_MAX_VERSION_BYTES = 30
 
+/** Removes trailing `A` (zero) flag characters without a regular expression. */
+function trimTrailingZeroFlags(flags: string): string {
+  let end = flags.length
+  while (end > 0 && flags[end - 1] === 'A') end--
+  return flags.slice(0, end)
+}
+
+/** Sets the bit of every registered flag index of `modules` in `digits`, one base64url digit per six flags. */
+function addModuleFlags(digits: number[], modules: Readonly<Record<string, PermissionsModule>>): void {
+  for (const module of Object.values(modules)) {
+    for (const index of module?.flags ?? []) {
+      if (!Number.isInteger(index) || index < 0 || index >= BRC263_REGISTERED_FLAGS) continue
+      const position = Math.floor(index / 6)
+      while (digits.length <= position) digits.push(0)
+      digits[position] |= 1 << (index % 6)
+    }
+  }
+}
+
 /**
  * Sets the BRC-263 capability flags of `modules` in a wallet version string:
  * `vendor-major.minor.patch~flags`. Each flag index (0-47) is one bit; six bits make one
@@ -297,17 +319,10 @@ export function withBrc263Flags(version: string, modules: Readonly<Record<string
   if (match === null || match[1].length > BRC263_MAX_SEMVER_BYTES) return version
   const existing = match[2] ?? ''
   const digits = Array.from(existing, character => BRC263_ALPHABET.indexOf(character))
-  for (const module of Object.values(modules)) {
-    for (const index of module?.flags ?? []) {
-      if (!Number.isInteger(index) || index < 0 || index >= BRC263_REGISTERED_FLAGS) continue
-      const position = Math.floor(index / 6)
-      while (digits.length <= position) digits.push(0)
-      digits[position] |= 1 << (index % 6)
-    }
-  }
-  while (digits.length > 0 && digits[digits.length - 1] === 0) digits.pop()
+  addModuleFlags(digits, modules)
+  while (digits.length > 0 && digits.at(-1) === 0) digits.pop()
   const flags = digits.map(digit => BRC263_ALPHABET[digit]).join('')
-  if (flags === existing.replace(/A+$/, '')) return version
+  if (flags === trimTrailingZeroFlags(existing)) return version
   const base = existing === '' ? version : version.slice(0, version.length - existing.length - 1)
   const result = flags === '' ? base : `${base}~${flags}`
   return result.length > BRC100_MAX_VERSION_BYTES ? version : result

@@ -1136,7 +1136,7 @@ export class ColorPermissionModule implements PermissionsModule {
   /** BRC-263 flag 0: this module implements BRC-207 revision 4. */
   readonly flags: readonly number[]
   /** @deprecated BRC-205 form of flag 0, for `withBrc205Capabilities` callers. Use `flags`. */
-  readonly capabilities: Readonly<Record<string, string>>
+  readonly capabilities: Readonly<Record<string, string>> = Object.freeze({ 'brc207-color': '4' })
   /** Outputs a send in progress has selected, so a concurrent send does not select them too. */
   protected readonly selected = new Set<string>()
   /** The managed inputs of funded actions whose createAction has not come back, by outpoint. */
@@ -1172,7 +1172,6 @@ export class ColorPermissionModule implements PermissionsModule {
     this.requestTokenAccess = options.requestTokenAccess
     this.store = options.store ?? undefined
     this.flags = Object.freeze([0])
-    this.capabilities = Object.freeze({ 'brc207-color': '4' })
     if (this.profiles.size > 0) {
       this.colorStore = new ColorStore(options.store!)
       this.read = readProfiledTokenOutput
