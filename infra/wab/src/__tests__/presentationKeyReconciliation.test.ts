@@ -24,7 +24,7 @@ describe('presentation key vault rollout', () => {
 
   it('expands an existing database without rewriting legacy key columns', async () => {
     const legacyDb = knex({
-      client: 'sqlite3',
+      client: 'better-sqlite3',
       connection: { filename: ':memory:' },
       useNullAsDefault: true
     })
