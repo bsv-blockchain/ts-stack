@@ -98,7 +98,10 @@ const app = express()
 app.use(cors({ origin: CLIENT_ORIGIN }))
 app.use(express.json({ limit: '64kb', strict: true }))
 
-// Verify-only server wallet. All config (incl. SERVER_PRIVATE_KEY) lives in bsv/config.ts.
+// Verify-only server wallet: it signs but can't hold coins. To receive payments, use a wallet with storage on
+// BSV_NETWORK's chain: wallet-toolbox's Setup (see AGENTS.md), or for remote storage on test or main,
+// makeWallet(BSV_NETWORK, storageUrl, SERVER_PRIVATE_KEY) from @bsv/wallet-helper.
+// All config (incl. SERVER_PRIVATE_KEY) lives in bsv/config.ts.
 const serverWallet = new ProtoWallet(PrivateKey.fromString(SERVER_PRIVATE_KEY))
 
 app.get('/health', (_req, res) => { res.json({ status: 'ok' }) })
