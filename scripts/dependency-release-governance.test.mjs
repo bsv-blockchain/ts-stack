@@ -31,7 +31,7 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 28)
+  assert.equal(overrides.length, 27)
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'nodemon'),
     []
@@ -58,10 +58,7 @@ test('dependency and release governance is internally complete', () => {
     overrides.filter(entry => entry.source.includes('nodemon')),
     []
   )
-  assert.equal(
-    overrides.find(entry => entry.selector === 'metro-file-map@0.87.1>micromatch')?.value,
-    "'-'"
-  )
+  assert.equal(overrides.filter(entry => entry.selector.startsWith('metro-file-map')).length, 0)
 })
 
 test('pnpm override parsing preserves scoped parent selectors', () => {
@@ -282,6 +279,21 @@ test('every governed public package gets an exact isolated consumer, including h
     assert.deepEqual(context.manifest.dependencies, { [context.name]: '1.2.3' })
     assert.equal(context.manifest.private, true)
   }
+})
+
+test('isolated consumers use the published package’s declared React host', () => {
+  const name = '@bsv/brc100-ui-react-components'
+  const report = installReport([name])
+  report.packages[0].reactHostPeers = { react: '^18.3.1', 'react-dom': '^18.3.1' }
+  const [context] = publishedInstallContexts(report, [name])
+  assert.deepEqual(context.manifest.dependencies, {
+    [name]: '1.2.3',
+    react: '^18.3.1',
+    'react-dom': '^18.3.1'
+  })
+
+  report.packages[0].reactHostPeers.react = 'file:../arbitrary-package'
+  assert.throws(() => publishedInstallContexts(report, [name]), /invalid react peer range/)
 })
 
 test('published consumer admission rejects incomplete reports, duplicate packages and unsafe selectors', () => {
