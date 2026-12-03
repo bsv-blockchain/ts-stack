@@ -38,8 +38,11 @@ import {
   deployAsset,
   FakeProvider,
   FakeWallet,
+  headerWithRoot,
   holdTokens,
   legacyDeploy,
+  MINED_HEIGHT,
+  mined,
   remittanceString,
   SUFFIX_TAG_FORM,
   suffixHashTag,
@@ -174,17 +177,6 @@ describe('ColorPermissionModule', () => {
       )
     })
 
-    // A mined transaction arrives as its subject and merkle path only (BRC-95): its merkle proof is
-    // its script evidence (BRC-207 Internalization), so only the received output's admission is judged.
-    function mined(tx: Transaction): Transaction {
-      tx.merklePath = new MerklePath(1_000_000, [[{ offset: 0, hash: tx.id('hex'), txid: true }]])
-      tx.inputs.forEach(input => {
-        input.sourceTXID = input.sourceTransaction!.id('hex')
-        input.sourceTransaction = undefined
-      })
-      return Transaction.fromAtomicBEEF(tx.toAtomicBEEF())
-    }
-
     /** A payment with a second, sats input whose locking script is `satsScript`. */
     async function swapWithSatsInput(satsScript = new LockingScript([{ op: OP.OP_TRUE }])) {
       const paid = await tokenPayment(new FakeWallet(), wallet, assetId, 25n)
@@ -200,7 +192,7 @@ describe('ColorPermissionModule', () => {
 
     it('accepts a mined receipt with no input sources once its output is admitted', async () => {
       const { tx, customInstructions } = await swapWithSatsInput()
-      const received = mined(tx)
+      const received = mined(tx, wallet)
       expect(received.inputs.every(input => input.sourceTransaction === undefined)).toBe(true)
       provider.admit(assetId, tx, 0)
       await expect(receipt(customInstructions, undefined, received)).resolves.toEqual(
@@ -210,11 +202,30 @@ describe('ColorPermissionModule', () => {
 
     it('refuses a mined receipt whose output the overlay has not admitted', async () => {
       const { tx, customInstructions } = await swapWithSatsInput()
-      const received = mined(tx)
+      const received = mined(tx, wallet)
       provider.admit(assetId, tx, 0)
       provider.spend(`${tx.id('hex')}.0`)
       await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
         'not admitted and unspent'
+      )
+    })
+
+    it('refuses a mined receipt whose merkle path the block header does not confirm', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx)
+      wallet.headers.set(MINED_HEIGHT, headerWithRoot('22'.repeat(32)))
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        `BRC-207: the received transaction's merkle path is not confirmed by the block header at height ${MINED_HEIGHT}`
+      )
+    })
+
+    it('refuses a mined receipt when the wallet has no header for its block', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx)
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        'no header at height'
       )
     })
 
@@ -302,6 +313,20 @@ describe('ColorPermissionModule', () => {
       await expect(
         receipt(customInstructions, assetBasket(profiled.assetId, 'value'), tx)
       ).rejects.toThrow('requires processing profiles')
+    })
+
+    it('refuses a mined receipt another of whose outputs is of an unsupported asset', async () => {
+      const text = (value: string): number[] => [0x60 + value.length, ...toArray(value, 'utf8')]
+      const requiresProfile = [0xa1, ...text('req'), 0xa1, ...text('x:y'), 0xf6]
+      const profiled = await deployAsset(new FakeWallet(), provider, 10n, requiresProfile)
+      const { tx, customInstructions } = await tokenPayment(new FakeWallet(), wallet, assetId, 25n)
+      const other = await tokenPayment(new FakeWallet(), new FakeWallet(), profiled.assetId, 5n)
+      tx.addOutput(other.tx.outputs[0])
+      const received = mined(tx, wallet)
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        'requires processing profiles'
+      )
     })
   })
 
