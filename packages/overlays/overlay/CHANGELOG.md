@@ -112,6 +112,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.8.2] - 2026-12-01
+
+- GASP replays each transaction once when a graph contains several of its outputs. Validation and finalisation process each funding transaction before its spenders.
+
+  Migration: No consumer migration is required.
+
 ## [2.8.1] - 2026-11-26
 
 - Proof ingest now records a Merkle proof for a transaction a topic applied without storing any of its outputs (for example a spend accepted only for the coin it consumed), so its applied rows become proven and enter BRC-136 anchors instead of handleNewMerkleProof throwing and /arc-ingest answering 400.

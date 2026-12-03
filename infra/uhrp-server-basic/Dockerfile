@@ -19,8 +19,13 @@ FROM node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f
 # Strip npm from the runtime image: the app runs via `node` (see CMD) and
 # node:24-alpine's bundled npm ships its own HIGH-CVE deps (picomatch/undici)
 # that we don't need at runtime. Install the reviewed Alpine libcrypto3/libssl3
-# 3.5.9-r0 pin for CVE-2026-84782 in the same layer.
-RUN apk add --no-cache libcrypto3=3.5.9-r0 libssl3=3.5.9-r0 \
+# 3.5.10-r0 pin for CVE-2026-121482 and the BusyBox 1.37.0-r32 pin for CVE-2026-140044 in the same layer.
+RUN apk add --no-cache \
+    busybox-binsh=1.37.0-r32 \
+    busybox=1.37.0-r32 \
+    libcrypto3=3.5.10-r0 \
+    libssl3=3.5.10-r0 \
+    ssl_client=1.37.0-r32 \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 WORKDIR /app

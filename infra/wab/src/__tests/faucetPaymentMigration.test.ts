@@ -13,7 +13,7 @@ import {
 describe('faucet payment reservation migration', () => {
   async function createPaymentDatabase(): Promise<Knex> {
     const database = knex({
-      client: 'sqlite3',
+      client: 'better-sqlite3',
       connection: { filename: ':memory:' },
       useNullAsDefault: true
     })
@@ -89,7 +89,7 @@ describe('faucet payment reservation migration', () => {
 
   async function createBackfillDatabase(): Promise<Knex> {
     const database = knex({
-      client: 'sqlite3',
+      client: 'better-sqlite3',
       connection: { filename: ':memory:' },
       useNullAsDefault: true
     })

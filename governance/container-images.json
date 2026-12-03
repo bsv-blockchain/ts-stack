@@ -14,13 +14,28 @@
       "runtimePackagePins": [
         {
           "name": "libcrypto3",
-          "version": "3.5.9-r0",
-          "reason": "CVE-2026-84782"
+          "version": "3.5.10-r0",
+          "reason": "CVE-2026-121482"
         },
         {
           "name": "libssl3",
-          "version": "3.5.9-r0",
-          "reason": "CVE-2026-84782"
+          "version": "3.5.10-r0",
+          "reason": "CVE-2026-121482"
+        },
+        {
+          "name": "busybox",
+          "version": "1.37.0-r32",
+          "reason": "CVE-2026-140044"
+        },
+        {
+          "name": "busybox-binsh",
+          "version": "1.37.0-r32",
+          "reason": "CVE-2026-140044"
+        },
+        {
+          "name": "ssl_client",
+          "version": "1.37.0-r32",
+          "reason": "CVE-2026-140044"
         }
       ]
     }
