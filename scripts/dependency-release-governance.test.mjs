@@ -31,7 +31,17 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 27)
+  assert.equal(overrides.length, 28)
+  assert.equal(overrides.find(entry => entry.selector === 'engine.io-client>ws')?.value, '8.23.1')
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector === 'engine.io-client').map(entry => entry.value),
+    [{ ws: '8.23.1' }]
+  )
+  // node-gyp's header download uses the tar 7 stream API that tar 8 removes.
+  assert.deepEqual(
+    overrides.filter(entry => /(^|>)tar$/.test(entry.selector) || entry.value?.tar),
+    []
+  )
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'nodemon'),
     []
@@ -43,7 +53,10 @@ test('dependency and release governance is internally complete', () => {
     overrides.find(entry => entry.selector === 'brace-expansion@<5.0.12')?.value,
     '5.0.12'
   )
-  assert.equal(overrides.find(entry => entry.selector === 'engine.io@<6.6.10')?.value, '6.6.10')
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector.split('@')[0] === 'engine.io'),
+    []
+  )
   assert.equal(
     overrides.find(entry => entry.selector === 'puppeteer-core@25.11.0>chromium-bidi')?.value,
     "'-'"
@@ -279,6 +292,21 @@ test('every governed public package gets an exact isolated consumer, including h
     assert.deepEqual(context.manifest.dependencies, { [context.name]: '1.2.3' })
     assert.equal(context.manifest.private, true)
   }
+})
+
+test('isolated consumers use the published package’s declared React host', () => {
+  const name = '@bsv/brc100-ui-react-components'
+  const report = installReport([name])
+  report.packages[0].reactHostPeers = { react: '^18.3.1', 'react-dom': '^18.3.1' }
+  const [context] = publishedInstallContexts(report, [name])
+  assert.deepEqual(context.manifest.dependencies, {
+    [name]: '1.2.3',
+    react: '^18.3.1',
+    'react-dom': '^18.3.1'
+  })
+
+  report.packages[0].reactHostPeers.react = 'file:../arbitrary-package'
+  assert.throws(() => publishedInstallContexts(report, [name]), /invalid react peer range/)
 })
 
 test('published consumer admission rejects incomplete reports, duplicate packages and unsafe selectors', () => {
