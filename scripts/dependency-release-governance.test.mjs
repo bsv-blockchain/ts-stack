@@ -31,7 +31,17 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 27)
+  assert.equal(overrides.length, 28)
+  assert.equal(overrides.find(entry => entry.selector === 'engine.io-client>ws')?.value, '8.23.1')
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector === 'engine.io-client').map(entry => entry.value),
+    [{ ws: '8.23.1' }]
+  )
+  // node-gyp's header download uses the tar 7 stream API that tar 8 removes.
+  assert.deepEqual(
+    overrides.filter(entry => /(^|>)tar$/.test(entry.selector) || entry.value?.tar),
+    []
+  )
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'nodemon'),
     []
@@ -43,7 +53,10 @@ test('dependency and release governance is internally complete', () => {
     overrides.find(entry => entry.selector === 'brace-expansion@<5.0.12')?.value,
     '5.0.12'
   )
-  assert.equal(overrides.find(entry => entry.selector === 'engine.io@<6.6.10')?.value, '6.6.10')
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector.split('@')[0] === 'engine.io'),
+    []
+  )
   assert.equal(
     overrides.find(entry => entry.selector === 'puppeteer-core@25.11.0>chromium-bidi')?.value,
     "'-'"

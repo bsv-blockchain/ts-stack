@@ -753,7 +753,7 @@
     },
     {
       "name": "react-router",
-      "version": "8.4.0",
+      "version": "8.5.3",
       "kind": "vite",
       "packageLicense": "MIT",
       "licenseExpression": "MIT",
