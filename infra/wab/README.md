@@ -143,7 +143,7 @@ By default, in **development**, the [`knexfile.ts`](./knexfile.ts) is configured
 // Example (knexfile.ts snippet):
 const config: { [key: string]: Knex.Config } = {
   development: {
-    client: 'sqlite3',
+    client: 'better-sqlite3',
     connection: { filename: './dev.sqlite3' },
     useNullAsDefault: true,
     migrations: {
