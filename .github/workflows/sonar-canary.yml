@@ -1,0 +1,50 @@
+name: Sonar queue-style scan canary
+
+# Temporary measurement only. This workflow exists on one draft branch and is
+# never merged. It does not change the repository analysis gate. It proves
+# that a scan from a non-pull_request event with explicit pull request
+# parameters reports on the draft pull request of the same commit.
+on:
+  push:
+    branches: [claude/sonar-queue-scan-canary]
+
+permissions: {}
+
+jobs:
+  scan:
+    name: Canary / queue-style Sonar scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait for the draft pull request of this commit
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 40); do
+            number="$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=bsv-blockchain:claude/sonar-queue-scan-canary&state=open" --jq ".[] | select(.head.sha == \"$GITHUB_SHA\") | .number")"
+            if [[ "$number" =~ ^[1-9][0-9]*$ ]]; then
+              echo "number=$number" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::No open draft pull request points at $GITHUB_SHA"
+          exit 1
+      - uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_SCANNER_JAVA_OPTS: -Xmx4g
+        with:
+          args: >-
+            -Dsonar.pullrequest.key=${{ steps.draft.outputs.number }}
+            -Dsonar.pullrequest.branch=claude/sonar-queue-scan-canary
+            -Dsonar.pullrequest.base=main
+            -Dsonar.scm.revision=${{ github.sha }}
