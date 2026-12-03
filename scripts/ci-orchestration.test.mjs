@@ -819,6 +819,51 @@ test('queue Sonar writes use protected workflow code while admission stays read-
   assert.doesNotMatch(jobs['sonar-zero-findings'], /: write/)
 })
 
+test('CI analysis scans the exact commit before the gate and cannot fail open', () => {
+  const workflow = readFileSync(CI_PATH, 'utf8')
+  const jobs = Object.fromEntries(workflowJobBlocks(workflow).map(job => [job.name, job.source]))
+  const scan = jobs['sonar-scan']
+  const gate = jobs['sonar-zero-findings']
+  assert.equal(jobs['sonar-certified'], undefined)
+  // The gate waits for the scan and still runs when the scan is skipped or fails.
+  assert.match(gate, /\n    needs: sonar-scan\n/)
+  assert.match(
+    gate,
+    /\n    if: \$\{\{ !cancelled\(\) && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\) \}\}\n/
+  )
+  assert.doesNotMatch(gate, /SONAR_TOKEN|sonarqube-scan-action|continue-on-error/)
+  // Only same-repository pull requests and queue commits receive the credential.
+  assert.match(scan, /vars\.SONAR_CI_ENABLED == 'true' && github\.actor != 'dependabot\[bot\]'/)
+  assert.match(
+    scan,
+    /github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/
+  )
+  assert.match(scan, /fetch-depth: 0\n          persist-credentials: false/)
+  assert.doesNotMatch(scan, /: write|pnpm|npm |continue-on-error|download-artifact/)
+  // The credential exists on the two scanner steps only.
+  assert.equal(scan.match(/SONAR_TOKEN: \$\{\{ secrets\.SONAR_TOKEN \}\}/g).length, 2)
+  assert.equal(
+    scan.match(
+      /uses: SonarSource\/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8\.2\.1\n        env:\n          SONAR_TOKEN/g
+    ).length,
+    2
+  )
+  assert.match(
+    scan,
+    /if: github\.event_name == 'merge_group'\n        env:\n          GITHUB_TOKEN: \$\{\{ github\.token \}\}\n        run: node scripts\/sonar-queue-scan\.mjs/
+  )
+  assert.match(scan, /args: \$\{\{ steps\.queue\.outputs\.arguments \}\}/)
+  // The late coverage scan never analyzes a pull request or queue commit.
+  assert.match(
+    jobs['coverage-upload'],
+    /if: vars\.SONAR_CI_ENABLED == 'true' && github\.actor != 'dependabot\[bot\]' && github\.event_name != 'merge_group' && github\.event_name != 'pull_request'\n        uses: SonarSource\/sonarqube-scan-action/
+  )
+  assert.equal(workflow.match(/secrets\.SONAR_TOKEN/g).length, 3)
+  // merge-gate requires the gate result, not the scan result.
+  assert.match(jobs['merge-gate'], /      - sonar-zero-findings/)
+  assert.doesNotMatch(jobs['merge-gate'], /      - sonar-scan/)
+})
+
 test('auxiliary PR workflows cannot replace required combined-result contexts', () => {
   for (const [file, name] of [
     ['ci.yml', "'Auxiliary analysis PR gate' || 'merge-gate'"],

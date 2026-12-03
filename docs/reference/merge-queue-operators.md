@@ -3,8 +3,8 @@ id: merge-queue-operators
 title: 'Checking Merge Queue Health'
 kind: reference
 version: '1.0.0'
-last_updated: '2026-11-20'
-last_verified: '2026-11-20'
+last_updated: '2026-12-02'
+last_verified: '2026-12-02'
 review_cadence_days: 30
 status: experimental
 tags: [reference, ci, github-actions]
@@ -19,7 +19,8 @@ replace combined-result evidence.
 
 Confirm that the genuine Sonar result belongs to the controller's owned draft
 and that the repository zero-findings gate passed on the same revision. Keep
-Automatic Analysis enabled. Missing analysis, a failed scan, an incomplete
+`SONAR_CI_ENABLED=true` and Automatic Analysis off; the queue CI run scans the
+exact queue commit itself. Missing analysis, a failed scan, an incomplete
 inventory or a neutral infrastructure result needs investigation and is not a
 successful security result.
 
