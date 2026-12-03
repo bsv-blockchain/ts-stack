@@ -96,22 +96,6 @@
       "removeWhen": "Remove after the supported Jest and Stryker dependency graphs natively resolve brace-expansion 5.0.12 or newer across every coverage and reporting path, and the standalone service locks no longer need their own pin."
     },
     {
-      "id": "engine-io-socket-advisory-override",
-      "category": "override",
-      "target": "pnpm-workspace.yaml override for engine.io releases below 6.6.10",
-      "owner": "ts-stack-maintainers",
-      "reason": "socket.io in @bsv/authsocket still admits engine.io releases below 6.6.10. Those releases are affected by GHSA-2gc4-cqfq-p2gv, a protocol-revision mismatch that can crash the Node process during a transport upgrade. Selecting 6.6.10 is the first patched release and keeps the public Engine.IO API that authsocket consumes.",
-      "evidence": [
-        "pnpm-workspace.yaml#overrides",
-        "pnpm-lock.yaml#overrides",
-        "governance/dependency-release-policy.json#overrideRegistry",
-        "https://github.com/advisories/GHSA-2gc4-cqfq-p2gv"
-      ],
-      "created": "2026-10-01",
-      "reviewBy": "2026-10-31",
-      "removeWhen": "Remove when the supported socket.io release natively resolves engine.io 6.6.10 or newer and the authsocket tests plus the frozen high-severity audit remain green without the substitution."
-    },
-    {
       "id": "standalone-gaxios-advisory-override",
       "category": "override",
       "target": "All seven standalone service manifests and the cloud-bucket notifier override transitive gaxios 6.x/7.1.3 with 7.3.0",
@@ -482,6 +466,22 @@
       "created": "2026-12-02",
       "reviewBy": "2027-01-02",
       "removeWhen": "Remove when a SonarJS release with the JS-2753 fix is deployed on SonarQube Cloud and a CI scan of the full scope logs no Protobuf deserialization error."
+    },
+    {
+      "id": "engine-io-client-ws-advisory-override",
+      "category": "override",
+      "target": "pnpm-workspace.yaml and the Message Box manifest override the ws release selected under engine.io-client",
+      "owner": "ts-stack-maintainers",
+      "reason": "engine.io-client 6.6.8, its newest release, constrains ws to ~8.21.0. Every 8.21.x release is affected by GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong replies), which ws 8.23.0 fixes. The selector is scoped to engine.io-client and selects ws 8.23.1, the release engine.io 6.6.13 already resolves; the ws 8 client API that engine.io-client uses is unchanged. It reaches @bsv/authsocket through socket.io-client in the workspace and Message Box.",
+      "evidence": [
+        "pnpm-workspace.yaml#overrides",
+        "infra/message-box-server/package.json#overrides",
+        "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+        "https://github.com/socketio/socket.io/tree/main/packages/engine.io-client"
+      ],
+      "created": "2026-12-02",
+      "reviewBy": "2027-01-02",
+      "removeWhen": "Remove from each source when engine.io-client declares a ws range that admits 8.23.0 or newer and the frozen audit, AuthSocket tests and Message Box image checks remain green without the selector."
     }
   ]
 }

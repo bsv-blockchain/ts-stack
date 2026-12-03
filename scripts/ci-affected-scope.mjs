@@ -54,7 +54,7 @@ export const INFRA_COMPONENTS = [
   { component: 'uhrp-server-basic', 'native-modules': '' },
   { component: 'uhrp-server-cloud-bucket', 'native-modules': 'better-sqlite3' },
   { component: 'uhrp-server-cloud-bucket/notifier', 'native-modules': '' },
-  { component: 'wab', 'native-modules': 'better-sqlite3 sqlite3' },
+  { component: 'wab', 'native-modules': 'better-sqlite3' },
   { component: 'wallet-infra', 'native-modules': 'better-sqlite3' },
   { component: 'webrtpay-relay', 'native-modules': '' }
 ]
