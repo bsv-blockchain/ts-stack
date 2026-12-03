@@ -19,8 +19,8 @@ RUN test -n "$UI_WORKSPACE" && test -n "$UI_PATH" \
 # Governed Node.js base: 24.22.3-alpine3.24
 FROM node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS runtime
 RUN apk add --no-cache \
-    busybox=1.37.0-r32 \
     busybox-binsh=1.37.0-r32 \
+    busybox=1.37.0-r32 \
     libcrypto3=3.5.10-r0 \
     libssl3=3.5.10-r0 \
     nginx=1.30.8-r1 \

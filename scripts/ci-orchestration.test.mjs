@@ -837,7 +837,10 @@ test('CI analysis scans the exact commit before the gate and cannot fail open', 
   )
   assert.doesNotMatch(gate, /SONAR_TOKEN|sonarqube-scan-action|continue-on-error/)
   // Only same-repository pull requests and queue commits receive the credential.
-  assert.match(scan, /vars\.SONAR_EXACT_SCAN_ENABLED == 'true' && github\.actor != 'dependabot\[bot\]'/)
+  assert.match(
+    scan,
+    /vars\.SONAR_EXACT_SCAN_ENABLED == 'true' && github\.actor != 'dependabot\[bot\]'/
+  )
   assert.match(
     scan,
     /github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/

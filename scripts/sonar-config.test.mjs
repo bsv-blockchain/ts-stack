@@ -158,7 +158,23 @@ test('no new analyzed main-code file holds a surrogate escape (SonarJS JS-2753)'
   try {
     candidates = execFileSync(
       'git',
-      ['grep', '-l', '-I', '-i', '-E', String.raw`\\u\{?d[89a-f][0-9a-f]{2}`, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.mts', '*.cts'],
+      [
+        'grep',
+        '-l',
+        '-I',
+        '-i',
+        '-E',
+        String.raw`\\u\{?d[89a-f][0-9a-f]{2}`,
+        '--',
+        '*.ts',
+        '*.tsx',
+        '*.js',
+        '*.jsx',
+        '*.mjs',
+        '*.cjs',
+        '*.mts',
+        '*.cts'
+      ],
       { cwd: REPOSITORY_ROOT, encoding: 'utf8' }
     )
   } catch (error) {

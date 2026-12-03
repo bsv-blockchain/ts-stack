@@ -29,8 +29,8 @@ LABEL org.bsvblockchain.license.notice="/usr/share/licenses/ts-stack/THIRD_PARTY
 # npm or its unrelated dependency graph. Install the reviewed Alpine
 # libcrypto3/libssl3 3.5.10-r0 pin for CVE-2026-121482 and the BusyBox 1.37.0-r32 pin for CVE-2026-140044.
 RUN apk add --no-cache \
-    busybox=1.37.0-r32 \
     busybox-binsh=1.37.0-r32 \
+    busybox=1.37.0-r32 \
     libcrypto3=3.5.10-r0 \
     libssl3=3.5.10-r0 \
     ssl_client=1.37.0-r32 \

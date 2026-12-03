@@ -10,6 +10,7 @@ import {
 
 const WAIT_MS = 5 * 60 * 1000
 const POLL_MS = 10 * 1000
+const SAFE_ARGUMENT = /^-Dsonar\.[a-z.]+=[A-Za-z0-9._/-]+$/
 
 async function waitForDraft(read, deadline, { now, sleep, log }) {
   const pr = await read()
@@ -41,20 +42,23 @@ export async function queueScanArguments(runId, dependencies = {}) {
     log
   })
   await assertActiveQueue(api, context)
-  return [
+  const scannerArguments = [
     `-Dsonar.pullrequest.key=${positiveId(pr.number)}`,
     `-Dsonar.pullrequest.branch=${context.branch}`,
     `-Dsonar.pullrequest.base=${context.baseBranch}`,
     `-Dsonar.scm.revision=${context.sha}`
   ]
+  // The values come from the GitHub API and go to a workflow output file. Accept
+  // the characters of a Git ref name only, so no value can add a line or an argument.
+  for (const argument of scannerArguments)
+    if (!SAFE_ARGUMENT.test(argument)) throw new Error('Unexpected character in a scanner argument')
+  return scannerArguments
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (process.env.GITHUB_EVENT_NAME !== 'merge_group') throw new Error('Expected merge_group')
     const scannerArguments = await queueScanArguments(Number(process.env.GITHUB_RUN_ID))
-    if (scannerArguments.some(argument => /\s/.test(argument)))
-      throw new Error('Unexpected whitespace in a scanner argument')
     appendFileSync(process.env.GITHUB_OUTPUT, `arguments=${scannerArguments.join(' ')}\n`)
     console.log(`Queue scan reports as: ${scannerArguments.join(' ')}`)
   } catch (error) {

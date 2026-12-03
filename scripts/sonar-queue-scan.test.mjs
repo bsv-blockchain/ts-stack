@@ -63,3 +63,10 @@ test('queue scan performs no GitHub write', async () => {
   await queueScanArguments(42, dependencies)
   assert.ok(state.calls.every(call => (call.method ?? 'GET') === 'GET'))
 })
+
+test('queue scan refuses a value that could add a line or a scanner argument', async () => {
+  for (const baseBranch of ['main\nother=1', 'main -Dsonar.token=x', 'main;x', '']) {
+    const { dependencies } = queueFixture()
+    await assert.rejects(queueScanArguments(42, { ...dependencies, baseBranch }))
+  }
+})
