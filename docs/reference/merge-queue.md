@@ -3,8 +3,8 @@ id: merge-queue
 title: 'Merge Queue Rollout'
 kind: reference
 version: '1.0.0'
-last_updated: '2026-11-20'
-last_verified: '2026-11-20'
+last_updated: '2026-12-02'
+last_verified: '2026-12-02'
 review_cadence_days: 30
 status: experimental
 tags: [reference, ci, github-actions]
@@ -36,17 +36,24 @@ independent of this rollout.
 
 ## Sonar analysis of the exact queue commit
 
-Keep Automatic Analysis **on** and `SONAR_CI_ENABLED=false`. Automatic Analysis
-reports on ordinary PRs but did not report on the isolated queue commits. A
-trusted `workflow_run` controller therefore creates a temporary draft PR with
-its head pointing to the exact combined queue SHA. This invokes the existing
-Sonar integration without modifying source or manufacturing a check result.
+Sonar analysis runs in CI. Keep `SONAR_EXACT_SCAN_ENABLED=true` and keep Automatic
+Analysis **off**; the two methods cannot run together. The method changed on
+December 2, 2026 because Automatic Analysis stopped its reports and SonarCloud
+switched the setting off again each time an operator switched it on. See
+[CI analysis](#ci-analysis) for the scan job, its limits and its evidence.
+
+A queue commit has no pull request of its own, and Sonar reports on pull
+requests. A trusted `workflow_run` controller therefore creates a temporary
+draft PR with its head pointing to the exact combined queue SHA. The queue CI
+run scans that exact commit and reports the analysis on the draft. This does
+not modify source and does not manufacture a check result.
 
 The controller explicitly checks out this repository using the default
 `workflow_run` checkout, then verifies HEAD equals `github.sha`, the protected
 default-branch commit for that event. Its job has Actions read, contents write and PR write
 permissions. It never executes queue code, downloads queue artifacts, merges a
-PR, writes a check result or uses `SONAR_TOKEN`. This additional branch/PR write
+PR, writes a check result or uses `SONAR_TOKEN`; only the CI scan job holds
+that credential. This additional branch/PR write
 access and the temporary-PR operational behavior were explicitly approved by
 the operator on November 20, 2026.
 
@@ -60,8 +67,12 @@ base and body marker identify its PR. Existing changed or unowned objects cause
 failure rather than being overwritten. The production command only accepts
 `main`; exported helpers allow an explicit disposable base for qualification.
 
-Queue CI has read-only permissions for analysis admission. It waits up to ten
-minutes for that draft's exact-revision Sonar analysis and the genuine successful
+Queue CI has read-only permissions for analysis admission. Its scan job reads
+the canonical run, verifies the queue ref and base ancestry, waits up to five
+minutes for the controller draft and verifies the draft identity. It then
+scans the exact queue commit with that draft as the pull request key. The gate
+job runs after the scan. It waits up to ten minutes for that draft's
+exact-revision Sonar analysis and the genuine successful
 app-owned check, then runs the existing strict zero-findings PR policy. Accepted
 or false-positive new findings and unreviewed hotspots still block. The PR569
 exception never applies. Analysis identity, PR ownership and queue ancestry are
@@ -169,12 +180,80 @@ visible and are not reclassified by later Sonar results on the same SHAs.
 All four R2/R3 trial PRs were subsequently closed unmerged; their six exact
 refs and isolated ruleset 27762462 were deleted and read-back verified.
 
-The operator's project-scoped Execute analysis credential is stored as repository
-secret `SONAR_TOKEN` and expires **December 20, 2026**. The auxiliary approach does
-not use it. Do not enable dormant CI analysis or disable Automatic Analysis as
-part of this rollout. If native analysis is adopted later, first verify the
-vendor fix, complete source coverage, fork-safe PR behavior, check attribution
-and secure credential renewal. Never expose a credential in logs or discussions.
+## CI analysis
+
+The `sonar-scan` job in `ci.yml` runs the Sonar scanner for same-repository pull
+requests and for queue commits. It checks out the repository and runs the
+pinned scanner action only: it installs nothing, builds nothing and runs no
+repository script with the credential. `Quality gate — zero new Sonar findings`
+needs that job and runs whatever its result is, so a skipped or failed scan
+ends in a failed gate. The gate script is unchanged: it still requires an
+analysis of the exact commit, an `OK` quality gate, zero new findings and zero
+unreviewed hotspots.
+
+`sonar-project.properties` gives the scanner the scope of
+`.sonarcloud.properties`, which includes `infra`, `scripts` and the docs site.
+`scripts/sonar-config.test.mjs` keeps the two files aligned. The file also
+classifies `*.test.mjs`, `*.test.cjs`, `*.test.js` and `*.test.jsx` files as
+tests, as Automatic Analysis did; without that, rules for product code report
+findings in test files.
+
+Pull request and queue analyses carry no coverage data. The Sonar quality gate
+has a coverage condition for new code, so both scans pass
+`-Dsonar.coverage.exclusions=**/*`; without it Sonar counts each new line as
+uncovered and the gate fails. Automatic Analysis measured no coverage either.
+Codecov and the coverage jobs enforce coverage. The `coverage-upload` job still
+scans `main` with coverage after each push, and for no other event.
+
+`SONAR_EXACT_SCAN_ENABLED` is a new variable name on purpose. The older
+`SONAR_CI_ENABLED` also switched on a late scan with a narrower scope in the
+previous workflow, for each pull request branch that still holds that workflow.
+Keep `SONAR_CI_ENABLED=false`.
+
+Limits that an operator must know:
+
+- **Fork and Dependabot pull requests get no scan.** They receive no Actions
+  secrets. Their gate stays red until a maintainer pushes the branch to this
+  repository, or uses an explicitly authorized bypass.
+- **SonarJS 14.6 can miss taint results (SonarSource JS-2753).** The scanner
+  logs `Failed to deserialize Protobuf message: Protocol message had invalid
+  UTF-8` for a file whose string literal holds a lone surrogate escape. The
+  usual rules still run for that file. No fixed analyzer version exists.
+  Exception `sonarjs-lone-surrogate-taint-gap` records the accepted limit. The
+  scanner treats five files with the pattern as main code: one `@bsv/sdk`
+  production module and four wallet-toolbox test-case modules. A repository
+  test rejects a new one. This supersedes the November 20 condition that required a verified
+  vendor fix before native analysis.
+- **The credential expires.** Repository secret `SONAR_TOKEN` holds the
+  operator's analysis credential. The operator renewed it on December 3, 2026.
+  Renew it before its expiry date; an expired credential fails every scan and
+  therefore every gate. Never expose a credential in logs or discussions.
+
+Evidence of December 2 and 3, 2026 (UTC), from disposable draft PRs that were closed
+unmerged:
+
+- Draft [1814](https://github.com/bsv-blockchain/ts-stack/pull/1814), run
+  [46977024347](https://github.com/bsv-blockchain/ts-stack/actions/runs/46977024347):
+  a `pull_request` scan of the full scope indexed 7,731 files, analyzed 5,610
+  JavaScript and TypeScript files in 4 minutes 27 seconds and left about 12 GB
+  of the 16 GB runner free. The Sonar app posted `SonarCloud Code Analysis` on
+  the exact head.
+- Draft [1820](https://github.com/bsv-blockchain/ts-stack/pull/1820), run
+  [47022986864](https://github.com/bsv-blockchain/ts-stack/actions/runs/47022986864):
+  a `push` scan with an explicit pull request key, branch, base and revision,
+  as the queue scan passes them, reported on that draft at
+  `1fb2c95ffe26ebc02c82a886943eac1194428665`. Sonar app check 143971270272
+  passed with the draft number in its details URL, and
+  `scripts/sonar-pr-gate.mjs` passed with zero findings and zero hotspots.
+- Both scans logged 41 Protobuf deserialization errors (JS-2753).
+
+These prove the scanner and vendor behavior. They do not prove the complete
+production queue path: no real `merge_group` run used the scan job before this
+change merged. Inspect the first queued PR after the merge as an operator.
+
+To return to Automatic Analysis, set `SONAR_EXACT_SCAN_ENABLED=false` and switch
+Automatic Analysis on. The gate then reads the Automatic Analysis result as it
+did before; no workflow change is necessary.
 
 ## Rollout and rollback
 
@@ -196,8 +275,8 @@ and secure credential renewal. Never expose a credential in logs or discussions.
    queue behavior. Any explicitly authorized review exception must preserve
    all security checks, be limited to the rollout and be restored afterward.
 5. If a required result is absent or the controller fails, dequeue pending
-   rollout canaries and restore the saved strict ruleset. Automatic Analysis
-   stays on and the existing PR merge path remains available. Close only owned
+   rollout canaries and restore the saved strict ruleset. The Sonar analysis
+   method stays as it is and the existing PR merge path remains available. Close only owned
    canary PRs and remove only verified unchanged trial refs/rules. Record the
    failure and remaining resources rather than claim success.
 
