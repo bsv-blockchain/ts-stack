@@ -196,7 +196,7 @@ unreviewed hotspots.
 `scripts/sonar-config.test.mjs` keeps the two files aligned. Pull request and
 queue analyses carry no coverage data; the Sonar quality gate has no coverage
 condition, and Codecov enforces coverage. The `coverage-upload` job still scans
-`main` with coverage after each push.
+`main` with coverage after each push, and for no other event.
 
 Limits that an operator must know:
 
@@ -207,16 +207,17 @@ Limits that an operator must know:
   logs `Failed to deserialize Protobuf message: Protocol message had invalid
   UTF-8` for a file whose string literal holds a lone surrogate escape. The
   usual rules still run for that file. No fixed analyzer version exists.
-  Exception `sonarjs-lone-surrogate-taint-gap` records the accepted limit: one
-  analyzed production file holds the pattern, and a repository test rejects a
-  new one. This supersedes the November 20 condition that required a verified
+  Exception `sonarjs-lone-surrogate-taint-gap` records the accepted limit. The
+  scanner treats five files with the pattern as main code: one `@bsv/sdk`
+  production module and four wallet-toolbox test-case modules. A repository
+  test rejects a new one. This supersedes the November 20 condition that required a verified
   vendor fix before native analysis.
 - **The credential expires.** Repository secret `SONAR_TOKEN` holds the
   operator's analysis credential. The operator renewed it on December 3, 2026.
   Renew it before its expiry date; an expired credential fails every scan and
   therefore every gate. Never expose a credential in logs or discussions.
 
-Evidence of December 2, 2026, from disposable draft PRs that were closed
+Evidence of December 2 and 3, 2026 (UTC), from disposable draft PRs that were closed
 unmerged:
 
 - Draft [1814](https://github.com/bsv-blockchain/ts-stack/pull/1814), run

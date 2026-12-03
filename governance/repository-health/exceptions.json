@@ -467,12 +467,16 @@
       "category": "security",
       "target": "SonarQube Cloud CI analysis: SonarJS 14.6 taint analysis of files whose string literal holds a lone surrogate escape (SonarSource JS-2753)",
       "owner": "ts-stack-maintainers",
-      "reason": "SonarJS 14.6 logs 'Failed to deserialize Protobuf message: Protocol message had invalid UTF-8' for a file whose string literal holds a lone surrogate escape. SonarSource states that the usual rules still run and that taint analysis can miss results for such a file. No fixed analyzer version exists. The repository has one analyzed production file with the pattern; all other occurrences are test code, which taint analysis does not cover. Maintainer sirdeggen accepted this bounded limit on December 2 so that the zero-findings gate has an analysis at all. A repository test keeps the set of affected production files closed.",
+      "reason": "SonarJS 14.6 logs 'Failed to deserialize Protobuf message: Protocol message had invalid UTF-8' for a file whose string literal holds a lone surrogate escape. SonarSource states that the usual rules still run and that taint analysis can miss results for such a file. No fixed analyzer version exists. The scanner treats five files with the pattern as main code: one @bsv/sdk production module (packages/sdk/src/overlay-tools/OutputProtocolJSON.ts) and four wallet-toolbox test-case modules (*.case.ts). All other occurrences are in files that the scanner classifies as test code, which taint analysis does not cover. Maintainer sirdeggen accepted this bounded limit on December 2 so that the zero-findings gate has an analysis at all. A repository test keeps the set of affected main-code files closed.",
       "evidence": [
         "https://community.sonarsource.com/t/sonarjs-14-3-invalid-utf-8-protobuf-errors-pr-analysis-times-out-before-upload/190532/3",
         "https://sonarsource.atlassian.net/browse/JS-2753",
         "scripts/sonar-config.test.mjs",
         "packages/sdk/src/overlay-tools/OutputProtocolJSON.ts",
+        "packages/wallet/wallet-toolbox/src/storage/portable/Brc38PrivateDerivedTextVersionNode.case.ts",
+        "packages/wallet/wallet-toolbox/src/storage/portable/Brc39OwnedBrowserEnvelope.browser.case.ts",
+        "packages/wallet/wallet-toolbox/src/storage/snapshot/IdbSnapshotSyncProvenTxReqs.browser.case.ts",
+        "packages/wallet/wallet-toolbox/src/storage/snapshot/PackedIdbSyncFieldSource.browser.case.ts",
         "docs/reference/merge-queue.md"
       ],
       "created": "2026-12-02",

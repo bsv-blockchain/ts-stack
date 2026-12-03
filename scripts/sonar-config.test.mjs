@@ -90,10 +90,16 @@ test('Sonar Automatic Analysis excludes governed generated outputs but analyzes 
 
 // SonarJS 14.6 loses the syntax tree of a file whose string literal holds a
 // lone surrogate escape (SonarSource JS-2753). Taint analysis can then miss
-// results in that file. Test code is outside taint analysis. Keep the set of
-// analyzed production files with the pattern closed until the vendor fix.
+// results in that file. The scanner treats every file outside
+// sonar.exclusions and sonar.test.inclusions as main code, so the four
+// wallet-toolbox test-case modules below count as main code too. Keep the set
+// closed until the vendor fix.
 const KNOWN_SURROGATE_SOURCES = [
-  'packages/sdk/src/overlay-tools/OutputProtocolJSON.ts'
+  'packages/sdk/src/overlay-tools/OutputProtocolJSON.ts',
+  'packages/wallet/wallet-toolbox/src/storage/portable/Brc38PrivateDerivedTextVersionNode.case.ts',
+  'packages/wallet/wallet-toolbox/src/storage/portable/Brc39OwnedBrowserEnvelope.browser.case.ts',
+  'packages/wallet/wallet-toolbox/src/storage/snapshot/IdbSnapshotSyncProvenTxReqs.browser.case.ts',
+  'packages/wallet/wallet-toolbox/src/storage/snapshot/PackedIdbSyncFieldSource.browser.case.ts'
 ]
 
 test('CI analysis reads the Automatic Analysis scope', () => {
@@ -140,24 +146,19 @@ test('CI analysis reads the Automatic Analysis scope', () => {
     assert.deepEqual(readProperty(ci, key), readProperty(automatic, key))
 })
 
-test('no new analyzed production file holds a surrogate escape (SonarJS JS-2753)', () => {
+test('no new analyzed main-code file holds a surrogate escape (SonarJS JS-2753)', () => {
   const ci = readFileSync(CI_CONFIG_PATH, 'utf8')
+  // Exactly the scanner's own boundary: no pattern of this test may hide a file.
   const outside = [
     ...readProperty(ci, 'sonar.exclusions'),
-    ...readProperty(ci, 'sonar.test.inclusions'),
-    // Test-only layouts that the analyzer patterns above do not name.
-    '**/__tests/**',
-    '**/*.case.ts',
-    '**/*.test.mjs',
-    '**/*.test.js',
-    '**/*.test.cjs'
+    ...readProperty(ci, 'sonar.test.inclusions')
   ]
   // git grep finds the candidates quickly; the patterns then keep analyzed production files.
   let candidates = ''
   try {
     candidates = execFileSync(
       'git',
-      ['grep', '-l', '-I', '-i', '-E', String.raw`\\u\{?d[89ab][0-9a-f]{2}`, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.mts', '*.cts'],
+      ['grep', '-l', '-I', '-i', '-E', String.raw`\\u\{?d[89a-f][0-9a-f]{2}`, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.mts', '*.cts'],
       { cwd: REPOSITORY_ROOT, encoding: 'utf8' }
     )
   } catch (error) {
@@ -173,7 +174,7 @@ test('no new analyzed production file holds a surrogate escape (SonarJS JS-2753)
   assert.deepEqual(
     affected,
     KNOWN_SURROGATE_SOURCES,
-    'A surrogate escape in analyzed production code weakens Sonar taint analysis until ' +
+    'A surrogate escape in analyzed main code weakens Sonar taint analysis until ' +
       'JS-2753 is fixed. Build the code unit another way, or register the file in exception ' +
       'sonarjs-lone-surrogate-taint-gap after review.'
   )

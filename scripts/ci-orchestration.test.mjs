@@ -426,7 +426,11 @@ test('merge queue workflows select the combined diff and preserve security admis
   )
   assert.match(jobs['dependency-review'], /fail-on-severity: high/)
   // Until genuine queue analysis is qualified, never scan a queue as main.
-  assert.match(jobs['coverage-upload'], /github\.event_name != 'merge_group'/)
+  // The coverage scan runs for pushes to main only, so never for a queue commit.
+  assert.match(
+    jobs['coverage-upload'],
+    /SONAR_CI_ENABLED == 'true' && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/
+  )
   assert.match(jobs['merge-gate'], /CI_EVENT: \$\{\{ github\.event_name \}\}/)
 })
 
@@ -853,10 +857,10 @@ test('CI analysis scans the exact commit before the gate and cannot fail open', 
     /if: github\.event_name == 'merge_group'\n        env:\n          GITHUB_TOKEN: \$\{\{ github\.token \}\}\n        run: node scripts\/sonar-queue-scan\.mjs/
   )
   assert.match(scan, /args: \$\{\{ steps\.queue\.outputs\.arguments \}\}/)
-  // The late coverage scan never analyzes a pull request or queue commit.
+  // The late coverage scan analyzes pushes to main only.
   assert.match(
     jobs['coverage-upload'],
-    /if: vars\.SONAR_CI_ENABLED == 'true' && github\.actor != 'dependabot\[bot\]' && github\.event_name != 'merge_group' && github\.event_name != 'pull_request'\n        uses: SonarSource\/sonarqube-scan-action/
+    /if: vars\.SONAR_CI_ENABLED == 'true' && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\n        uses: SonarSource\/sonarqube-scan-action/
   )
   assert.equal(workflow.match(/secrets\.SONAR_TOKEN/g).length, 3)
   // merge-gate requires the gate result, not the scan result.
