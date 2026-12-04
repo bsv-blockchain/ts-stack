@@ -237,8 +237,13 @@ test('BRC-104 preserves a full 16,000,000-byte canonical request and response', 
   )
   app.post('/echo', epicMiddleware({ processBytes: async (_peer, raw) => raw }))
   const server = app.listen(0, '127.0.0.1')
+  // Both peers sign on the same event loop. A large signature can outlast the
+  // handshake socket's idle timeout before its queued close event can run.
+  server.maxRequestsPerSocket = 1
+  let connections = 0
+  server.on('connection', () => connections++)
   await once(server, 'listening')
-  t.after(() => server.close())
+  t.after(() => server[Symbol.asyncDispose]())
   const addr = server.address()
   assert.ok(addr && typeof addr === 'object')
   const local: typeof fetch = async (input, init) =>
@@ -259,4 +264,5 @@ test('BRC-104 preserves a full 16,000,000-byte canonical request and response', 
   assert.equal(result.length, MAX_BODY)
   assert.deepEqual(result, encodeCanonical({ payload }))
   await assert.rejects(client.exchangeBytes({ payload: new Uint8Array(payload.length + 1) }))
+  assert.equal(connections, 2, 'one handshake connection and one authenticated exchange')
 })
