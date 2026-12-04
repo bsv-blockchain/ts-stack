@@ -96,9 +96,7 @@ export class EpicInvoiceClient {
     const nonce = raw(request),
       now = () => Math.floor(Date.now() / 1000)
     let refreshed = history.find(e => e.kind === 'prepared')?.detail
-    if (!refreshed) {
-      refreshed = await this.start(peer, stream, request, nonce, payer, payee, chain)
-    }
+    refreshed ??= await this.start(peer, stream, request, nonce, payer, payee, chain)
     const q = bytes(refreshed.q, 32),
       c = bytes(refreshed.c, 36),
       view = PrivateKey.fromHex(hex(bytes(refreshed.secret, 32)))

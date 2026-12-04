@@ -113,8 +113,7 @@ export class InvoiceIntroduction {
     const reconcileOnly = await this.reconcileOnly(terms, visibility, expires, row)
     if (row.public === true && m.op === 'invoice-view' && !row.payload)
       return { state: 'approval', request, q, H, terms, salts }
-    if (!row.payload)
-      row = await this.savePayload(m, key, row, context, terms, salts, payer, expires)
+    if (!row.payload) row = await this.savePayload(m, key, row, context, terms, salts, payer)
     check(isMap(row.payload), 'invalid invoice payload')
     const payload = row.payload as EpicPayload,
       code = await this.ports.issueOrRecover(request, payload, context, expires, reconcileOnly)
@@ -309,9 +308,9 @@ export class InvoiceIntroduction {
     context: InvoiceContext,
     terms: EpicMap[],
     salts: Uint8Array[],
-    payer: Uint8Array,
-    expires: number
+    payer: Uint8Array
   ) {
+    const expires = Number(row.expires)
     let options: EpicMap[]
     if (row.public === true) {
       check(m.sig instanceof Uint8Array, 'payer consent required')
