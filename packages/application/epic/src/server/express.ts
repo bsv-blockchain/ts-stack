@@ -10,7 +10,7 @@ interface AuthenticatedRequest {
   method: string
   headers: Record<string, unknown>
   auth?: { identityKey: string }
-  rawBody?: Uint8Array
+  rawBody?: unknown
   body?: unknown
 }
 interface Reply {
@@ -36,11 +36,11 @@ export function epicMiddleware(service: {
       return
     }
     const raw = req.rawBody ?? req.body
-    if (!(raw instanceof Uint8Array)) {
+    if (!ArrayBuffer.isView(raw) || !(raw instanceof Uint8Array)) {
       res.status(400).end()
       return
     }
-    if (raw.length > MAX_BODY) {
+    if (raw.byteLength > MAX_BODY) {
       res.status(413).end()
       return
     }
@@ -48,7 +48,7 @@ export function epicMiddleware(service: {
       const nonce = req.headers['x-bsv-auth-your-nonce']
       const bytes = await service.processBytes(
         peer,
-        raw,
+        new Uint8Array(raw),
         typeof nonce === 'string' ? nonce : undefined
       )
       res.status(200).set('content-type', MEDIA).set('cache-control', 'no-store').end(bytes)

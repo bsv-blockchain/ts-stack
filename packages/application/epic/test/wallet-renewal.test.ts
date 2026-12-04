@@ -146,6 +146,14 @@ test('an expired disclosure is renewed in the same attempt, with a fresh nonce a
       verifyUnminedAnchor: async () => false
     }
   }
+  const invalidTimeout = new EpicCheckoutClient(
+    client,
+    transport,
+    async () => assert.fail('no signing'),
+    () => clock,
+    { responseTimeoutMs: 0 }
+  )
+  await assert.rejects(invalidTimeout.prepare(code, profile, 'direct', policy), /endpoint timeout/)
   await assert.rejects(
     checkout.prepare(code, profile, 'direct', policy, attempt),
     /interrupted first consent/

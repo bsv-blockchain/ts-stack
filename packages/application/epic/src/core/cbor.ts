@@ -15,6 +15,7 @@ export interface EpicMap {
   [key: string]: EpicValue
 }
 export const MAX_BODY = 16_000_000
+const typedArrayPrototype: Uint8Array = Object.getPrototypeOf(Uint8Array.prototype)
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 export function check(condition: unknown, reason: string): asserts condition {
@@ -144,24 +145,37 @@ export function decodeCanonical(raw: Uint8Array, limit = MAX_BODY): EpicValue {
   check(limit <= MAX_BODY, 'invalid wire size limit')
   return decodeLocalCanonical(raw, limit)
 }
-export function decodeLocalCanonical(raw: Uint8Array, limit = 33_000_000): EpicValue {
+// Read native view metadata without invoking a subclass's accessors. This also
+// accepts genuine Uint8Array views from another realm and Node Buffer slices.
+function frameView(input: Uint8Array, limit: number): Uint8Array {
+  check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 33_000_000, 'invalid size limit')
   check(
-    raw instanceof Uint8Array &&
-      raw.length > 0 &&
-      Number.isSafeInteger(limit) &&
-      limit <= 33_000_000,
-    'invalid DAG-CBOR size'
+    ArrayBuffer.isView(input) &&
+      Reflect.get(typedArrayPrototype, Symbol.toStringTag, input) === 'Uint8Array',
+    'DAG-CBOR frame must be a byte array'
   )
-  checkSize(raw.length <= limit)
+  const size: number = Reflect.get(typedArrayPrototype, 'byteLength', input)
+  check(size > 0, 'invalid DAG-CBOR size')
+  checkSize(size <= limit)
+  const buffer: ArrayBufferLike = Reflect.get(typedArrayPrototype, 'buffer', input)
+  const start: number = Reflect.get(typedArrayPrototype, 'byteOffset', input)
+  const bytes = new Uint8Array(buffer, start, size)
+  // A local ArrayBuffer cannot change while this synchronous decoder runs.
+  // Snapshot shared or foreign storage so every read sees the same frame.
+  return buffer instanceof ArrayBuffer ? bytes : bytes.slice()
+}
+
+export function decodeLocalCanonical(input: Uint8Array, limit = 33_000_000): EpicValue {
+  const raw = frameView(input, limit)
+  const size = raw.byteLength
   let offset = 0
   function take(n: number) {
-    check(n <= raw.length - offset, 'truncated DAG-CBOR')
+    check(n <= size - offset, 'truncated DAG-CBOR')
     const start = offset
     offset += n
     return raw.subarray(start, offset)
   }
-  function readMap(count: number, depth: number): EpicMap {
-    const map: EpicMap = Object.create(null)
+  function* entries(count: number, depth: number): Generator<[string, EpicValue]> {
     let previous: Uint8Array | undefined
     for (let i = 0; i < count; i++) {
       const start = offset
@@ -176,9 +190,8 @@ export function decodeLocalCanonical(raw: Uint8Array, limit = 33_000_000): EpicV
         'unordered or duplicate key'
       )
       previous = current
-      map[key] = item(depth + 1)
+      yield [key, item(depth + 1)]
     }
-    return map
   }
   function simple(info: number): EpicValue {
     if (info === 20) return false
@@ -215,7 +228,7 @@ export function decodeLocalCanonical(raw: Uint8Array, limit = 33_000_000): EpicV
       check(link instanceof Uint8Array && link.length > 1 && link[0] === 0, 'invalid CID')
       return CID.decode(link.subarray(1))
     }
-    check(n <= BigInt(raw.length - offset), 'declared length exceeds remaining buffer')
+    check(n <= BigInt(size - offset), 'declared length exceeds remaining buffer')
     const count = Number(n)
     if (type === 2) return take(count).slice()
     if (type === 3) return decoder.decode(take(count))
@@ -224,9 +237,11 @@ export function decodeLocalCanonical(raw: Uint8Array, limit = 33_000_000): EpicV
       for (let i = 0; i < count; i++) arr.push(item(depth + 1))
       return arr
     }
-    return readMap(count, depth)
+    check(count <= Math.floor((size - offset) / 2), 'declared map exceeds remaining buffer')
+    // fromEntries creates own data properties, including for "__proto__".
+    return Object.setPrototypeOf(Object.fromEntries(entries(count, depth)), null) as EpicMap
   }
   const result = item(0)
-  check(offset === raw.length, 'trailing DAG-CBOR bytes')
+  check(offset === size, 'trailing DAG-CBOR bytes')
   return result
 }

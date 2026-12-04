@@ -173,6 +173,19 @@ function sameTerms(saved: EpicMap, terms: CheckoutTerms) {
 export class EpicCheckout {
   readonly #namespace: string
   readonly #now: () => number
+  // A wire operation selects one of these handlers. Every handler receives only
+  // the attempt loaded in the authenticated payer's network and branch namespace.
+  readonly #existing = new Map<string, (a: Attempt, saved: EpicMap) => Promise<EpicMap>>([
+    [
+      'status',
+      (a, saved) => {
+        exact(a.message, a.base)
+        return this.status(a, saved)
+      }
+    ],
+    ['authorize', (a, saved) => this.authorize(a, saved)],
+    ['submit', (a, saved) => this.submit(a, saved)]
+  ])
   constructor(readonly options: CheckoutOptions) {
     this.#namespace = checkoutNamespace(options.scheme, options.chain, options.branch)
     this.#now = options.now ?? (() => Math.floor(Date.now() / 1000))
@@ -200,7 +213,9 @@ export class EpicCheckout {
   }
   async process(principal: string, m: EpicMap, session?: string): Promise<EpicMap> {
     check(/^0[23][0-9a-f]{64}$/.test(principal), 'authenticated BRC-103 principal required')
-    if (['collect', 'read', 'ack'].includes(String(m.op))) {
+    const op = m.op
+    check(typeof op === 'string', 'unsupported checkout operation')
+    if (['collect', 'read', 'ack'].includes(op)) {
       const data = await inboxRequest(
         this.options.store,
         this.#namespace,
@@ -233,15 +248,11 @@ export class EpicCheckout {
     const saved = await this.options.store.transaction(t => t.get(id))
     if (saved && saved.selected !== (m.profile ?? null)) return failure(a, 'attempt-conflict')
     try {
-      if (m.op === 'prepare') return await this.prepare(a, saved)
+      if (op === 'prepare') return await this.prepare(a, saved)
       if (!saved) return failure(a, 'unknown-attempt')
-      if (m.op === 'status') {
-        exact(m, base)
-        return await this.status(a, saved)
-      }
-      if (m.op === 'authorize') return await this.authorize(a, saved)
-      check(m.op === 'submit', 'unsupported checkout operation')
-      return await this.submit(a, saved)
+      const handler = this.#existing.get(op)
+      check(handler, 'unsupported checkout operation')
+      return await handler(a, saved)
     } catch (error) {
       if (error instanceof CheckoutRefusal) return failure(a, error.reason)
       throw error

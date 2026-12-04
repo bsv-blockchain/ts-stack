@@ -18,7 +18,12 @@ import {
   pubkey,
   validateTerms
 } from '../profiles/index.js'
-import { EpicEndpointClient, inboxId, responseRevision } from '../protocol/client.js'
+import {
+  EpicEndpointClient,
+  inboxId,
+  responseRevision,
+  type EpicEndpointTimeouts
+} from '../protocol/client.js'
 import { verifyRoute } from '../protocol/authority.js'
 import { digest, hex, verifyRecord } from '../protocol/invoices.js'
 import { newEpicAttempt, walletModes, type EpicWalletClient } from './client.js'
@@ -44,7 +49,8 @@ export class EpicCheckoutClient {
     readonly client: EpicWalletClient,
     readonly publicFetch: typeof fetch,
     readonly rootPolicy: LifecycleSource,
-    readonly now: () => number = () => Math.floor(Date.now() / 1000)
+    readonly now: () => number = () => Math.floor(Date.now() / 1000),
+    readonly timeouts?: EpicEndpointTimeouts
   ) {}
 
   async prepare(
@@ -125,7 +131,8 @@ export class EpicCheckoutClient {
       this.client.wallet,
       { url: route.url, key: pubkey(route.key) },
       this.publicFetch,
-      this.client.originator
+      this.client.originator,
+      this.timeouts
     )
   }
   private async events(code: string, attempt: string, forRelease = true): Promise<EpicActivity[]> {

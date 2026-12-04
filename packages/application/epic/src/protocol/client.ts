@@ -55,6 +55,22 @@ export async function readBody(response: Pick<Response, 'headers' | 'body'>): Pr
     reader.releaseLock()
   }
 }
+/** Millisecond deadlines for distinct BRC-104 operations. Each defaults to 30,000. */
+export interface EpicEndpointTimeouts {
+  /** Deadline for the HTTP fetch and its response-body read. */
+  requestTimeoutMs?: number
+  /** Deadline for the authenticated response, including wallet signing and verification. */
+  responseTimeoutMs?: number
+}
+
+function endpointTimeout(duration = 30_000): number {
+  check(
+    Number.isSafeInteger(duration) && duration >= 1 && duration <= 2_147_483_647,
+    'EPIC endpoint timeout must be an integer from 1 to 2147483647 milliseconds'
+  )
+  return duration
+}
+
 export class EpicEndpointClient {
   readonly #auth: AuthFetch
   readonly #url: string
@@ -64,7 +80,8 @@ export class EpicEndpointClient {
     wallet: WalletInterface,
     route: { url: string; key: Uint8Array },
     publicFetch: typeof fetch = createPublicHTTPSFetch(new URL(endpointUrl(route.url)).origin),
-    originator?: string
+    originator?: string,
+    timeouts: EpicEndpointTimeouts = {}
   ) {
     this.#url = endpointUrl(route.url)
     this.#peer = hex(pubkey(route.key))
@@ -88,7 +105,11 @@ export class EpicEndpointClient {
       undefined,
       undefined,
       originator,
-      { maxResponseBytes: MAX_BODY },
+      {
+        maxResponseBytes: MAX_BODY,
+        requestTimeoutMs: endpointTimeout(timeouts.requestTimeoutMs),
+        responseTimeoutMs: endpointTimeout(timeouts.responseTimeoutMs)
+      },
       transport
     )
   }

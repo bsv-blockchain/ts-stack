@@ -11,7 +11,7 @@ import {
   type EpicScheme
 } from '../core/index.js'
 import { bytes, exact, invoiceSuffix, isAddressed, pubkey } from '../profiles/terms.js'
-import { EpicEndpointClient } from '../protocol/client.js'
+import { EpicEndpointClient, type EpicEndpointTimeouts } from '../protocol/client.js'
 import { approvePublicInvoice, verifyRoute } from '../protocol/authority.js'
 import {
   deriveInvoiceKeys,
@@ -47,7 +47,8 @@ export type InvoiceOutcome =
 export class EpicInvoiceClient {
   constructor(
     readonly client: EpicWalletClient,
-    readonly publicFetch: typeof fetch
+    readonly publicFetch: typeof fetch,
+    readonly timeouts?: EpicEndpointTimeouts
   ) {}
   async get(request: string, order: InvoiceRequest): Promise<InvoiceOutcome> {
     check(/^[0-9a-f]{64}$/.test(request) && isAddressed(order.profile), 'invalid invoice request')
@@ -91,7 +92,8 @@ export class EpicInvoiceClient {
       this.client.wallet,
       order.merchant,
       this.publicFetch,
-      this.client.originator
+      this.client.originator,
+      this.timeouts
     )
     const nonce = raw(request),
       now = () => Math.floor(Date.now() / 1000)

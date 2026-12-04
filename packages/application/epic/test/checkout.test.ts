@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import express from 'express'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
@@ -100,6 +101,20 @@ test('mutually authenticated checkout binds payer and merchant, persists a claim
   const ready = await client.exchange(prepare)
   assert.equal(ready.state, 'ready')
   assert.equal(ready.amount, '15')
+  const payer = await identity(wallet)
+  await assert.rejects(
+    checkout.process(payer, { code, attempt, op: 'refund' }),
+    /unsupported checkout operation/
+  )
+  await assert.rejects(
+    checkout.process(payer, { code, attempt, op: ['status'] }),
+    /unsupported checkout operation/
+  )
+  await assert.rejects(
+    checkout.process(payer, { code, attempt, op: 'status', amount: '15' }),
+    /unexpected normative field/
+  )
+  assert.equal(publishes, 0)
   assert.equal((await client.exchange({ ...prepare, amount: '19' })).reason, 'attempt-conflict')
   const status = { op: 'status', code, attempt },
     signed = { op: 'submit', code, attempt, delivery }
@@ -221,6 +236,65 @@ test('DAG-CBOR checkout bodies use application/octet-stream', () => {
   assert.ok(encodeCanonical(request).length > 32)
 })
 
+test('authenticated middleware admits bounded octet views and owns the admitted bytes', async () => {
+  let admitted: Uint8Array | undefined
+  const middleware = epicMiddleware({
+    async processBytes(_peer, raw) {
+      admitted = raw
+      return raw
+    }
+  })
+  const incoming = {
+    method: 'POST',
+    headers: { 'content-type': MEDIA },
+    auth: { identityKey: await identity(merchant) }
+  }
+  let status = 0
+  const reply = {
+    status(code: number) {
+      status = code
+      return this
+    },
+    set() {
+      return this
+    },
+    end() {}
+  }
+  for (const body of [
+    'data',
+    [1, 2],
+    { length: 2 },
+    new Uint16Array(1),
+    new DataView(new ArrayBuffer(1))
+  ]) {
+    await middleware({ ...incoming, body }, reply)
+    assert.equal(status, 400)
+  }
+  await middleware({ ...incoming, rawBody: new Uint8Array(MAX_BODY + 1) }, reply)
+  assert.equal(status, 413)
+  assert.equal(admitted, undefined)
+  const captured = Buffer.from([0, 1, 2, 3]).subarray(1, 3)
+  await middleware({ ...incoming, rawBody: captured, body: 'decoded by another middleware' }, reply)
+  assert.equal(status, 200)
+  captured.fill(0)
+  assert.deepEqual(admitted, Uint8Array.of(1, 2))
+})
+
+test('authenticated endpoint timeouts reject invalid host timer ranges', async () => {
+  const route = {
+    url: 'https://size.example/echo',
+    key: Uint8Array.from(Buffer.from(await identity(merchant), 'hex'))
+  }
+  for (const limit of [0, -1, 1.5, NaN, Infinity, 2_147_483_648]) {
+    for (const field of ['requestTimeoutMs', 'responseTimeoutMs']) {
+      assert.throws(
+        () => new EpicEndpointClient(wallet, route, fetch, undefined, { [field]: limit }),
+        /endpoint timeout/
+      )
+    }
+  }
+})
+
 test('BRC-104 preserves a full 16,000,000-byte canonical request and response', async t => {
   const app = express()
   app.use(
@@ -230,12 +304,20 @@ test('BRC-104 preserves a full 16,000,000-byte canonical request and response', 
       allowUnauthenticated: false,
       transportLimits: {
         ...epicAuthTransportLimits,
-        maxResponseBytes: MAX_BODY,
-        requestTimeoutMs: 60_000
+        requestTimeoutMs: 120_000
       }
     })
   )
   app.post('/echo', epicMiddleware({ processBytes: async (_peer, raw) => raw }))
+  app.post(
+    '/slow',
+    epicMiddleware({
+      processBytes: async (_peer, raw) => {
+        await delay(750)
+        return raw
+      }
+    })
+  )
   const server = app.listen(0, '127.0.0.1')
   // Both peers sign on the same event loop. A large signature can outlast the
   // handshake socket's idle timeout before its queued close event can run.
@@ -248,14 +330,14 @@ test('BRC-104 preserves a full 16,000,000-byte canonical request and response', 
   assert.ok(addr && typeof addr === 'object')
   const local: typeof fetch = async (input, init) =>
     fetch('http://127.0.0.1:' + addr.port + new URL(String(input)).pathname, init)
-  const client = new EpicEndpointClient(
-    wallet,
-    {
-      url: 'https://size.example/echo',
-      key: Uint8Array.from(Buffer.from(await identity(merchant), 'hex'))
-    },
-    local
-  )
+  const route = {
+    url: 'https://size.example/echo',
+    key: Uint8Array.from(Buffer.from(await identity(merchant), 'hex'))
+  }
+  const client = new EpicEndpointClient(wallet, route, local, undefined, {
+    requestTimeoutMs: 120_000,
+    responseTimeoutMs: 120_000
+  })
   const overhead = encodeCanonical({ payload: new Uint8Array() }).length + 4
   const payload = new Uint8Array(MAX_BODY - overhead)
   payload[0] = 42
@@ -265,4 +347,15 @@ test('BRC-104 preserves a full 16,000,000-byte canonical request and response', 
   assert.deepEqual(result, encodeCanonical({ payload }))
   await assert.rejects(client.exchangeBytes({ payload: new Uint8Array(payload.length + 1) }))
   assert.equal(connections, 2, 'one handshake connection and one authenticated exchange')
+  const slowRoute = { ...route, url: 'https://size.example/slow' }
+  for (const [timeouts, error] of [
+    [
+      { requestTimeoutMs: 10_000, responseTimeoutMs: 100 },
+      /Timed out waiting for authenticated response/
+    ],
+    [{ requestTimeoutMs: 100, responseTimeoutMs: 10_000 }, /timed out after 100 milliseconds/]
+  ] as const) {
+    const slow = new EpicEndpointClient(wallet, slowRoute, local, undefined, timeouts)
+    await assert.rejects(slow.exchangeBytes({ payload: Uint8Array.of(1) }), error)
+  }
 })

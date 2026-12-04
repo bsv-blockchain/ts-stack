@@ -122,6 +122,8 @@ test('payer introduction survives restart, authenticates sealed terms, and requi
       mode: 'direct',
       merchant: { url: 'https://shop.example/invoice', key }
     } as const
+  const invalidTimeout = new EpicInvoiceClient(await connect(), transport, { requestTimeoutMs: 0 })
+  await assert.rejects(invalidTimeout.get(newInvoiceRequest(), order), /endpoint timeout/)
   const sealed = newInvoiceRequest(),
     first = await client.get(sealed, order)
   assert.equal(first.state, 'ready')

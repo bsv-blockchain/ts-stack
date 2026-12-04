@@ -35,6 +35,10 @@ The codec checks encodings and the registration commitment. Resolve liveness and
 - [Overlay indexing, archive recovery and Output Knowledge](src/overlay/README.md)
 - [Receiver publication, 1Color admission and wallet receipt](src/server/RECEIVER.md)
 
+## Authenticated transport deadlines
+
+`EpicEndpointClient(wallet, route, publicFetch, originator, timeouts)` accepts optional `requestTimeoutMs` for the HTTP fetch and response-body read, and `responseTimeoutMs` for the authenticated reply. Each defaults to 30,000 milliseconds and accepts integers from 1 through 2,147,483,647. Configure both deadlines for the expected link speed, envelope size and wallet signing time. The 16,000,000-byte duplex integration test uses 120,000 milliseconds for both client deadlines and the receiver's request reader. A timeout can occur after an endpoint has accepted a request. Reconcile the existing attempt by its identifier before taking another payment action.
+
 ## Platform verification
 
 `test:browser` installs the packed dependency graph, measures Vite and esbuild bundles, and runs a production build in Chromium. The browser test reopens an encrypted journal after a full browser restart. `test:mobile` compiles and loads the packed portable entries with Metro for iOS and Android and compiles both bundles to Hermes bytecode. Applications must provide a BRC-100 wallet, secure entropy and durable storage supported by their runtime. Import SQLite and MySQL adapters explicitly on a server.

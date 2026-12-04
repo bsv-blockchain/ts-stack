@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import fc from 'fast-check'
 import { LockingScript, Transaction, Utils } from '@bsv/sdk'
 import {
@@ -119,7 +120,9 @@ test('CBOR validates wire types, duplicate keys, text, depth and separate byte l
   assert.doesNotThrow(() => decodePayload(encodeCanonical(p2)))
   p2.i.blob = new Uint8Array(p2.i.blob.length + 1)
   assert.throws(() => decodePayload(encodeCanonical(p2)))
-  assert.equal(encodeCanonical(new Uint8Array(MAX_BODY - 5)).length, MAX_BODY)
+  const maxFrame = encodeCanonical(new Uint8Array(MAX_BODY - 5))
+  assert.equal(maxFrame.length, MAX_BODY)
+  assert.equal((decodeCanonical(maxFrame) as Uint8Array).byteLength, MAX_BODY - 5)
   assert.throws(() => encodeCanonical(new Uint8Array(MAX_BODY - 4)))
   assert.throws(() => decodeCanonical(new Uint8Array(MAX_BODY + 1)))
   for (const mutation of [
@@ -130,6 +133,51 @@ test('CBOR validates wire types, duplicate keys, text, depth and separate byte l
   ])
     assert.throws(() => decodePayload(encodeCanonical(mutation)))
   assert.equal(compare(encodeCanonical(decodeCanonical(encodeCanonical(p))), encodeCanonical(p)), 0)
+})
+test('CBOR frames validate the native byte view and isolate returned byte strings', () => {
+  const otherInputs: unknown[] = [
+    'f6',
+    [246],
+    new Uint16Array([246]),
+    new DataView(new ArrayBuffer(1))
+  ]
+  for (const other of otherInputs) {
+    assert.throws(() => decodeCanonical(other as Uint8Array), /must be a byte array/)
+  }
+  for (const limit of [-1, 0, 1.5, Number.NaN, MAX_BODY + 1]) {
+    assert.throws(() => decodeCanonical(raw('f6'), limit), /size limit/)
+  }
+  const backing = Buffer.from('ffff420102ffff', 'hex')
+  const frame = backing.subarray(2, 5)
+  assert.throws(() => decodeCanonical(frame, 2), /exceeds size limit/)
+  const decoded = decodeCanonical(frame, 3)
+  frame[1] = 3
+  assert.deepEqual(decoded, Uint8Array.of(1, 2))
+  const foreign = runInNewContext('Uint8Array.of(0xf5)') as Uint8Array
+  assert.equal(decodeCanonical(foreign), true)
+  const shared = new Uint8Array(new SharedArrayBuffer(1))
+  shared[0] = 246
+  assert.equal(decodeCanonical(shared), null)
+})
+
+test('canonical map keys are own data on null-prototype maps at every depth', () => {
+  const keys = ['', '__proto__', 'constructor', 'prototype', 'toString', '🍺']
+  const entries = keys.map((key, i) => [key, i] as const)
+  const frame = encodeCanonical({ nested: Object.fromEntries(entries) })
+  const decoded = decodeCanonical(frame) as EpicMap
+  const nested = decoded.nested as EpicMap
+  assert.equal(Object.getPrototypeOf(decoded), null)
+  assert.equal(Object.getPrototypeOf(nested), null)
+  for (const [key, value] of entries) {
+    assert.deepEqual(Object.getOwnPropertyDescriptor(nested, key), {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    })
+  }
+  assert.deepEqual(encodeCanonical(decoded), frame)
+  assert.throws(() => decodeCanonical(raw('a20000')), /declared map exceeds remaining buffer/)
 })
 test('expiry, stages, asset quantities, mandatory unknowns and intrinsic grammar', () => {
   const tip = {
