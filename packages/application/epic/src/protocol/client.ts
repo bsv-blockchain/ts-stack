@@ -1,0 +1,155 @@
+import { AuthFetch, createPublicHTTPSFetch, type WalletInterface } from '@bsv/sdk'
+import {
+  MAX_BODY,
+  check,
+  checkSize,
+  EpicSizeError,
+  compare,
+  decodeCanonical,
+  encodeCanonical,
+  isMap,
+  type EpicMap,
+  type EpicValue
+} from '../core/index.js'
+import { bytes, endpointUrl, pubkey } from '../profiles/terms.js'
+import { hex, digest } from './invoices.js'
+export const MEDIA = 'application/octet-stream'
+export async function readBody(response: Pick<Response, 'headers' | 'body'>): Promise<Uint8Array> {
+  const length = response.headers.get('content-length')
+  if (length !== null) {
+    check(/^\d+$/.test(length), 'invalid content length')
+    checkSize(Number(length) <= MAX_BODY)
+  }
+  const reader = response.body?.getReader()
+  check(reader, 'missing body')
+  let total = 0
+  const parts: Uint8Array[] = []
+  try {
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) break
+      total += next.value.length
+      if (total > MAX_BODY) {
+        await reader.cancel()
+        throw new EpicSizeError('EPIC body too large')
+      }
+      parts.push(next.value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const data = new Uint8Array(total)
+  let at = 0
+  for (const p of parts) {
+    data.set(p, at)
+    at += p.length
+  }
+  return data
+}
+export class EpicEndpointClient {
+  readonly #auth: AuthFetch
+  readonly #url: string
+  readonly #peer: string
+  /** publicFetch must enforce public-only connection addresses on every connection including DNS changes. */
+  constructor(
+    wallet: WalletInterface,
+    route: { url: string; key: Uint8Array },
+    publicFetch: typeof fetch = createPublicHTTPSFetch(new URL(endpointUrl(route.url)).origin),
+    originator?: string
+  ) {
+    this.#url = endpointUrl(route.url)
+    this.#peer = hex(pubkey(route.key))
+    const url = this.#url
+    const transport: typeof fetch = async (input, init) => {
+      const response = await publicFetch(input, { ...init, redirect: 'error' })
+      // BRC-104 verifies the body and returns signed headers only. Check the wire media type at its HTTP boundary.
+      if (String(input) === url && response.status === 200)
+        check(
+          response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === MEDIA,
+          'invalid EPIC response media type'
+        )
+      return response
+    }
+    this.#auth = new AuthFetch(
+      wallet,
+      undefined,
+      undefined,
+      originator,
+      { maxResponseBytes: MAX_BODY },
+      transport
+    )
+  }
+  async exchangeBytes(request: EpicMap): Promise<Uint8Array> {
+    const response = await this.#auth.fetch(this.#url, {
+      method: 'POST',
+      headers: { 'content-type': MEDIA },
+      body: encodeCanonical(request),
+      expectedIdentityKey: this.#peer,
+      allowPayments: false,
+      requireMutualAuth: true
+    })
+    check(
+      response.status === 200 && response.headers.get('x-bsv-auth-identity-key') === this.#peer,
+      'EPIC transport unavailable'
+    )
+    return readBody(response)
+  }
+  async exchange(request: EpicMap): Promise<EpicMap> {
+    const frame = decodeCanonical(await this.exchangeBytes(request))
+    check(isMap(frame), 'invalid EPIC response')
+    if (
+      'attempt' in request &&
+      ['prepare', 'authorize', 'submit', 'fill', 'status'].includes(String(request.op))
+    ) {
+      check(
+        compare(bytes(frame.code, 20), bytes(request.code, 20)) === 0 &&
+          compare(bytes(frame.attempt, 32), bytes(request.attempt, 32)) === 0 &&
+          frame.profile === request.profile,
+        'attempt response mismatch'
+      )
+    }
+    return frame
+  }
+}
+export function paymentPlan(tx: Uint8Array, sources: Uint8Array, receipt: EpicMap) {
+  return digest(encodeCanonical([tx, sources, receipt]))
+}
+export function inboxId(
+  chain: Uint8Array,
+  code: Uint8Array,
+  attempt: Uint8Array,
+  profile: string,
+  txid: Uint8Array,
+  vout: number,
+  deliveryHash: Uint8Array
+) {
+  return digest(
+    encodeCanonical([
+      'EPIC inbox v1',
+      bytes(chain, 32),
+      bytes(code, 20),
+      bytes(attempt, 32),
+      profile,
+      bytes(txid, 32),
+      vout,
+      bytes(deliveryHash, 32)
+    ])
+  )
+}
+export function responseRevision(previous: EpicMap | undefined, next: EpicMap) {
+  if (next.state === 'error') return previous
+  check(
+    typeof next.rev === 'number' && Number.isSafeInteger(next.rev) && next.rev > 0,
+    'invalid revision'
+  )
+  if (previous) {
+    check(typeof previous.rev === 'number', 'invalid preceding revision')
+    if (next.rev < previous.rev) return previous
+    if (next.rev === previous.rev)
+      check(compare(encodeCanonical(next), encodeCanonical(previous)) === 0, 'inconsistent replay')
+  }
+  return next
+}
+export function checkWireSizes(messages: readonly EpicValue[]) {
+  for (const item of messages) encodeCanonical(item)
+}

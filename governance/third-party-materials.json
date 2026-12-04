@@ -972,10 +972,16 @@
       "reason": "container distribution notice bundle"
     },
     {
+      "path": "packages/application/epic",
+      "packageName": "@bsv/epic",
+      "materials": [],
+      "reason": "First-party BRC-265 implementation and adapted Apache-2.0 BSV Association vectors. The package API guide retains the BRCs attribution, source revision and license."
+    },
+    {
       "path": "packages/application/output-knowledge",
       "packageName": "@bsv/output-knowledge",
       "materials": [],
-      "reason": "New first-party implementation with peer dependencies but no incorporated third-party source; retain an explicit scoped notice."
+      "reason": "First-party BRC-265 implementation and adapted Apache-2.0 BSV Association vectors. The package API guide retains the BRCs attribution, source revision and license."
     },
     {
       "path": "infra/webrtpay-relay",

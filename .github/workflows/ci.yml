@@ -889,7 +889,7 @@ jobs:
             packages+=("$package")
           done < <(jq -r '.[]' <<<"$SHARD_PACKAGES")
 
-          if printf '%s\n' "${packages[@]}" | grep -Fxq '@bsv/wallet-toolbox'; then
+          if printf '%s\n' "${packages[@]}" | grep -Exq '@bsv/(wallet-toolbox|epic)'; then
             pnpm --filter @bsv/wallet-toolbox rebuild better-sqlite3
           fi
           if printf '%s\n' "${packages[@]}" | grep -Fxq '@bsv/overlay-topics'; then
@@ -1617,6 +1617,15 @@ jobs:
         run: >-
           node scripts/output-knowledge-coverage.mjs collect
           "${{ matrix.application }}" ".coverage-output/shard-${{ matrix.application }}"
+      - name: Verify EPIC native settlement, shared storage and mobile bundles
+        if: matrix.application == 0 && contains(matrix.packages, '@bsv/epic')
+        run: |
+          pnpm --filter @bsv/wallet-toolbox rebuild better-sqlite3
+          docker pull --platform linux/amd64 bitcoinsv/bitcoin-sv@sha256:d96fe4786a00e5fc10bc9e0e76a6006376f9472d4eb74d07e4c1e0d019493d33
+          pnpm --filter @bsv/epic run test:regtest
+          pnpm --filter @bsv/epic run test:mobile
+          docker pull mysql@sha256:869218921e61d6c3c89820955d63cca42971f0e3e6c1e2792247bbd944ebc6e9
+          pnpm --filter @bsv/epic run test:mysql
       - name: Generate coverage for other affected packages
         if: matrix.application == 0
         env:
