@@ -120,6 +120,10 @@ interface CompatibilityProviders {
 
 /** Network services for a wallet, including compatibility properties from earlier releases. */
 export class Services implements WalletServices {
+  private get compatibilityProviders(): CompatibilityProviders {
+    return this
+  }
+
   private get compatibilityOptions(): CompatibilityProviderOptions {
     return this.options
   }
@@ -156,7 +160,7 @@ export class Services implements WalletServices {
   readonly telemetry: Telemetry
 
   constructor(optionsOrChain: Chain | WalletServicesOptions) {
-    const providers: CompatibilityProviders = this
+    const providers = this.compatibilityProviders
     this.chain = typeof optionsOrChain === 'string' ? optionsOrChain : optionsOrChain.chain
 
     if (this.chain === 'mock') {
@@ -183,7 +187,7 @@ export class Services implements WalletServices {
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {
-    const providers: CompatibilityProviders = this
+    const providers = this.compatibilityProviders
     const poolUrl = this.compatibilityOptions.arcGorillaPoolUrl ?? legacyGorillaPoolUrl(this.chain)
     if (poolUrl) {
       providers.arcGorillaPool = new ARC(poolUrl, this.compatibilityOptions.arcGorillaPoolConfig, 'arcGorillaPool')
@@ -213,7 +217,7 @@ export class Services implements WalletServices {
   }
 
   private initializeReadServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
-    const providers: CompatibilityProviders = this
+    const providers = this.compatibilityProviders
     this.getMerklePathServices = new ServiceCollection<GetMerklePathService>('getMerklePath')
     // Arcade is first when configured: it can return proofs for transactions
     // it broadcast and otherwise allows the collection to fall through.
@@ -280,7 +284,7 @@ export class Services implements WalletServices {
   }
 
   private initializePostBeefServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
-    const providers: CompatibilityProviders = this
+    const providers = this.compatibilityProviders
     this.postBeefServices = new ServiceCollection<PostBeefService>('postBeef')
     // Arcade remains the primary broadcaster. ARC and explorer providers
     // retain their existing fallback order under the default UntilSuccess mode.
@@ -377,7 +381,7 @@ export class Services implements WalletServices {
   }
 
   async getBsvExchangeRate(): Promise<number> {
-    const providers: CompatibilityProviders = this
+    const providers = this.compatibilityProviders
     if (this.usesWhatsOnChain) {
       this.options.bsvExchangeRate = await providers.whatsonchain.updateBsvExchangeRate(
         this.options.bsvExchangeRate,
@@ -926,7 +930,7 @@ export class Services implements WalletServices {
   }
 
   async getHeight(signal?: AbortSignal): Promise<number> {
-    const providers: CompatibilityProviders = this
+    const providers = this.compatibilityProviders
     const method = (): Promise<number> =>
       awaitFromSync(() => {
         throwIfAborted(signal)
@@ -947,7 +951,7 @@ export class Services implements WalletServices {
   }
 
   async hashToHeader(hash: string, signal?: AbortSignal): Promise<BlockHeader> {
-    const providers: CompatibilityProviders = this
+    const providers = this.compatibilityProviders
     const normalizedHash = normalizeTxid(hash, 'hash')
     const method = async (): Promise<BlockHeader | undefined> => {
       throwIfAborted(signal)

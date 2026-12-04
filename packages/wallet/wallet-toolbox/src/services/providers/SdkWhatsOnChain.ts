@@ -202,7 +202,5 @@ class SdkWhatsOnChain implements ChainTracker {
 
 /** @internal Implementation used by the compatibility adapter. */
 export { SdkWhatsOnChain as SdkWhatsOnChainBackend }
-export {
-  /** @deprecated Retained for explicitly configured legacy integrations. */
-  SdkWhatsOnChain as default
-}
+/** @deprecated Retained for explicitly configured legacy integrations. */
+export default SdkWhatsOnChain

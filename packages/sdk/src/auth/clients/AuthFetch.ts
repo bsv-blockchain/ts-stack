@@ -341,8 +341,7 @@ export class AuthFetch {
     // Default callers retain the existing options/retry-counter behavior.
     if (allowPayments === false || requireMutualAuth)
       config = { ...config, allowPayments, requireMutualAuth, expectedIdentityKey }
-    if (config.signal?.aborted === true)
-      throw new PaymentTransportError('ERR_PAYMENT_CANCELLED', 'Paid request cancelled.')
+    assertPaymentActive(config.signal)
     // Own mutable input before any network or wallet await. Keep native body
     // types so the ordinary HTTP fallback retains fetch's media-type handling.
     const headers = { ...config.headers }
@@ -897,46 +896,8 @@ export class AuthFetch {
     config: SimplifiedFetchRequestOptions,
     originalResponse: Response
   ): Promise<Response | null> {
-    const { satoshisRequired, serverIdentityKey, derivationPrefix, knownTxids, transports } =
-      paymentRequirements(originalResponse)
-
-    let paymentContext = config.paymentContext
-    if (paymentContext == null) {
-      if (this.#authorizePayment !== undefined) {
-        if (config.signal?.aborted === true)
-          throw new PaymentTransportError('ERR_PAYMENT_CANCELLED', 'Paid request cancelled.')
-        const allowed = await this.#authorizePayment(
-          Object.freeze({ url, serverIdentityKey, satoshis: satoshisRequired })
-        )
-        if (config.signal?.aborted === true)
-          throw new PaymentTransportError('ERR_PAYMENT_CANCELLED', 'Paid request cancelled.')
-        if (allowed !== true) throw new Error('BRC-105 payment was not authorized.')
-      }
-      paymentContext = await this.createPaymentContext(
-        url,
-        config,
-        satoshisRequired,
-        serverIdentityKey,
-        derivationPrefix,
-        knownTxids,
-        transports
-      )
-      if (this.#authorizePayment) this.#authorizedContexts.add(paymentContext)
-    } else {
-      const requirementsChanged = !this.isPaymentContextCompatible(
-        paymentContext,
-        satoshisRequired,
-        serverIdentityKey,
-        derivationPrefix
-      )
-      if (requirementsChanged) {
-        throw new PaymentTransportError(
-          'ERR_PAYMENT_REQUIREMENTS_CHANGED',
-          'The server changed payment requirements after a payment was prepared. Reconcile the existing payment before authorizing another.',
-          { txid: paymentContext.txid, state: paymentContext.state }
-        )
-      }
-    }
+    const requirements = paymentRequirements(originalResponse)
+    const paymentContext = await this.paymentContextForQuote(url, config, requirements)
 
     if (paymentContext.attempts >= paymentContext.maxAttempts) {
       throw this.buildPaymentFailureError(
@@ -946,7 +907,7 @@ export class AuthFetch {
       )
     }
 
-    await this.prepareExistingPaymentRequest(paymentContext, config, transports)
+    await this.prepareExistingPaymentRequest(paymentContext, config, requirements.transports)
 
     if (config.signal?.aborted === true) {
       const aborted =
@@ -997,6 +958,52 @@ export class AuthFetch {
       attemptDetails,
       attemptNumber
     )
+  }
+
+  private async paymentContextForQuote(
+    url: string,
+    config: SimplifiedFetchRequestOptions,
+    requirements: ReturnType<typeof paymentRequirements>
+  ): Promise<PaymentRetryContext> {
+    const { satoshisRequired, serverIdentityKey, derivationPrefix, knownTxids, transports } =
+      requirements
+    const existing = config.paymentContext
+    if (existing != null) {
+      if (
+        !this.isPaymentContextCompatible(
+          existing,
+          satoshisRequired,
+          serverIdentityKey,
+          derivationPrefix
+        )
+      ) {
+        throw new PaymentTransportError(
+          'ERR_PAYMENT_REQUIREMENTS_CHANGED',
+          'The server changed payment requirements after a payment was prepared. Reconcile the existing payment before authorizing another.',
+          { txid: existing.txid, state: existing.state }
+        )
+      }
+      return existing
+    }
+
+    if (this.#authorizePayment !== undefined) {
+      const quote = Object.freeze({ url, serverIdentityKey, satoshis: satoshisRequired })
+      assertPaymentActive(config.signal)
+      const allowed = await this.#authorizePayment(quote)
+      assertPaymentActive(config.signal)
+      if (allowed !== true) throw new Error('BRC-105 payment was not authorized.')
+    }
+    const context = await this.createPaymentContext(
+      url,
+      config,
+      satoshisRequired,
+      serverIdentityKey,
+      derivationPrefix,
+      knownTxids,
+      transports
+    )
+    if (this.#authorizePayment !== undefined) this.#authorizedContexts.add(context)
+    return context
   }
 
   private async sendPaidRequest(
@@ -1648,6 +1655,11 @@ export class AuthFetch {
     // 9. Fallback
     throw new Error('Unsupported body type in this SimplifiedFetch implementation.')
   }
+}
+
+function assertPaymentActive(signal?: AbortSignal): void {
+  if (signal?.aborted === true)
+    throw new PaymentTransportError('ERR_PAYMENT_CANCELLED', 'Paid request cancelled.')
 }
 
 function paymentRequirements(originalResponse: Response) {

@@ -587,17 +587,17 @@ export async function classifyBroadcastInputSpendEvidence(
     await runInSeries(tx.inputs, async input => {
       counts[await legacyBroadcastInputVerdict(input, beef, services)]++
     })
-    return counts
+  } else {
+    const lookup = services.getOutpointStatuses.bind(services)
+    const ourTxid = tx.id('hex')
+    await runInSeries(outpointBatches(tx.inputs), async batch => {
+      const points = batch.map(input => ({
+        txid: input.sourceTXID ?? input.sourceTransaction?.id('hex') ?? '',
+        vout: input.sourceOutputIndex
+      }))
+      await readBroadcastSpendPage(lookup, points, ourTxid, counts, competitors)
+    })
   }
-  const lookup = services.getOutpointStatuses.bind(services)
-  const ourTxid = tx.id('hex')
-  await runInSeries(outpointBatches(tx.inputs), async batch => {
-    const points = batch.map(input => ({
-      txid: input.sourceTXID ?? input.sourceTransaction?.id('hex') ?? '',
-      vout: input.sourceOutputIndex
-    }))
-    await readBroadcastSpendPage(lookup, points, ourTxid, counts, competitors)
-  })
   return counts
 }
 

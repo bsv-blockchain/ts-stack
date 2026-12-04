@@ -5,6 +5,8 @@ import { MAX_RAW_TRANSACTION_BYTES } from '../validateRawTxResult'
 import type { Chain } from '../../sdk/types'
 import type { WalletServices } from '../../sdk/WalletServices.interfaces'
 import { TeranodeOutpointProvider } from './TeranodeOutpointProvider'
+import { readTeranodeBody } from './readTeranodeBody'
+import { MAX_OUTPOINT_BATCH } from '../outpointStatus'
 
 /** Independently provisioned BRC-103 identity for one network's HTTPS Asset API root. */
 export interface PaidOutpointSource {
@@ -80,6 +82,49 @@ export function paidSourcesForChain(chain: Chain, sources = packagedPaidOutpoint
     .sort((a, b) => Number(!!a.lastResort) - Number(!!b.lastResort))
 }
 
+type FetchInput = Parameters<typeof fetch>[0]
+
+function isFetchRequest(input: FetchInput): input is Request {
+  return typeof input !== 'string' && 'url' in input
+}
+
+async function authenticatedRequestOptions(input: FetchInput, init?: RequestInit): Promise<RequestInit> {
+  if (!isFetchRequest(input)) return init ?? {}
+  // Fetch inherits the Request's method, headers, bytes and cancellation unless init overrides them.
+  const request = new Request(input, init)
+  const body = request.body
+    ? await readTeranodeBody(request.body, request.signal, MAX_OUTPOINT_BATCH * 36, 'request')
+    : undefined
+  return { method: request.method, headers: request.headers, body, signal: request.signal }
+}
+
+function outpointTransport(
+  root: URL,
+  client: AuthFetch,
+  identity: string,
+  authenticatedEvidence: boolean,
+  canRequest: () => boolean
+): typeof fetch {
+  const statusPath = stripTrailingSlash(root.pathname) + '/utxos/status'
+  return async (input, init) => {
+    if (!canRequest()) throw new Error('Outpoint wallet request stopped')
+    const url = new URL(isFetchRequest(input) ? input.url : input)
+    if (url.origin !== root.origin || url.username || url.password) throw new Error('Outpoint provider origin changed')
+    if (url.pathname !== statusPath && !authenticatedEvidence)
+      return await globalThis.fetch(input, { ...init, credentials: 'omit', redirect: 'error' })
+    const options = await authenticatedRequestOptions(input, init)
+    return await client.fetch(url.href, {
+      expectedIdentityKey: identity,
+      requireMutualAuth: true,
+      allowPayments: true,
+      signal: options.signal ?? undefined,
+      method: options.method,
+      headers: Object.fromEntries(new Headers(options.headers).entries()),
+      body: options.body
+    })
+  }
+}
+
 export function paidOutpointProviders(
   sources: readonly PaidOutpointSource[],
   wallet: WalletInterface,
@@ -96,7 +141,6 @@ export function paidOutpointProviders(
     const identity = source.identityKey
     if (!/^(02|03)[0-9a-f]{64}$/.test(identity))
       throw new TypeError('Expected the operator BRC-103 identity public key')
-    const statusPath = stripTrailingSlash(root.pathname) + '/utxos/status'
     let payerNetwork: ReturnType<WalletInterface['getNetwork']> | undefined
     const client = AuthFetch.withPaymentAuthorization(
       budget.payer,
@@ -117,23 +161,13 @@ export function paidOutpointProviders(
         responseTimeoutMs: 5000
       }
     )
-    const authenticatedEvidence = source.authenticatedEvidence === true
-    const transport: typeof fetch = async (input, init) => {
-      if (!budget.canRequest()) throw new Error('Outpoint wallet request stopped')
-      const url = new URL(String(input))
-      if (url.origin !== root.origin) throw new Error('Outpoint provider origin changed')
-      if (url.pathname !== statusPath && !authenticatedEvidence)
-        return await globalThis.fetch(url, { ...init, credentials: 'omit' })
-      return await client.fetch(url.href, {
-        expectedIdentityKey: identity,
-        requireMutualAuth: true,
-        allowPayments: true,
-        signal: init?.signal ?? undefined,
-        method: init?.method,
-        headers: Object.fromEntries(new Headers(init?.headers).entries()),
-        body: init?.body
-      })
-    }
+    const transport = outpointTransport(
+      root,
+      client,
+      identity,
+      source.authenticatedEvidence === true,
+      budget.canRequest
+    )
     return new TeranodeOutpointProvider(source.name, root.href, transport, 'anchored', true)
   })
 }

@@ -12,7 +12,7 @@ import { Wallet } from '../../Wallet'
 import { WalletPermissionsManager } from '../../WalletPermissionsManager'
 import { WalletStorageManager } from '../../storage/WalletStorageManager'
 import { Services, toBinaryBaseBlockHeader } from '../Services'
-import { outpointServicesForUser, type PaidOutpointSource } from '../providers/paidOutpoints'
+import { outpointServicesForUser, paidOutpointProviders, type PaidOutpointSource } from '../providers/paidOutpoints'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { doubleSha256BE, sha256Hash } from '../../utility/utilityHelpers'
 
@@ -228,9 +228,60 @@ test('ordinary evidence endpoints receive only credential-free GETs; their 402 c
   expect(approve).toHaveBeenCalledTimes(1)
   expect(evidence).toHaveBeenCalledTimes(1)
   const [url, request] = evidence.mock.calls[0]
-  expect(String(url)).toBe(recovery.url + '/tx/' + point.txid)
+  expect(new Request(url).url).toBe(recovery.url + '/tx/' + point.txid)
   expect(request).toMatchObject({ method: 'GET', redirect: 'error' })
   expect(new Headers(request?.headers).get('authorization')).toBeNull()
+})
+
+test('authenticated transport keeps Request bytes, headers, method and signal, and honors init overrides', async () => {
+  const authenticated = jest.fn(async (_url: string, _options?: Parameters<AuthFetch['fetch']>[1]) => new Response())
+  jest.spyOn(AuthFetch, 'withPaymentAuthorization').mockReturnValue({ fetch: authenticated } as unknown as AuthFetch)
+  const [provider] = paidOutpointProviders([primary], {} as WalletInterface)
+  const transport = provider['fetchImpl']
+  const url = primary.url + '/utxos/status'
+  const controller = new AbortController()
+  const request = () =>
+    new Request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream', 'x-source': 'original' },
+      body: Uint8Array.of(0, 255),
+      signal: controller.signal
+    })
+
+  await transport(request())
+  const [target, config] = authenticated.mock.calls[0]
+  expect(target).toBe(url)
+  expect(config).toMatchObject({
+    expectedIdentityKey: primary.identityKey,
+    requireMutualAuth: true,
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream', 'x-source': 'original' },
+    body: Uint8Array.of(0, 255)
+  })
+  const override = new AbortController()
+  await transport(request(), {
+    method: 'PUT',
+    headers: { 'x-replacement': 'new' },
+    body: Uint8Array.of(4),
+    signal: override.signal
+  })
+  const overridden = authenticated.mock.calls[1][1]
+  expect(overridden?.method).toBe('PUT')
+  expect(overridden?.headers).toEqual({ 'x-replacement': 'new' })
+  expect(overridden?.body).toEqual(Uint8Array.of(4))
+  controller.abort()
+  expect(config?.signal?.aborted).toBe(true)
+  expect(overridden?.signal?.aborted).toBe(false)
+  override.abort()
+  expect(overridden?.signal?.aborted).toBe(true)
+
+  await transport(new URL(url), { method: 'GET' })
+  expect(authenticated).toHaveBeenLastCalledWith(url, expect.objectContaining({ method: 'GET' }))
+  await expect(transport(new Request(recovery.url))).rejects.toThrow('origin changed')
+  await expect(transport(new Request(url, { method: 'POST', body: new Uint8Array(64 * 36 + 1) }))).rejects.toThrow(
+    'request too large'
+  )
+  expect(authenticated).toHaveBeenCalledTimes(3)
 })
 
 test('a pinned peer cannot spend above a per-request ceiling, at another origin, or for another identity', async () => {

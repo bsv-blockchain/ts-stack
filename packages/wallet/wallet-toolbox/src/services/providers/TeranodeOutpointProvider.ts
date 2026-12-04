@@ -1,3 +1,4 @@
+import { readTeranodeBody } from './readTeranodeBody'
 import { stripTrailingSlash } from '../networkConfig'
 import { throwIfAborted } from '../requestDeadline'
 import { MerklePath } from '@bsv/sdk'
@@ -116,49 +117,6 @@ function decodeAnchoredBatch(
   return { observedAt, tip: { height: tip.height, hash: normalizeTxid(tip.hash) }, results }
 }
 
-async function readResponseBody(
-  body: ReadableStream<Uint8Array>,
-  controller: AbortController,
-  limit: number
-): Promise<Uint8Array> {
-  const reader = body.getReader()
-  const cancelRead = () => {
-    void reader.cancel().catch(() => undefined)
-  }
-  controller.signal.addEventListener('abort', cancelRead, { once: true })
-  if (controller.signal.aborted) cancelRead()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  try {
-    // Basic browser streams need only getReader(), without ReadableStream asyncIterator.
-    const chunksFromReader = {
-      [Symbol.asyncIterator]: () => ({
-        next: async (): Promise<IteratorResult<Uint8Array>> => {
-          const { done, value } = await reader.read()
-          if (controller.signal.aborted) throw new Error('Teranode read cancelled')
-          return done ? { done: true, value: undefined } : { done: false, value }
-        }
-      })
-    }
-    for await (const value of chunksFromReader) {
-      total += value.length
-      if (total > limit) throw new Error('Teranode response too large')
-      chunks.push(value)
-    }
-  } finally {
-    controller.abort()
-    controller.signal.removeEventListener('abort', cancelRead)
-    reader.releaseLock()
-  }
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.length
-  }
-  return bytes
-}
-
 /** Teranode Asset Server's deployed binary APIs. Set the base URL to the
  * operator's API root, including /api/v1. Supply an authenticated fetch when required. */
 export class TeranodeOutpointProvider implements OutpointProvider {
@@ -273,7 +231,7 @@ export class TeranodeOutpointProvider implements OutpointProvider {
       if (!response.ok || !response.body) throw new Error(`Teranode request failed (HTTP ${response.status})`)
       if (body != null && Number(response.headers.get('age')) > 0) throw new Error('Cached Teranode outpoint response')
       if (Number(response.headers.get('content-length')) > limit) throw new Error('Teranode response too large')
-      const bytes = await readResponseBody(response.body, controller, limit)
+      const bytes = await readTeranodeBody(response.body, controller.signal, limit, 'response')
       return { bytes, headers: response.headers }
     } finally {
       clearTimeout(timer)

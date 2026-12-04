@@ -603,7 +603,7 @@ async function hydrateDirectParents(
     }
     return true
   }
-  function* hydrateMissingParents() {
+  async function* hydrateMissingParents(): AsyncGenerator<boolean> {
     for (const parent of missingParents(beef, txids, deadline)) yield hydrateParent(parent)
   }
   for await (const withinLimit of hydrateMissingParents()) {

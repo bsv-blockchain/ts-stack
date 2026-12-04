@@ -361,7 +361,5 @@ class ARC implements Broadcaster {
 
 /** @internal Implementation used by the compatibility adapter. */
 export { ARC as ARCBackend }
-export {
-  /** @deprecated Use the default BSV Broadcaster or an explicit Teranode broadcaster. */
-  ARC as default
-}
+/** @deprecated Use the default BSV Broadcaster or an explicit Teranode broadcaster. */
+export default ARC
