@@ -111,7 +111,15 @@ interface CompatibilityProviderOptions {
   whatsOnChainApiKey?: string
 }
 
-class WalletServiceProviders implements WalletServices {
+interface CompatibilityProviders {
+  whatsonchain: WhatsOnChain
+  arcTaal: ARC
+  arcGorillaPool?: ARC
+  bitails?: Bitails
+}
+
+/** Network services for a wallet, including compatibility properties from earlier releases. */
+export class Services implements WalletServices {
   private get compatibilityOptions(): CompatibilityProviderOptions {
     return this.options
   }
@@ -125,11 +133,15 @@ class WalletServiceProviders implements WalletServices {
   }
 
   options: WalletServicesOptions
-  whatsonchain: WhatsOnChain
-  arcTaal: ARC
+  /** @deprecated Use the configured service collections. */
+  whatsonchain!: WhatsOnChain
+  /** @deprecated Use the configured BSV Broadcaster. */
+  arcTaal!: ARC
+  /** @deprecated Use the configured BSV Broadcaster. */
   arcGorillaPool?: ARC
   /** Primary Arcade (bsv-blockchain/arcade) broadcaster, when `options.arcadeUrl` is set. */
   arcade?: Arcade
+  /** @deprecated Use the configured service collections. */
   bitails?: Bitails
 
   getMerklePathServices!: ServiceCollection<GetMerklePathService>
@@ -144,6 +156,7 @@ class WalletServiceProviders implements WalletServices {
   readonly telemetry: Telemetry
 
   constructor(optionsOrChain: Chain | WalletServicesOptions) {
+    const providers: CompatibilityProviders = this
     this.chain = typeof optionsOrChain === 'string' ? optionsOrChain : optionsOrChain.chain
 
     if (this.chain === 'mock') {
@@ -156,9 +169,9 @@ class WalletServiceProviders implements WalletServices {
     this.options = typeof optionsOrChain === 'string' ? Services.createDefaultOptions(this.chain) : optionsOrChain
     this.telemetry = new Telemetry(this.options.telemetry)
 
-    this.whatsonchain = new WhatsOnChain(this.chain, { apiKey: this.compatibilityOptions.whatsOnChainApiKey }, this)
+    providers.whatsonchain = new WhatsOnChain(this.chain, { apiKey: this.compatibilityOptions.whatsOnChainApiKey }, this)
 
-    this.arcTaal = new ARC(
+    providers.arcTaal = new ARC(
       this.compatibilityOptions.arcUrl || legacyTaalUrl(this.chain),
       this.compatibilityOptions.arcConfig,
       'arcTaal'
@@ -170,9 +183,10 @@ class WalletServiceProviders implements WalletServices {
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {
+    const providers: CompatibilityProviders = this
     const poolUrl = this.compatibilityOptions.arcGorillaPoolUrl ?? legacyGorillaPoolUrl(this.chain)
     if (poolUrl) {
-      this.arcGorillaPool = new ARC(poolUrl, this.compatibilityOptions.arcGorillaPoolConfig, 'arcGorillaPool')
+      providers.arcGorillaPool = new ARC(poolUrl, this.compatibilityOptions.arcGorillaPoolConfig, 'arcGorillaPool')
     }
     if (this.options.arcadeUrl != null && this.options.arcadeUrl !== '') {
       this.arcade = new Arcade(this.options.arcadeUrl, this.options.arcadeConfig, 'arcade')
@@ -186,7 +200,7 @@ class WalletServiceProviders implements WalletServices {
     const hasWhatsOnChain = this.usesWhatsOnChain
 
     if (supportsExplorers) {
-      this.bitails = new Bitails(this.chain, { apiKey: this.compatibilityOptions.bitailsApiKey })
+      providers.bitails = new Bitails(this.chain, { apiKey: this.compatibilityOptions.bitailsApiKey })
     }
     return { hasBitails, hasWhatsOnChain }
   }
@@ -199,6 +213,7 @@ class WalletServiceProviders implements WalletServices {
   }
 
   private initializeReadServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
+    const providers: CompatibilityProviders = this
     this.getMerklePathServices = new ServiceCollection<GetMerklePathService>('getMerklePath')
     // Arcade is first when configured: it can return proofs for transactions
     // it broadcast and otherwise allows the collection to fall through.
@@ -213,10 +228,10 @@ class WalletServiceProviders implements WalletServices {
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getMerklePathServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getMerklePath.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getMerklePath.bind(providers.whatsonchain) })
     }
-    if (hasBitails && this.bitails != null) {
-      this.getMerklePathServices.add({ name: 'Bitails', service: this.bitails.getMerklePath.bind(this.bitails) })
+    if (hasBitails && providers.bitails != null) {
+      this.getMerklePathServices.add({ name: 'Bitails', service: providers.bitails.getMerklePath.bind(providers.bitails) })
     }
 
     this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
@@ -228,21 +243,21 @@ class WalletServiceProviders implements WalletServices {
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getRawTxServices
-        .add({ name: 'WhatsOnChain', service: (txid, _chain, signal) => this.whatsonchain.getRawTxResult(txid, signal) })
+        .add({ name: 'WhatsOnChain', service: (txid, _chain, signal) => providers.whatsonchain.getRawTxResult(txid, signal) })
     }
 
     this.getUtxoStatusServices = new ServiceCollection<GetUtxoStatusService>('getUtxoStatus')
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getUtxoStatusServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getUtxoStatus.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getUtxoStatus.bind(providers.whatsonchain) })
     }
 
     this.getStatusForTxidsServices = new ServiceCollection<GetStatusForTxidsService>('getStatusForTxids')
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getStatusForTxidsServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getStatusForTxids.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getStatusForTxids.bind(providers.whatsonchain) })
     }
     if (this.arcade != null) {
       // Arcade's lifecycle store keeps status reconciliation available when
@@ -260,11 +275,12 @@ class WalletServiceProviders implements WalletServices {
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getScriptHashHistoryServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getScriptHashHistory.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getScriptHashHistory.bind(providers.whatsonchain) })
     }
   }
 
   private initializePostBeefServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
+    const providers: CompatibilityProviders = this
     this.postBeefServices = new ServiceCollection<PostBeefService>('postBeef')
     // Arcade remains the primary broadcaster. ARC and explorer providers
     // retain their existing fallback order under the default UntilSuccess mode.
@@ -278,24 +294,24 @@ class WalletServiceProviders implements WalletServices {
       })
     }
     if (
-      this.arcGorillaPool &&
+      providers.arcGorillaPool &&
       (this.compatibilityOptions.arcGorillaPoolUrl || this.compatibilityOptions.arcGorillaPoolConfig?.apiKey)
     ) {
       // prettier-ignore
-      this.postBeefServices.add({ name: 'GorillaPoolArcBeef', service: this.arcGorillaPool.postBeef.bind(this.arcGorillaPool) })
+      this.postBeefServices.add({ name: 'GorillaPoolArcBeef', service: providers.arcGorillaPool.postBeef.bind(providers.arcGorillaPool) })
     }
-    if (this.arcTaal.URL && (this.compatibilityOptions.arcUrl || this.arcTaal.apiKey)) {
+    if (providers.arcTaal.URL && (this.compatibilityOptions.arcUrl || providers.arcTaal.apiKey)) {
       // prettier-ignore
       this.postBeefServices
-        .add({ name: 'TaalArcBeef', service: this.arcTaal.postBeef.bind(this.arcTaal) })
+        .add({ name: 'TaalArcBeef', service: providers.arcTaal.postBeef.bind(providers.arcTaal) })
     }
-    if (hasBitails && this.bitails != null) {
-      this.postBeefServices.add({ name: 'Bitails', service: this.bitails.postBeef.bind(this.bitails) })
+    if (hasBitails && providers.bitails != null) {
+      this.postBeefServices.add({ name: 'Bitails', service: providers.bitails.postBeef.bind(providers.bitails) })
     }
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.postBeefServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.postBeef.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.postBeef.bind(providers.whatsonchain) })
     }
   }
 
@@ -361,8 +377,9 @@ class WalletServiceProviders implements WalletServices {
   }
 
   async getBsvExchangeRate(): Promise<number> {
+    const providers: CompatibilityProviders = this
     if (this.usesWhatsOnChain) {
-      this.options.bsvExchangeRate = await this.whatsonchain.updateBsvExchangeRate(
+      this.options.bsvExchangeRate = await providers.whatsonchain.updateBsvExchangeRate(
         this.options.bsvExchangeRate,
         this.options.bsvUpdateMsecs
       )
@@ -909,6 +926,7 @@ class WalletServiceProviders implements WalletServices {
   }
 
   async getHeight(signal?: AbortSignal): Promise<number> {
+    const providers: CompatibilityProviders = this
     const method = (): Promise<number> =>
       awaitFromSync(() => {
         throwIfAborted(signal)
@@ -921,7 +939,7 @@ class WalletServiceProviders implements WalletServices {
       throwIfAborted(signal)
       if (!this.usesWhatsOnChain) throw error_
       try {
-        return (await this.whatsonchain.getChainInfo()).blocks
+        return (await providers.whatsonchain.getChainInfo()).blocks
       } catch {
         throw error_
       }
@@ -929,6 +947,7 @@ class WalletServiceProviders implements WalletServices {
   }
 
   async hashToHeader(hash: string, signal?: AbortSignal): Promise<BlockHeader> {
+    const providers: CompatibilityProviders = this
     const normalizedHash = normalizeTxid(hash, 'hash')
     const method = async (): Promise<BlockHeader | undefined> => {
       throwIfAborted(signal)
@@ -938,8 +957,8 @@ class WalletServiceProviders implements WalletServices {
     }
     let header = await this.invokeChaintracksWithRetry(method, 'find_header_for_hash')
     throwIfAborted(signal)
-    if (header == null && this.usesWhatsOnChain && this.whatsonchain.isAvailable) {
-      header = await this.whatsonchain.getBlockHeaderByHash(normalizedHash)
+    if (header == null && this.usesWhatsOnChain && providers.whatsonchain.isAvailable) {
+      header = await providers.whatsonchain.getBlockHeaderByHash(normalizedHash)
     }
     if (header == null)
       throw new WERR_INVALID_PARAMETER('hash', `valid blockhash '${normalizedHash}' on mined chain ${this.chain}`)
@@ -1313,16 +1332,4 @@ export function toBinaryBaseBlockHeader(header: BaseBlockHeader): number[] {
   writer.writeUInt32LE(header.nonce)
   const r = writer.toArray()
   return r
-}
-
-/** Network services for a wallet, including compatibility properties from earlier releases. */
-export class Services extends WalletServiceProviders {
-  /** @deprecated Use the configured service collections. */
-  declare whatsonchain: WhatsOnChain
-  /** @deprecated Use the configured BSV Broadcaster. */
-  declare arcTaal: ARC
-  /** @deprecated Use the configured BSV Broadcaster. */
-  declare arcGorillaPool?: ARC
-  /** @deprecated Use the configured service collections. */
-  declare bitails?: Bitails
 }
