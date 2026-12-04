@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import { PrivateKey, Utils } from '@bsv/sdk/primitives'
 import {
   check,
@@ -18,7 +19,7 @@ import {
   openInvoiceOption,
   type InvoiceContext
 } from '../protocol/invoices.js'
-import { newEpicAttempt, type EpicResolved, type EpicWalletClient } from './client.js'
+import type { EpicResolved, EpicWalletClient } from './client.js'
 
 type Mode = 'direct' | 'facilitated'
 const raw = (s: string) => Uint8Array.from(Utils.toArray(s, 'hex'))
@@ -57,13 +58,16 @@ export class EpicInvoiceClient {
     const history = []
     for await (const e of this.client.journal.history(stream)) history.push(e)
     const first = history[0]
+    const binding = {
+      url: order.merchant.url,
+      payee,
+      scheme: order.scheme,
+      mode: order.mode,
+      profile: order.profile
+    }
     if (first)
       check(
-        first.detail.url === order.merchant.url &&
-          same(first.detail.payee, payee) &&
-          first.detail.scheme === order.scheme &&
-          first.detail.mode === order.mode &&
-          first.detail.profile === order.profile,
+        compare(encodeCanonical(first.detail), encodeCanonical(binding)) === 0,
         'changed invoice introduction context'
       )
     const complete = history.find(e => e.kind === 'accepted')
@@ -81,13 +85,7 @@ export class EpicInvoiceClient {
       await this.client.journal.transition(stream, request, [undefined], {
         kind: 'created',
         time: Date.now(),
-        detail: {
-          url: order.merchant.url,
-          payee,
-          scheme: order.scheme,
-          mode: order.mode,
-          profile: order.profile
-        }
+        detail: binding
       })
     const peer = new EpicEndpointClient(
       this.client.wallet,
@@ -99,28 +97,7 @@ export class EpicInvoiceClient {
       now = () => Math.floor(Date.now() / 1000)
     let refreshed = history.find(e => e.kind === 'prepared')?.detail
     if (!refreshed) {
-      const frame = await peer.exchange({ op: 'invoice-start', request: nonce })
-      exact(frame, ['op', 'request', 'q', 'c', 'chain', 'payee', 'payer', 'expires'])
-      check(
-        frame.op === 'invoice-intro' &&
-          same(frame.request, nonce) &&
-          same(frame.payer, payer) &&
-          same(frame.payee, payee) &&
-          same(frame.chain, chain) &&
-          typeof frame.expires === 'number' &&
-          Number.isSafeInteger(frame.expires) &&
-          frame.expires > now(),
-        'invalid invoice introduction'
-      )
-      bytes(frame.c, 36)
-      bytes(frame.q, 32)
-      const secret = PrivateKey.fromRandom()
-      refreshed = { ...frame, secret: Uint8Array.from(secret.toArray('be', 32)) }
-      await this.client.journal.transition(stream, request, ['created'], {
-        kind: 'prepared',
-        time: Date.now(),
-        detail: refreshed
-      })
+      refreshed = await this.start(peer, stream, request, nonce, payer, payee, chain)
     }
     const q = bytes(refreshed.q, 32),
       c = bytes(refreshed.c, 36),
@@ -146,49 +123,7 @@ export class EpicInvoiceClient {
     )
     let publicHash = approved?.H
     if (response.state === 'approval') {
-      exact(response, ['state', 'request', 'q', 'H', 'terms', 'salts'])
-      check(
-        same(response.request, nonce) &&
-          same(response.q, q) &&
-          response.H instanceof Uint8Array &&
-          Array.isArray(response.terms) &&
-          response.terms.every(isMap) &&
-          Array.isArray(response.salts) &&
-          order.approvePublic &&
-          typeof refreshed.expires === 'number' &&
-          refreshed.expires > now(),
-        'unapproved public publication'
-      )
-      const terms = response.terms
-      check(
-        terms.some(t => t.profile === order.profile) &&
-          terms.every(
-            t =>
-              same(t.payee, payee) &&
-              same(t.payer, payer) &&
-              t.expires === refreshed!.expires &&
-              (t.facilitator === undefined ? 'direct' : 'facilitated') === order.mode
-          ),
-        'public proposal changed parties, route, expiry or profiles'
-      )
-      for (const t of terms) {
-        await this.client.scope(order.scheme, String(t.profile), 'payer', 'public')
-        await verifyRoute(this.client.wallet, chain, c, t)
-      }
-      await authorize('public')
-      const protectedWallet = this.client.guardedWallet(async () => {
-        for (const t of terms)
-          for (const mode of ['public', order.mode])
-            await this.client.scope(order.scheme, String(t.profile), 'payer', mode)
-      })
-      const sig = await approvePublicInvoice(
-        protectedWallet,
-        context,
-        terms,
-        response.salts.map(s => bytes(s, 32)),
-        response.H,
-        order.approvePublic
-      )
+      const sig = await this.publicApproval(order, response, context, nonce, refreshed.expires)
       publicHash = response.H
       const wire = { op: 'invoice-public', request: nonce, q, H: publicHash, sig }
       await this.client.journal.transition(stream, request, ['prepared'], {
@@ -223,27 +158,8 @@ export class EpicInvoiceClient {
       compare(found.registration.suffix, invoiceSuffix(context.settleKey, context.cancelKey)) === 0,
       'registration does not bind the authenticated invoice keys'
     )
-    const alternatives = choices(found.registration.payload.p),
-      visibility = found.option.public === true ? 'public' : 'sealed'
-    await authorize(visibility)
-    if (visibility === 'public')
-      check(
-        publicHash instanceof Uint8Array &&
-          compare(
-            encodeCanonical([
-              'EPIC invoice v1',
-              chain,
-              c,
-              q,
-              found.option.L,
-              context.settleKey,
-              context.cancelKey
-            ]),
-            publicHash
-          ) === 0,
-        'undeclared or changed public invoice'
-      )
-    else check(publicHash === undefined, 'approved public proposal replaced')
+    await this.checkVisibility(order, found, context, publicHash)
+    const alternatives = choices(found.registration.payload.p)
     const options = alternatives.map(o => String(o.profile))
     const terms = await openInvoiceOption({
       context,
@@ -268,6 +184,124 @@ export class EpicInvoiceClient {
     return { state: 'ready', request, code: found.code, terms, q }
   }
 
+  private async checkVisibility(
+    order: InvoiceRequest,
+    found: EpicResolved,
+    context: InvoiceContext,
+    publicHash: unknown
+  ) {
+    const { chain, c, q } = context
+    const visibility = found.option.public === true ? 'public' : 'sealed'
+    await this.client.scopes(order.scheme, order.profile, 'payer', [order.mode, visibility])
+    if (visibility === 'public')
+      check(
+        publicHash instanceof Uint8Array &&
+          compare(
+            encodeCanonical([
+              'EPIC invoice v1',
+              chain,
+              c,
+              q,
+              found.option.L,
+              context.settleKey,
+              context.cancelKey
+            ]),
+            publicHash
+          ) === 0,
+        'undeclared or changed public invoice'
+      )
+    else check(publicHash === undefined, 'approved public proposal replaced')
+  }
+
+  private async start(
+    peer: EpicEndpointClient,
+    stream: string,
+    request: string,
+    nonce: Uint8Array,
+    payer: Uint8Array,
+    payee: Uint8Array,
+    chain: Uint8Array
+  ) {
+    const frame = await peer.exchange({ op: 'invoice-start', request: nonce })
+    exact(frame, ['op', 'request', 'q', 'c', 'chain', 'payee', 'payer', 'expires'])
+    check(
+      frame.op === 'invoice-intro' &&
+        same(frame.request, nonce) &&
+        same(frame.payer, payer) &&
+        same(frame.payee, payee) &&
+        same(frame.chain, chain) &&
+        typeof frame.expires === 'number' &&
+        Number.isSafeInteger(frame.expires) &&
+        frame.expires > Math.floor(Date.now() / 1000),
+      'invalid invoice introduction'
+    )
+    bytes(frame.c, 36)
+    bytes(frame.q, 32)
+    const secret = PrivateKey.fromRandom()
+    const refreshed = { ...frame, secret: Uint8Array.from(secret.toArray('be', 32)) }
+    await this.client.journal.transition(stream, request, ['created'], {
+      kind: 'prepared',
+      time: Date.now(),
+      detail: refreshed
+    })
+    return refreshed
+  }
+
+  private async publicApproval(
+    order: InvoiceRequest,
+    response: EpicMap,
+    context: InvoiceContext,
+    nonce: Uint8Array,
+    expires: unknown
+  ) {
+    const { chain, c, q } = context,
+      payer = raw(this.client.identityKey),
+      payee = pubkey(order.merchant.key)
+    exact(response, ['state', 'request', 'q', 'H', 'terms', 'salts'])
+    check(
+      same(response.request, nonce) &&
+        same(response.q, q) &&
+        response.H instanceof Uint8Array &&
+        Array.isArray(response.terms) &&
+        response.terms.every(isMap) &&
+        Array.isArray(response.salts) &&
+        order.approvePublic &&
+        typeof expires === 'number' &&
+        expires > Math.floor(Date.now() / 1000),
+      'unapproved public publication'
+    )
+    const terms = response.terms
+    check(
+      terms.some(t => t.profile === order.profile) &&
+        terms.every(
+          t =>
+            same(t.payee, payee) &&
+            same(t.payer, payer) &&
+            t.expires === expires &&
+            (Object.hasOwn(t, 'facilitator') ? 'facilitated' : 'direct') === order.mode
+        ),
+      'public proposal changed parties, route, expiry or profiles'
+    )
+    await eachInOrder(terms, async t => {
+      await this.client.scope(order.scheme, String(t.profile), 'payer', 'public')
+      await verifyRoute(this.client.wallet, chain, c, t)
+    })
+    await this.client.scopes(order.scheme, order.profile, 'payer', [order.mode, 'public'])
+    const protectedWallet = this.client.guardedWallet(() =>
+      eachInOrder(terms, t =>
+        this.client.scopes(order.scheme, String(t.profile), 'payer', ['public', order.mode])
+      )
+    )
+    return approvePublicInvoice(
+      protectedWallet,
+      context,
+      terms,
+      response.salts.map(s => bytes(s, 32)),
+      response.H,
+      order.approvePublic
+    )
+  }
+
   /** Adapt the verified private opening to CheckoutPolicy.openInvoice. */
   opening(
     result: Extract<InvoiceOutcome, { state: 'ready' }>
@@ -279,4 +313,4 @@ export class EpicInvoiceClient {
   }
 }
 
-export const newInvoiceRequest = newEpicAttempt
+export { newEpicAttempt as newInvoiceRequest } from './client.js'

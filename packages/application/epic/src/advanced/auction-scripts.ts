@@ -84,7 +84,8 @@ function compile(x: Expr, args: string[], depth = 0): Bytes {
   return bytes(...argsToOp.map((arg, i) => compile(arg, args, depth + i)), op(operator))
 }
 const cut = (x: Expr, p: Expr, s: Expr): Expr => ['SPLIT DROP', ['SPLIT NIP', x, p], s]
-const cat = (...values: Expr[]): Expr => values.reduce((a, b) => ['CAT', a, b])
+const cat = (first: Expr, ...rest: Expr[]): Expr =>
+  rest.reduce<Expr>((a, b) => ['CAT', a, b], first)
 const num = (x: Expr): Expr => ['BIN2NUM', cat(x, Uint8Array.of(0))]
 const width = (x: Expr, n: number): Expr => ['NUM2BIN', x, n]
 const byte = (x: Expr): Expr => cut(width(x, 2), 0, 1)
@@ -243,7 +244,11 @@ function marker(payload: Bytes): Bytes {
     push(V1),
     op('EQUALVERIFY ENDIF')
   )
-  return bytes(prefix, ...Array<Bytes>(32).fill(edge), op('EQUALVERIFY DEPTH 0 NUMEQUAL'))
+  return bytes(
+    prefix,
+    ...Array.from({ length: 32 }, () => edge),
+    op('EQUALVERIFY DEPTH 0 NUMEQUAL')
+  )
 }
 export function auctionState(t: AuctionTerms, metadata: Bytes): Bytes {
   const token = tokenPrefix(t.asset, t.amount),

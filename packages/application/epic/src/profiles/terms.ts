@@ -54,7 +54,7 @@ export function denomination(asset: unknown): bigint {
 }
 export function amount(v: unknown, asset: unknown = 'bsv'): bigint {
   check(
-    typeof v === 'string' && v.length <= 20 && /^[1-9][0-9]*$/.exec(v)?.[0] === v,
+    typeof v === 'string' && v.length <= 20 && /^[1-9]\d*$/.exec(v)?.[0] === v,
     'invalid positive decimal amount'
   )
   const n = BigInt(v)
@@ -140,6 +140,44 @@ export function eligibleLegacyAddress(address: unknown, stage: number): string {
   )
   return address
 }
+function validateLines(lines: EpicValue, asset: EpicValue, total: bigint) {
+  check(Array.isArray(lines) && lines.length > 0 && lines.length <= 256, 'invoice lines')
+  let sum = 0n
+  for (const line of lines) {
+    check(isMap(line), 'invalid line')
+    exact(line, ['label', 'amount'])
+    check(
+      typeof line.label === 'string' &&
+        line.label.length > 0 &&
+        new TextEncoder().encode(line.label).length <= 120,
+      'line label'
+    )
+    sum += amount(line.amount, asset)
+  }
+  check(sum === total, 'invoice total mismatch')
+}
+function validateAddressedTerms(t: EpicMap, suffix: Uint8Array, keys: string[], opt: string[]) {
+  keys.push('payer', 'settleKey', 'cancelKey', 'expires', 'amount')
+  pubkey(t.payer)
+  opt.push('lines', 'memo')
+  const color = t.profile === profileId('1color-invoice')
+  if (color) {
+    keys.push('asset')
+    check(t.asset !== 'bsv' && t.asset !== undefined, 'expected 1Color')
+  }
+  const asset = color ? t.asset : 'bsv',
+    total = amount(t.amount, asset)
+  check(
+    compare(suffix, invoiceSuffix(pubkey(t.settleKey), pubkey(t.cancelKey))) === 0,
+    'invoice marker differs from terms'
+  )
+  if (t.lines !== undefined) validateLines(t.lines, asset, total)
+  if (t.memo !== undefined)
+    check(
+      typeof t.memo === 'string' && new TextEncoder().encode(t.memo).length <= 500,
+      'memo length'
+    )
+}
 export function validateTerms(
   t: EpicMap,
   suffix: Uint8Array,
@@ -173,41 +211,7 @@ export function validateTerms(
     )
   }
   if (isAddressed(id)) {
-    keys.push('payer', 'settleKey', 'cancelKey', 'expires', 'amount')
-    pubkey(t.payer)
-    opt.push('lines', 'memo')
-    const color = id === profileId('1color-invoice')
-    if (color) {
-      keys.push('asset')
-      check(t.asset !== 'bsv' && t.asset !== undefined, 'expected 1Color')
-    }
-    const asset = color ? t.asset : 'bsv',
-      total = amount(t.amount, asset)
-    check(
-      compare(suffix, invoiceSuffix(pubkey(t.settleKey), pubkey(t.cancelKey))) === 0,
-      'invoice marker differs from terms'
-    )
-    if (t.lines !== undefined) {
-      check(Array.isArray(t.lines) && t.lines.length > 0 && t.lines.length <= 256, 'invoice lines')
-      let sum = 0n
-      for (const line of t.lines) {
-        check(isMap(line), 'invalid line')
-        exact(line, ['label', 'amount'])
-        check(
-          typeof line.label === 'string' &&
-            line.label.length > 0 &&
-            new TextEncoder().encode(line.label).length <= 120,
-          'line label'
-        )
-        sum += amount(line.amount, asset)
-      }
-      check(sum === total, 'invoice total mismatch')
-    }
-    if (t.memo !== undefined)
-      check(
-        typeof t.memo === 'string' && new TextEncoder().encode(t.memo).length <= 500,
-        'memo length'
-      )
+    validateAddressedTerms(t, suffix, keys, opt)
   } else if (id === profileId('intrinsic-tip')) {
     keys.push('assets')
     check(

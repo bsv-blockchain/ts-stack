@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import { Beef, type WalletInterface } from '@bsv/sdk'
 import {
   check,
@@ -62,7 +63,7 @@ export class BeneficiaryInbox {
     )
     const items: InboxItem[] = []
     const ids = new Set<string>()
-    for (const value of page.items) {
+    await eachInOrder(page.items, async value => {
       check(isMap(value), 'invalid inbox item')
       const required = ['id', 'attempt', 'profile', 'txid', 'vout']
       if (value.partial === true) exact(value, [...required, 'partial'])
@@ -92,7 +93,7 @@ export class BeneficiaryInbox {
       check(!ids.has(hex(id)), 'duplicate inbox delivery')
       ids.add(hex(id))
       items.push({ id, attempt, profile, txid, vout, delivery })
-    }
+    })
     return { items, next: page.next }
   }
   async accept(item: InboxItem) {

@@ -37,7 +37,7 @@ export class IndexedDbEpicStore implements EpicEventStore {
         request.result.createObjectStore('events')
         request.result.createObjectStore('attempts')
       }
-      request.onerror = () => reject(request.error)
+      request.onerror = () => reject(request.error ?? new Error('Unable to open EPIC database'))
       request.onsuccess = () => {
         const db = request.result
         db.onversionchange = () => db.close()
@@ -57,7 +57,7 @@ export class IndexedDbEpicStore implements EpicEventStore {
       const range = IDBKeyRange.bound([stream, after], [stream, Number.MAX_SAFE_INTEGER], true)
       const request = tx.objectStore('events').getAll(range, limit)
       tx.oncomplete = () => resolve(request.result as Uint8Array[])
-      tx.onabort = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error ?? new Error('EPIC database transaction aborted'))
     })
   }
 
@@ -77,7 +77,7 @@ export class IndexedDbEpicStore implements EpicEventStore {
       )
       const request = tx.objectStore('attempts').getAll(range, limit)
       tx.oncomplete = () => resolve(request.result as number[])
-      tx.onabort = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error ?? new Error('EPIC database transaction aborted'))
     })
   }
 
@@ -91,7 +91,7 @@ export class IndexedDbEpicStore implements EpicEventStore {
         .openKeyCursor(IDBKeyRange.bound([...key, 0], [...key, Number.MAX_SAFE_INTEGER]), 'prev')
       tx.oncomplete = () =>
         resolve(request.result ? ((request.result.key as (string | number)[]).at(-1) as number) : 0)
-      tx.onabort = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error ?? new Error('EPIC database transaction aborted'))
     })
   }
 
@@ -117,7 +117,7 @@ export class IndexedDbEpicStore implements EpicEventStore {
           inserted = true
         }
       }
-      tx.onabort = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error ?? new Error('EPIC database transaction aborted'))
       tx.oncomplete = () => resolve(inserted)
     })
   }

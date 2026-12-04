@@ -5,7 +5,6 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runInNewContext } from 'node:vm'
 import {
   installPackedConsumer,
   prohibitedModuleIds,
@@ -64,7 +63,11 @@ try {
     platformDir,
     process.platform === 'win32' ? 'hermesc.exe' : 'hermesc'
   )
-  for (const platform of ['ios', 'android']) {
+  await writeFile(
+    join(consumer, 'verify-runtime.mjs'),
+    "if (globalThis.epicMobileVerified !== true) throw new Error('Metro entry did not execute')"
+  )
+  async function verifyPlatform(platform) {
     const bundle = platform + '.js',
       bytecode = platform + '.hbc'
     const built = await runBuild(conf, {
@@ -90,18 +93,11 @@ try {
         'Node adapter reached Metro: ' + source
       )
     }
-    const globals = {
-      console,
-      setTimeout,
-      clearTimeout,
-      URL,
-      TextEncoder,
-      TextDecoder,
-      fetch,
-      crypto: globalThis.crypto
-    }
-    runInNewContext(built.code, globals, { timeout: 30000 })
-    assert.equal(globals.epicMobileVerified, true)
+    execFileSync(process.execPath, ['--import', './' + bundle, 'verify-runtime.mjs'], {
+      cwd: consumer,
+      stdio: 'inherit',
+      timeout: 30000
+    })
     execFileSync(hermes, ['-w', '-O', '-emit-binary', '-out', bytecode, bundle], {
       cwd: consumer,
       stdio: 'inherit'
@@ -117,6 +113,8 @@ try {
         ' bytes\n'
     )
   }
+  await verifyPlatform('ios')
+  await verifyPlatform('android')
 } finally {
   await rm(packs, { force: true, recursive: true })
   if (consumer) await rm(consumer, { force: true, recursive: true })

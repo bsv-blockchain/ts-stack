@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import { checkoutNamespace } from './store.js'
 import { ProtoWallet, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
 import {
@@ -152,6 +153,35 @@ const pub = (v: string) => {
   check(v.length === 66 && /^[0-9a-f]+$/.test(v), 'authenticated BRC-103 principal required')
   return pubkey(fromHex(v))
 }
+function retainedSwapAssets(record: EpicMap, m: EpicMap): string[] {
+  let assets = record.assets
+  if (assets === undefined) {
+    // Earlier records retain their signed fill and exact issuance parent. An active
+    // lookup entry can legitimately have disappeared after settlement.
+    check(
+      Array.isArray(m.sources) && m.sources[0] instanceof Uint8Array,
+      'missing retained issuance'
+    )
+    const issue = Transaction.fromBEEF(m.sources[0], String(record.issuance))
+    const p = readRegistration(issue).payload.p
+    assets = [swapLeg(p.give).asset, swapLeg(p.want).asset].filter(asset => asset !== 'bsv')
+  }
+  check(
+    Array.isArray(assets) && assets.every((v): v is string => typeof v === 'string'),
+    'missing swap assets'
+  )
+  return assets
+}
+type Publication = Awaited<ReturnType<SwapHost['publishOrRecover']>>
+function swapPhase(mode: SwapMode, outcome: Publication, prior: unknown) {
+  if (mode === 'direct' && outcome === 'accepted') return 'accepted'
+  if (mode === 'facilitated' && (outcome === 'admitted' || outcome === 'accepted'))
+    return prior === 'accepted' ? 'accepted' : 'delivered'
+  return 'pending'
+}
+function holdFinal(record: EpicMap, outcome: Publication, canRelease: boolean) {
+  return record.held === true && outcome !== 'accepted' && outcome !== 'conflicted' && !canRelease
+}
 export class EpicSwapService {
   readonly #ns: string
   readonly #now: () => number
@@ -170,7 +200,7 @@ export class EpicSwapService {
     return encodeCanonical(await this.#process(peer, m, raw))
   }
   async #process(peer: string, m: EpicMap, raw: Uint8Array): Promise<EpicMap> {
-    const { store, host } = this.options,
+    const { store } = this.options,
       code = bytes(m.code, 20),
       space = this.#ns + '/swap/' + hex(code)
     if (typeof m.op === 'string' && m.op.startsWith('owner-')) return this.#owner(peer, m, space)
@@ -178,85 +208,7 @@ export class EpicSwapService {
       id = space + '/' + peer + '/' + hex(attempt),
       err = (reason: string) => ({ code, attempt, state: 'error', reason })
     const row = await store.transaction(t => t.get(id))
-    if (m.op === 'prepare') {
-      exact(m, ['op', 'code', 'attempt'])
-      if (row) return this.#status(id, row)
-      const offer = await host.offer(code, peer),
-        reg = readRegistration(offer.issuance),
-        p = reg.payload.p
-      check(
-        same(reg.digest, code) &&
-          p.profile === profile &&
-          (p.facilitator !== undefined) === (offer.mode === 'facilitated'),
-        'invalid exchange offer'
-      )
-      validateTerms(p, reg.suffix)
-      swapLotPKH(offer.issuance, reg.bytes)
-      const endpoint = this.options.endpoint
-      check(p.url === endpoint.url, 'wrong swap endpoint URL')
-      if (offer.mode === 'facilitated') {
-        const f = p.facilitator
-        check(
-          isMap(f) && same(pubkey(f.key), pubkey(endpoint.identityKey)),
-          'wrong swap facilitator'
-        )
-        const plan = { ...p, facilitator: { key: f.key } }
-        await verifyRecord(
-          new ProtoWallet('anyone'),
-          'epic delivery route',
-          reg.payload.c,
-          encodeCanonical(['EPIC delegation v1', this.options.chain, reg.payload.c, plan]),
-          pubkey(p.payee),
-          f.sig
-        )
-      } else
-        check(same(pubkey(p.payee), pubkey(endpoint.identityKey)), 'wrong direct swap identity')
-      await requireScope(
-        this.options.gate,
-        this.options.scheme,
-        profile,
-        offer.mode === 'direct' ? 'receiver' : 'facilitator',
-        offer.mode
-      )
-      await Promise.all(
-        [0, 1].map(n => offer.evidence.confirmAndCheckLive(input(offer.issuance, n)))
-      )
-      const now = this.#now(),
-        until = now + 300,
-        slot = this.#ns + '/swap-slot/' + offer.issuance.id('hex')
-      return store.transaction(t => {
-        const existing = t.get(id)
-        if (existing) return response(existing)
-        const prev = t.get(slot)
-        if (prev) {
-          const other = saved(t, String(prev.id))
-          if (other.phase === 'accepted' || other.phase === 'delivered') return err('invoice-used')
-          if (
-            other.phase !== 'closed' &&
-            (other.phase !== 'ready' || other.fill !== undefined || Number(other.until) > now)
-          )
-            return err('invoice-busy')
-          if (other.phase === 'ready')
-            transition(t, String(prev.id), other, { state: 'closed', reason: 'expired' })
-        }
-        const r = {
-          code,
-          attempt,
-          phase: 'ready',
-          rev: 1,
-          taker: peer,
-          maker: hex(pubkey(p.payee)),
-          mode: offer.mode,
-          assets: [swapLeg(p.give).asset, swapLeg(p.want).asset].filter(asset => asset !== 'bsv'),
-          issuance: offer.issuance.id('hex'),
-          until,
-          reply: { state: 'ready', give: p.give, want: p.want, until, rev: 1 }
-        }
-        t.put(id, r)
-        t.put(slot, { id })
-        return response(r)
-      })
-    }
+    if (m.op === 'prepare') return this.#prepare(peer, m, id, row)
     if (m.op === 'status') {
       exact(m, ['op', 'code', 'attempt'])
       if (!row) return err('unknown-attempt')
@@ -303,6 +255,83 @@ export class EpicSwapService {
       t.put(queue + '/' + seq, { id: jobId })
       t.put(item, { attemptId: id, seq, plan, jobId, attempt, phase: 'open' })
       return err('unavailable')
+    })
+  }
+  async #prepare(peer: string, m: EpicMap, id: string, row: EpicMap | undefined) {
+    const { store, host } = this.options,
+      code = bytes(m.code, 20),
+      attempt = bytes(m.attempt, 32)
+    const err = (reason: string) => ({ code, attempt, state: 'error', reason })
+    exact(m, ['op', 'code', 'attempt'])
+    if (row) return this.#status(id, row)
+    const offer = await host.offer(code, peer),
+      reg = readRegistration(offer.issuance),
+      p = reg.payload.p
+    check(
+      same(reg.digest, code) &&
+        p.profile === profile &&
+        (p.facilitator !== undefined) === (offer.mode === 'facilitated'),
+      'invalid exchange offer'
+    )
+    validateTerms(p, reg.suffix)
+    swapLotPKH(offer.issuance, reg.bytes)
+    const endpoint = this.options.endpoint
+    check(p.url === endpoint.url, 'wrong swap endpoint URL')
+    if (offer.mode === 'facilitated') {
+      const f = p.facilitator
+      check(isMap(f) && same(pubkey(f.key), pubkey(endpoint.identityKey)), 'wrong swap facilitator')
+      const plan = { ...p, facilitator: { key: f.key } }
+      await verifyRecord(
+        new ProtoWallet('anyone'),
+        'epic delivery route',
+        reg.payload.c,
+        encodeCanonical(['EPIC delegation v1', this.options.chain, reg.payload.c, plan]),
+        pubkey(p.payee),
+        f.sig
+      )
+    } else check(same(pubkey(p.payee), pubkey(endpoint.identityKey)), 'wrong direct swap identity')
+    await requireScope(
+      this.options.gate,
+      this.options.scheme,
+      profile,
+      offer.mode === 'direct' ? 'receiver' : 'facilitator',
+      offer.mode
+    )
+    await Promise.all([0, 1].map(n => offer.evidence.confirmAndCheckLive(input(offer.issuance, n))))
+    const now = this.#now(),
+      until = now + 300,
+      slot = this.#ns + '/swap-slot/' + offer.issuance.id('hex')
+    return store.transaction(t => {
+      const existing = t.get(id)
+      if (existing) return response(existing)
+      const prev = t.get(slot)
+      if (prev) {
+        const other = saved(t, String(prev.id))
+        if (other.phase === 'accepted' || other.phase === 'delivered') return err('invoice-used')
+        if (
+          other.phase !== 'closed' &&
+          (other.phase !== 'ready' || other.fill !== undefined || Number(other.until) > now)
+        )
+          return err('invoice-busy')
+        if (other.phase === 'ready')
+          transition(t, String(prev.id), other, { state: 'closed', reason: 'expired' })
+      }
+      const r = {
+        code,
+        attempt,
+        phase: 'ready',
+        rev: 1,
+        taker: peer,
+        maker: hex(pubkey(p.payee)),
+        mode: offer.mode,
+        assets: [swapLeg(p.give).asset, swapLeg(p.want).asset].filter(asset => asset !== 'bsv'),
+        issuance: offer.issuance.id('hex'),
+        until,
+        reply: { state: 'ready', give: p.give, want: p.want, until, rev: 1 }
+      }
+      t.put(id, r)
+      t.put(slot, { id })
+      return response(r)
     })
   }
   async #claim(id: string, hash: string, raw: Uint8Array) {
@@ -430,10 +459,10 @@ export class EpicSwapService {
       checkWireSizes: async () => {}
     }
     // Keep verified source transactions available for exact final BEEF generation.
-    for (const [n, i] of f.tx.inputs.entries()) {
+    await eachInOrder(f.tx.inputs, async (i, n) => {
       i.sourceTransaction = await offer.provenParent(f.sources[n], i)
       check(i.sourceTransaction.id('hex') === i.sourceTXID, 'wrong source BEEF')
-    }
+    })
     return {
       offer,
       f,
@@ -481,6 +510,20 @@ export class EpicSwapService {
       })
     return response(r)
   }
+  async #allowsPublication(mode: SwapMode) {
+    try {
+      await requireScope(
+        this.options.gate,
+        this.options.scheme,
+        profile,
+        mode === 'direct' ? 'receiver' : 'facilitator',
+        mode
+      )
+      return true
+    } catch {
+      return false
+    }
+  }
   async #recover(id: string, initial: boolean): Promise<EpicMap> {
     const { store, host } = this.options,
       record = await store.transaction(t => saved(t, id))
@@ -497,39 +540,12 @@ export class EpicSwapService {
     const [give, want] = [m.giveReceipt, m.wantReceipt]
     const mode = record.mode
     check(mode === 'direct' || mode === 'facilitated', 'invalid stored delivery mode')
-    let assets = record.assets
-    if (assets === undefined) {
-      // Earlier records retain their signed fill and exact issuance parent. An active
-      // lookup entry can legitimately have disappeared after settlement.
-      check(
-        Array.isArray(m.sources) && m.sources[0] instanceof Uint8Array,
-        'missing retained issuance'
-      )
-      const issue = Transaction.fromBEEF(m.sources[0], String(record.issuance))
-      const p = readRegistration(issue).payload.p
-      assets = [swapLeg(p.give).asset, swapLeg(p.want).asset].filter(asset => asset !== 'bsv')
-    }
-    check(
-      Array.isArray(assets) && assets.every((v): v is string => typeof v === 'string'),
-      'missing swap assets'
-    )
+    const assets = retainedSwapAssets(record, m)
     let outcome: Awaited<ReturnType<SwapHost['publishOrRecover']>>
     const unavailable = { code, attempt, state: 'error', reason: 'unavailable' }
-    let allowPublication =
-      (initial || record.phase === 'pending' || record.held === true) && this.#now() < until
-    if (allowPublication) {
-      try {
-        await requireScope(
-          this.options.gate,
-          this.options.scheme,
-          profile,
-          mode === 'direct' ? 'receiver' : 'facilitator',
-          mode
-        )
-      } catch {
-        allowPublication = false
-      }
-    }
+    const eligible = initial || record.phase === 'pending' || record.held === true
+    const allowPublication =
+      eligible && this.#now() < until && (await this.#allowsPublication(mode))
     try {
       outcome = await host.publishOrRecover({
         final,
@@ -545,33 +561,18 @@ export class EpicSwapService {
     // A pending observation can mean the processor has no evidence. Expose private final
     // bytes only in the authorized time window, or after independent positive processing.
     let allowRelease = allowPublication && this.#now() < until
-    if (record.held === true && outcome === 'pending' && allowRelease) {
-      try {
-        await requireScope(this.options.gate, this.options.scheme, profile, 'receiver', 'direct')
-      } catch {
-        allowRelease = false
-      }
-    }
+    if (record.held === true && outcome === 'pending' && allowRelease)
+      allowRelease = await this.#allowsPublication('direct')
     return store.transaction(t => {
       const r = saved(t, id)
       if (r.rev !== record.rev || r.phase === 'closed') return response(r)
-      if (r.held === true) {
-        if (
-          outcome !== 'accepted' &&
-          outcome !== 'conflicted' &&
-          !(allowRelease && this.#now() < until)
-        )
-          return unavailable
-        delete r.held
-      }
+      if (holdFinal(r, outcome, allowRelease && this.#now() < until)) return unavailable
+      delete r.held
       if (outcome === 'conflicted') {
         transition(t, id, r, { state: 'closed', reason: 'conflicted' })
         return response(r)
       }
-      let phase = 'pending'
-      if (mode === 'direct' && outcome === 'accepted') phase = 'accepted'
-      if (mode === 'facilitated' && (outcome === 'admitted' || outcome === 'accepted'))
-        phase = r.phase === 'accepted' ? 'accepted' : 'delivered'
+      const phase = swapPhase(mode, outcome, r.phase)
       if (phase === r.phase) return response(r)
       if (phase === 'delivered') {
         for (const [vout, receipt] of [give, want].entries())
@@ -736,12 +737,12 @@ export async function signSwapOwnerJob(a: {
   const tx = await reviewPartialSwap(f, a.policy, review)
   await verifySwapFill(a.wallet, f, signature)
   const unlocks: Uint8Array[] = []
-  for (const n of [0, 1]) {
+  await eachInOrder([0, 1], async n => {
     check(a.policy.now() < f.until, 'expired before maker signature')
     const sig = await a.sign(tx, n)
     tx.inputs[n].unlockingScript = sig
     unlocks.push(Uint8Array.from(sig.toBinary()))
-  }
+  })
   verifyCompletedSwap(f.tx, tx)
   await validateSwap(
     {

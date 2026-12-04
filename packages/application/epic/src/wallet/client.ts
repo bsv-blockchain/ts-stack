@@ -25,6 +25,7 @@ import {
   type EpicScheme,
   type Registration
 } from '../core/index.js'
+import { eachInOrder } from '../core/sequence.js'
 import { ProfileRegistry, isAddressed, profileId } from '../profiles/index.js'
 import { EpicBasket, EPIC_APP_BASKET, EPIC_WALLET_BASKET } from './basket.js'
 import { EpicActivityJournal, type EpicActivity } from './journal.js'
@@ -117,7 +118,7 @@ export function walletModes(option: EpicMap): string[] {
   )
     return ['onchain']
   if (id === profileId('crowdfund')) return ['onchain', String(option.mode ?? 'basic')]
-  return [option.facilitator !== undefined ? 'facilitated' : 'direct']
+  return [Object.hasOwn(option, 'facilitator') ? 'facilitated' : 'direct']
 }
 
 /** BRC-100 client plus local durable history. No network or facilitator URL is implied. */
@@ -208,15 +209,13 @@ export class EpicWalletClient {
     const registration = readRegistration(tx)
     check(compare(registration.digest, digest) === 0, 'incorrect resolved code')
     const alternatives = choices(registration.payload.p)
-    const option =
-      selected === undefined && alternatives.length === 1
-        ? alternatives[0]
-        : alternatives.find(o => o.profile === selected)
+    const requested = selected ?? (alternatives.length === 1 ? alternatives[0].profile : undefined)
+    check(typeof requested === 'string', 'select an offered EPIC profile')
+    const option = alternatives.find(o => o.profile === requested)
     check(option && typeof option.profile === 'string', 'select an offered EPIC profile')
     const profile = option.profile
     await requireScope(this.options.certification, scheme, profile, role, mode)
-    for (const feature of walletModes(option))
-      await requireScope(this.options.certification, scheme, profile, role, feature)
+    await this.scopes(scheme, profile, role, walletModes(option))
     this.validate(tx, registration)
     await this.options.verify(tx, profile, 'use')
     return { code, tx, registration, scheme, profile, option }
@@ -321,6 +320,21 @@ export class EpicWalletClient {
     await requireScope(this.options.certification, scheme, profile, role, mode)
   }
 
+  scopes(
+    scheme: EpicScheme,
+    profile: string,
+    role: string,
+    modes: readonly string[]
+  ): Promise<void> {
+    return eachInOrder(modes, mode => this.scope(scheme, profile, role, mode))
+  }
+
+  private issuerScopes(scheme: EpicScheme, options: EpicMap[]): Promise<void> {
+    return eachInOrder(options, option =>
+      this.scopes(scheme, String(option.profile), 'issuer', walletModes(option))
+    )
+  }
+
   async publishSpend(tx: Transaction, profile: string): Promise<void> {
     const evidence = await this.options.publish(tx, profile)
     check(evidence.txid === tx.id('hex'), 'processor did not acknowledge exact settlement')
@@ -377,11 +391,7 @@ export class EpicWalletClient {
         lockingScript: LockingScript.fromHex(o.lockingScript)
       })
     const registration = readRegistration(draft)
-    const authorize = async () => {
-      for (const o of options)
-        for (const mode of walletModes(o))
-          await this.scope(scheme, String(o.profile), 'issuer', mode)
-    }
+    const authorize = () => this.issuerScopes(scheme, options)
     await authorize()
     this.validate(draft, registration)
     const profile = options[0].profile as string
@@ -421,11 +431,12 @@ export class EpicWalletClient {
   async issuanceHistory(code: string): Promise<EpicActivity[]> {
     const events: EpicActivity[] = []
     for await (const e of this.history(code)) {
-      if (e.detail.operation === 'issue' && e.kind === 'signing') events.push(e)
-      else if (
-        events[0]?.attempt &&
-        events[0].attempt === e.attempt &&
-        (e.kind === 'signed' || e.kind === 'submitted')
+      const initial = e.detail.operation === 'issue' && e.kind === 'signing'
+      if (
+        initial ||
+        (events[0]?.attempt &&
+          events[0].attempt === e.attempt &&
+          (e.kind === 'signed' || e.kind === 'submitted'))
       )
         events.push(e)
       if (events.length === 3) break
@@ -451,6 +462,7 @@ export class EpicWalletClient {
         initial.detail.outputs.every(
           (o, i) =>
             Array.isArray(o) &&
+            typeof o[0] === 'number' &&
             o[0] === tx.outputs[i]?.satoshis &&
             o[1] === tx.outputs[i].lockingScript.toHex()
         ),
@@ -510,35 +522,40 @@ export class EpicWalletClient {
         )
       } else {
         await this.options.verify(tx, profile, 'issue')
-        for (const option of choices(r.payload.p))
-          for (const mode of walletModes(option))
-            await this.scope(scheme, String(option.profile), 'issuer', mode)
+        await this.issuerScopes(scheme, choices(r.payload.p))
         const evidence = await this.options.publish(tx, profile)
         check(evidence.txid === signed.txid, 'publication did not acknowledge the issued TXID')
       }
-      try {
-        await this.journal.transition(code, started.attempt!, ['signed'], {
-          kind: 'submitted',
-          time: Date.now(),
-          txid: signed.txid,
-          detail: { profile }
-        })
-      } catch (error) {
-        const [, , other] = await this.issuanceHistory(code)
-        if (other?.kind !== 'submitted' || other.txid !== signed.txid) throw error
-      }
+      await this.recordPublication(code, started.attempt!, signed.txid, profile)
     } else
       check(
         published.kind === 'submitted' && published.txid === signed.txid,
         'invalid publication journal'
       )
     if (!reconcileOnly) {
-      for (const option of choices(r.payload.p))
-        for (const mode of walletModes(option))
-          await this.scope(scheme, String(option.profile), 'issuer', mode)
+      await this.issuerScopes(scheme, choices(r.payload.p))
       await this.basket.save({ code, issuerTxid: signed.txid, profile })
     }
     return signed.txid
+  }
+
+  private async recordPublication(
+    code: string,
+    attempt: string,
+    txid: string,
+    profile: string
+  ): Promise<void> {
+    try {
+      await this.journal.transition(code, attempt, ['signed'], {
+        kind: 'submitted',
+        time: Date.now(),
+        txid,
+        detail: { profile }
+      })
+    } catch (error) {
+      const [, , other] = await this.issuanceHistory(code)
+      if (other?.kind !== 'submitted' || other.txid !== txid) throw error
+    }
   }
 
   async actions(attempt: string, offset = 0, limit = 100) {

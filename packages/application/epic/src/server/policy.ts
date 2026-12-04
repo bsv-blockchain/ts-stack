@@ -116,7 +116,7 @@ export class DisclosureVerifier {
     const key = this.key(session, subject)
     await this.store.transaction(t => {
       const s = t.get(key)
-      check(s && s.consent === true && !s.done && isMap(s.request), 'no active consent')
+      check(s?.consent === true && !s.done && isMap(s.request), 'no active consent')
       const hash = hex(presentationHash(raw, s.request, this.now()))
       if (s.hash) {
         check(s.hash === hash, 'changed presentation')
@@ -178,7 +178,7 @@ export class DisclosureVerifier {
       current.result = result
       t.put(key, current)
       const history = t.get(challengeKey)
-      check(history && history.key === key, 'missing challenge history')
+      check(history?.key === key, 'missing challenge history')
       t.put(challengeKey, { ...history, binding: hash, result })
       // Retain the minimal bound verdict. Supersede the stored private presentation.
       t.putBytes(key + '/presentation', new Uint8Array())
@@ -234,7 +234,7 @@ export class StoredDisclosureOutbox implements DisclosureOutbox {
     const key = 'disclosure-outbox/' + id
     await this.store.transaction(t => {
       const s = t.get(key)
-      check(s && s.presented === true, 'undelivered disclosure')
+      check(s?.presented === true, 'undelivered disclosure')
       if (s.result) {
         check(compare(encodeCanonical(s.result), encodeCanonical(result)) === 0, 'changed verdict')
         return

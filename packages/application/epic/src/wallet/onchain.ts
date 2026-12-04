@@ -103,7 +103,7 @@ export async function signChainPayment(
       Number.isSafeInteger(witnessLimit) && witnessLimit >= 128 && witnessLimit <= 16_000_000,
       'invalid witness budget'
     )
-    signers[marker] = async (tx, i) => {
+    signers[marker] = (tx, i) => {
       check(
         i === 0 && tx.version === 1 && tx.lockTime === 0 && tx.inputs[0].sequence === 0xffffffff,
         'incorrect covenant placement or transaction header'
@@ -117,7 +117,7 @@ export async function signChainPayment(
       )
       const script = spend.inputs[0].unlockingScript!
       check(script.toBinary().length <= witnessLimit, 'covenant witness exceeds declared budget')
-      return script
+      return Promise.resolve(script)
     }
   } else {
     const keys = await deriveInvoiceKeys(client.wallet, plan.q, pubkey(plan.payer), 'payee')
@@ -169,15 +169,13 @@ export async function signChainPayment(
     time: Date.now(),
     detail
   })
-  const authorizeMoney = async () => {
-    for (const mode of walletModes(r.option))
-      await client.scope(
-        r.scheme,
-        r.profile,
-        plan.kind === 'cancel-invoice' ? 'issuer' : 'payer',
-        mode
-      )
-  }
+  const authorizeMoney = () =>
+    client.scopes(
+      r.scheme,
+      r.profile,
+      plan.kind === 'cancel-invoice' ? 'issuer' : 'payer',
+      walletModes(r.option)
+    )
   for (const [point, sign] of Object.entries(signers))
     signers[point] = async (tx, i) => {
       await authorizeMoney()
@@ -297,14 +295,13 @@ export async function publishChainPayment(
 ): Promise<string> {
   const profile = choice(plan)
   let signed: EpicMap | undefined, txid: string | undefined
-  for await (const e of client.journal.forAttempt(code, attempt))
-    if (e.attempt === attempt) {
-      if (e.kind === 'signed') {
-        signed = e.detail
-        txid = e.txid
-      }
-      if (e.kind === 'submitted' && txid === e.txid) return txid!
+  for await (const e of client.journal.forAttempt(code, attempt)) {
+    if (e.kind === 'signed') {
+      signed = e.detail
+      txid = e.txid
     }
+    if (e.kind === 'submitted' && txid === e.txid) return txid!
+  }
   check(
     signed &&
       txid &&
@@ -318,13 +315,12 @@ export async function publishChainPayment(
   if (!(await alreadyPublished(tx))) {
     const r = await resolveChain(client, code, plan)
     check(r.tx.id('hex') === signed.issuance, 'wrong issuance')
-    for (const mode of walletModes(r.option))
-      await client.scope(
-        decodeCode(code).scheme,
-        profile,
-        plan.kind === 'cancel-invoice' ? 'issuer' : 'payer',
-        mode
-      )
+    await client.scopes(
+      decodeCode(code).scheme,
+      profile,
+      plan.kind === 'cancel-invoice' ? 'issuer' : 'payer',
+      walletModes(r.option)
+    )
     await client.publishSpend(tx, profile)
   }
   await client.journal.transition(code, attempt, ['signed'], {

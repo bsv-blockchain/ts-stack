@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import { Transaction } from '@bsv/sdk/transaction'
 import {
   check,
@@ -75,9 +76,9 @@ export class WalletInvoiceIssuer implements Pick<InvoiceIssuerPorts, 'reserve' |
           this.scheme === 'epic-unsafe' || this.reservationScopes.length > 0,
           'missing invoice reservation scope'
         )
-        for (const s of this.reservationScopes)
-          for (const mode of [s.mode, s.visibility])
-            await this.client.scope(this.scheme, s.profile, 'issuer', mode)
+        await eachInOrder(this.reservationScopes, s =>
+          this.client.scopes(this.scheme, s.profile, 'issuer', [s.mode, s.visibility])
+        )
       }
       anchor = await this.client.createAnchor(attempt)
     }

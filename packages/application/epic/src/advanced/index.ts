@@ -12,6 +12,12 @@ export * from './crowdfunding.js'
 export * from './fixed-invoice.js'
 export * from './swap.js'
 
+const compilers = new Map([
+  [URI + 'crowdfund', campaignOutputs],
+  [URI + 'auction', auctionOutputs],
+  [URI + 'fixed-key-invoice', fixedInvoiceOutputs]
+])
+
 export function validateAdvancedRegistration(tx: Transaction, payload: Bytes): void {
   const r = readRegistration(tx)
   requireValue(same(r.bytes, payload), 'Payload differs from transaction')
@@ -20,14 +26,7 @@ export function validateAdvancedRegistration(tx: Transaction, payload: Bytes): v
     swapLotPKH(tx, payload)
     return
   }
-  const compiler =
-    profile === URI + 'crowdfund'
-      ? campaignOutputs
-      : profile === URI + 'fixed-key-invoice'
-        ? fixedInvoiceOutputs
-        : profile === URI + 'auction'
-          ? auctionOutputs
-          : undefined
+  const compiler = typeof profile === 'string' ? compilers.get(profile) : undefined
   requireValue(compiler, 'Unsupported advanced profile')
   requireValue(
     compiler(payload).every(

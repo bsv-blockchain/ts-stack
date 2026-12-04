@@ -196,3 +196,16 @@ test('certified dispatch requires a current exact decision and retains withdrawa
   await assert.rejects(requireScope(undefined, 'epic', scope.profile, 'payer', 'direct'))
   await requireScope(undefined, 'epic-unsafe', scope.profile, 'payer', 'direct')
 })
+
+test('canonical strings retain Unicode scalar values and reject isolated UTF-16 surrogates', () => {
+  for (const valid of ['a🍺b', String.fromCodePoint(0xfeff, 0x10ffff), '�']) {
+    assert.equal(decodeCanonical(encodeCanonical(valid)), valid)
+  }
+  for (const invalid of [
+    String.fromCharCode(0xd800),
+    String.fromCharCode(0xdfff),
+    String.fromCharCode(0xd800, 65)
+  ]) {
+    assert.throws(() => encodeCanonical(invalid), /invalid DAG-CBOR string/)
+  }
+})

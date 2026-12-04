@@ -33,6 +33,7 @@ import {
   readRegistration,
   type EpicMap
 } from '../core/index.js'
+import { eachInOrder } from '../core/sequence.js'
 import { amount, bytes, exact, isAddressed, pubkey } from '../profiles/index.js'
 import {
   checkSignature,
@@ -219,6 +220,98 @@ async function lifecycle(
   return s.anchor
 }
 
+interface PaymentRemittance {
+  output: InternalizeOutput
+  protocolID: WalletProtocol
+  keyID: string
+}
+function bsvRemittance(receipt: EpicMap, index: number, expectedSender: string): PaymentRemittance {
+  exact(receipt, ['outputIndex', 'protocol', 'paymentRemittance'])
+  const rem = receipt.paymentRemittance
+  check(receipt.protocol === 'wallet payment' && isMap(rem), 'invalid BRC-29 receipt')
+  exact(rem, ['senderIdentityKey', 'derivationPrefix', 'derivationSuffix'])
+  check(
+    toHex(pubkey(rem.senderIdentityKey)) === expectedSender &&
+      typeof rem.derivationPrefix === 'string' &&
+      typeof rem.derivationSuffix === 'string',
+    'invalid BRC-29 remittance'
+  )
+  const prefix = rem.derivationPrefix
+  const suffix = rem.derivationSuffix
+  const protocolID: WalletProtocol = [2, '3241645161d8']
+  const keyID = prefix + ' ' + suffix
+  const output: InternalizeOutput = {
+    outputIndex: index,
+    protocol: 'wallet payment',
+    paymentRemittance: {
+      derivationPrefix: prefix,
+      derivationSuffix: suffix,
+      senderIdentityKey: expectedSender
+    }
+  }
+  return { output, protocolID, keyID }
+}
+
+function colorRemittance(
+  receipt: EpicMap,
+  index: number,
+  expectedSender: string,
+  asset: string
+): PaymentRemittance {
+  exact(receipt, ['outputIndex', 'protocol', 'insertionRemittance'])
+  const rem = receipt.insertionRemittance
+  check(receipt.protocol === 'basket insertion' && isMap(rem), 'invalid BRC-207 receipt')
+  exact(rem, ['basket', 'customInstructions'], ['tags'])
+  check(
+    rem.basket === assetBasket(asset, 'value') &&
+      typeof rem.customInstructions === 'string' &&
+      new TextEncoder().encode(rem.customInstructions).length <= 1000,
+    'invalid asset basket or instructions'
+  )
+  const instructions = parseOutputJSON(rem.customInstructions, { bytes: 1000 })
+  check(isMap(instructions), 'invalid remittance JSON')
+  exact(
+    instructions,
+    ['version', 'assetId', 'derivationPrefix', 'derivationSuffix', 'senderIdentityKey'],
+    ['profileData']
+  )
+  if (instructions.profileData !== undefined)
+    check(
+      isMap(instructions.profileData) && !Object.keys(instructions.profileData).length,
+      'unsupported receipt profile data'
+    )
+  check(
+    instructions.version === 1 &&
+      instructions.assetId === asset &&
+      instructions.senderIdentityKey === expectedSender &&
+      typeof instructions.derivationPrefix === 'string' &&
+      typeof instructions.derivationSuffix === 'string',
+    'incorrect 1Color remittance'
+  )
+  const prefix = instructions.derivationPrefix
+  const suffix = instructions.derivationSuffix
+  const protocolID: WalletProtocol = colorProtocolID(asset, prefix, suffix)
+  const keyID = COLOR_KEY_ID
+  check(
+    rem.tags === undefined ||
+      (Array.isArray(rem.tags) &&
+        rem.tags.every(
+          t => typeof t === 'string' && !t.startsWith('p ') && !t.startsWith('color_')
+        )),
+    'invalid receipt tags'
+  )
+  const output: InternalizeOutput = {
+    outputIndex: index,
+    protocol: 'basket insertion',
+    insertionRemittance: {
+      basket: rem.basket,
+      customInstructions: rem.customInstructions,
+      ...(rem.tags === undefined ? {} : { tags: rem.tags as string[] })
+    }
+  }
+  return { output, protocolID, keyID }
+}
+
 async function paymentOutput(
   ports: ReceiverPorts,
   terms: CheckoutTerms,
@@ -243,89 +336,11 @@ async function paymentOutput(
     'missing beneficiary identity'
   )
   pubkey(asBytes(payee))
-  let prefix: string,
-    suffix: string,
-    protocolID: WalletProtocol,
-    keyID: string,
-    output: InternalizeOutput
   const units = amount(terms.amount, terms.asset)
-  if (terms.asset === 'bsv') {
-    exact(receipt, ['outputIndex', 'protocol', 'paymentRemittance'])
-    const rem = receipt.paymentRemittance
-    check(receipt.protocol === 'wallet payment' && isMap(rem), 'invalid BRC-29 receipt')
-    exact(rem, ['senderIdentityKey', 'derivationPrefix', 'derivationSuffix'])
-    check(
-      toHex(pubkey(rem.senderIdentityKey)) === expectedSender &&
-        typeof rem.derivationPrefix === 'string' &&
-        typeof rem.derivationSuffix === 'string',
-      'invalid BRC-29 remittance'
-    )
-    prefix = rem.derivationPrefix
-    suffix = rem.derivationSuffix
-    protocolID = [2, '3241645161d8']
-    keyID = prefix + ' ' + suffix
-    output = {
-      outputIndex: index,
-      protocol: 'wallet payment',
-      paymentRemittance: {
-        derivationPrefix: prefix,
-        derivationSuffix: suffix,
-        senderIdentityKey: expectedSender
-      }
-    }
-  } else {
-    exact(receipt, ['outputIndex', 'protocol', 'insertionRemittance'])
-    const rem = receipt.insertionRemittance
-    check(receipt.protocol === 'basket insertion' && isMap(rem), 'invalid BRC-207 receipt')
-    exact(rem, ['basket', 'customInstructions'], ['tags'])
-    check(
-      rem.basket === assetBasket(terms.asset, 'value') &&
-        typeof rem.customInstructions === 'string' &&
-        new TextEncoder().encode(rem.customInstructions).length <= 1000,
-      'invalid asset basket or instructions'
-    )
-    const instructions = parseOutputJSON(rem.customInstructions, { bytes: 1000 })
-    check(isMap(instructions), 'invalid remittance JSON')
-    exact(
-      instructions,
-      ['version', 'assetId', 'derivationPrefix', 'derivationSuffix', 'senderIdentityKey'],
-      ['profileData']
-    )
-    if (instructions.profileData !== undefined)
-      check(
-        isMap(instructions.profileData) && !Object.keys(instructions.profileData).length,
-        'unsupported receipt profile data'
-      )
-    check(
-      instructions.version === 1 &&
-        instructions.assetId === terms.asset &&
-        instructions.senderIdentityKey === expectedSender &&
-        typeof instructions.derivationPrefix === 'string' &&
-        typeof instructions.derivationSuffix === 'string',
-      'incorrect 1Color remittance'
-    )
-    prefix = instructions.derivationPrefix
-    suffix = instructions.derivationSuffix
-    protocolID = colorProtocolID(terms.asset, prefix, suffix)
-    keyID = COLOR_KEY_ID
-    check(
-      rem.tags === undefined ||
-        (Array.isArray(rem.tags) &&
-          rem.tags.every(
-            t => typeof t === 'string' && !t.startsWith('p ') && !t.startsWith('color_')
-          )),
-      'invalid receipt tags'
-    )
-    output = {
-      outputIndex: index,
-      protocol: 'basket insertion',
-      insertionRemittance: {
-        basket: rem.basket,
-        customInstructions: rem.customInstructions,
-        ...(rem.tags === undefined ? {} : { tags: rem.tags as string[] })
-      }
-    }
-  }
+  const { output, protocolID, keyID } =
+    terms.asset === 'bsv'
+      ? bsvRemittance(receipt, index, expectedSender)
+      : colorRemittance(receipt, index, expectedSender, terms.asset)
   const derive = mode === 'direct' ? ports.wallet : new ProtoWallet('anyone')
   if (mode === 'direct')
     check(
@@ -375,7 +390,7 @@ function standardFundingKeyHash(tx: Transaction, n: number): string | undefined 
   return token?.pubKeyHash ? Utils.toHex(token.pubKeyHash) : undefined
 }
 
-async function assertFundingScope(tx: Transaction, n: number, ports: ReceiverPorts): Promise<void> {
+function assertFundingScope(tx: Transaction, n: number, ports: ReceiverPorts): Promise<void> {
   const expected = standardFundingKeyHash(tx, n)
   if (!expected) {
     check(ports.customFunding, 'unsupported custom funding signature scope')
@@ -389,6 +404,47 @@ async function assertFundingScope(tx: Transaction, n: number, ports: ReceiverPor
     'invalid funding witness'
   )
   checkSignature(Uint8Array.from(sig), Uint8Array.from(key), hash256(preimage(tx, n)), 0x41)
+  return Promise.resolve()
+}
+
+async function verifyColorDeployment(asset: string, ports: ReceiverPorts) {
+  check(ports.color, '1Color evidence unavailable')
+  const deployment = ordinaryBeef(await ports.color.deployment(asset)).findAtomicTransaction(
+    asset.slice(0, 64)
+  )
+  check(deployment && (await deployment.verify(ports.chain)), 'invalid deploy evidence')
+  const deploy = readTokenOutput(deployment.outputs[0].lockingScript, {
+    txid: deployment.id('hex'),
+    vout: 0
+  })
+  check(
+    deploy?.deploy && deploy.assetId === asset && deploy.encoding === 'brc162',
+    'ineligible deployment'
+  )
+}
+
+function checkPaymentWitness(
+  tx: Transaction,
+  i: number,
+  registration: string,
+  ports: ReceiverPorts
+) {
+  if (outpoint(tx, i) !== registration) return assertFundingScope(tx, i, ports)
+  const chunks = tx.inputs[i].unlockingScript!.chunks
+  const witness = chunks[1]?.data
+  check(
+    chunks.length === 2 && chunks[0].op === 0 && witness && chunks[1].op === witness.length,
+    'invalid addressed marker witness'
+  )
+  const keys = readRegistration(tx.inputs[i].sourceTransaction!).suffix
+  checkSignature(Uint8Array.from(witness), keys.subarray(2, 35), hash256(preimage(tx, i)), 0x41)
+  return Promise.resolve()
+}
+
+function witnessSize(tx: Transaction, n: number, registration: string, ports: ReceiverPorts) {
+  if (outpoint(tx, n) === registration) return 75
+  if (standardFundingKeyHash(tx, n)) return 108
+  return ports.customFunding?.maxWitnessBytes(tx, n)
 }
 
 /** Size the actual ancestor graph, maximal witnesses, root authenticator and containing submit. */
@@ -402,12 +458,7 @@ function checkInvoiceWireSize(
   const projected = Transaction.fromBinary(tx.toBinary())
   for (const [n, i] of projected.inputs.entries()) {
     i.sourceTransaction = tx.inputs[n].sourceTransaction
-    const size =
-      outpoint(tx, n) === terms.registration
-        ? 75
-        : standardFundingKeyHash(tx, n)
-          ? 108
-          : ports.customFunding?.maxWitnessBytes(tx, n)
+    const size = witnessSize(tx, n, terms.registration, ports)
     check(
       typeof size === 'number' && Number.isSafeInteger(size) && size > 0 && size <= MAX_BODY,
       'invalid or missing witness size bound'
@@ -483,21 +534,7 @@ export class EpicReceiverBackend implements CheckoutBackend {
       colorOut = 0n,
       satoshis = 0n,
       unconfirmedFunding = 0
-    if (terms.asset !== 'bsv') {
-      check(ports.color, '1Color evidence unavailable')
-      const deployment = ordinaryBeef(
-        await ports.color.deployment(terms.asset)
-      ).findAtomicTransaction(terms.asset.slice(0, 64))
-      check(deployment && (await deployment.verify(ports.chain)), 'invalid deploy evidence')
-      const deploy = readTokenOutput(deployment.outputs[0].lockingScript, {
-        txid: deployment.id('hex'),
-        vout: 0
-      })
-      check(
-        deploy?.deploy && deploy.assetId === terms.asset && deploy.encoding === 'brc162',
-        'ineligible deployment'
-      )
-    }
+    if (terms.asset !== 'bsv') await verifyColorDeployment(terms.asset, ports)
     const scan = (o: (typeof tx.outputs)[number], txid: string, vout: number) => {
       check(
         Number.isSafeInteger(o.satoshis) && o.satoshis! >= 0 && o.satoshis! <= 2100000000000000,
@@ -521,7 +558,8 @@ export class EpicReceiverBackend implements CheckoutBackend {
       consumed = new Map<string, string>()
     let work = 0
     const inspectAncestors = async (root: Transaction) => {
-      const pending = [root]
+      const pending = [root],
+        unconfirmed: Transaction[] = []
       while (pending.length) {
         const parent = pending.pop()!,
           id = parent.id('hex')
@@ -529,25 +567,31 @@ export class EpicReceiverBackend implements CheckoutBackend {
         verified.add(id)
         check(verified.size <= 4096, 'BEEF ancestry limit')
         if (parent.merklePath) continue
-        await ports.assertFinal(parent)
+        uniqueInputs(parent)
+        unconfirmed.push(parent)
         for (const input of parent.inputs) {
           check(++work <= 16384, 'BEEF input limit')
           const point = sourceID(input) + '.' + input.sourceOutputIndex
           const owner = consumed.get(point)
           check(owner === undefined || owner === id, 'internal double spend')
           consumed.set(point, id)
-          const s = await ports.spend(sourceID(input), input.sourceOutputIndex)
-          check(
-            s === 'unspent' || (typeof s === 'object' && s.spender === id),
-            'missing or conflicting ancestor'
-          )
           check(input.sourceTransaction, 'missing signed ancestor')
           pending.push(input.sourceTransaction)
         }
-        uniqueInputs(parent)
       }
+      await eachInOrder(unconfirmed, async parent => {
+        const parentID = parent.id('hex')
+        await ports.assertFinal(parent)
+        await eachInOrder(parent.inputs, async input => {
+          const s = await ports.spend(sourceID(input), input.sourceOutputIndex)
+          check(
+            s === 'unspent' || (typeof s === 'object' && s.spender === parentID),
+            'missing or conflicting ancestor'
+          )
+        })
+      })
     }
-    for (const [i, input] of tx.inputs.entries()) {
+    await eachInOrder(tx.inputs, async (input, i) => {
       const prev = source(input),
         id = sourceID(input),
         point = outpoint(tx, i),
@@ -589,30 +633,9 @@ export class EpicReceiverBackend implements CheckoutBackend {
       }
       if (signed) {
         assertUnlocks(tx, i)
-        if (invoice || point === anchor) {
-          const chunks = input.unlockingScript!.chunks
-          if (point === terms.registration) {
-            const witness = chunks[1]?.data
-            check(
-              chunks.length === 2 &&
-                chunks[0].op === 0 &&
-                witness &&
-                chunks[1].op === witness.length,
-              'invalid addressed marker witness'
-            )
-            const keys = readRegistration(parent).suffix
-            checkSignature(
-              Uint8Array.from(witness),
-              keys.subarray(2, 35),
-              hash256(preimage(tx, i)),
-              0x41
-            )
-          } else {
-            await assertFundingScope(tx, i, ports)
-          }
-        }
+        if (invoice || point === anchor) await checkPaymentWitness(tx, i, terms.registration, ports)
       }
-    }
+    })
     tx.outputs.forEach((o, i) => {
       const token = scan(o, tx.id('hex'), i)
       check(!token?.deploy, 'unexpected deploy in payment')
@@ -677,6 +700,14 @@ export class EpicReceiverBackend implements CheckoutBackend {
     })
     return { txid: asBytes(tx.id('hex')), vout: output.outputIndex }
   }
+  private async publishBeforeDeadline(claim: Claim, tx: Transaction, id: string) {
+    await this.ports.assertActive(claim.code, claim.registration, claim.payer, claim.profile)
+    if (this.now() >= claim.until) return false
+    const ack = await this.ports.processor.publish(tx, claim.until)
+    if (ack?.accepted !== id) return false
+    const status = await this.ports.processor.status(id)
+    return typeof status === 'object' && status.accepted === id
+  }
   async publishOrRecover(claim: Claim): Promise<'pending' | 'accepted' | 'delivered'> {
     const { body, tx, receipt } = parseDelivery(claim.delivery),
       id = tx.id('hex')
@@ -687,7 +718,7 @@ export class EpicReceiverBackend implements CheckoutBackend {
     const terms: CheckoutTerms = { ...claim, option: false }
     const { ports } = this
     const anchor = await lifecycle(body, tx, claim.payer, claim.until, ports.lifecycleNetwork)
-    let status = await ports.processor.status(id)
+    const status = await ports.processor.status(id)
     const mined = tx.merklePath !== undefined && (await tx.merklePath.verify(id, ports.chain))
     if (!mined && (status === 'unknown' || (typeof status === 'object' && status.accepted !== id)))
       return 'pending'
@@ -701,14 +732,7 @@ export class EpicReceiverBackend implements CheckoutBackend {
       description: 'Receive EPIC payment'
     }
     Validation.validateInternalizeActionArgs(args)
-    if (!observed) {
-      await ports.assertActive(claim.code, claim.registration, claim.payer, claim.profile)
-      if (this.now() >= claim.until) return 'pending'
-      const ack = await ports.processor.publish(tx, claim.until)
-      if (ack?.accepted !== id) return 'pending'
-      status = await ports.processor.status(id)
-      if (typeof status !== 'object' || status.accepted !== id) return 'pending'
-    }
+    if (!observed && !(await this.publishBeforeDeadline(claim, tx, id))) return 'pending'
     if (isAddressed(claim.profile) && !(await ports.registrationSpend(tx))) return 'pending'
     if (claim.asset !== 'bsv' && !(await ports.color?.admit(claim.asset, tx, claim.vout)))
       return 'pending'

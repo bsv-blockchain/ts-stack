@@ -1,6 +1,14 @@
 import { Utils } from '@bsv/sdk/primitives'
 import { Transaction } from '@bsv/sdk/transaction'
-import { check, compare, decodeCode, encodeCanonical, isMap, type EpicMap } from '../core/index.js'
+import {
+  check,
+  compare,
+  decodeCode,
+  encodeCanonical,
+  isMap,
+  type EpicMap,
+  type EpicValue
+} from '../core/index.js'
 import {
   amount,
   bytes,
@@ -11,6 +19,7 @@ import {
   validateTerms
 } from '../profiles/index.js'
 import { EpicEndpointClient, inboxId, responseRevision } from '../protocol/client.js'
+import { verifyRoute } from '../protocol/authority.js'
 import { digest, hex, verifyRecord } from '../protocol/invoices.js'
 import { newEpicAttempt, walletModes, type EpicWalletClient } from './client.js'
 import { buildProtectedPayment, paymentDelivery, type ReservedPayment } from './payment.js'
@@ -60,29 +69,19 @@ export class EpicCheckoutClient {
       ].includes(profile),
       'unsupported checkout profile'
     )
-    const payee = pubkey(t.payee)
-    let key = payee
-    const f = t.facilitator
-    check((mode === 'facilitated') === (f !== undefined), 'incorrect checkout route')
-    if (f !== undefined) {
-      check(isMap(f), 'invalid facilitator')
-      key = pubkey(f.key)
-      await verifyRecord(
-        this.client.wallet,
-        'epic delivery route',
-        r.registration.payload.c,
-        encodeCanonical([
-          'EPIC delegation v1',
-          binary(this.client.chain.genesis),
-          r.registration.payload.c,
-          { ...t, facilitator: { key } }
-        ]),
-        payee,
-        f.sig
-      )
-    }
+    const {
+      beneficiary: payee,
+      key,
+      mode: verifiedMode
+    } = await verifyRoute(
+      this.client.wallet,
+      binary(this.client.chain.genesis),
+      r.registration.payload.c,
+      t
+    )
+    check(mode === verifiedMode, 'incorrect checkout route')
     amount(policy.amount, policy.asset)
-    if (t.amount !== undefined)
+    if (Object.hasOwn(t, 'amount'))
       check(
         t.amount === policy.amount && hex(pubkey(t.payer)) === this.client.identityKey,
         'wrong invoice principal or amount'
@@ -109,7 +108,7 @@ export class EpicCheckoutClient {
       request,
       amount: policy.amount,
       asset: policy.asset,
-      ...(t.expires !== undefined ? { expires: t.expires } : {})
+      ...(Object.hasOwn(t, 'expires') ? { expires: t.expires } : {})
     }
     await this.client.journal.transition(r.code, attempt, [undefined], {
       kind: 'created',
@@ -139,112 +138,79 @@ export class EpicCheckoutClient {
     if (forRelease) await this.client.scope(decodeCode(code).scheme, profile, 'payer', mode)
     return events
   }
-  private async reserve(
+  private async presentPolicy(
     code: string,
     attempt: string,
     route: EpicMap,
-    disclosure?: CheckoutDisclosure,
-    retry = false
-  ): Promise<void> {
-    check(isMap(route.request), 'invalid stored request')
+    frame: EpicMap,
+    disclosure?: CheckoutDisclosure
+  ) {
+    const policy = frame.challenge
+    check(isMap(policy), 'missing disclosure policy')
+    const { validatePolicy } = await import('../protocol/policy.js')
+    validatePolicy(policy, this.now())
+    const request = route.request
     check(
-      typeof route.profile === 'string' && Array.isArray(route.scopes),
-      'missing checkout scope'
+      isMap(request) &&
+        compare(bytes(policy.code, 20), bytes(request.code, 20)) === 0 &&
+        compare(bytes(policy.attempt, 32), binary(attempt)) === 0 &&
+        policy.profile === route.profile &&
+        hex(pubkey(policy.subject)) === this.client.identityKey,
+      'policy challenge does not match checkout'
     )
-    for (const feature of route.scopes)
-      await this.client.scope(decodeCode(code).scheme, route.profile, 'payer', String(feature))
-    const prior = await this.events(code, attempt)
-    const last = prior[prior.length - 1]
-    const challenged = [...prior].reverse().find(e => e.detail.policyStage === 'challenge')
-      ?.detail.response
-    const previousChallenge =
-      isMap(challenged) && isMap(challenged.challenge) ? challenged.challenge : undefined
-    const challengeExpired =
-      previousChallenge !== undefined && Number(previousChallenge.expires) <= this.now()
-    check(last.kind !== 'declined', 'disclosure was declined for this attempt')
-    let verifiedChallenge =
-      last.detail.policyStage === 'verified' ? last.detail.challenge : undefined
-    const handle = async (frame: EpicMap) => {
-      const policy = frame.challenge
-      check(isMap(policy), 'missing disclosure policy')
-      const { validatePolicy } = await import('../protocol/policy.js')
-      validatePolicy(policy, this.now())
-      const request = route.request
+    check(
+      disclosure && compare(pubkey(disclosure.verifier), pubkey(policy.verifier)) === 0,
+      'approved disclosure verifier required'
+    )
+    await this.client.scope(decodeCode(code).scheme, String(route.profile), 'subject', 'disclosure')
+    const verdict = await disclosure.present(policy)
+    exact(verdict, ['state', 'challenge'])
+    check(
+      compare(bytes(verdict.challenge, 32), bytes(policy.challenge, 32)) === 0 &&
+        ['verified', 'declined', 'insufficient'].includes(String(verdict.state)),
+      'unbound disclosure result'
+    )
+    const verified = verdict.state === 'verified'
+    await this.client.journal.transition(code, attempt, ['interaction'], {
+      kind: verified ? 'interaction' : 'declined',
+      time: Date.now(),
+      detail: { policyStage: verdict.state, challenge: policy.challenge }
+    })
+    check(verified, 'disclosure declined or insufficient')
+    return policy.challenge
+  }
+
+  private checkChallengeRevision(
+    challenged: EpicValue | undefined,
+    reply: EpicMap,
+    previousChallenge: EpicMap | undefined,
+    challengeExpired: boolean
+  ) {
+    if (isMap(challenged)) {
+      if (compare(encodeCanonical(challenged), encodeCanonical(reply)) === 0)
+        throw new Error('Verified disclosure decision pending at endpoint')
       check(
-        isMap(request) &&
-          compare(bytes(policy.code, 20), bytes(request.code, 20)) === 0 &&
-          compare(bytes(policy.attempt, 32), binary(attempt)) === 0 &&
-          policy.profile === route.profile &&
-          hex(pubkey(policy.subject)) === this.client.identityKey,
-        'policy challenge does not match checkout'
+        challengeExpired &&
+          previousChallenge &&
+          isMap(reply.challenge) &&
+          Number(reply.rev) > Number(challenged.rev) &&
+          compare(bytes(previousChallenge.challenge, 32), bytes(reply.challenge.challenge, 32)) !==
+            0,
+        'changed disclosure challenge'
       )
-      check(
-        disclosure && compare(pubkey(disclosure.verifier), pubkey(policy.verifier)) === 0,
-        'approved disclosure verifier required'
-      )
-      await this.client.scope(
-        decodeCode(code).scheme,
-        String(route.profile),
-        'subject',
-        'disclosure'
-      )
-      const verdict = await disclosure.present(policy)
-      exact(verdict, ['state', 'challenge'])
-      check(
-        compare(bytes(verdict.challenge, 32), bytes(policy.challenge, 32)) === 0 &&
-          ['verified', 'declined', 'insufficient'].includes(String(verdict.state)),
-        'unbound disclosure result'
-      )
-      const verified = verdict.state === 'verified'
-      await this.client.journal.transition(code, attempt, ['interaction'], {
-        kind: verified ? 'interaction' : 'declined',
-        time: Date.now(),
-        detail: { policyStage: verdict.state, challenge: policy.challenge }
-      })
-      check(verified, 'disclosure declined or insufficient')
-      verifiedChallenge = policy.challenge
-    }
-    // Recover an interrupted decision from the presentation outbox before a server can offer
-    // ready, even if the prior private presentation succeeded and its response was lost.
-    if (isMap(challenged) && !challengeExpired && last.detail.policyStage !== 'verified')
-      await handle(challenged)
-    const reply = await this.endpoint(route).exchange(route.request)
-    if (reply.state === 'policy-required') {
-      exact(
-        reply,
-        ['state', 'code', 'attempt', 'rev', 'challenge'],
-        route.request.profile ? ['profile'] : []
-      )
-      if (isMap(challenged)) {
-        if (compare(encodeCanonical(challenged), encodeCanonical(reply)) === 0)
-          throw new Error('Verified disclosure decision pending at endpoint')
-        check(
-          challengeExpired &&
-            previousChallenge &&
-            isMap(reply.challenge) &&
-            Number(reply.rev) > Number(challenged.rev) &&
-            compare(
-              bytes(previousChallenge.challenge, 32),
-              bytes(reply.challenge.challenge, 32)
-            ) !== 0,
-          'changed disclosure challenge'
-        )
-        responseRevision(challenged, reply)
-      } else responseRevision(undefined, reply)
-      check(!retry, 'unexpected repeated disclosure challenge')
-      await this.client.journal.transition(
-        code,
-        attempt,
-        [challenged ? 'interaction' : 'created'],
-        {
-          kind: 'interaction',
-          time: Date.now(),
-          detail: { policyStage: 'challenge', response: reply }
-        }
-      )
-      await handle(reply)
-      return await this.reserve(code, attempt, route, disclosure, true)
-    }
+      responseRevision(challenged, reply)
+    } else responseRevision(undefined, reply)
+  }
+
+  private checkReady(
+    route: EpicMap,
+    request: EpicMap,
+    reply: EpicMap,
+    challenged: EpicValue | undefined,
+    previousChallenge: EpicMap | undefined,
+    verifiedChallenge: EpicValue | undefined,
+    challengeExpired: boolean
+  ) {
     if (challenged) {
       check(
         isMap(challenged) &&
@@ -261,22 +227,88 @@ export class EpicCheckoutClient {
     exact(
       reply,
       ['code', 'attempt', 'amount', 'until', 'rev', 'state'],
-      [...(route.request.profile ? ['profile'] : []), ...(route.request.asset ? ['asset'] : [])]
+      [...(request.profile ? ['profile'] : []), ...(request.asset ? ['asset'] : [])]
     )
     const now = this.now()
     check(
       reply.state === 'ready' &&
         reply.amount === route.amount &&
-        reply.asset === route.request.asset &&
+        reply.asset === request.asset &&
         typeof reply.until === 'number' &&
         Number.isSafeInteger(reply.until) &&
         reply.until > now &&
         reply.until <= now + 300 &&
-        (route.expires === undefined ||
+        (!Object.hasOwn(route, 'expires') ||
           (typeof route.expires === 'number' && reply.until <= route.expires)),
       'incorrect or expired ready response'
     )
     responseRevision(undefined, reply)
+  }
+
+  private async reserve(
+    code: string,
+    attempt: string,
+    route: EpicMap,
+    disclosure?: CheckoutDisclosure,
+    retry = false
+  ): Promise<void> {
+    check(isMap(route.request), 'invalid stored request')
+    check(
+      typeof route.profile === 'string' && Array.isArray(route.scopes),
+      'missing checkout scope'
+    )
+    await this.client.scopes(
+      decodeCode(code).scheme,
+      route.profile,
+      'payer',
+      route.scopes.map(String)
+    )
+    const prior = await this.events(code, attempt)
+    const last = prior.at(-1)!
+    const challenged = [...prior].reverse().find(e => e.detail.policyStage === 'challenge')
+      ?.detail.response
+    const previousChallenge =
+      isMap(challenged) && isMap(challenged.challenge) ? challenged.challenge : undefined
+    const challengeExpired =
+      previousChallenge !== undefined && Number(previousChallenge.expires) <= this.now()
+    check(last.kind !== 'declined', 'disclosure was declined for this attempt')
+    let verifiedChallenge =
+      last.detail.policyStage === 'verified' ? last.detail.challenge : undefined
+    // Recover an interrupted decision from the presentation outbox before a server can offer
+    // ready, even if the prior private presentation succeeded and its response was lost.
+    if (isMap(challenged) && !challengeExpired && last.detail.policyStage !== 'verified')
+      verifiedChallenge = await this.presentPolicy(code, attempt, route, challenged, disclosure)
+    const reply = await this.endpoint(route).exchange(route.request)
+    if (reply.state === 'policy-required') {
+      exact(
+        reply,
+        ['state', 'code', 'attempt', 'rev', 'challenge'],
+        route.request.profile ? ['profile'] : []
+      )
+      this.checkChallengeRevision(challenged, reply, previousChallenge, challengeExpired)
+      check(!retry, 'unexpected repeated disclosure challenge')
+      await this.client.journal.transition(
+        code,
+        attempt,
+        [challenged ? 'interaction' : 'created'],
+        {
+          kind: 'interaction',
+          time: Date.now(),
+          detail: { policyStage: 'challenge', response: reply }
+        }
+      )
+      await this.presentPolicy(code, attempt, route, reply, disclosure)
+      return await this.reserve(code, attempt, route, disclosure, true)
+    }
+    this.checkReady(
+      route,
+      route.request,
+      reply,
+      challenged,
+      previousChallenge,
+      verifiedChallenge,
+      challengeExpired
+    )
     await this.client.journal.transition(code, attempt, ['created', 'interaction'], {
       kind: 'prepared',
       time: Date.now(),
@@ -290,7 +322,7 @@ export class EpicCheckoutClient {
     disclosure?: CheckoutDisclosure
   ): Promise<void> {
     const events = await this.events(code, attempt)
-    const last = events[events.length - 1]
+    const last = events.at(-1)!
     check(last.kind !== 'declined', 'disclosure was declined for this attempt')
     if (last.kind === 'created' || last.kind === 'interaction')
       await this.reserve(code, attempt, events[0].detail, disclosure)
@@ -298,9 +330,9 @@ export class EpicCheckoutClient {
   async sign(code: string, attempt: string, policy: CheckoutPolicy): Promise<void> {
     const events = await this.events(code, attempt)
     const route = events[0].detail,
-      ready = events[events.length - 1].detail.response
+      ready = events.at(-1)!.detail.response
     check(
-      events[events.length - 1].kind === 'prepared' &&
+      events.at(-1)!.kind === 'prepared' &&
         isMap(ready) &&
         typeof ready.until === 'number' &&
         typeof route.profile === 'string' &&
@@ -338,6 +370,94 @@ export class EpicCheckoutClient {
         return reply
       }
     })
+  }
+
+  private previousReservation(events: EpicActivity[], reply: EpicMap) {
+    const recorded = [...events]
+      .reverse()
+      .map(e => e.detail.response)
+      .find(isMap)
+    const prior = events
+      .map(e => e.detail.response)
+      .filter(isMap)
+      .find(v => v.rev === reply.rev)
+    check(
+      prior && compare(encodeCanonical(prior), encodeCanonical(reply)) === 0,
+      'changed reservation status'
+    )
+    return responseRevision(recorded, reply)!
+  }
+
+  private async checkSettlement(
+    route: EpicMap,
+    base: EpicMap,
+    reply: EpicMap,
+    signedTxid: string,
+    delivery: Uint8Array
+  ) {
+    check(typeof route.profile === 'string', 'missing settlement profile')
+    const txid = binary(signedTxid),
+      chain = binary(this.client.chain.genesis)
+    if (['pending', 'delivered', 'accepted'].includes(String(reply.state))) {
+      check(
+        compare(bytes(reply.txid, 32), txid) === 0 && reply.vout === 0,
+        'unrelated settlement receipt'
+      )
+      check(
+        reply.state !== 'delivered' || route.mode === 'facilitated',
+        'unexpected direct delivery'
+      )
+      const facilitated = route.mode === 'facilitated' && reply.state === 'accepted'
+      exact(
+        reply,
+        ['code', 'attempt', 'state', 'rev', 'txid', 'vout', ...(facilitated ? ['proof'] : [])],
+        base.profile ? ['profile'] : []
+      )
+      if (facilitated) {
+        const proof = reply.proof
+        check(isMap(proof), 'missing beneficiary proof')
+        exact(proof, ['id', 'sig', 'deliveryHash'])
+        const hash = digest(delivery),
+          id = inboxId(
+            chain,
+            bytes(base.code, 20),
+            bytes(base.attempt, 32),
+            route.profile,
+            txid,
+            0,
+            hash
+          )
+        check(
+          compare(bytes(proof.deliveryHash, 32), hash) === 0 &&
+            compare(bytes(proof.id, 32), id) === 0,
+          'incorrect delivered artifact'
+        )
+        await verifyRecord(
+          this.client.wallet,
+          'epic delivery ack',
+          id,
+          encodeCanonical([
+            'EPIC accepted v1',
+            chain,
+            base.code,
+            base.attempt,
+            route.profile,
+            id,
+            txid,
+            0
+          ]),
+          pubkey(route.payee),
+          proof.sig
+        )
+      }
+    } else {
+      check(
+        reply.state === 'closed' &&
+          ['expired', 'revoked', 'invalid-settlement', 'conflicted'].includes(String(reply.reason)),
+        'unexpected settlement status'
+      )
+      exact(reply, ['code', 'attempt', 'state', 'rev', 'reason'], base.profile ? ['profile'] : [])
+    }
   }
 
   /** Persist the exact delivery before first submission; retry those bytes after any timeout. */
@@ -387,8 +507,12 @@ export class EpicCheckoutClient {
     }
     if (operation === 'submit') {
       check(Array.isArray(signed.detail.scopes), 'unknown release scope')
-      for (const feature of signed.detail.scopes)
-        await this.client.scope(decodeCode(code).scheme, route.profile, 'payer', String(feature))
+      await this.client.scopes(
+        decodeCode(code).scheme,
+        route.profile,
+        'payer',
+        signed.detail.scopes.map(String)
+      )
     }
     const reply = await this.endpoint(route).exchange({
       op: operation,
@@ -396,89 +520,11 @@ export class EpicCheckoutClient {
       ...(operation === 'submit' ? { delivery } : {})
     })
     if (reply.state === 'error') return reply
-    if (reply.state === 'ready' || reply.state === 'authorized') {
-      const recorded = [...events]
-        .reverse()
-        .map(e => e.detail.response)
-        .find(isMap)
-      const prior = events
-        .map(e => e.detail.response)
-        .filter(isMap)
-        .find(v => v.rev === reply.rev)
-      check(
-        prior && compare(encodeCanonical(prior), encodeCanonical(reply)) === 0,
-        'changed reservation status'
-      )
-      return responseRevision(recorded, reply)!
-    }
-    const txid = binary(signed.txid),
-      chain = binary(this.client.chain.genesis)
-    if (['pending', 'delivered', 'accepted'].includes(String(reply.state))) {
-      check(
-        compare(bytes(reply.txid, 32), txid) === 0 && reply.vout === 0,
-        'unrelated settlement receipt'
-      )
-      check(
-        reply.state !== 'delivered' || route.mode === 'facilitated',
-        'unexpected direct delivery'
-      )
-      const facilitated = route.mode === 'facilitated' && reply.state === 'accepted'
-      exact(
-        reply,
-        ['code', 'attempt', 'state', 'rev', 'txid', 'vout', ...(facilitated ? ['proof'] : [])],
-        route.request.profile ? ['profile'] : []
-      )
-      if (facilitated) {
-        const proof = reply.proof
-        check(isMap(proof), 'missing beneficiary proof')
-        exact(proof, ['id', 'sig', 'deliveryHash'])
-        const hash = digest(delivery),
-          id = inboxId(
-            chain,
-            bytes(base.code, 20),
-            bytes(base.attempt, 32),
-            route.profile,
-            txid,
-            0,
-            hash
-          )
-        check(
-          compare(bytes(proof.deliveryHash, 32), hash) === 0 &&
-            compare(bytes(proof.id, 32), id) === 0,
-          'incorrect delivered artifact'
-        )
-        await verifyRecord(
-          this.client.wallet,
-          'epic delivery ack',
-          id,
-          encodeCanonical([
-            'EPIC accepted v1',
-            chain,
-            base.code,
-            base.attempt,
-            route.profile,
-            id,
-            txid,
-            0
-          ]),
-          pubkey(route.payee),
-          proof.sig
-        )
-      }
-    } else {
-      check(
-        reply.state === 'closed' &&
-          ['expired', 'revoked', 'invalid-settlement', 'conflicted'].includes(String(reply.reason)),
-        'unexpected settlement status'
-      )
-      exact(
-        reply,
-        ['code', 'attempt', 'state', 'rev', 'reason'],
-        route.request.profile ? ['profile'] : []
-      )
-    }
+    if (reply.state === 'ready' || reply.state === 'authorized')
+      return this.previousReservation(events, reply)
+    await this.checkSettlement(route, base, reply, signed.txid, delivery)
     const updated = await this.events(code, attempt, false)
-    const last = updated[updated.length - 1]
+    const last = updated.at(-1)!
     const old = [...updated]
       .reverse()
       .map(e => e.detail.response)
@@ -486,11 +532,7 @@ export class EpicCheckoutClient {
     const current = responseRevision(old, reply)
     if (current !== reply || old?.rev === reply.rev) return current!
     const kind: ActivityKind =
-      reply.state === 'accepted'
-        ? 'accepted'
-        : reply.state === 'delivered'
-          ? 'delivered'
-          : 'pending'
+      reply.state === 'accepted' || reply.state === 'delivered' ? reply.state : 'pending'
     // A closed reply alone cannot release an already exported signed settlement.
     await this.client.journal.transition(
       code,

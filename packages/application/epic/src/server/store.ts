@@ -1,7 +1,6 @@
-import { check, encodeCanonical, type EpicScheme } from '../core/index.js'
+import { check, encodeCanonical, type EpicScheme, type EpicMap } from '../core/index.js'
 import { bytes } from '../profiles/terms.js'
 import { digest, hex } from '../protocol/invoices.js'
-import { type EpicMap } from '../core/index.js'
 /** All reads and writes in the callback must commit together or roll back. */
 export interface AttemptTransaction {
   getBytes(key: string): Uint8Array | undefined

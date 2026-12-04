@@ -22,29 +22,38 @@ export async function readBody(response: Pick<Response, 'headers' | 'body'>): Pr
   }
   const reader = response.body?.getReader()
   check(reader, 'missing body')
-  let total = 0
-  const parts: Uint8Array[] = []
-  try {
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) break
-      total += next.value.length
-      if (total > MAX_BODY) {
-        await reader.cancel()
-        throw new EpicSizeError('EPIC body too large')
+  // Accept native fetch readers even on platforms without a WritableStream implementation.
+  const chunks: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]() {
+      return {
+        async next(): Promise<IteratorResult<Uint8Array>> {
+          const { done, value } = await reader.read()
+          return done ? { done: true, value: undefined } : { done: false, value }
+        }
       }
-      parts.push(next.value)
     }
+  }
+  let used = 0,
+    result = new Uint8Array(0),
+    complete = false
+  try {
+    for await (const chunk of chunks) {
+      const end = used + chunk.length
+      if (end > MAX_BODY) throw new EpicSizeError('EPIC body too large')
+      if (end > result.length) {
+        const larger = new Uint8Array(Math.min(MAX_BODY, Math.max(256, end, result.length * 2)))
+        larger.set(result.subarray(0, used))
+        result = larger
+      }
+      result.set(chunk, used)
+      used = end
+    }
+    complete = true
+    return result.subarray(0, used)
   } finally {
+    if (!complete) await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
-  const data = new Uint8Array(total)
-  let at = 0
-  for (const p of parts) {
-    data.set(p, at)
-    at += p.length
-  }
-  return data
 }
 export class EpicEndpointClient {
   readonly #auth: AuthFetch
@@ -63,7 +72,11 @@ export class EpicEndpointClient {
     const transport: typeof fetch = async (input, init) => {
       const response = await publicFetch(input, { ...init, redirect: 'error' })
       // BRC-104 verifies the body and returns signed headers only. Check the wire media type at its HTTP boundary.
-      if (String(input) === url && response.status === 200)
+      let requestedUrl: string
+      if (typeof input === 'string') requestedUrl = input
+      else if (input instanceof URL) requestedUrl = input.href
+      else requestedUrl = input.url
+      if (requestedUrl === url && response.status === 200)
         check(
           response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === MEDIA,
           'invalid EPIC response media type'

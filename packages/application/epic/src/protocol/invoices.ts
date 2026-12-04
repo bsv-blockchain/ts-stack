@@ -125,6 +125,26 @@ export function invoiceCommitments(context: InvoiceContext, terms: EpicMap[], sa
   }
   return terms.map((t, i) => [t.profile, termsCommitment(context, t, salts[i])])
 }
+function openingFields(option: EpicMap, view?: PrivateKey): EpicValue[] {
+  if (option.public === true) {
+    return [option.q, option.L, option.salt, option.terms, option.sig]
+  } else {
+    check(view && Array.isArray(option.boxes), 'invoice viewing key required')
+    const key = view.toPublicKey().toString(),
+      boxes = option.boxes.filter(
+        (v): v is Uint8Array => v instanceof Uint8Array && hex(v.subarray(37, 70)) === key
+      )
+    check(boxes.length === 1, 'invoice viewer mismatch')
+    const record = openBox(boxes[0], view)
+    check(Array.isArray(record) && record.length === 5, 'invalid invoice opening')
+    return record
+  }
+}
+function viewerRole(identity: string, payer: Uint8Array, merchant: Uint8Array) {
+  if (identity === hex(payer)) return 'payer'
+  if (identity === hex(merchant)) return 'payee'
+  throw new Error('wallet is not a full invoice viewer')
+}
 export function openInvoiceOption(args: {
   option: EpicMap
   uris: string[]
@@ -138,20 +158,7 @@ export function openInvoiceOption(args: {
   return verify()
   async function verify() {
     const { option, uris, index, context, merchant, wallet, now } = args
-    let q: EpicValue, L: EpicValue, salt: EpicValue, t: EpicValue, sig: EpicValue
-    if (option.public === true) {
-      ;({ q, L, salt, terms: t, sig } = option)
-    } else {
-      check(args.view && Array.isArray(option.boxes), 'invoice viewing key required')
-      const key = args.view.toPublicKey().toString(),
-        boxes = option.boxes.filter(
-          (v): v is Uint8Array => v instanceof Uint8Array && hex(v.subarray(37, 70)) === key
-        )
-      check(boxes.length === 1, 'invoice viewer mismatch')
-      const record = openBox(boxes[0], args.view)
-      check(Array.isArray(record) && record.length === 5, 'invalid invoice opening')
-      ;[q, L, salt, t, sig] = record
-    }
+    const [q, L, salt, t, sig] = openingFields(option, args.view)
     check(
       Array.isArray(L) &&
         L.length === uris.length &&
@@ -178,8 +185,7 @@ export function openInvoiceOption(args: {
     validateTerms(t, invoiceSuffix(context.settleKey, context.cancelKey), { now })
     const self = (await wallet.getPublicKey({ identityKey: true })).publicKey,
       payer = pubkey(t.payer)
-    const role = self === hex(payer) ? 'payer' : self === hex(merchant) ? 'payee' : undefined
-    check(role, 'wallet is not a full invoice viewer')
+    const role = viewerRole(self, payer, merchant)
     const keys = await deriveInvoiceKeys(
       wallet,
       context.q,

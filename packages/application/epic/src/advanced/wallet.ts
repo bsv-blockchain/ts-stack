@@ -89,6 +89,59 @@ interface Operation {
   counterparty?: string
   facilitator?: string
 }
+function plannedTransaction(a: AdvancedArtifact): Transaction | undefined {
+  if (a.kind === 'bid') return Transaction.fromBinary(a.bytes)
+  if (a.kind !== 'fill') return
+  const f = decodeCanonical(a.bytes)
+  check(isMap(f) && f.tx instanceof Uint8Array, 'invalid signed swap')
+  return Transaction.fromBinary(f.tx)
+}
+type Pledge = ReturnType<typeof decodePledge>
+function checkConflictingSpend(
+  tx: Transaction,
+  a: AdvancedArtifact,
+  planned: Transaction | undefined,
+  pledge: Pledge | undefined
+) {
+  if (a.kind === 'bid') check(tx.id('hex') !== a.txid, 'original bid is not a conflicting spend')
+  if (pledge)
+    check(
+      !tx.inputs.some(
+        i =>
+          same(pledge.source, outpoint(i)) &&
+          i.unlockingScript?.chunks.some(c => c.data && same(c.data, pledge.sig))
+      ),
+      'pledged signature in purported competing spend'
+    )
+  if (a.kind === 'fill' && planned)
+    check(!matchesSwapFill(planned, tx), 'completed swap is not a conflicting spend')
+  const points = planned?.inputs.map(outpoint) ?? (pledge ? [pledge.source] : [])
+  check(
+    tx.inputs.some(i => points.some(p => same(p, outpoint(i)))),
+    'unrelated competing spend'
+  )
+}
+function checkPledgePayment(tx: Transaction, pledge: Pledge, terms: EpicMap | undefined) {
+  const outputs = terms?.outputs
+  check(
+    Array.isArray(outputs) &&
+      tx.version === 1 &&
+      tx.lockTime === 0 &&
+      tx.outputs.length === 2 &&
+      tx.outputs.every((o, n) => {
+        const actual = outputs[n]
+        return actual instanceof Uint8Array && same(outputBytes(o), actual)
+      }),
+    'incorrect crowdfunding settlement outputs'
+  )
+  const matches = tx.inputs.filter(i => same(outpoint(i), pledge.source))
+  check(
+    matches.length === 1 &&
+      matches[0].unlockingScript?.chunks.some(c => c.data && same(c.data, pledge.sig)),
+    'missing pledged signature'
+  )
+  tx.inputs.forEach((_, n) => verifyInput(tx, n))
+}
 export class EpicAdvancedWallet {
   constructor(
     readonly client: EpicWalletClient,
@@ -97,7 +150,7 @@ export class EpicAdvancedWallet {
   ) {}
   async #scope(o: Operation) {
     const { scheme } = decodeCode(o.code)
-    for (const mode of o.modes) await this.client.scope(scheme, o.profile, o.role, mode)
+    await Promise.all(o.modes.map(mode => this.client.scope(scheme, o.profile, o.role, mode)))
   }
   async #signed(
     o: Operation,
@@ -449,58 +502,14 @@ export class EpicAdvancedWallet {
   ) {
     const a = await this.recover(code, attempt)
     check(a, 'missing source artifact')
-    const signed = a.kind === 'fill' ? decodeCanonical(a.bytes) : undefined
-    const planned =
-      a.kind === 'bid'
-        ? Transaction.fromBinary(a.bytes)
-        : isMap(signed) && signed.tx instanceof Uint8Array
-          ? Transaction.fromBinary(signed.tx)
-          : undefined
+    const planned = plannedTransaction(a)
     const pledge = a.kind === 'pledge' ? decodePledge(a.bytes) : undefined
-    if (state === 'conflicted') {
-      if (a.kind === 'bid')
-        check(tx.id('hex') !== a.txid, 'original bid is not a conflicting spend')
-      if (pledge)
-        check(
-          !tx.inputs.some(
-            i =>
-              same(pledge.source, outpoint(i)) &&
-              i.unlockingScript?.chunks.some(c => c.data && same(c.data, pledge.sig))
-          ),
-          'pledged signature in purported competing spend'
-        )
-      if (a.kind === 'fill' && planned)
-        check(!matchesSwapFill(planned, tx), 'completed swap is not a conflicting spend')
-      const points = planned?.inputs.map(outpoint) ?? (pledge ? [pledge.source] : [])
-      check(
-        tx.inputs.some(i => points.some(p => same(p, outpoint(i)))),
-        'unrelated competing spend'
-      )
-    } else if (pledge) {
+    if (state === 'conflicted') checkConflictingSpend(tx, a, planned, pledge)
+    else if (pledge) {
       let terms: EpicMap | undefined
       for await (const e of this.client.journal.forAttempt(code, attempt))
         if (e.kind === 'authorized' && isMap(e.detail.terms)) terms = e.detail.terms
-      check(
-        terms &&
-          Array.isArray(terms.outputs) &&
-          tx.version === 1 &&
-          tx.lockTime === 0 &&
-          tx.outputs.length === 2 &&
-          tx.outputs.every(
-            (o, n) =>
-              terms!.outputs instanceof Array &&
-              terms!.outputs[n] instanceof Uint8Array &&
-              same(outputBytes(o), terms!.outputs[n] as Bytes)
-          ),
-        'incorrect crowdfunding settlement outputs'
-      )
-      const matches = tx.inputs.filter(i => same(outpoint(i), pledge.source))
-      check(
-        matches.length === 1 &&
-          matches[0].unlockingScript?.chunks.some(c => c.data && same(c.data, pledge.sig)),
-        'missing pledged signature'
-      )
-      tx.inputs.forEach((_, n) => verifyInput(tx, n))
+      checkPledgePayment(tx, pledge, terms)
     } else if (a.kind === 'bid') check(tx.id('hex') === a.txid, 'different bid')
     else {
       check(planned, 'invalid signed swap')

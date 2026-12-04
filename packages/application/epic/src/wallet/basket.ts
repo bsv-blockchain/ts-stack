@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import { LocalKVStore } from '@bsv/sdk/kvstore'
 import { Utils } from '@bsv/sdk/primitives'
 import { validateWalletResult, type WalletInterface } from '@bsv/sdk/wallet'
@@ -83,6 +84,7 @@ export class EpicBasket {
     )
     const references: EpicCodeReference[] = []
     const seen = new Set<string>()
+    const codes: string[] = []
     for (const output of page.outputs) {
       for (const tag of output.tags ?? []) {
         if (!tag.startsWith(this.prefix) || seen.has(tag)) continue
@@ -93,10 +95,13 @@ export class EpicBasket {
           Uint8Array.from(Utils.toArray(match[2], 'hex')),
           match[1] as 'epic' | 'epic-unsafe'
         )
-        const value = await this.find(code)
-        if (value) references.push(value)
+        codes.push(code)
       }
     }
+    await eachInOrder(codes, async code => {
+      const value = await this.find(code)
+      if (value) references.push(value)
+    })
     const consumed = offset + page.outputs.length
     return consumed < page.totalOutputs && consumed > offset
       ? { references, next: consumed }

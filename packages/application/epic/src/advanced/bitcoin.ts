@@ -61,7 +61,7 @@ export function key(v: unknown): Bytes {
 }
 export function decimal(v: unknown, max: bigint): bigint {
   requireValue(
-    typeof v === 'string' && /^[1-9][0-9]{0,19}/.exec(v)?.[0] === v && BigInt(v) <= max,
+    typeof v === 'string' && /^[1-9]\d{0,19}/.exec(v)?.[0] === v && BigInt(v) <= max,
     'Invalid decimal amount'
   )
   return BigInt(v)
@@ -110,10 +110,10 @@ export function push(data: Bytes): Bytes {
   if (n === 0) return Uint8Array.of(0)
   if (n === 1 && data[0] >= 1 && data[0] <= 16) return Uint8Array.of(0x50 + data[0])
   if (n === 1 && data[0] === 129) return Uint8Array.of(0x4f)
-  return bytes(
-    n < 76 ? [n] : n <= 255 ? [76, n] : n <= 65535 ? bytes([77], le(n, 2)) : bytes([78], le(n, 4)),
-    data
-  )
+  if (n < 76) return bytes([n], data)
+  if (n <= 255) return bytes([76, n], data)
+  if (n <= 65535) return bytes([77], le(n, 2), data)
+  return bytes([78], le(n, 4), data)
 }
 export function scriptNumber(value: bigint | number): Bytes {
   let n = BigInt(value)
@@ -123,7 +123,7 @@ export function scriptNumber(value: bigint | number): Bytes {
     data.push(Number(n & 255n))
     n >>= 8n
   }
-  if (data.length && (data[data.length - 1] & 128) !== 0) data.push(0)
+  if (((data.at(-1) ?? 0) & 128) !== 0) data.push(0)
   return Uint8Array.from(data)
 }
 export function numberPush(n: bigint | number): Bytes {
@@ -189,7 +189,7 @@ export function input(parent: Transaction, index: number, sequence = FINAL): Tra
 export function source(i: TransactionInput): TransactionOutput {
   sourceID(i)
   const prev = i.sourceTransaction?.outputs[i.sourceOutputIndex]
-  requireValue(prev && prev.satoshis !== undefined, 'Attach the exact source transaction')
+  requireValue(prev?.satoshis !== undefined, 'Attach the exact source transaction')
   return prev
 }
 export function preimage(tx: Transaction, n: number, script?: Bytes, scope = 0x41): Bytes {

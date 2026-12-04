@@ -86,39 +86,38 @@ export class PolicyDecisionRegistry {
       previous?.verifier === authenticatedVerifier,
       'no locally expected decision from this verifier'
     )
-    const receipt = { challenge: m.challenge, state: 'recorded' }
     if (previous.messageHash !== undefined) {
       check(previous.messageHash === messageHash, 'different decision at this challenge')
-      return receipt
-    }
-    check(isMap(previous.request), 'unknown policy request')
-    const policy = previous.request
-    await this.#scope(policy.profile)
-    const decision = await verifyPolicyDecision(
-      this.options.wallet,
-      this.#chain,
-      policy,
-      m,
-      this.#clock()
-    )
-    await this.#scope(policy.profile)
-    await store.transaction(t => {
-      const current = t.get(key)
-      check(current && current.policyHash === previous.policyHash, 'policy expectation changed')
-      if (current.messageHash !== undefined) {
-        check(current.messageHash === messageHash, 'different decision at this challenge')
-        return
-      }
-      validatePolicy(policy, this.#clock())
-      // Retain the immutable commitments and minimal verdict, discard the full request.
-      t.put(key, {
-        policyHash: current.policyHash,
-        verifier: authenticatedVerifier,
-        messageHash,
-        decision
+    } else {
+      check(isMap(previous.request), 'unknown policy request')
+      const policy = previous.request
+      await this.#scope(policy.profile)
+      const decision = await verifyPolicyDecision(
+        this.options.wallet,
+        this.#chain,
+        policy,
+        m,
+        this.#clock()
+      )
+      await this.#scope(policy.profile)
+      await store.transaction(t => {
+        const current = t.get(key)
+        check(current && current.policyHash === previous.policyHash, 'policy expectation changed')
+        if (current.messageHash !== undefined) {
+          check(current.messageHash === messageHash, 'different decision at this challenge')
+          return
+        }
+        validatePolicy(policy, this.#clock())
+        // Retain the immutable commitments and minimal verdict, discard the full request.
+        t.put(key, {
+          policyHash: current.policyHash,
+          verifier: authenticatedVerifier,
+          messageHash,
+          decision
+        })
       })
-    })
-    return receipt
+    }
+    return { challenge: m.challenge, state: 'recorded' }
   }
   async processBytes(peer: string, raw: Uint8Array): Promise<Uint8Array> {
     const m = decodeCanonical(raw)
@@ -131,7 +130,7 @@ export class PolicyDecisionRegistry {
     const p = snapshot(localPolicy),
       key = await this.#key(p.challenge)
     const row = await this.options.store.transaction(t => t.get(key))
-    if (!row || row.decision !== true || row.policyHash !== commitment(p)) return false
+    if (row?.decision !== true || row.policyHash !== commitment(p)) return false
     if (typeof p.expires !== 'number' || p.expires <= this.#clock()) return false
     await this.#scope(p.profile)
     return p.expires > this.#clock()

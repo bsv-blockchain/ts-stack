@@ -20,6 +20,7 @@ import {
   type VerificationContext
 } from '@bsv/output-knowledge'
 import { verifyIndexedEpic, type EpicVerifiedIndex } from './verified-index.js'
+import { eachInOrder } from '../core/sequence.js'
 import { decodeCode } from '../core/index.js'
 import { LookupOutputSource, lookupOutputQueryDigest } from '@bsv/output-knowledge/sources'
 import {
@@ -85,6 +86,77 @@ interface ObservedHost {
   complete: boolean
   targets: Set<string>
 }
+function verifiedObservation(
+  input: AcceptedInput,
+  hosts: ObservedHost[],
+  txid: string,
+  generation: string,
+  marker: ReturnType<EpicMarkerParser>,
+  assessment: AcceptedInput['reconciled']['transactions'][number]
+):
+  | { state: 'indeterminate' | 'conflicted' }
+  | { current: boolean; result: Extract<EpicLookupResult, { state: 'resolved' }> } {
+  const providers = input.reconciled.memberships
+    .filter(
+      m =>
+        m.outpoint.txid === txid &&
+        m.outpoint.outputIndex === 0 &&
+        m.generation === generation &&
+        m.present &&
+        hosts.some(h => h.provider === m.scope.provider && h.targets.has(txid))
+    )
+    .map(m => m.scope.provider)
+  const assessments = input.assessments.filter(
+    a => a.outpoint.txid === txid && a.outpoint.outputIndex === 0
+  )
+  if (assessments.some(a => a.state === 'conflicted' || a.state === 'spent'))
+    return { state: 'conflicted' }
+  const now = BigInt(Math.floor(Date.now() / 1000))
+  const current =
+    marker.intrinsic ||
+    assessments.some(
+      a =>
+        a.contextId === input.context.id &&
+        a.origin.kind === 'source' &&
+        providers.includes(a.origin.scope.provider) &&
+        a.state === 'reported-unspent' &&
+        a.expiresAt !== undefined &&
+        BigInt(a.expiresAt) > now
+    )
+  const observation = input.observations.find(
+    o =>
+      o.kind === 'output' &&
+      providers.includes(o.scope.provider) &&
+      o.payload.evidence.txid === txid &&
+      o.payload.evidence.outputIndex === 0 &&
+      assessment.evidenceIds.includes(
+        Utils.toHex(Hash.sha256(Utils.toArray(o.payload.evidence.beef, 'base64')))
+      ) &&
+      // Select the actual fresh source's evidence variant that qualified in this verification view.
+      input.reconciled.memberships.some(
+        m =>
+          m.generation === generation &&
+          m.present &&
+          m.observationId === o.id &&
+          canonicalOutputJSON(m.scope) === canonicalOutputJSON(o.scope)
+      )
+  )
+  if (observation?.kind !== 'output') return { state: 'indeterminate' }
+  const evidence = Uint8Array.from(Utils.toArray(observation.payload.evidence.beef, 'base64'))
+  // Return the complete selected subject and its verified ancestry to wallet builders.
+  return {
+    current,
+    result: {
+      state: 'resolved',
+      transaction: epicSubject(evidence),
+      included: assessment.status === 'included',
+      intrinsic: marker.intrinsic,
+      beef: evidence,
+      providers: [...new Set(providers)]
+    }
+  }
+}
+
 /** Reuses verified facts and durable receipts across finite per-provider BRC-24 queries. */
 export class EpicKnowledgeResolver {
   private readonly worker: BitcoinKnowledge
@@ -154,8 +226,10 @@ export class EpicKnowledgeResolver {
       const receipts: ObservedHost[] = []
       const { limits } = this.runtime
       const capacity = Math.min(4, Math.floor(limits.pendingBytes / limits.batchBytes))
-      for (let n = 0; n < this.scopes.length; n += capacity) {
-        const batch = this.scopes.slice(n, n + capacity)
+      const batches: OutputScope[][] = []
+      for (let n = 0; n < this.scopes.length; n += capacity)
+        batches.push(this.scopes.slice(n, n + capacity))
+      await eachInOrder(batches, async batch => {
         await Promise.all(
           batch.map(async scope => {
             signal?.throwIfAborted()
@@ -203,7 +277,7 @@ export class EpicKnowledgeResolver {
             }
           })
         )
-      }
+      })
       await this.runtime.flush()
       signal?.throwIfAborted()
       const input = await this.store.read(undefined, signal)
@@ -230,6 +304,35 @@ export class EpicKnowledgeResolver {
     }
   }
 
+  private markerForDigest(tx: Transaction, txid: string) {
+    try {
+      const marker = (this.options.parseMarker ?? parseEpicMarker)(tx)
+      if (marker.digest === this.options.digest && tx.id('hex') === txid) return marker
+    } catch {
+      // A malformed or unknown registration cannot qualify as a positive lookup.
+    }
+    return undefined
+  }
+
+  private candidate(
+    input: AcceptedInput,
+    hosts: ObservedHost[],
+    generation: string,
+    txid: string,
+    fact: AcceptedInput['facts'][number] | undefined,
+    assessment: AcceptedInput['reconciled']['transactions'][number] | undefined
+  ) {
+    if (!fact) return undefined
+    const tx = Transaction.fromBinary(Utils.toArray(fact.rawTransaction, 'base64'))
+    const marker = this.markerForDigest(tx, txid)
+    if (!marker) return undefined
+    const state = assessment?.status
+    if (state === 'conflicting' || state === 'dependent-conflict')
+      return { state: 'conflicted' as const }
+    if (!assessment || (state !== 'included' && state !== 'selected-final')) return undefined
+    return verifiedObservation(input, hosts, txid, generation, marker, assessment)
+  }
+
   private assess(
     input: AcceptedInput,
     hosts: ObservedHost[],
@@ -241,81 +344,22 @@ export class EpicKnowledgeResolver {
     const verified: (EpicLookupResult & { state: 'resolved' })[] = []
     let invalidState = false
     for (const txid of seen) {
-      const fact = facts.get(txid)
-      if (!fact) continue
-      const tx = Transaction.fromBinary(Utils.toArray(fact.rawTransaction, 'base64'))
-      let marker: ReturnType<EpicMarkerParser>
-      try {
-        marker = (this.options.parseMarker ?? parseEpicMarker)(tx)
-      } catch {
-        continue
-      }
-      if (marker.digest !== this.options.digest || tx.id('hex') !== txid) continue
-      const assessment = states.get(txid)
-      const state = assessment?.status
-      if (state === 'conflicting' || state === 'dependent-conflict') return { state: 'conflicted' }
-      if (state !== 'included' && state !== 'selected-final') continue
-      const providers = input.reconciled.memberships
-        .filter(
-          m =>
-            m.outpoint.txid === txid &&
-            m.outpoint.outputIndex === 0 &&
-            m.generation === generation &&
-            m.present &&
-            hosts.some(h => h.provider === m.scope.provider && h.targets.has(txid))
-        )
-        .map(m => m.scope.provider)
-      const assessments = input.assessments.filter(
-        a => a.outpoint.txid === txid && a.outpoint.outputIndex === 0
+      const candidate = this.candidate(
+        input,
+        hosts,
+        generation,
+        txid,
+        facts.get(txid),
+        states.get(txid)
       )
-      if (assessments.some(a => a.state === 'conflicted' || a.state === 'spent'))
-        return { state: 'conflicted' }
-      const now = BigInt(Math.floor(Date.now() / 1000))
-      if (
-        !marker.intrinsic &&
-        !assessments.some(
-          a =>
-            a.contextId === input.context.id &&
-            a.origin.kind === 'source' &&
-            providers.includes(a.origin.scope.provider) &&
-            a.state === 'reported-unspent' &&
-            a.expiresAt !== undefined &&
-            BigInt(a.expiresAt) > now
-        )
-      )
-        invalidState = true
-      const observation = input.observations.find(
-        o =>
-          o.kind === 'output' &&
-          providers.includes(o.scope.provider) &&
-          o.payload.evidence.txid === txid &&
-          o.payload.evidence.outputIndex === 0 &&
-          assessment?.evidenceIds.includes(
-            Utils.toHex(Hash.sha256(Utils.toArray(o.payload.evidence.beef, 'base64')))
-          ) &&
-          // Select the actual fresh source's evidence variant that qualified in this verification view.
-          input.reconciled.memberships.some(
-            m =>
-              m.generation === generation &&
-              m.present &&
-              m.observationId === o.id &&
-              canonicalOutputJSON(m.scope) === canonicalOutputJSON(o.scope)
-          )
-      )
-      if (observation?.kind !== 'output') {
+      if (!candidate) continue
+      if ('state' in candidate) {
+        if (candidate.state === 'conflicted') return { state: 'conflicted' }
         invalidState = true
         continue
       }
-      const evidence = Uint8Array.from(Utils.toArray(observation.payload.evidence.beef, 'base64'))
-      // Return the complete selected subject and its verified ancestry to wallet builders.
-      verified.push({
-        state: 'resolved',
-        transaction: epicSubject(evidence),
-        included: state === 'included',
-        intrinsic: marker.intrinsic,
-        beef: evidence,
-        providers: [...new Set(providers)]
-      })
+      if (!candidate.current) invalidState = true
+      verified.push(candidate.result)
     }
     if (verified.length > 1) return { state: 'conflicted' }
     if (invalidState) return { state: 'indeterminate' }
@@ -344,8 +388,8 @@ export async function verifyCachedEpic(
   signal = new AbortController().signal
 ): Promise<EpicLookupResult> {
   epicLookupQuestion(digest)
+  if (beef.length > context.limits.bytes) return { state: 'indeterminate' }
   const owned = beef.slice()
-  if (owned.length > context.limits.bytes) return { state: 'indeterminate' }
   try {
     const tx = epicSubject(owned)
     const marker = parse(tx)

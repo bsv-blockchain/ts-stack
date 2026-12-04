@@ -1,9 +1,8 @@
-import { Utils } from '@bsv/sdk'
+import { ProtoWallet, Utils } from '@bsv/sdk'
 import { check, compare, encodeCanonical, isMap, MAX_BODY, type EpicMap } from '../core/index.js'
 import { bytes, exact, pubkey } from '../profiles/index.js'
 import { digest, hex, verifyRecord } from '../protocol/invoices.js'
 import { inboxId } from '../protocol/client.js'
-import { ProtoWallet } from '@bsv/sdk'
 import { type AttemptStore, type AttemptTransaction } from './store.js'
 
 interface Delivery {
@@ -50,6 +49,26 @@ export function saveDelivery(
   t.put(queue + '/seq/' + seq, { id })
   t.putBytes(key, d.delivery)
 }
+function appendDelivery(
+  t: AttemptTransaction,
+  key: string,
+  summary: EpicMap,
+  id: Uint8Array,
+  items: EpicMap[]
+): boolean {
+  const delivery = t.getBytes(key)
+  check(delivery, 'incomplete inbox storage')
+  const item = { ...summary, delivery }
+  try {
+    encodeCanonical({ items: [...items, item], next: id }, MAX_BODY)
+  } catch {
+    if (items.length) return false
+    items.push({ ...summary, partial: true })
+    return true
+  }
+  items.push(item)
+  return true
+}
 export async function inboxRequest(
   store: AttemptStore,
   ns: string,
@@ -81,16 +100,7 @@ export async function inboxRequest(
           row.acked !== true &&
           ['delivered', 'accepted'].includes(String(t.get(String(row.attemptKey))?.phase))
         ) {
-          const delivery = t.getBytes(key)
-          check(delivery, 'incomplete inbox storage')
-          let item: EpicMap = { ...row.item, delivery }
-          try {
-            encodeCanonical({ items: [...items, item], next: id }, MAX_BODY)
-          } catch {
-            if (items.length) break
-            item = { ...row.item, partial: true }
-          }
-          items.push(item)
+          if (!appendDelivery(t, key, row.item, id, items)) break
         }
         last = id
       }
@@ -143,31 +153,38 @@ export async function inboxRequest(
     pubkey(Uint8Array.from(Utils.toArray(peer, 'hex'))),
     m.sig
   )
-  return store.transaction(t => {
-    const current = t.get(key)
-    check(current, 'inbox item disappeared')
-    const attemptKey = String(current.attemptKey),
-      record = t.get(attemptKey)
-    check(
-      record && isMap(record.reply) && ['delivered', 'accepted'].includes(String(record.phase)),
-      'acceptance requires current delivery evidence'
-    )
-    if (current.acked !== true) {
-      const rev = Number(record.rev) + 1
-      if (it.profile !== 'https://brc.dev/epic/v1/swap-offer' || it.vout === 1) {
-        record.reply = {
-          ...record.reply,
-          state: 'accepted',
-          rev,
-          proof: { id, sig: m.sig, deliveryHash: current.hash }
-        }
-        record.phase = 'accepted'
-        record.rev = rev
-        t.put(attemptKey, record)
+  return store.transaction(t => recordAcknowledgment(t, key, id, it, m.sig))
+}
+function recordAcknowledgment(
+  t: AttemptTransaction,
+  key: string,
+  id: Uint8Array,
+  it: EpicMap,
+  sig: EpicMap['sig']
+) {
+  const current = t.get(key)
+  check(current, 'inbox item disappeared')
+  const attemptKey = String(current.attemptKey),
+    record = t.get(attemptKey)
+  check(
+    record && isMap(record.reply) && ['delivered', 'accepted'].includes(String(record.phase)),
+    'acceptance requires current delivery evidence'
+  )
+  if (current.acked !== true) {
+    const rev = Number(record.rev) + 1
+    if (it.profile !== 'https://brc.dev/epic/v1/swap-offer' || it.vout === 1) {
+      record.reply = {
+        ...record.reply,
+        state: 'accepted',
+        rev,
+        proof: { id, sig, deliveryHash: current.hash }
       }
-      current.acked = true
-      t.put(key, current)
+      record.phase = 'accepted'
+      record.rev = rev
+      t.put(attemptKey, record)
     }
-    return { id, state: 'accepted' }
-  })
+    current.acked = true
+    t.put(key, current)
+  }
+  return { id, state: 'accepted' }
 }

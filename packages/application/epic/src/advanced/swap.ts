@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import { readTokenOutput } from '@bsv/color-permission-module'
 import {
   Transaction,
@@ -128,10 +129,91 @@ export interface SwapReview {
   maximumFee: number
   evidence: SwapEvidence
 }
-export async function validateSwap(
-  a: SwapReview,
-  stage: 'construct' | 'fill' | 'complete'
-): Promise<void> {
+type SwapStage = 'construct' | 'fill' | 'complete'
+type SwapReviewPolicy = Pick<SwapReview, 'issuance' | 'maximumFee' | 'evidence'>
+
+function checkInputWitness(tx: Transaction, n: number, stage: SwapStage) {
+  const i = tx.inputs[n]
+  if (stage === 'complete' || (stage === 'fill' && n >= 2)) {
+    const chunks = i.unlockingScript?.chunks
+    requireValue(
+      chunks?.length === (n === 0 ? 1 : 2) && chunks[0].data?.at(-1) === 65,
+      'Expected ALL|FORKID'
+    )
+    verifyInput(tx, n)
+  } else
+    requireValue(
+      !i.unlockingScript?.toBinary().length,
+      'Unexpected input signature before approval'
+    )
+}
+class SwapBalances {
+  readonly assets = new Map<string, bigint>()
+  readonly custody = new Map<string, Set<string>>()
+  takerNative = 0n
+  record(leg: SwapLeg, direction: 1n | -1n) {
+    if (leg.asset !== 'bsv')
+      this.assets.set(leg.asset, (this.assets.get(leg.asset) ?? 0n) + direction * leg.units)
+  }
+  addFunding(coin: SwapLeg & { pkh: Bytes }, index: number) {
+    this.record(coin, 1n)
+    if (index < 2) return
+    if (coin.asset === 'bsv') this.takerNative += coin.units
+    const set = this.custody.get(coin.asset) ?? new Set<string>()
+    set.add(hexOf(coin.pkh))
+    this.custody.set(coin.asset, set)
+  }
+  deductChange(tx: Transaction) {
+    for (let n = 2; n < tx.outputs.length; n++) {
+      const coin = readSwapBalance(tx.outputs[n], tx.id('hex'), n)
+      requireValue(
+        coin.units > 0n && this.custody.get(coin.asset)?.has(hexOf(coin.pkh)),
+        'Unauthorized change'
+      )
+      this.record(coin, -1n)
+      if (coin.asset === 'bsv') this.takerNative -= coin.units
+    }
+  }
+}
+async function checkedSwapFunding(
+  i: TransactionInput,
+  evidence: SwapEvidence,
+  give: SwapLeg,
+  want: SwapLeg,
+  n: number
+) {
+  const prev = await evidence.funding(i),
+    actual = readSwapBalance(source(i), sourceID(i), i.sourceOutputIndex)
+  requireValue(
+    prev.units > 0n &&
+      prev.asset === actual.asset &&
+      prev.units === actual.units &&
+      same(actual.pkh, prev.pkh),
+    'Source proof differs from actual value/script'
+  )
+  if (n === 1)
+    requireValue(prev.asset === give.asset && prev.units === give.units, 'Wrong offer lot')
+  requireValue([give.asset, want.asset, 'bsv'].includes(prev.asset), 'Unapproved input asset')
+  return prev
+}
+async function checkSwapReceipt(
+  tx: Transaction,
+  evidence: SwapEvidence,
+  n: 0 | 1,
+  leg: SwapLeg,
+  receipt: EpicMap
+) {
+  const actual = readSwapBalance(tx.outputs[n], tx.id('hex'), n)
+  const receiver = await evidence.recipient(receipt, leg, n)
+  requireValue(
+    receipt.outputIndex === n &&
+      actual.units === leg.units &&
+      actual.asset === leg.asset &&
+      same(actual.pkh, receiver),
+    'Incorrect swap receipt'
+  )
+}
+export async function validateSwap(a: SwapReview, stage: SwapStage): Promise<void> {
   const { tx, evidence, issuance } = a,
     payload = markerPayload(issuance, a.code),
     { p } = decodePayload(payload)
@@ -153,75 +235,22 @@ export async function validateSwap(
     'Wrong offer sources'
   )
   uniqueInputs(tx)
-  const custody = new Map<string, Set<string>>(),
-    balances = new Map<string, bigint>()
-  let takerNative = 0n
-  function balance(asset: string, delta: bigint) {
-    balances.set(asset, (balances.get(asset) ?? 0n) + delta)
-  }
-  for (let n = 0; n < tx.inputs.length; n++) {
-    const i = tx.inputs[n]
+  const balances = new SwapBalances()
+  await eachInOrder(tx.inputs, async (i, n) => {
     await evidence.confirmAndCheckLive(i)
-    if (n > 0) {
-      const prev = await evidence.funding(i)
-      const actual = readSwapBalance(source(i), sourceID(i), i.sourceOutputIndex)
-      requireValue(
-        prev.units > 0n &&
-          prev.asset === actual.asset &&
-          prev.units === actual.units &&
-          same(actual.pkh, prev.pkh),
-        'Source proof differs from actual value/script'
-      )
-      if (n === 1)
-        requireValue(prev.asset === give.asset && prev.units === give.units, 'Wrong offer lot')
-      requireValue([give.asset, want.asset, 'bsv'].includes(prev.asset), 'Unapproved input asset')
-      if (prev.asset !== 'bsv') balance(prev.asset, prev.units)
-      if (n >= 2 && prev.asset === 'bsv') takerNative += prev.units
-      if (n >= 2) {
-        let set = custody.get(prev.asset)
-        if (!set) {
-          set = new Set()
-          custody.set(prev.asset, set)
-        }
-        set.add(hexOf(prev.pkh))
-      }
-    }
-    if (stage === 'complete' || (stage === 'fill' && n >= 2)) {
-      const chunks = i.unlockingScript?.chunks
-      requireValue(
-        chunks?.length === (n === 0 ? 1 : 2) && chunks[0].data?.at(-1) === 65,
-        'Expected ALL|FORKID'
-      )
-      verifyInput(tx, n)
-    } else
-      requireValue(
-        !i.unlockingScript?.toBinary().length,
-        'Unexpected input signature before approval'
-      )
-  }
-  for (const [n, leg, receipt] of [
-    [0, give, a.giveReceipt],
-    [1, want, a.wantReceipt]
-  ] as const) {
-    const actual = readSwapBalance(tx.outputs[n], tx.id('hex'), n)
-    requireValue(
-      receipt.outputIndex === n &&
-        actual.units === leg.units &&
-        actual.asset === leg.asset &&
-        same(actual.pkh, await evidence.recipient(receipt, leg, n)),
-      'Incorrect swap receipt'
-    )
-    if (leg.asset !== 'bsv') balance(leg.asset, -leg.units)
-  }
-  if (want.asset === 'bsv') takerNative -= want.units
-  for (let n = 2; n < tx.outputs.length; n++) {
-    const c = readSwapBalance(tx.outputs[n], tx.id('hex'), n)
-    requireValue(c.units > 0n && custody.get(c.asset)?.has(hexOf(c.pkh)), 'Unauthorized change')
-    if (c.asset === 'bsv') takerNative -= c.units
-    else balance(c.asset, -c.units)
-  }
+    if (n > 0) balances.addFunding(await checkedSwapFunding(i, evidence, give, want, n), n)
+    checkInputWitness(tx, n, stage)
+  })
+  await Promise.all([
+    checkSwapReceipt(tx, evidence, 0, give, a.giveReceipt),
+    checkSwapReceipt(tx, evidence, 1, want, a.wantReceipt)
+  ])
+  balances.record(give, -1n)
+  balances.record(want, -1n)
+  if (want.asset === 'bsv') balances.takerNative -= want.units
+  balances.deductChange(tx)
   requireValue(
-    Array.from(balances.values()).every(v => v === 0n),
+    [...balances.assets.values()].every(v => v === 0n),
     'Token conservation'
   )
   const fee =
@@ -230,14 +259,14 @@ export async function validateSwap(
   requireValue(
     Number.isSafeInteger(a.maximumFee) &&
       a.maximumFee >= 0 &&
-      takerNative >= 0n &&
+      balances.takerNative >= 0n &&
       fee >= 1n &&
       fee <= BigInt(a.maximumFee),
     'Swap fee outside approval'
   )
   await evidence.preflight(
     tx,
-    [give.asset, want.asset].filter(a => a !== 'bsv')
+    [give.asset, want.asset].filter(asset => asset !== 'bsv')
   )
 }
 
@@ -355,19 +384,15 @@ function freshTx(tx: Transaction): Transaction {
   })
   return clone
 }
-async function prepareFill(
-  f: FillFields,
-  policy: SwapAuthorization,
-  review: Pick<SwapReview, 'issuance' | 'maximumFee' | 'evidence'>
-) {
+async function prepareFill(f: FillFields, policy: SwapAuthorization, review: SwapReviewPolicy) {
   const tx = freshTx(f.tx)
   const { p } = decodePayload(markerPayload(review.issuance, f.code))
   requireValue(same(key(p.payee), key(f.maker)), 'Maker differs from issuance')
   fillMap(f)
-  for (const [n, i] of tx.inputs.entries()) {
+  await eachInOrder(tx.inputs, async (i, n) => {
     i.sourceTransaction = await policy.provenParent(f.sources[n], i)
     source(i)
-  }
+  })
   await policy.reservation(f)
   checkSwapMessageSizes({ ...f, tx }, p.facilitator !== undefined)
   await policy.checkWireSizes({ ...f, tx })
@@ -385,7 +410,7 @@ async function prepareFill(
 export async function authorizeSwapFill(
   f: FillFields,
   policy: SwapAuthorization,
-  review: Pick<SwapReview, 'issuance' | 'maximumFee' | 'evidence'>,
+  review: SwapReviewPolicy,
   sign: SwapSignature,
   wallet: Pick<WalletInterface, 'createSignature' | 'getPublicKey'>
 ): Promise<{ body: EpicMap; partial: Transaction }> {
@@ -395,10 +420,10 @@ export async function authorizeSwapFill(
   )
   const a = await prepareFill(f, policy, review)
   await validateSwap(a, 'construct')
-  for (let n = 2; n < a.tx.inputs.length; n++) {
+  await eachInOrder(a.tx.inputs.slice(2), async (i, index) => {
     requireValue(policy.now() < f.until, 'Expired before taker signature')
-    a.tx.inputs[n].unlockingScript = await sign(freshTx(a.tx), n)
-  }
+    i.unlockingScript = await sign(freshTx(a.tx), index + 2)
+  })
   await validateSwap({ ...a, now: policy.now() }, 'fill')
   requireValue(policy.now() < f.until, 'Expired before fill')
   return { body: await signSwapFill(wallet, { ...f, tx: a.tx }), partial: a.tx }
@@ -433,7 +458,7 @@ export async function countersignSwapFill(
   f: FillFields,
   sig: Bytes,
   policy: MakerSwapPolicy,
-  review: Pick<SwapReview, 'issuance' | 'maximumFee' | 'evidence'>,
+  review: SwapReviewPolicy,
   sign: SwapSignature,
   wallet: Pick<WalletInterface, 'verifySignature'>
 ): Promise<Transaction> {
@@ -441,10 +466,10 @@ export async function countersignSwapFill(
   await verifySwapFill(wallet, { ...f, tx: a.tx }, sig)
   await validateSwap({ ...a, now: policy.now() }, 'fill')
   await policy.claim(f, encodeCanonical({ ...fillMap(f), sig }))
-  for (const n of [0, 1]) {
+  await eachInOrder([0, 1], async n => {
     requireValue(policy.now() < f.until, 'Expired before maker signature')
     a.tx.inputs[n].unlockingScript = await sign(freshTx(a.tx), n)
-  }
+  })
   verifyCompletedSwap(f.tx, a.tx)
   await validateSwap({ ...a, now: policy.now() }, 'complete')
   await policy.persist(f, a.tx.toUint8Array(), a.tx.id('hex'))
@@ -500,7 +525,7 @@ export function readSwapFill(
 export async function reviewPartialSwap(
   f: FillFields,
   policy: SwapAuthorization,
-  review: Pick<SwapReview, 'issuance' | 'maximumFee' | 'evidence'>
+  review: SwapReviewPolicy
 ): Promise<Transaction> {
   const a = await prepareFill(f, policy, review)
   await validateSwap(a, 'fill')

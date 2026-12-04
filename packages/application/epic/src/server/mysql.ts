@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import { check, decodeLocalCanonical, encodeLocalCanonical, isMap } from '../core/index.js'
 import { JournalCipher } from './node-cipher.js'
 import type { AttemptStore, AttemptTransaction } from './store.js'
@@ -68,14 +69,16 @@ export class MySqlAttemptStore implements AttemptStore {
     }
   }
   async transaction<T>(fn: (tx: AttemptTransaction) => T): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
+    const attempt = async (remaining: number): Promise<T> => {
       try {
         return await this.#run(fn)
       } catch (error) {
-        // Never retry an ambiguous commit. The application recovers its exact attempt using durable state.
-        if (attempt === 3 || !transient(error)) throw error
+        // Only the two explicit transient InnoDB errors permit a fresh transaction.
+        if (!remaining || !transient(error)) throw error
+        return attempt(remaining - 1)
       }
     }
+    return attempt(3)
   }
   async #run<T>(fn: (tx: AttemptTransaction) => T): Promise<T> {
     const db = await this.pool.getConnection()
@@ -83,7 +86,7 @@ export class MySqlAttemptStore implements AttemptStore {
       await db.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
       await db.beginTransaction()
       const locked = new Map<string, Buffer | undefined>()
-      for (;;) {
+      const applyLocked = async (): Promise<T> => {
         const pending = new Map<string, Uint8Array>()
         const read = (name: string) => {
           if (pending.has(name)) return pending.get(name)
@@ -121,9 +124,9 @@ export class MySqlAttemptStore implements AttemptStore {
             error.name,
             rows.length ? this.#cipher.open(id, rows[0].ciphertext) : undefined
           )
-          continue
+          return applyLocked()
         }
-        for (const [name, value] of pending) {
+        await eachInOrder([...pending], async ([name, value]) => {
           const id = this.#cipher.id(name),
             blob = this.#cipher.seal(id, value)
           await db.execute(
@@ -132,10 +135,11 @@ export class MySqlAttemptStore implements AttemptStore {
               ' (k,ciphertext) VALUES (?,?) AS next_row ON DUPLICATE KEY UPDATE ciphertext=next_row.ciphertext',
             [id, blob]
           )
-        }
+        })
         await db.commit()
         return result
       }
+      return await applyLocked()
     } catch (error) {
       await db.rollback().catch(() => {})
       throw error

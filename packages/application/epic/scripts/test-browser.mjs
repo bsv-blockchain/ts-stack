@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,21 +30,14 @@ try {
     logLevel: 'error'
   })
   const origin = server.resolvedUrls.local[0]
-  let chrome
-  for (const candidate of [
+  const chrome = [
     process.env.CHROME_PATH,
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium'
-  ].filter(Boolean)) {
-    try {
-      await access(candidate)
-      chrome = candidate
-      break
-    } catch {}
-  }
+  ].find(p => p && existsSync(p))
   assert(chrome, 'Chrome is required for EPIC native IndexedDB verification')
-  for (const write of [true, false]) {
+  async function verifySession(write) {
     browser = await puppeteer.launch({
       executablePath: chrome,
       headless: true,
@@ -57,7 +51,7 @@ try {
     await page
       .waitForFunction(() => typeof window.exercise === 'function', { timeout: 10_000 })
       .catch(e => {
-        throw Error(errors.join('\n') || e.message)
+        throw new Error(errors.join('\n') || e.message)
       })
     const state = await page.evaluate(w => window.exercise(w), write)
     assert.deepEqual(state, { revision: 1, memo: 'browser receipt', other: 0 })
@@ -65,6 +59,8 @@ try {
     await browser.close()
     browser = undefined
   }
+  await verifySession(true)
+  await verifySession(false)
   console.log(
     'Chromium verified codecs, BRC-100 WalletClient encryption, IndexedDB restart and identity isolation.'
   )

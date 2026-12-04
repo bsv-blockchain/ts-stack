@@ -1,3 +1,5 @@
+import { walletPages } from './pages.js'
+import { eachInOrder } from '../core/sequence.js'
 import { Utils } from '@bsv/sdk/primitives'
 import type { WalletInterface } from '@bsv/sdk/wallet'
 import {
@@ -152,10 +154,11 @@ export class EpicActivityJournal {
     record: Omit<EpicActivity, 'revision' | 'attempt'>,
     expectedAttemptRevision?: number
   ): Promise<EpicActivity> {
-    for (let retry = 0; retry < 16; retry++) {
-      const address = await this.index(stream)
+    const address = await this.index(stream)
+    const attemptKey = await this.index(stream, attempt)
+    const claim = async (retry: number): Promise<EpicActivity> => {
       const revision = await this.store.tail(address)
-      const tail = await this.store.tail(address, await this.index(stream, attempt))
+      const tail = await this.store.tail(address, attemptKey)
       const previous = tail ? (await this.page(stream, tail - 1, 1))[0] : undefined
       if (expectedAttemptRevision !== undefined && previous?.revision !== expectedAttemptRevision)
         throw new EpicRevisionConflict()
@@ -164,17 +167,18 @@ export class EpicActivityJournal {
         return await this.append(stream, revision, { ...record, attempt })
       } catch (error) {
         if (!(error instanceof EpicRevisionConflict) || retry === 15) throw error
+        return claim(retry + 1)
       }
     }
-    throw new EpicRevisionConflict()
+    return claim(0)
   }
 
   async page(stream: string, after = 0, limit = 100): Promise<EpicActivity[]> {
     stream = normalized(stream)
     const rows = await this.store.read(await this.index(stream), after, limit)
     const events: EpicActivity[] = []
-    for (const row of rows) {
-      const revision = ++after
+    await eachInOrder(rows, async (row, index) => {
+      const revision = after + index + 1
       const { plaintext } = await this.wallet.decrypt(
         { ...this.key(stream, revision), ciphertext: Array.from(row) },
         this.originator
@@ -183,33 +187,37 @@ export class EpicActivityJournal {
       validateEvent(event)
       if (event.revision !== revision) throw new Error('EPIC journal sequence mismatch')
       events.push(event)
-    }
+    })
     return events
   }
 
   async *forAttempt(stream: string, attempt: string): AsyncGenerator<EpicActivity> {
     const id = await this.index(stream),
       token = await this.index(stream, attempt)
-    let after = 0
-    while (true) {
+    const pages = walletPages(async after => {
       const revisions = await this.store.revisions(id, token, after, 64)
-      for (const rev of revisions) {
-        const [event] = await this.page(stream, rev - 1, 1)
-        if (event?.attempt !== attempt) throw new Error('Invalid journal attempt index')
-        yield event
-        after = rev
-      }
-      if (revisions.length < 64) return
+      return { page: revisions, next: revisions.length === 64 ? revisions.at(-1) : undefined }
+    })
+    for await (const revisions of pages) {
+      for (const revision of revisions) yield this.attemptEvent(stream, attempt, revision)
     }
   }
 
+  private async attemptEvent(
+    stream: string,
+    attempt: string,
+    revision: number
+  ): Promise<EpicActivity> {
+    const [event] = await this.page(stream, revision - 1, 1)
+    if (event?.attempt !== attempt) throw new Error('Invalid journal attempt index')
+    return event
+  }
+
   async *history(stream: string): AsyncGenerator<EpicActivity> {
-    let cursor = 0
-    while (true) {
+    const pages = walletPages(async cursor => {
       const page = await this.page(stream, cursor, 4)
-      for (const event of page) yield event
-      if (page.length < 4) return
-      cursor += page.length
-    }
+      return { page, next: page.length === 4 ? cursor + page.length : undefined }
+    })
+    for await (const page of pages) yield* page
   }
 }

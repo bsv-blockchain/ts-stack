@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import {
   parseOutputJSON,
   snapshotAuthMessage,
@@ -36,9 +37,7 @@ export interface CurrentCertificate {
   validUntil: number
   revocation: 'unspent' | 'disabled' | 'revoked' | 'unknown'
 }
-/** Run after BRC-103 certificate authentication. The evidence source authenticates the issuance
- * chain, current revocation outpoint, and any issuer-defined validity restrictions. */
-export async function evaluateCertificates(args: {
+interface CertificateEvaluation {
   certificates: readonly VerifiableCertificate[]
   verifier: ProtoWallet
   subject: string
@@ -46,10 +45,8 @@ export async function evaluateCertificates(args: {
   predicates: readonly CertificatePredicate[]
   now: number
   current(certificate: VerifiableCertificate): Promise<CurrentCertificate>
-}): Promise<boolean> {
-  const { predicates, now, subject } = args
-  if (!predicates.length || !Number.isSafeInteger(now) || now < 0) return false
-  if (args.expectedSubject !== undefined && subject !== args.expectedSubject) return false
+}
+function validatePredicates(predicates: readonly CertificatePredicate[]) {
   for (const p of predicates) {
     check(
       Number.isSafeInteger(p.threshold) &&
@@ -61,46 +58,84 @@ export async function evaluateCertificates(args: {
     for (const weight of p.weights.values())
       check(Number.isSafeInteger(weight) && weight > 0, 'invalid issuer weight')
   }
+}
+function validCertificateEvidence(
+  now: number,
+  evidence: CurrentCertificate,
+  certificate: VerifiableCertificate
+): boolean {
+  if (
+    ![now, evidence.checkedAt, evidence.validUntil].every(Number.isSafeInteger) ||
+    evidence.checkedAt > now ||
+    evidence.validUntil <= now ||
+    evidence.revocation === 'revoked'
+  )
+    return false
+  const disabled = certificate.revocationOutpoint === '0'.repeat(64) + '.0'
+  return disabled === (evidence.revocation === 'disabled') && evidence.revocation !== 'unknown'
+}
+function countDisclosedValues(
+  matching: { p: CertificatePredicate; i: number }[],
+  values: Record<string, string>,
+  evidence: CurrentCertificate,
+  now: number,
+  certifier: string,
+  counts: Set<string>[],
+  observed: Set<string>[]
+) {
+  for (const { p, i } of matching) {
+    if (
+      !Object.hasOwn(values, p.field) ||
+      now - evidence.checkedAt > p.maxAge ||
+      (p.requireRevocation && evidence.revocation !== 'unspent')
+    )
+      continue
+    observed[i].add(values[p.field])
+    if (p.accepts(values[p.field])) counts[i].add(certifier)
+  }
+}
+async function evaluateCertificate(
+  certificate: VerifiableCertificate,
+  args: CertificateEvaluation,
+  counts: Set<string>[],
+  observed: Set<string>[],
+  serials: Map<string, string>
+) {
+  const { predicates, now, subject } = args
+  const matching = predicates
+    .map((p, i) => ({ p, i }))
+    .filter(({ p }) => p.type === certificate.type && p.weights.has(certificate.certifier))
+  if (!matching.length || certificate.subject !== subject || !(await certificate.verify()))
+    return false
+  if (Object.keys(certificate.keyring).some(k => !matching.some(({ p }) => p.field === k)))
+    return false
+  const id = JSON.stringify([certificate.certifier, certificate.type, certificate.serialNumber]),
+    sig = certificate.signature
+  if (!sig) return false
+  if (serials.has(id) && serials.get(id) !== sig) return false
+  serials.set(id, sig)
+  const evidence = await args.current(certificate)
+  if (!validCertificateEvidence(now, evidence, certificate)) return false
+  if (!Object.keys(certificate.keyring).length) return true
+  const values = await certificate.decryptFields(args.verifier)
+  countDisclosedValues(matching, values, evidence, now, certificate.certifier, counts, observed)
+  return true
+}
+/** Run after BRC-103 certificate authentication. The evidence source authenticates the issuance
+ * chain, current revocation outpoint, and any issuer-defined validity restrictions. */
+export async function evaluateCertificates(args: CertificateEvaluation): Promise<boolean> {
+  const { predicates, now, subject } = args
+  if (!predicates.length || !Number.isSafeInteger(now) || now < 0) return false
+  if (args.expectedSubject !== undefined && subject !== args.expectedSubject) return false
+  validatePredicates(predicates)
   const counts = predicates.map(() => new Set<string>()),
     observed = predicates.map(() => new Set<string>()),
     serials = new Map<string, string>()
-  for (const certificate of args.certificates) {
-    const matching = predicates
-      .map((p, i) => ({ p, i }))
-      .filter(({ p }) => p.type === certificate.type && p.weights.has(certificate.certifier))
-    if (!matching.length || certificate.subject !== subject || !(await certificate.verify()))
-      return false
-    if (Object.keys(certificate.keyring).some(k => !matching.some(({ p }) => p.field === k)))
-      return false
-    const id = JSON.stringify([certificate.certifier, certificate.type, certificate.serialNumber]),
-      sig = certificate.signature
-    if (!sig) return false
-    if (serials.has(id) && serials.get(id) !== sig) return false
-    serials.set(id, sig)
-    const evidence = await args.current(certificate)
-    if (
-      ![now, evidence.checkedAt, evidence.validUntil].every(Number.isSafeInteger) ||
-      evidence.checkedAt > now ||
-      evidence.validUntil <= now ||
-      evidence.revocation === 'revoked'
-    )
-      return false
-    const disabled = certificate.revocationOutpoint === '0'.repeat(64) + '.0'
-    if (disabled !== (evidence.revocation === 'disabled') || evidence.revocation === 'unknown')
-      return false
-    if (!Object.keys(certificate.keyring).length) continue
-    const values = await certificate.decryptFields(args.verifier)
-    for (const { p, i } of matching) {
-      if (
-        !Object.hasOwn(values, p.field) ||
-        now - evidence.checkedAt > p.maxAge ||
-        (p.requireRevocation && evidence.revocation !== 'unspent')
-      )
-        continue
-      observed[i].add(values[p.field])
-      if (p.accepts(values[p.field])) counts[i].add(certificate.certifier)
-    }
-  }
+  let valid = true
+  await eachInOrder(args.certificates, async certificate => {
+    if (valid) valid = await evaluateCertificate(certificate, args, counts, observed, serials)
+  })
+  if (!valid) return false
   return predicates.every(
     (p, i) =>
       observed[i].size === 1 &&

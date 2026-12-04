@@ -1,3 +1,4 @@
+import { eachInOrder } from '../core/sequence.js'
 import {
   Transaction,
   type TransactionInput,
@@ -175,9 +176,9 @@ async function context(issuance: Transaction, digest: Bytes, e: CampaignEvidence
   requireValue(Number.isSafeInteger(now) && now >= 0 && now < t.expires, 'Expired campaign')
   await e.assertActive(issuance)
   await e.approveDestination(campaignTarget(t), t.asset, t.goal)
-  for (const coin of t.coins ?? []) {
+  await eachInOrder(t.coins ?? [], async coin => {
     checkCoin(t, coin.outpoint, await e.source(coin.outpoint, t.asset, false))
-  }
+  })
   return { t, marker: outpoint(input(issuance, 0)) }
 }
 export async function createPledge(args: {
@@ -235,7 +236,7 @@ export async function assemblePledges(args: {
   requireValue(offers.length > 0, 'No pledges')
   const ins = t.coins ? [input(issuance, 0), input(issuance, 1)] : []
   let total = 0n
-  for (const offer of offers) {
+  await eachInOrder(offers, async offer => {
     requireValue(
       same(chain, offer.chain) &&
         same(marker, offer.marker) &&
@@ -247,7 +248,7 @@ export async function assemblePledges(args: {
     requireValue(same(coin.owner, offer.key), 'Unexpected funding key')
     ins.push(checkCoin(t, offer.source, coin))
     total += coin.units
-  }
+  })
   requireValue(
     t.coins ? total === t.goal : total >= t.goal && total - t.goal <= BigInt(t.fee),
     'Goal or fee mismatch'
@@ -289,11 +290,11 @@ function reclaimFee(inputs: TransactionInput[], outputs: TransactionOutput[], ma
   requireValue(total >= paid && total - paid <= BigInt(maximum), 'Reclaim fee outside approval')
 }
 async function signReclaimFunding(tx: Transaction, extra: ReclaimFunding[]) {
-  for (const [j, f] of extra.entries()) {
+  await eachInOrder(extra, async (f, j) => {
     const n = tx.inputs.length - extra.length + j
     tx.inputs[n].unlockingScript = await f.sign(tx, n)
     verifyInput(tx, n)
-  }
+  })
 }
 
 /** Revokes the marker without attaching any pledge. Native pledges already released can still settle. */
@@ -326,10 +327,10 @@ export async function cancelCampaign(args: {
     'One-shot cancellation allows only the marker and reserve'
   )
   const ins = [...expected.map((_, n) => input(args.issuance, n)), ...extra.map(f => f.input)]
-  for (const i of ins) {
+  await eachInOrder(ins, async i => {
     source(i)
     await args.assertLive(i.sourceTransaction!, i.sourceOutputIndex)
-  }
+  })
   const tx = new Transaction(1, ins, args.outputs, 0)
   uniqueInputs(tx)
   reclaimFee(tx.inputs, tx.outputs, args.maximumFee)

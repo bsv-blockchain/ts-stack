@@ -94,9 +94,9 @@ async function checkedHead(h: AuctionHistory, e: AuctionEvidence) {
     )
     const s = state(t, tx)
     requireValue(s.round === i + 1 && same(s.root, root), 'Auction root or round changed')
-    await e.confirm(tx)
     head = tx
   }
+  await Promise.all(h.raises.map(tx => e.confirm(tx)))
   await e.approveLot(head, 1, t.asset, t.amount)
   await Promise.all([e.live(input(h.issuance, 0)), e.live(input(head, 1)), e.live(input(head, 2))])
   return { t, head, ...state(t, head) }

@@ -40,12 +40,19 @@ export function concat(...parts: Uint8Array[]): Uint8Array {
   }
   return result
 }
+function wellFormedText(text: string): boolean {
+  for (const scalar of text) {
+    const point = scalar.codePointAt(0)!
+    if (point >= 0xd800 && point <= 0xdfff) return false
+  }
+  return true
+}
 const widths = [1, 2, 4, 8]
 const minima = [24n, 256n, 65536n, 4294967296n]
 function head(major: number, arg: bigint): Uint8Array {
   check(arg >= 0n && arg <= 0xffffffffffffffffn, 'integer outside DAG-CBOR range')
   if (arg < 24n) return Uint8Array.of(major * 32 + Number(arg))
-  const n = arg <= 255n ? 0 : arg <= 65535n ? 1 : arg <= 4294967295n ? 2 : 3
+  const n = [255n, 65535n, 4294967295n, 0xffffffffffffffffn].findIndex(max => arg <= max)
   const out = new Uint8Array(1 + widths[n])
   out[0] = major * 32 + 24 + n
   for (let i = out.length - 1; i > 0; i--) {
@@ -53,6 +60,19 @@ function head(major: number, arg: bigint): Uint8Array {
     arg >>= 8n
   }
   return out
+}
+function encodeNumber(value: EpicFloat | bigint | number): Uint8Array {
+  if (value instanceof EpicFloat || (typeof value === 'number' && !Number.isInteger(value))) {
+    const number = value instanceof EpicFloat ? value.value : value
+    check(Number.isFinite(number), 'nonfinite float')
+    const result = new Uint8Array(9)
+    result[0] = 251
+    new DataView(result.buffer).setFloat64(1, number)
+    return result
+  }
+  check(typeof value === 'bigint' || Number.isSafeInteger(value), 'unsafe integer')
+  const n = BigInt(value)
+  return n < 0n ? head(1, -1n - n) : head(0, n)
 }
 export function encodeCanonical(value: EpicValue, limit = MAX_BODY): Uint8Array {
   check(limit <= MAX_BODY, 'invalid wire size limit')
@@ -78,26 +98,15 @@ export function encodeLocalCanonical(value: EpicValue, limit = 33_000_000): Uint
   function write(v: EpicValue, depth: number) {
     check(depth <= 64, 'DAG-CBOR depth')
     if (v === null || typeof v === 'boolean') {
-      emit(Uint8Array.of(v === null ? 246 : v ? 245 : 244))
+      emit(Uint8Array.of(v === null ? 246 : 244 + Number(v)))
       return
     }
-    if (v instanceof EpicFloat || (typeof v === 'number' && !Number.isInteger(v))) {
-      const number = v instanceof EpicFloat ? v.value : v
-      check(Number.isFinite(number), 'nonfinite float')
-      const b = new Uint8Array(9)
-      b[0] = 251
-      new DataView(b.buffer).setFloat64(1, number)
-      emit(b)
-      return
-    }
-    if (typeof v === 'bigint' || typeof v === 'number') {
-      check(typeof v === 'bigint' || Number.isSafeInteger(v), 'unsafe integer')
-      const n = BigInt(v)
-      emit(head(n < 0n ? 1 : 0, n < 0n ? -1n - n : n))
+    if (v instanceof EpicFloat || typeof v === 'bigint' || typeof v === 'number') {
+      emit(encodeNumber(v))
       return
     }
     if (typeof v === 'string') {
-      check(v.length <= limit && !/[\uD800-\uDFFF]/u.test(v), 'invalid DAG-CBOR string')
+      check(v.length <= limit && wellFormedText(v), 'invalid DAG-CBOR string')
       const b = encoder.encode(v)
       emit(head(3, BigInt(b.length)))
       emit(b)
@@ -151,26 +160,49 @@ export function decodeLocalCanonical(raw: Uint8Array, limit = 33_000_000): EpicV
     offset += n
     return raw.subarray(start, offset)
   }
+  function readMap(count: number, depth: number): EpicMap {
+    const map: EpicMap = Object.create(null)
+    let previous: Uint8Array | undefined
+    for (let i = 0; i < count; i++) {
+      const start = offset
+      check(raw[offset] >>> 5 === 3, 'non-text key')
+      const key = item(depth + 1)
+      check(typeof key === 'string', 'invalid key')
+      const current = raw.subarray(start, offset)
+      check(
+        !previous ||
+          current.length > previous.length ||
+          (current.length === previous.length && compare(previous, current) < 0),
+        'unordered or duplicate key'
+      )
+      previous = current
+      map[key] = item(depth + 1)
+    }
+    return map
+  }
+  function simple(info: number): EpicValue {
+    if (info === 20) return false
+    if (info === 21) return true
+    if (info === 22) return null
+    check(info === 27, 'invalid DAG-CBOR simple value')
+    const field = take(8)
+    return new EpicFloat(new DataView(field.buffer, field.byteOffset, 8).getFloat64(0))
+  }
+  function argument(info: number): bigint {
+    if (info < 24) return BigInt(info)
+    check(info < 28, 'invalid DAG-CBOR argument')
+    let n = 0n
+    for (const byte of take(widths[info - 24])) n = (n << 8n) | BigInt(byte)
+    check(n >= minima[info - 24], 'nonminimal CBOR argument')
+    return n
+  }
   function item(depth: number): EpicValue {
     check(depth <= 64, 'DAG-CBOR depth')
     const first = take(1)[0],
       type = first >>> 5,
       info = first & 31
-    if (type === 7) {
-      if (info === 20) return false
-      if (info === 21) return true
-      if (info === 22) return null
-      check(info === 27, 'invalid DAG-CBOR simple value')
-      const field = take(8)
-      return new EpicFloat(new DataView(field.buffer, field.byteOffset, 8).getFloat64(0))
-    }
-    let n = BigInt(info)
-    if (info >= 24) {
-      check(info < 28, 'invalid DAG-CBOR argument')
-      n = 0n
-      for (const byte of take(widths[info - 24])) n = (n << 8n) | BigInt(byte)
-      check(n >= minima[info - 24], 'nonminimal CBOR argument')
-    }
+    if (type === 7) return simple(info)
+    const n = argument(info)
     if (type <= 1) {
       const v = type === 0 ? n : -1n - n
       return v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER)
@@ -192,24 +224,7 @@ export function decodeLocalCanonical(raw: Uint8Array, limit = 33_000_000): EpicV
       for (let i = 0; i < count; i++) arr.push(item(depth + 1))
       return arr
     }
-    const map: EpicMap = Object.create(null)
-    let previous: Uint8Array | undefined
-    for (let i = 0; i < count; i++) {
-      const start = offset
-      check(raw[offset] >>> 5 === 3, 'non-text key')
-      const key = item(depth + 1)
-      check(typeof key === 'string', 'invalid key')
-      const current = raw.subarray(start, offset)
-      check(
-        !previous ||
-          current.length > previous.length ||
-          (current.length === previous.length && compare(previous, current) < 0),
-        'unordered or duplicate key'
-      )
-      previous = current
-      map[key] = item(depth + 1)
-    }
-    return map
+    return readMap(count, depth)
   }
   const result = item(0)
   check(offset === raw.length, 'trailing DAG-CBOR bytes')

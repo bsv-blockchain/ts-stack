@@ -57,21 +57,26 @@ export function epicArchiveEntry(
 /** The Engine performs Bitcoin validation. This pure manager only judges topical registration. */
 export class EpicTopicManager implements TopicManager {
   constructor(private readonly parse: EpicMarkerParser = parseEpicMarker) {}
-  async identifyAdmissibleOutputs(beef: number[]): Promise<AdmittanceInstructions> {
+  identifyAdmissibleOutputs(beef: number[]): Promise<AdmittanceInstructions> {
     try {
       const tx = epicSubject(beef)
       this.parse(tx)
-      return { outputsToAdmit: [0], coinsToRetain: [] }
+      return Promise.resolve({ outputsToAdmit: [0], coinsToRetain: [] })
     } catch {
       // A spend need not issue another registration. Engine still processes its previous coins.
-      return { outputsToAdmit: [], coinsToRetain: [] }
+      return Promise.resolve({ outputsToAdmit: [], coinsToRetain: [] })
     }
   }
-  async getDocumentation(): Promise<string> {
-    return 'BRC-265 EPIC registration at one-satoshi vout 0 and all registration spends.'
+  getDocumentation(): Promise<string> {
+    return Promise.resolve(
+      'BRC-265 EPIC registration at one-satoshi vout 0 and all registration spends.'
+    )
   }
-  async getMetaData() {
-    return { name: 'EPIC registrations', shortDescription: 'BRC-265 topic manager' }
+  getMetaData() {
+    return Promise.resolve({
+      name: 'EPIC registrations',
+      shortDescription: 'BRC-265 topic manager'
+    })
   }
 }
 
@@ -84,31 +89,38 @@ export class EpicLookupService implements LookupService {
     private readonly parse: EpicMarkerParser = parseEpicMarker
   ) {}
 
-  async outputAdmittedByTopic(event: OutputAdmittedByTopic): Promise<void> {
-    if (event.topic !== EPIC_TOPIC) return
-    if (event.mode !== 'whole-tx' || event.outputIndex !== 0)
-      throw new Error('Expected an EPIC issuance BEEF')
-    this.archive.observe({
-      kind: 'admit',
-      entry: epicArchiveEntry(Uint8Array.from(event.atomicBEEF), this.parse)
+  outputAdmittedByTopic(event: OutputAdmittedByTopic): Promise<void> {
+    return Promise.resolve().then(() => {
+      if (event.topic !== EPIC_TOPIC) return
+      if (event.mode !== 'whole-tx' || event.outputIndex !== 0)
+        throw new Error('Expected an EPIC issuance BEEF')
+      this.archive.observe({
+        kind: 'admit',
+        entry: epicArchiveEntry(Uint8Array.from(event.atomicBEEF), this.parse)
+      })
     })
   }
-  async outputSpent(event: OutputSpent): Promise<void> {
-    if (event.topic !== EPIC_TOPIC) return
-    if (event.mode !== 'whole-tx' || event.outputIndex !== 0)
-      throw new Error('Expected an EPIC spend BEEF')
-    const spend = Transaction.fromAtomicBEEF(event.spendingAtomicBEEF)
-    const matches = spend.inputs.filter(
-      i =>
-        i.sourceOutputIndex === 0 && (i.sourceTXID ?? i.sourceTransaction?.id('hex')) === event.txid
-    )
-    if (matches.length !== 1) throw new Error('Registration absent from spending transaction')
-    this.archive.observe({ kind: 'spend', txid: event.txid, spendingTxid: spend.id('hex') })
+  outputSpent(event: OutputSpent): Promise<void> {
+    return Promise.resolve().then(() => {
+      if (event.topic !== EPIC_TOPIC) return
+      if (event.mode !== 'whole-tx' || event.outputIndex !== 0)
+        throw new Error('Expected an EPIC spend BEEF')
+      const spend = Transaction.fromAtomicBEEF(event.spendingAtomicBEEF)
+      const matches = spend.inputs.filter(
+        i =>
+          i.sourceOutputIndex === 0 &&
+          (i.sourceTXID ?? i.sourceTransaction?.id('hex')) === event.txid
+      )
+      if (matches.length !== 1) throw new Error('Registration absent from spending transaction')
+      this.archive.observe({ kind: 'spend', txid: event.txid, spendingTxid: spend.id('hex') })
+    })
   }
-  async outputEvicted(txid: string, index: number): Promise<void> {
-    // Engine uses this notification for stale, unproven outputs as well. Retain
-    // the evidence and allow a later authoritative re-admission after confirmation.
-    if (index === 0) this.archive.observe({ kind: 'orphan', txid })
+  outputEvicted(txid: string, index: number): Promise<void> {
+    return Promise.resolve().then(() => {
+      // Engine uses this notification for stale, unproven outputs as well. Retain
+      // the evidence and allow a later authoritative re-admission after confirmation.
+      if (index === 0) this.archive.observe({ kind: 'orphan', txid })
+    })
   }
   private async rows(question: LookupQuestion): Promise<EpicArchiveEntry[]> {
     const hash = readEpicQuestion(question)
@@ -128,13 +140,13 @@ export class EpicLookupService implements LookupService {
       }))
     }
   }
-  async getDocumentation(): Promise<string> {
-    return 'Query ls_epic with the exact expanded lowercase digest in {hash}.'
+  getDocumentation(): Promise<string> {
+    return Promise.resolve('Query ls_epic with the exact expanded lowercase digest in {hash}.')
   }
-  async getMetaData() {
-    return {
+  getMetaData() {
+    return Promise.resolve({
       name: 'EPIC lookup',
       shortDescription: 'Verified current and archived intrinsic registrations'
-    }
+    })
   }
 }

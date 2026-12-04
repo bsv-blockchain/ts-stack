@@ -31,6 +31,7 @@ export interface CheckoutTerms {
 /** Implementations must perform the BRC-232 preflight and BRC-177/207 checks on actual
  * sources. publishOrRecover is idempotent by txid/vout and recovers earlier publication
  * even after the reservation expires. It must consult the deadline at broadcast time. */
+export type PublicationState = 'pending' | 'accepted' | 'delivered'
 export interface CheckoutBackend {
   resolve(
     code: Uint8Array,
@@ -61,7 +62,7 @@ export interface CheckoutBackend {
     payer: string
     attempt: Uint8Array
     code: Uint8Array
-  }): Promise<'pending' | 'accepted' | 'delivered'>
+  }): Promise<PublicationState>
 }
 /** Throw from a verified resolver or receiver policy when the §6 error is known.
  * A missing or uncertain chain observation is unavailable, never inactive. */
@@ -101,9 +102,7 @@ export interface CheckoutOptions {
   gate?: EpicCertificationGate
   now?: () => number
 }
-const recurring = ['bsv-pay', 'intrinsic-tip', 'expiring-pay'].map(
-  n => 'https://brc.dev/epic/v1/' + n
-)
+const recurring = new Set((['bsv-pay', 'intrinsic-tip', 'expiring-pay'] as const).map(profileId))
 interface Attempt {
   session?: string
   payer: string
@@ -121,6 +120,30 @@ function reply(a: Attempt, s: EpicMap): EpicMap {
 }
 function failure(a: Attempt, reason: string): EpicMap {
   return { ...a.echo, state: 'error', reason }
+}
+function reserveInvoiceSlot(
+  t: import('./store.js').AttemptTransaction,
+  namespace: string,
+  terms: CheckoutTerms,
+  a: Attempt,
+  now: number
+) {
+  const id = a.id
+  if (!isAddressed(terms.profile)) return
+  const slot = namespace + '/slot/' + terms.registration,
+    lock = t.get(slot)
+  if (lock && typeof lock.owner === 'string') {
+    const s = t.get(lock.owner)
+    if (s?.phase === 'accepted') return failure(a, 'invoice-used')
+    if (
+      s &&
+      !(s.phase === 'closed' && isMap(s.reply) && s.reply.reason === 'expired') &&
+      (s.phase !== 'ready' || Number(s.until) > now)
+    )
+      return failure(a, 'invoice-busy')
+    if (s?.phase === 'ready') recordState(t, lock.owner, s, { state: 'closed', reason: 'expired' })
+  }
+  t.put(slot, { owner: id })
 }
 function recordState(
   t: import('./store.js').AttemptTransaction,
@@ -253,7 +276,7 @@ export class EpicCheckout {
       const rev = saved.rev,
         txid = bytes(saved.txid, 32),
         vout = Number(saved.vout)
-      let observed: 'pending' | 'accepted' | 'delivered'
+      let observed: PublicationState
       try {
         observed = await backend.publishOrRecover({
           registration: String(saved.registration),
@@ -317,7 +340,7 @@ export class EpicCheckout {
       payer
     )
     check(
-      recurring.includes(terms.profile) || isAddressed(terms.profile),
+      recurring.has(terms.profile) || isAddressed(terms.profile),
       'not an endpoint payment profile'
     )
     check(terms.option ? m.profile === terms.profile : m.profile === undefined, 'option mismatch')
@@ -330,6 +353,61 @@ export class EpicCheckout {
       saved && isMap(saved.reply) && isMap(saved.reply.challenge)
         ? saved.reply.challenge
         : undefined
+    const policyReply = await this.preparePolicy(a, saved, terms, fingerprint, priorChallenge)
+    if (policyReply) return policyReply
+    const now = this.#now(),
+      until = Math.min(
+        now + 300,
+        terms.expires ?? Number.MAX_SAFE_INTEGER,
+        priorChallenge ? Number(priorChallenge.expires) : Number.MAX_SAFE_INTEGER
+      )
+    if (until <= now) return failure(a, 'inactive')
+    return store.transaction(t => {
+      if (this.#now() >= until) return failure(a, 'inactive')
+      const prior = t.get(id)
+      if (prior && prior.prepare !== fingerprint) return failure(a, 'attempt-conflict')
+      if (prior && (!saved || prior.rev !== saved.rev || prior.phase !== 'policy-required'))
+        return reply(a, prior)
+      const occupied = reserveInvoiceSlot(t, this.#namespace, terms, a, now)
+      if (occupied) return occupied
+      const rev = Number(prior?.rev ?? 0) + 1
+      const initial: EpicMap = { state: 'ready', rev, until, amount: m.amount }
+      if (tip) initial.asset = terms.asset
+      if (terms.mode === 'facilitated')
+        check(
+          typeof terms.beneficiary === 'string' && /^0[23][0-9a-f]{64}$/.test(terms.beneficiary),
+          'facilitated mode requires beneficiary'
+        )
+      const r: EpicMap = {
+        beneficiary: terms.beneficiary ?? null,
+        prepare: fingerprint,
+        phase: 'ready',
+        until,
+        rev,
+        selected: m.profile ?? null,
+        asset: terms.asset,
+        uri: terms.profile,
+        mode: terms.mode,
+        registration: terms.registration,
+        amount: m.amount,
+        reply: initial,
+        policy: priorChallenge ?? null,
+        visibility: terms.visibility ?? null
+      }
+      t.put(id, r)
+      t.put(id + '/revision/' + rev, initial)
+      return reply(a, r)
+    })
+  }
+  private async preparePolicy(
+    a: Attempt,
+    saved: EpicMap | undefined,
+    terms: CheckoutTerms,
+    fingerprint: string,
+    priorChallenge: EpicMap | undefined
+  ) {
+    const { id, payer, code, message: m } = a
+    const { store } = this.options
     if (priorChallenge && !this.options.beforeReserve) return failure(a, 'unavailable')
     if (this.options.beforeReserve) {
       const decision = await this.options.beforeReserve({
@@ -386,64 +464,7 @@ export class EpicCheckout {
         })
       }
     }
-    const now = this.#now(),
-      until = Math.min(
-        now + 300,
-        terms.expires ?? Number.MAX_SAFE_INTEGER,
-        priorChallenge ? Number(priorChallenge.expires) : Number.MAX_SAFE_INTEGER
-      )
-    if (until <= now) return failure(a, 'inactive')
-    return store.transaction(t => {
-      if (this.#now() >= until) return failure(a, 'inactive')
-      const prior = t.get(id)
-      if (prior && prior.prepare !== fingerprint) return failure(a, 'attempt-conflict')
-      if (prior && (!saved || prior.rev !== saved.rev || prior.phase !== 'policy-required'))
-        return reply(a, prior)
-      if (isAddressed(terms.profile)) {
-        const slot = this.#namespace + '/slot/' + terms.registration,
-          lock = t.get(slot)
-        if (lock && typeof lock.owner === 'string') {
-          const s = t.get(lock.owner)
-          if (s?.phase === 'accepted') return failure(a, 'invoice-used')
-          if (
-            s &&
-            !(s.phase === 'closed' && isMap(s.reply) && s.reply.reason === 'expired') &&
-            (s.phase !== 'ready' || Number(s.until) > now)
-          )
-            return failure(a, 'invoice-busy')
-          if (s && s.phase === 'ready')
-            recordState(t, lock.owner, s, { state: 'closed', reason: 'expired' })
-        }
-        t.put(slot, { owner: id })
-      }
-      const rev = Number(prior?.rev ?? 0) + 1
-      const initial: EpicMap = { state: 'ready', rev, until, amount: m.amount }
-      if (tip) initial.asset = terms.asset
-      if (terms.mode === 'facilitated')
-        check(
-          typeof terms.beneficiary === 'string' && /^0[23][0-9a-f]{64}$/.test(terms.beneficiary),
-          'facilitated mode requires beneficiary'
-        )
-      const r: EpicMap = {
-        beneficiary: terms.beneficiary ?? null,
-        prepare: fingerprint,
-        phase: 'ready',
-        until,
-        rev,
-        selected: m.profile ?? null,
-        asset: terms.asset,
-        uri: terms.profile,
-        mode: terms.mode,
-        registration: terms.registration,
-        amount: m.amount,
-        reply: initial,
-        policy: priorChallenge ?? null,
-        visibility: terms.visibility ?? null
-      }
-      t.put(id, r)
-      t.put(id + '/revision/' + rev, initial)
-      return reply(a, r)
-    })
+    return undefined
   }
   private async policyCurrent(a: Attempt, s: EpicMap, terms: CheckoutTerms) {
     const prior = isMap(s.policy) ? s.policy : undefined
@@ -496,8 +517,31 @@ export class EpicCheckout {
       return reply(a, s)
     })
   }
+  private async reconcileOnly(a: Attempt, saved: EpicMap, until: number) {
+    const { code, selected, payer } = a
+    const uri = String(saved.uri),
+      mode = String(saved.mode)
+    const { backend } = this.options
+    let reconcileOnly = this.#now() >= until
+    if (!reconcileOnly)
+      try {
+        await this.scope(uri, mode, saved.visibility)
+      } catch {
+        reconcileOnly = true
+      }
+    if (!reconcileOnly && (this.options.beforeReserve || saved.policy)) {
+      try {
+        const terms = await backend.resolve(code, selected, String(saved.asset), payer)
+        sameTerms(saved, terms)
+        reconcileOnly = !(await this.policyCurrent(a, saved, terms))
+      } catch {
+        reconcileOnly = true
+      }
+    }
+    return reconcileOnly
+  }
   private async submit(a: Attempt, saved: EpicMap) {
-    const { message: m, id, payer, code, attempt, base, selected } = a,
+    const { message: m, id, payer, code, base, selected } = a,
       { store, backend } = this.options
     const uri = String(saved.uri),
       mode = String(saved.mode),
@@ -553,25 +597,18 @@ export class EpicCheckout {
         return s
       })
     }
+    return this.publishClaim(a, saved, delivery)
+  }
+  private async publishClaim(a: Attempt, saved: EpicMap, delivery: Uint8Array) {
+    const { id, payer, code, attempt } = a
+    const { store, backend } = this.options
+    const uri = String(saved.uri),
+      mode = String(saved.mode),
+      until = Number(saved.until)
     const txid = bytes(saved.txid, 32),
       vout = Number(saved.vout)
-    let result: 'pending' | 'accepted' | 'delivered' = 'pending'
-    let reconcileOnly = this.#now() >= until
-    if (!reconcileOnly)
-      try {
-        await this.scope(uri, mode, saved.visibility)
-      } catch {
-        reconcileOnly = true
-      }
-    if (!reconcileOnly && (this.options.beforeReserve || saved.policy)) {
-      try {
-        const terms = await backend.resolve(code, selected, String(saved.asset), payer)
-        sameTerms(saved, terms)
-        reconcileOnly = !(await this.policyCurrent(a, saved, terms))
-      } catch {
-        reconcileOnly = true
-      }
-    }
+    let result: PublicationState = 'pending'
+    const reconcileOnly = await this.reconcileOnly(a, saved, until)
     try {
       result = await backend.publishOrRecover({
         registration: String(saved.registration),

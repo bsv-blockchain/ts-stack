@@ -116,11 +116,17 @@ export function decodeCode(input: string | Uint8Array): { scheme: EpicScheme; di
   let scheme: EpicScheme = 'epic',
     body: Uint8Array
   if (typeof input === 'string') {
-    const m = /^(epic(?:-unsafe)?):([1-9A-HJ-NP-Za-km-z]{1,28})$/i.exec(input)
-    check(m && m[0] === input, 'invalid EPIC URI')
-    scheme = m[1].toLowerCase() as EpicScheme
-    body = Uint8Array.from(Utils.fromBase58(m[2]))
-    check(Utils.toBase58(Array.from(body)) === m[2], 'noncanonical Base58')
+    const separator = input.indexOf(':')
+    const prefix = input.slice(0, separator).toLowerCase()
+    const digits = input.slice(separator + 1)
+    check(separator > 0 && (prefix === 'epic' || prefix === 'epic-unsafe'), 'invalid EPIC URI')
+    check(
+      digits.length > 0 && digits.length <= 28 && !/[^1-9A-HJ-NP-Za-km-z]/.test(digits),
+      'invalid EPIC URI'
+    )
+    scheme = prefix
+    body = Uint8Array.from(Utils.fromBase58(digits))
+    check(Utils.toBase58(Array.from(body)) === digits, 'noncanonical Base58')
   } else {
     check(
       input instanceof Uint8Array && input.length <= 24 && compare(input.subarray(0, 4), tag) === 0,
@@ -128,10 +134,7 @@ export function decodeCode(input: string | Uint8Array): { scheme: EpicScheme; di
     )
     body = input.subarray(4)
   }
-  check(
-    body.length > 0 && body.length <= 20 && body[body.length - 1] !== 0,
-    'invalid compressed digest'
-  )
+  check(body.length > 0 && body.length <= 20 && body.at(-1) !== 0, 'invalid compressed digest')
   const digest = new Uint8Array(20)
   digest.set(body)
   return { scheme, digest }
@@ -142,9 +145,10 @@ export function minimalPush(data: Uint8Array): Uint8Array {
   if (n === 1 && ((data[0] >= 1 && data[0] <= 16) || data[0] === 129))
     return Uint8Array.of(data[0] === 129 ? 79 : 80 + data[0])
   if (n < 76) return concat(Uint8Array.of(n), data)
-  const width = n < 256 ? 1 : n < 65536 ? 2 : 4,
-    header = new Uint8Array(1 + width)
-  header[0] = width === 1 ? 76 : width === 2 ? 77 : 78
+  const opcode = [255, 65535, 0xffffffff].findIndex(max => n <= max) + 76
+  const width = 2 ** (opcode - 76)
+  const header = new Uint8Array(1 + width)
+  header[0] = opcode
   for (let i = 0; i < width; i++) header[i + 1] = (n >>> (8 * i)) & 255
   return concat(header, data)
 }

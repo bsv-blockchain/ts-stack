@@ -1,3 +1,5 @@
+import { eachInOrder } from '../core/sequence.js'
+import { verifyRoute } from '../protocol/authority.js'
 import { Hash, Random, Signature, Utils } from '@bsv/sdk/primitives'
 import { P2PKH, PushDrop, UnlockingScript } from '@bsv/sdk/script'
 import { Beef, Transaction, type ChainTracker, type MerklePath } from '@bsv/sdk/transaction'
@@ -20,7 +22,7 @@ import {
   pubkey,
   validateTerms
 } from '../profiles/index.js'
-import { deriveInvoiceKeys, digest, hex, verifyRecord } from '../protocol/invoices.js'
+import { deriveInvoiceKeys, digest, hex } from '../protocol/invoices.js'
 import {
   actionLabel,
   walletModes,
@@ -134,80 +136,14 @@ export function reviewingWallet(
   })
 }
 
-export async function buildProtectedPayment(
+async function beneficiaryOutput(
   client: EpicWalletClient,
-  code: string,
-  selected: string,
   mode: 'direct' | 'facilitated',
+  payee: Uint8Array,
+  asset: string,
+  units: bigint,
   reservation: ReservedPayment
-): Promise<SignedPayment> {
-  const r = await client.resolve(code, selected, mode)
-  check(
-    [
-      profileId('bsv-pay'),
-      profileId('bsv-invoice'),
-      profileId('1color-invoice'),
-      profileId('expiring-pay'),
-      profileId('intrinsic-tip')
-    ].includes(selected),
-    'not an endpoint payment'
-  )
-  const scopes = walletModes(r.option)
-  const authorizeMoney = async () => {
-    for (const feature of scopes) await client.scope(r.scheme, selected, 'payer', feature)
-  }
-  const invoice = isAddressed(selected)
-  const opened = invoice ? await reservation.openInvoice?.(r) : undefined
-  check(!invoice || opened, 'authenticated invoice terms required')
-  const terms = opened?.terms ?? r.option
-  validateTerms(terms, r.registration.suffix, { now: now() })
-  const attempt = reservation.attempt
-  actionLabel(attempt)
-  const until = reservation.until
-  const checkTime = () =>
-    check(
-      Number.isSafeInteger(until) &&
-        until > now() &&
-        until <= now() + 300 &&
-        (terms.expires === undefined ||
-          (typeof terms.expires === 'number' && until <= terms.expires)),
-      'invalid reservation deadline'
-    )
-  checkTime()
-  const asset = reservation.asset
-  const units = parseAmount(reservation.amount, asset)
-  if (invoice)
-    check(
-      terms.amount === reservation.amount &&
-        terms.payer instanceof Uint8Array &&
-        hex(terms.payer) === client.identityKey &&
-        terms.profile === selected,
-      'mismatched addressed invoice'
-    )
-  if (selected === profileId('intrinsic-tip'))
-    check(Array.isArray(terms.assets) && terms.assets.includes(asset), 'unoffered tip asset')
-  else check(asset === (terms.asset ?? 'bsv'), 'wrong reserved asset')
-  check(Number.isSafeInteger(reservation.maxFee) && reservation.maxFee >= 0, 'invalid fee budget')
-  const payee = pubkey(terms.payee)
-  const delegated = terms.facilitator
-  check((mode === 'facilitated') === (delegated !== undefined), 'receiving mode mismatch')
-  if (delegated !== undefined) {
-    check(isMap(delegated), 'invalid facilitator')
-    const unsigned = { ...terms, facilitator: { key: delegated.key } }
-    await verifyRecord(
-      client.wallet,
-      'epic delivery route',
-      r.registration.payload.c,
-      encodeCanonical([
-        'EPIC delegation v1',
-        hexBytes(client.chain.genesis),
-        r.registration.payload.c,
-        unsigned
-      ]),
-      payee,
-      delegated.sig
-    )
-  }
+) {
   const sender = mode === 'direct' ? client.wallet : new ProtoWallet('anyone')
   const senderIdentityKey =
     mode === 'direct'
@@ -260,6 +196,195 @@ export async function buildProtectedPayment(
       }
     }
   }
+  return { lock, receipt, extra }
+}
+
+async function hydrateFunding(tx: Transaction, funding: ReservedPayment['funding']) {
+  const getProof = funding.getMerklePath
+  if (!getProof) return
+  await eachInOrder(tx.inputs, async i => {
+    const parent = i.sourceTransaction
+    check(parent, 'missing funding evidence')
+    if (!parent.merklePath) {
+      const id = parent.id('hex'),
+        proof = await getProof(id)
+      if (proof) {
+        check(await proof.verify(id, funding.chainTracker), 'invalid fetched confirmation')
+        parent.merklePath = proof
+      }
+    }
+  })
+}
+
+async function verifyColorConservation(tx: Transaction, asset: string) {
+  const sums = { in: 0n, out: 0n }
+  const checkColor = (
+    o: (typeof tx.outputs)[number],
+    id: string,
+    j: number,
+    side: 'in' | 'out'
+  ) => {
+    const token = readToken(o.lockingScript, { txid: id, vout: j })
+    if (token) {
+      check(
+        asset !== 'bsv' &&
+          token.assetId === asset &&
+          token.role === 'value' &&
+          token.encoding === 'brc162' &&
+          !token.deploy &&
+          o.satoshis === 1,
+        'unexpected token or authority'
+      )
+      sums[side] += token.amount
+    }
+  }
+  const { readAnyTokenOutput: readToken } = await import('@bsv/color-permission-module')
+  for (const i of tx.inputs) {
+    const parent = i.sourceTransaction!
+    checkColor(parent.outputs[i.sourceOutputIndex], parent.id('hex'), i.sourceOutputIndex, 'in')
+  }
+  tx.outputs.forEach((o, i) => checkColor(o, tx.id('hex'), i, 'out'))
+  check(sums.in === sums.out, 'token conservation failed')
+}
+
+async function verifyInputFunding(
+  tx: Transaction,
+  funding: ReservedPayment['funding'],
+  markerTxid?: string
+) {
+  let unminedAnchor: string | undefined
+  await eachInOrder(tx.inputs, async i => {
+    const parent = i.sourceTransaction!
+    const id = parent.id('hex')
+    if (id === markerTxid && i.sourceOutputIndex === 0) return
+    if (parent.merklePath && (await parent.merklePath.verify(id, funding.chainTracker))) return
+    check(
+      unminedAnchor === undefined &&
+        (await funding.verifyUnminedAnchor(parent, i.sourceOutputIndex)),
+      'ordinary funding requires verified confirmation'
+    )
+    unminedAnchor = id + '.' + i.sourceOutputIndex
+  })
+  return unminedAnchor
+}
+
+function verifyDeliveryBudget(
+  tx: Transaction,
+  sources: EpicSourceInput[],
+  receipt: EpicMap,
+  deadline: number,
+  identity: string,
+  r: EpicResolved,
+  attempt: string
+) {
+  const padded = Transaction.fromAtomicBEEF(tx.toAtomicBEEF())
+  for (const i of padded.inputs) {
+    const id = i.sourceTXID ?? i.sourceTransaction?.id('hex')
+    const source = sources.find(s => s.tx.id('hex') === id && s.vout === i.sourceOutputIndex)
+    const length = source?.unlockingScriptLength ?? 108
+    check(
+      Number.isSafeInteger(length) && length > 0 && length <= 16_000_000,
+      'invalid witness estimate'
+    )
+    i.unlockingScript = UnlockingScript.fromHex('00'.repeat(length))
+  }
+  const paddedTx = padded.id('hex')
+  const paddedDelivery = encodeCanonical({
+    version: 1,
+    txid: hexBytes(paddedTx),
+    beef: Uint8Array.from(padded.toBEEF()),
+    outputs: [receipt],
+    lifecycles: [
+      {
+        statement: {
+          version: 1,
+          network: 'mainnet',
+          rootTXID: paddedTx,
+          anchor: 'f'.repeat(64) + '.4294967295',
+          mode: 'timestamp',
+          value: deadline
+        },
+        signer: identity,
+        signature: 'f'.repeat(144)
+      }
+    ]
+  })
+  encodeCanonical({
+    op: 'submit',
+    code: r.registration.digest,
+    attempt: hexBytes(attempt),
+    ...(Array.isArray(r.registration.payload.p.profile) ? { profile: r.profile } : {}),
+    delivery: paddedDelivery
+  })
+}
+
+export async function buildProtectedPayment(
+  client: EpicWalletClient,
+  code: string,
+  selected: string,
+  mode: 'direct' | 'facilitated',
+  reservation: ReservedPayment
+): Promise<SignedPayment> {
+  const r = await client.resolve(code, selected, mode)
+  check(
+    [
+      profileId('bsv-pay'),
+      profileId('bsv-invoice'),
+      profileId('1color-invoice'),
+      profileId('expiring-pay'),
+      profileId('intrinsic-tip')
+    ].includes(selected),
+    'not an endpoint payment'
+  )
+  const scopes = walletModes(r.option)
+  const authorizeMoney = () => client.scopes(r.scheme, selected, 'payer', scopes)
+  const invoice = isAddressed(selected)
+  const opened = invoice ? await reservation.openInvoice?.(r) : undefined
+  check(!invoice || opened, 'authenticated invoice terms required')
+  const terms = opened?.terms ?? r.option
+  validateTerms(terms, r.registration.suffix, { now: now() })
+  const attempt = reservation.attempt
+  actionLabel(attempt)
+  const until = reservation.until
+  const checkTime = () =>
+    check(
+      Number.isSafeInteger(until) &&
+        until > now() &&
+        until <= now() + 300 &&
+        (!Object.hasOwn(terms, 'expires') ||
+          (typeof terms.expires === 'number' && until <= terms.expires)),
+      'invalid reservation deadline'
+    )
+  checkTime()
+  const asset = reservation.asset
+  const units = parseAmount(reservation.amount, asset)
+  if (invoice)
+    check(
+      terms.amount === reservation.amount &&
+        terms.payer instanceof Uint8Array &&
+        hex(terms.payer) === client.identityKey &&
+        terms.profile === selected,
+      'mismatched addressed invoice'
+    )
+  if (selected === profileId('intrinsic-tip'))
+    check(Array.isArray(terms.assets) && terms.assets.includes(asset), 'unoffered tip asset')
+  else check(asset === (terms.asset ?? 'bsv'), 'wrong reserved asset')
+  check(Number.isSafeInteger(reservation.maxFee) && reservation.maxFee >= 0, 'invalid fee budget')
+  const { beneficiary: payee, mode: verifiedMode } = await verifyRoute(
+    client.wallet,
+    hexBytes(client.chain.genesis),
+    r.registration.payload.c,
+    terms
+  )
+  check(mode === verifiedMode, 'receiving mode mismatch')
+  const { lock, receipt, extra } = await beneficiaryOutput(
+    client,
+    mode,
+    payee,
+    asset,
+    units,
+    reservation
+  )
   const sources: EpicSourceInput[] = [...(extra?.inputs ?? [])]
   if (opened) {
     check(reservation.authorize, 'merchant authorization required')
@@ -308,26 +433,8 @@ export async function buildProtectedPayment(
   })
   const amount = asset === 'bsv' ? Number(units) : 1
   const deadline = until + 120
-  const hydrate = async (tx: Transaction) => {
-    if (!reservation.funding.getMerklePath) return
-    for (const i of tx.inputs) {
-      const parent = i.sourceTransaction
-      check(parent, 'missing funding evidence')
-      if (!parent.merklePath) {
-        const id = parent.id('hex'),
-          proof = await reservation.funding.getMerklePath(id)
-        if (proof) {
-          check(
-            await proof.verify(id, reservation.funding.chainTracker),
-            'invalid fetched confirmation'
-          )
-          parent.merklePath = proof
-        }
-      }
-    }
-  }
   const partialCheck = async (tx: Transaction) => {
-    await hydrate(tx)
+    await hydrateFunding(tx, reservation.funding)
     checkTime()
     check(
       tx.outputs[0]?.satoshis === amount && tx.outputs[0].lockingScript.toHex() === lock.toHex(),
@@ -343,92 +450,15 @@ export async function buildProtectedPayment(
     )
     const cost = transactionFee(tx)
     check(cost <= reservation.maxFee, 'fee exceeds approval limit')
-    const sums = { in: 0n, out: 0n }
-    const checkColor = (
-      o: (typeof tx.outputs)[number],
-      id: string,
-      j: number,
-      side: 'in' | 'out'
-    ) => {
-      const token = readToken(o.lockingScript, { txid: id, vout: j })
-      if (token) {
-        check(
-          asset !== 'bsv' &&
-            token.assetId === asset &&
-            token.role === 'value' &&
-            token.encoding === 'brc162' &&
-            !token.deploy &&
-            o.satoshis === 1,
-          'unexpected token or authority'
-        )
-        sums[side] += token.amount
-      }
-    }
-    const { readAnyTokenOutput: readToken } = await import('@bsv/color-permission-module')
-    for (const i of tx.inputs) {
-      const parent = i.sourceTransaction!
-      checkColor(parent.outputs[i.sourceOutputIndex], parent.id('hex'), i.sourceOutputIndex, 'in')
-    }
-    tx.outputs.forEach((o, i) => checkColor(o, tx.id('hex'), i, 'out'))
-    check(sums.in === sums.out, 'token conservation failed')
+    await verifyColorConservation(tx, asset)
     if (extra) await extra.preflight(tx)
     await reservation.funding.verifyCandidate(tx)
-    let unminedAnchor: string | undefined
-    for (const i of tx.inputs) {
-      const parent = i.sourceTransaction!
-      const id = parent.id('hex')
-      if (opened && id === r.tx.id('hex') && i.sourceOutputIndex === 0) continue
-      if (
-        parent.merklePath &&
-        (await parent.merklePath.verify(id, reservation.funding.chainTracker))
-      )
-        continue
-      check(
-        unminedAnchor === undefined &&
-          (await reservation.funding.verifyUnminedAnchor(parent, i.sourceOutputIndex)),
-        'ordinary funding requires verified confirmation'
-      )
-      unminedAnchor = id + '.' + i.sourceOutputIndex
-    }
-    const padded = Transaction.fromAtomicBEEF(tx.toAtomicBEEF())
-    for (const i of padded.inputs) {
-      const id = i.sourceTXID ?? i.sourceTransaction?.id('hex')
-      const source = sources.find(s => s.tx.id('hex') === id && s.vout === i.sourceOutputIndex)
-      const length = source?.unlockingScriptLength ?? 108
-      check(
-        Number.isSafeInteger(length) && length > 0 && length <= 16_000_000,
-        'invalid witness estimate'
-      )
-      i.unlockingScript = UnlockingScript.fromHex('00'.repeat(length))
-    }
-    const paddedTx = padded.id('hex')
-    const paddedDelivery = encodeCanonical({
-      version: 1,
-      txid: hexBytes(paddedTx),
-      beef: Uint8Array.from(padded.toBEEF()),
-      outputs: [receipt],
-      lifecycles: [
-        {
-          statement: {
-            version: 1,
-            network: 'mainnet',
-            rootTXID: paddedTx,
-            anchor: 'f'.repeat(64) + '.4294967295',
-            mode: 'timestamp',
-            value: deadline
-          },
-          signer: client.identityKey,
-          signature: 'f'.repeat(144)
-        }
-      ]
-    })
-    encodeCanonical({
-      op: 'submit',
-      code: r.registration.digest,
-      attempt: hexBytes(attempt),
-      ...(Array.isArray(r.registration.payload.p.profile) ? { profile: selected } : {}),
-      delivery: paddedDelivery
-    })
+    const unminedAnchor = await verifyInputFunding(
+      tx,
+      reservation.funding,
+      opened ? r.tx.id('hex') : undefined
+    )
+    verifyDeliveryBudget(tx, sources, receipt, deadline, client.identityKey, r, attempt)
     await reservation.approve({
       tx,
       receipt,
@@ -497,7 +527,7 @@ export async function buildProtectedPayment(
     kind: 'signing',
     time: Date.now(),
     counterparty: hex(payee),
-    ...(delegated ? { facilitator: String(terms.url) } : {}),
+    ...(verifiedMode === 'facilitated' ? { facilitator: String(terms.url) } : {}),
     detail: fields
   })
   const tx = await completeBoundAction(
@@ -522,44 +552,11 @@ export async function buildProtectedPayment(
     { inputSigners },
     client.originator
   )
-  await hydrate(tx)
+  await hydrateFunding(tx, reservation.funding)
   return await recoverSignedPayment(client, r.code, attempt, tx)
 }
 
-/** Reconcile a lost signAction response from the original action label; never sign again. */
-export async function recoverSignedPayment(
-  client: EpicWalletClient,
-  code: string,
-  attempt: string,
-  tx: Transaction
-): Promise<SignedPayment> {
-  let authorized: EpicMap | undefined
-  for await (const e of client.journal.forAttempt(code, attempt))
-    if (e.attempt === attempt) {
-      if (e.kind === 'authorized') authorized = e.detail
-      if (e.kind === 'signed') {
-        check(
-          e.txid === tx.id('hex') &&
-            isMap(e.detail.receipt) &&
-            typeof e.detail.deadline === 'number',
-          'different signed payment'
-        )
-        return { tx, code, attempt, receipt: e.detail.receipt, deadline: e.detail.deadline }
-      }
-    }
-  check(
-    authorized && isMap(authorized.receipt) && typeof authorized.deadline === 'number',
-    'missing reviewed template'
-  )
-  const blank = Transaction.fromBinary(tx.toBinary())
-  for (const i of blank.inputs) {
-    check(i.unlockingScript && i.unlockingScript.toBinary().length > 0, 'missing signed input')
-    i.unlockingScript = new UnlockingScript()
-  }
-  check(
-    compare(digest(Uint8Array.from(blank.toBinary())), bytes(authorized.template, 32)) === 0,
-    'changed signed payment template'
-  )
+async function checkPaymentWitnesses(tx: Transaction, authorized: EpicMap) {
   const { checkSignature, preimage, hash256 } = await import('../advanced/bitcoin.js')
   const { readAnyTokenOutput } = await import('@bsv/color-permission-module')
   for (const [n, i] of tx.inputs.entries()) {
@@ -582,11 +579,9 @@ export async function recoverSignedPayment(
         txid: id,
         vout: i.sourceOutputIndex
       })
-      const expected = token?.pubKeyHash
-        ? Utils.toHex(token.pubKeyHash)
-        : /^76a914[0-9a-f]{40}88ac$/.test(raw)
-          ? raw.slice(6, -4)
-          : undefined
+      let expected: string | undefined
+      if (token?.pubKeyHash) expected = Utils.toHex(token.pubKeyHash)
+      else if (/^76a914[0-9a-f]{40}88ac$/.test(raw)) expected = raw.slice(6, -4)
       const sig = chunks[0]?.data,
         key = chunks[1]?.data
       check(
@@ -602,6 +597,40 @@ export async function recoverSignedPayment(
       checkSignature(Uint8Array.from(sig), Uint8Array.from(key), msg, 0x41)
     }
   }
+}
+
+/** Reconcile a lost signAction response from the original action label; never sign again. */
+export async function recoverSignedPayment(
+  client: EpicWalletClient,
+  code: string,
+  attempt: string,
+  tx: Transaction
+): Promise<SignedPayment> {
+  let authorized: EpicMap | undefined
+  for await (const e of client.journal.forAttempt(code, attempt)) {
+    if (e.kind === 'authorized') authorized = e.detail
+    if (e.kind === 'signed') {
+      check(
+        e.txid === tx.id('hex') && isMap(e.detail.receipt) && typeof e.detail.deadline === 'number',
+        'different signed payment'
+      )
+      return { tx, code, attempt, receipt: e.detail.receipt, deadline: e.detail.deadline }
+    }
+  }
+  check(
+    authorized && isMap(authorized.receipt) && typeof authorized.deadline === 'number',
+    'missing reviewed template'
+  )
+  const blank = Transaction.fromBinary(tx.toBinary())
+  for (const i of blank.inputs) {
+    check(i.unlockingScript && i.unlockingScript.toBinary().length > 0, 'missing signed input')
+    i.unlockingScript = new UnlockingScript()
+  }
+  check(
+    compare(digest(Uint8Array.from(blank.toBinary())), bytes(authorized.template, 32)) === 0,
+    'changed signed payment template'
+  )
+  await checkPaymentWitnesses(tx, authorized)
   await client.journal.transition(code, attempt, ['authorized'], {
     kind: 'signed',
     time: Date.now(),
@@ -629,8 +658,7 @@ export async function paymentDelivery(
   for await (const e of client.journal.forAttempt(payment.code, payment.attempt))
     if (e.kind === 'signed' && e.txid === rootTXID) previous = e.detail
   check(
-    previous &&
-      previous.deadline === payment.deadline &&
+    previous?.deadline === payment.deadline &&
       isMap(previous.receipt) &&
       compare(encodeCanonical(previous.receipt), encodeCanonical(payment.receipt)) === 0 &&
       typeof previous.profile === 'string' &&
@@ -640,10 +668,8 @@ export async function paymentDelivery(
   )
   const profile = previous.profile,
     scopes = previous.scopes
-  const authorize = async () => {
-    for (const mode of scopes)
-      await client.scope(decodeCode(payment.code).scheme, profile, 'payer', String(mode))
-  }
+  const authorize = () =>
+    client.scopes(decodeCode(payment.code).scheme, profile, 'payer', scopes.map(String))
   await authorize()
   const record = await rootPolicy(rootTXID)
   check(
@@ -655,7 +681,7 @@ export async function paymentDelivery(
           record.anchor
       ) &&
       record.anchor !== previous.marker &&
-      (previous.unminedAnchor === undefined || previous.unminedAnchor === record.anchor),
+      (!Object.hasOwn(previous, 'unminedAnchor') || previous.unminedAnchor === record.anchor),
     'incorrect persisted BRC-177 policy'
   )
   const statement = {
