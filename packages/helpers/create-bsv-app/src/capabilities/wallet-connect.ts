@@ -47,9 +47,11 @@ function clientConfig(ctx: CapabilityContext): string {
 // Base URL of the server API. Defaults to the dev server; set VITE_API_URL in production
 // (or whenever the client is served from a different origin than the API).
 const configuredApiUrl = import.meta.env.VITE_API_URL
-if (import.meta.env.PROD && configuredApiUrl == null) {
-  throw new Error('VITE_API_URL is required in production')
-}
+// vite.config.ts fails a production build without VITE_API_URL. A build that skipped that check still loads (a
+// throw here would leave the bundler only the throw, so a blank page), and every API call reports this instead.
+export const API_CONFIG_ERROR = import.meta.env.PROD && configuredApiUrl == null
+  ? 'VITE_API_URL was not set when this app was built: set it to your API\\'s HTTPS URL and build again'
+  : null
 const parsedApiUrl = new URL(configuredApiUrl ?? 'http://localhost:3000')
 const localDevelopment = parsedApiUrl.protocol === 'http:' &&
   (parsedApiUrl.hostname === 'localhost' || parsedApiUrl.hostname === '127.0.0.1' || parsedApiUrl.hostname === '[::1]')
@@ -65,13 +67,13 @@ const configuredNetwork = import.meta.env.VITE_BSV_NETWORK ?? '${ctx.network}'
 if (configuredNetwork !== 'main' && configuredNetwork !== 'test' && configuredNetwork !== 'ttn') {
   throw new Error('VITE_BSV_NETWORK must be main, test, or ttn')
 }
-export const BSV_NETWORK = configuredNetwork
+export const BSV_NETWORK: 'main' | 'test' | 'ttn' = configuredNetwork
 `
 }
 
 const API_CLIENT = `// One bounded client for every generated API request. It refuses redirects so
 // proofs, identities, and future credentials never move to another network authority.
-import { API_BASE_URL, API_ORIGIN } from './config.js'
+import { API_BASE_URL, API_CONFIG_ERROR, API_ORIGIN } from './config.js'
 
 const API_TIMEOUT_MS = 10_000
 const MAX_API_REQUEST_BYTES = 1024 * 1024
@@ -129,6 +131,7 @@ async function readBoundedBody (response: Response): Promise<Uint8Array<ArrayBuf
 }
 
 export async function apiFetch (path: string, init: RequestInit = {}): Promise<Response> {
+  if (API_CONFIG_ERROR !== null) throw new Error(API_CONFIG_ERROR)
   if (init.body != null && typeof init.body !== 'string') {
     throw new TypeError('API request body must be a string')
   }
@@ -253,72 +256,125 @@ export async function getServerIdentity (endpoint = '/api/identity'): Promise<st
 
 const RELAY_CONTEXT = `// Relay-session context: wraps @bsv/wallet-relay's hook so a single relay client
 // (mobile QR / remote wallet) lives above the router. Port/extend from your app as needed.
-import { createContext, useContext, type ReactNode } from 'react'
+// Read it with the useWalletConnection hook (useWalletConnection.ts).
+import type { ReactNode } from 'react'
 import { useWalletRelayClient } from '@bsv/wallet-relay/react'
 import { API_BASE_URL } from './config.js'
-
-type RelayValue = ReturnType<typeof useWalletRelayClient>
-const Ctx = createContext<RelayValue | null>(null)
+import { WalletConnectionCtx } from './useWalletConnection.js'
 
 export function WalletConnectionProvider ({ children, apiUrl = API_BASE_URL }: { children: ReactNode, apiUrl?: string }) {
   // apiUrl points at the server running the WalletRelayService (REST /api/session + WS /ws).
   // Dev builds accept the server's ws://<LAN IP> relay URL so a phone can pair over the LAN.
   const relay = useWalletRelayClient({ apiUrl, autoCreate: false, allowLocalNetworkHttp: import.meta.env.DEV })
-  return <Ctx.Provider value={relay}>{children}</Ctx.Provider>
+  return <WalletConnectionCtx.Provider value={relay}>{children}</WalletConnectionCtx.Provider>
 }
+`
+
+// Context and hook live apart from the provider so React Fast Refresh (and its lint rule) keep working.
+const USE_RELAY = `// The relay session from WalletConnectionProvider (WalletConnectionContext.tsx).
+import { createContext, useContext } from 'react'
+import type { useWalletRelayClient } from '@bsv/wallet-relay/react'
+
+export type RelayValue = ReturnType<typeof useWalletRelayClient>
+export const WalletConnectionCtx = createContext<RelayValue | null>(null)
 
 export function useWalletConnection (): RelayValue {
-  const v = useContext(Ctx)
+  const v = useContext(WalletConnectionCtx)
   if (v === null) throw new Error('useWalletConnection must be used within WalletConnectionProvider')
   return v
 }
 `
 
-const WALLET_CONTEXT = `// App-wide wallet state + connect state machine (desktop-first, relay fallback).
-import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react'
+const USE_WALLET = `// App-wide wallet state from WalletProvider (WalletContext.tsx): const { wallet, connected } = useWallet().
+import { createContext, useContext } from 'react'
 import type { WalletInterface } from '@bsv/sdk'
-import { connectDesktopWallet } from './walletAcquisition.js'
-import { useWalletConnection } from './WalletConnectionContext.js'
 
 export type ConnectStatus = 'disconnected' | 'connecting' | 'choosing' | 'pairing' | 'connected'
-interface WalletState {
+export interface WalletState {
   wallet: WalletInterface | null
   identityKey: string | null
   connected: boolean
   status: ConnectStatus
+  /** Why the last connect or pairing attempt failed, as the wallet or relay said it; null otherwise. */
+  error: string | null
   connect: () => Promise<void>          // desktop-first; on failure -> 'choosing'
   connectMobile: () => Promise<void>    // relay QR -> 'pairing'
   cancel: () => void
 }
-const Ctx = createContext<WalletState | null>(null)
+export const WalletCtx = createContext<WalletState | null>(null)
+
+export function useWallet (): WalletState {
+  const v = useContext(WalletCtx)
+  if (v === null) throw new Error('useWallet must be used within WalletProvider')
+  return v
+}
+`
+
+// Up to 1.3.0 each provider file created its own context and exported the hook. Add mode keeps such a
+// file, so the hook file re-exports from it instead of creating a second, unprovided context.
+const LEGACY_NOTE = `// Legacy wiring: the provider file was generated by an older create-bsv-app and still owns the context,
+// so this file re-exports its hook. To migrate, see "Legacy wallet wiring" in AGENTS.md.`
+
+/** Hook files whose older provider file may still export the hook, with the re-export used then. */
+export const LEGACY_HOOKS: Array<{
+  hook: string
+  provider: string
+  exported: RegExp
+  shim: string
+}> = [
+  {
+    hook: 'useWallet.ts',
+    provider: 'WalletContext.tsx',
+    exported: /export function useWallet\b/,
+    shim: `${LEGACY_NOTE}\nexport { useWallet, type ConnectStatus } from './WalletContext.js'\n`
+  },
+  {
+    hook: 'useWalletConnection.ts',
+    provider: 'WalletConnectionContext.tsx',
+    exported: /export function useWalletConnection\b/,
+    shim: `${LEGACY_NOTE}\nexport { useWalletConnection } from './WalletConnectionContext.js'\n`
+  }
+]
+
+const WALLET_CONTEXT = `// App-wide wallet state + connect state machine (desktop-first, relay fallback). Read it with the useWallet hook.
+import { useState, useCallback, useEffect, type ReactNode } from 'react'
+import type { WalletInterface } from '@bsv/sdk'
+import { connectDesktopWallet } from './walletAcquisition.js'
+import { useWalletConnection } from './useWalletConnection.js'
+import { WalletCtx, type ConnectStatus } from './useWallet.js'
+
+function errorMessage (e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
 
 export function WalletProvider ({ children }: { children: ReactNode }) {
   const relay = useWalletConnection()
   const [wallet, setWallet] = useState<WalletInterface | null>(null)
   const [identityKey, setIdentityKey] = useState<string | null>(null)
   const [status, setStatus] = useState<ConnectStatus>('disconnected')
+  const [error, setError] = useState<string | null>(null)
   const [source, setSource] = useState<'desktop' | 'relay' | null>(null)
 
   const connect = useCallback(async () => {
-    setStatus('connecting')
+    setStatus('connecting'); setError(null)
     try {
       const { wallet, identityKey } = await connectDesktopWallet()
       setWallet(wallet); setIdentityKey(identityKey); setSource('desktop'); setStatus('connected')
-    } catch {
-      setStatus('choosing')   // no desktop wallet -> show modal
+    } catch (e) {
+      setError(errorMessage(e)); setStatus('choosing')   // no desktop wallet -> show modal with the reason
     }
   }, [])
 
   const connectMobile = useCallback(async () => {
-    setStatus('pairing')
+    setStatus('pairing'); setError(null)
     try {
-      await relay.createSession()   // shows QR via relay.session.qrDataUrl
-    } catch {
-      setStatus('choosing')         // relay unavailable -> back to the choice modal
+      await relay.createSession()   // ConnectWallet shows its QR
+    } catch (e) {
+      setError(errorMessage(e)); setStatus('choosing')   // relay unavailable -> back to the choice modal
     }
   }, [relay])
 
-  const cancel = useCallback(() => { relay.cancelSession?.(); setStatus('disconnected') }, [relay])
+  const cancel = useCallback(() => { relay.cancelSession?.(); setError(null); setStatus('disconnected') }, [relay])
 
   // bridge: when the relay session ends (phone disconnected, session expired or cancelled),
   // drop the wallet adopted from it. Adjusted during render, not in an effect; a desktop
@@ -338,12 +394,7 @@ export function WalletProvider ({ children }: { children: ReactNode }) {
     return () => { current = false }
   }, [relayWallet, wallet])
 
-  return <Ctx.Provider value={{ wallet, identityKey, connected: wallet !== null, status, connect, connectMobile, cancel }}>{children}</Ctx.Provider>
-}
-export function useWallet (): WalletState {
-  const v = useContext(Ctx)
-  if (v === null) throw new Error('useWallet must be used within WalletProvider')
-  return v
+  return <WalletCtx.Provider value={{ wallet, identityKey, connected: wallet !== null, status, error, connect, connectMobile, cancel }}>{children}</WalletCtx.Provider>
 }
 `
 
@@ -383,6 +434,7 @@ code { font-family: var(--bsv-mono); color: var(--bsv-strong); }
 .bsv-connect button:hover { filter: brightness(1.07); }
 .bsv-connect button:disabled { opacity: .5; cursor: default; filter: none; }
 .bsv-connected { display: inline-block; margin: 20px 0; padding: 10px 14px; border: 1px solid #1d3d28; border-radius: 8px; background: #0f2418; color: var(--bsv-green); font: 500 13px/1.4 system-ui; }
+.bsv-connected code { background: none; padding: 0; color: inherit; }
 .bsv-page button + button, .bsv-page .bsv-btn { margin-top: 4px; }
 .bsv-label { margin: 0 0 4px; font: 600 11px/1 system-ui; letter-spacing: .1em; text-transform: uppercase; color: var(--bsv-muted); }
 .bsv-nav { margin-top: 28px; display: grid; gap: 9px; }
@@ -391,11 +443,15 @@ code { font-family: var(--bsv-mono); color: var(--bsv-strong); }
 .bsv-log { margin: 20px 0 0; padding: 14px 16px 14px 36px; list-style: decimal; background: var(--bsv-surface-deep); border: 1px solid #1d242d; border-radius: 8px; font: 400 12.5px/1.9 var(--bsv-mono); color: #9aa6b2; }
 .bsv-result { margin-top: 16px; padding: 14px 16px; background: var(--bsv-surface-deep); border: 1px solid #1d242d; border-radius: 8px; font: 400 12.5px/1.7 var(--bsv-mono); color: var(--bsv-text); white-space: pre-wrap; word-break: break-word; }
 .bsv-err { margin-top: 14px; color: var(--bsv-err); font-size: 13px; }
+.bsv-note { margin: 10px 0; padding: 10px 14px; border: 1px solid #4a3d1a; border-radius: 8px; background: #1f1a0c; color: #e8c872; font-size: 13px; }
 .bsv-modal { position: fixed; inset: 0; background: rgba(4,6,9,.82); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }
 .bsv-modal-card { width: 100%; max-width: 380px; background: #0e141b; border: 1px solid var(--bsv-border-soft); border-radius: 14px; padding: 26px; text-align: center; box-shadow: 0 24px 70px rgba(0,0,0,.55); }
 .bsv-modal-card h3 { margin: 0 0 16px; font: 600 17px/1.3 system-ui; color: var(--bsv-strong); }
 .bsv-modal-card .bsv-btn, .bsv-modal-card .bsv-btn-ghost { display: block; width: 100%; margin-top: 9px; }
 .bsv-modal-card a { display: inline-block; margin-top: 12px; color: var(--bsv-accent); font-size: 13px; }
+.bsv-modal-card p { margin: 0 0 10px; color: var(--bsv-muted); font-size: 13px; }
+.bsv-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--bsv-muted); font-size: 13px; }
+.bsv-qr > button:first-child { padding: 0; border: 0; background: none; cursor: pointer; }
 .bsv-modal-card img { width: 210px; height: 210px; margin-top: 6px; border-radius: 10px; background: #fff; padding: 8px; }
 `
 
@@ -414,14 +470,26 @@ export function WalletProviders ({ children }: { children: ReactNode }) {
 }
 `
 
-const CONNECT_WALLET = `// Connect button + desktop-fail modal (mobile QR / install link). Built on useWallet + the relay session.
-import { useWallet } from './WalletContext.js'
-import { useWalletConnection } from './WalletConnectionContext.js'
+// The recommended wallet, for desktop and phone; keep in step with the create-bsv-app docs.
+export const WALLET_NAME = 'BSV Browser'
+export const WALLET_URL = 'https://browser.bsvb.tech/'
 
-const INSTALL_URL = 'https://desktop.bsvb.tech'
+// Without a generated server the relay must come from the user's own backend, so the modal says so.
+function connectWallet(ctx: CapabilityContext): string {
+  const backendNote = layoutHasRole(ctx.layout, 'server')
+    ? ''
+    : `
+                <p>Mobile pairing needs your backend to run @bsv/wallet-relay at VITE_API_URL (see AGENTS.md).</p>`
+  return `// Connect button + desktop-fail modal (mobile QR / install link). Built on useWallet + the relay session.
+import { QRDisplay } from '@bsv/wallet-relay/react'
+import { useWallet } from './useWallet.js'
+import { useWalletConnection } from './useWalletConnection.js'
+
+const WALLET_NAME = '${WALLET_NAME}'
+const WALLET_URL = '${WALLET_URL}'
 
 export function ConnectWallet () {
-  const { status, identityKey, connect, connectMobile, cancel } = useWallet()
+  const { status, identityKey, error, connect, connectMobile, cancel } = useWallet()
   const relay = useWalletConnection()
   if (status === 'connected') {
     return <div className="bsv-connected">Connected: <code>{identityKey?.slice(0, 16)}…</code></div>
@@ -436,15 +504,25 @@ export function ConnectWallet () {
           <div className="bsv-modal-card">
             {status === 'choosing' && (
               <>
-                <h3>No desktop wallet found</h3>
-                <button className="bsv-btn" onClick={() => { void connectMobile() }}>Connect with a mobile wallet</button>
-                <a href={INSTALL_URL} target="_blank" rel="noreferrer">Install a desktop wallet</a>
+                <h3>Could not connect a wallet</h3>
+                {error != null && <p className="bsv-err">{error}</p>}
+                <button className="bsv-btn" onClick={() => { void connectMobile() }}>Connect with a mobile wallet</button>${backendNote}
+                <a href={WALLET_URL} target="_blank" rel="noreferrer">Get {WALLET_NAME}</a>
               </>
             )}
             {status === 'pairing' && (
               <>
                 <h3>Scan with your mobile wallet</h3>
-                {relay.session?.qrDataUrl != null ? <img src={relay.session.qrDataUrl} alt="Pairing QR" /> : <p>Generating code…</p>}
+                <p>In {WALLET_NAME}: Connections → Scan QR Code.</p>
+                {/* Shows the session status; once the code expires it offers a new one. */}
+                <QRDisplay
+                  session={relay.session}
+                  onRefresh={() => { void connectMobile() }}
+                  className="bsv-qr"
+                  loadingProps={{ className: 'bsv-qr', children: 'Generating code…' }}
+                  qrProps={{ imageProps: { alt: 'Pairing QR' } }}
+                  refreshButtonProps={{ className: 'bsv-btn' }}
+                />
               </>
             )}
             <button className="bsv-btn-ghost" onClick={cancel}>Cancel</button>
@@ -455,22 +533,24 @@ export function ConnectWallet () {
   )
 }
 `
+}
 
 // Client files and React behaviour are described only when the layout writes the client.
-const CLIENT_HOW = `- Connecting is a small state machine: it tries the desktop/extension wallet first; if none is found it opens a modal to pair a mobile wallet over a relay (QR) or install a desktop one. The connected wallet lives in React context, reachable anywhere via \`useWallet()\`.`
-const CLIENT_API = `- Every generated API call uses \`apiClient.ts\`: safe fixed-origin paths, no redirects or credentials, a 10-second whole-response deadline, 1 MiB request/response ceilings, validated unencoded lengths, and strict UTF-8 JSON. Production requires an explicit HTTPS \`VITE_API_URL\`.`
+const CLIENT_HOW = `- Connecting is a small state machine: it tries the desktop/extension wallet first; if that fails it opens a modal that shows the wallet's own error and offers to pair a mobile wallet over a relay (QR, with expiry and a refresh) or to get BSV Browser. The connected wallet lives in React context, reachable anywhere via \`useWallet()\`.`
+const CLIENT_API = `- Every generated API call uses \`apiClient.ts\`: safe fixed-origin paths, no redirects or credentials, a 10-second whole-response deadline, 1 MiB request/response ceilings, validated unencoded lengths, and strict UTF-8 JSON. Production requires an explicit HTTPS \`VITE_API_URL\` (set it in the build environment or a \`.env.production\` file in the client); in new glued projects the generated \`vite.config.ts\` fails \`npm run build\` without it, and splits \`@bsv/sdk\` into its own chunk.`
 const CLIENT_USAGE = `- \`config.ts\` (client) — \`API_BASE_URL\` (from \`VITE_API_URL\`, default \`http://localhost:3000\`); the server base every fetch helper targets.
 - \`apiClient.ts\` (client) — the shared bounded, redirect-free client used by generated identity, login, and signed-request calls.
 - \`serverIdentity.ts\` (client) — \`getServerIdentity()\` fetches + caches the server's identity key from \`GET /api/identity\`.
 - \`walletAcquisition.ts\` (client) — \`connectDesktopWallet()\`.
-- \`WalletConnectionContext.tsx\` / \`WalletContext.tsx\` / \`WalletProviders.tsx\` (client) — relay session + wallet state; consume via \`useWallet()\`.
+- \`WalletConnectionContext.tsx\` / \`WalletContext.tsx\` / \`WalletProviders.tsx\` (client) — relay session + wallet state providers; consume them via \`useWallet()\` (\`useWallet.ts\`) and \`useWalletConnection()\` (\`useWalletConnection.ts\`), kept in their own files so React Fast Refresh works.
 - \`ConnectWallet.tsx\` (client) — the connect button + desktop-fail modal.
-- New projects (glue on): the client's \`src/main.tsx\` wraps \`<App/>\` in \`<WalletProviders>\`, and a generated \`Home.tsx\` hub links to each installed capability's page once a wallet connects. With \`--no-glue\` / add mode: wrap your root in \`<WalletProviders>\` and build your own home.`
+- New projects (glue on): the client's \`src/main.tsx\` wraps \`<App/>\` in \`<WalletProviders>\`, and a generated \`Home.tsx\` hub links to each installed capability's page (shown before a wallet connects, with a note). With \`--no-glue\` / add mode: wrap your root in \`<WalletProviders>\` and build your own home.`
 // Relay setup and SERVER_ORIGIN live in the server entry, so they are described only with a server.
 const SERVER_RELAY = `- The **mobile/relay path needs a server**: the base server entry runs \`new WalletRelayService({ app, server, wallet: serverWallet, origin: SERVER_ORIGIN, relayUrl: RELAY_URL, allowLocalNetworkHttp: process.env.NODE_ENV !== 'production' })\` from \`@bsv/wallet-relay\`, which registers \`GET /api/session/:id\`, \`POST /api/request/:id\`, \`DELETE /api/session/:id\` and a \`/ws\` WebSocket upgrade on the raw HTTP server; the app's own \`GET /api/session\` (registered first) puts \`SERVER_ORIGIN\` in the QR, and the phone pairs over \`/ws\`.`
 // The client half of the relay, described only when the layout writes the client.
 const CLIENT_RELAY = `- The client (\`useWalletRelayClient\`, pointed at \`API_BASE_URL\`) creates that session and shows its QR.`
-const SERVER_PAIRING = `- To pair a phone on the same network, set \`SERVER_ORIGIN=http://<your LAN IP>:<your server port>\` in the server env. HTTP works only for \`localhost\` / \`*.localhost\` names and loopback or private-network IP addresses, and LAN HTTP only in development (the server passes \`allowLocalNetworkHttp\` only outside production). The phone wallet must also enable local-network HTTP (e.g. a developer setting) or it rejects the QR. Public hosts need HTTPS.`
+const SERVER_PAIRING = `- To pair a physical phone in development, use an HTTPS tunnel: run \`cloudflared tunnel --url http://localhost:3000\` (your server port), set \`SERVER_ORIGIN\` to the \`https://…trycloudflare.com\` URL it prints, and restart the server. In BSV Browser, scan from **Connections → Scan QR Code**.
+- \`SERVER_ORIGIN=http://<your LAN IP>:<your server port>\` pairs only with wallets that enable local-network HTTP, which most released wallet builds currently do not (they reject it with "origin must be https://"). The server accepts HTTP only for \`localhost\` / \`*.localhost\` names and loopback or private-network IP addresses, and only outside production, where it passes \`allowLocalNetworkHttp\`. Public hosts need HTTPS.`
 const CLIENT_PAIRING = `- While a phone pairs over the LAN, the browser keeps using localhost; \`useWalletRelayClient\` passes \`allowLocalNetworkHttp\` only in \`import.meta.env.DEV\`.`
 const SERVER_ORIGIN_SHOWN = `- \`SERVER_ORIGIN\` is also the origin the wallet shows the user when they approve the connection, so in production set it to the app's public HTTPS origin users recognise; with separate app and API hosts the wallet shows the API host.`
 // Without a server the client's relay pairing still targets API_BASE_URL, so the user's backend must serve it.
@@ -534,9 +614,11 @@ export const walletConnect: Capability = {
       { path: 'apiClient.ts', content: API_CLIENT },
       { path: 'serverIdentity.ts', content: SERVER_IDENTITY },
       { path: 'WalletConnectionContext.tsx', content: RELAY_CONTEXT },
+      { path: 'useWalletConnection.ts', content: USE_RELAY },
       { path: 'WalletContext.tsx', content: WALLET_CONTEXT },
+      { path: 'useWallet.ts', content: USE_WALLET },
       { path: 'WalletProviders.tsx', content: PROVIDERS },
-      { path: 'ConnectWallet.tsx', content: CONNECT_WALLET },
+      { path: 'ConnectWallet.tsx', content: connectWallet(ctx) },
       { path: 'config.ts', content: clientConfig(ctx) },
       { path: 'bsv.css', content: BSV_CSS }
     ],
@@ -570,7 +652,7 @@ export const walletConnect: Capability = {
       'const relay = new WalletRelayService({ app, server, wallet: serverWallet, origin: SERVER_ORIGIN, relayUrl: RELAY_URL,',
       "  allowLocalNetworkHttp: process.env.NODE_ENV !== 'production' })",
       'console.log(`wallet pairing: phones reach ${SERVER_ORIGIN} (relay ${RELAY_URL})` +',
-      "  (process.env.NODE_ENV === 'production' ? '' : '; set SERVER_ORIGIN to your LAN address to pair a phone'))"
+      "  (process.env.NODE_ENV === 'production' ? '' : '; to pair a phone, set SERVER_ORIGIN to an HTTPS tunnel to this server (see AGENTS.md)'))"
     )
   },
   npmDependencies: () => ({

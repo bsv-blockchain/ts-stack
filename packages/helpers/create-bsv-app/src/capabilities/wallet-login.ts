@@ -5,15 +5,17 @@ import { layoutHasRole } from '../engine.js'
 import { sectionLines } from './section-lines.js'
 
 const WALLET_LOGIN_PAGE = `import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useInRouterContext } from 'react-router-dom'
 import { ConnectWallet } from './ConnectWallet.js'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { createAuthProof } from './auth.js'
 import { getServerIdentity, readIdentityKeyResponse } from './serverIdentity.js'
 import { apiFetch } from './apiClient.js'
 
 export function WalletLogin () {
   const { wallet, connected, identityKey } = useWallet()
+  // Link needs a React Router; outside one (an app without routes) the back link is a plain anchor.
+  const inRouter = useInRouterContext()
   const [result, setResult] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   // --- demo activity log (safe to delete) ---
@@ -40,7 +42,7 @@ export function WalletLogin () {
   }
   return (
     <main className="bsv-page">
-      <Link className="bsv-back" to="/">← Back to home</Link>
+      {inRouter ? <Link className="bsv-back" to="/">← Back to home</Link> : <a className="bsv-back" href="/">← Back to home</a>}
       <h1>Login</h1>
       <p>Prove your identity to the server with your wallet — no password.</p>
       <ConnectWallet />
@@ -61,7 +63,7 @@ export function WalletLogin () {
 
 const HOOK = `// Wallet login: prove identity with the connected wallet, then POST the proof.
 import { useCallback } from 'react'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { createAuthProof } from './auth.js'
 import { getServerIdentity, readIdentityKeyResponse, requireIdentityKey } from './serverIdentity.js'
 import { apiFetch } from './apiClient.js'
@@ -94,6 +96,7 @@ import { consumeNonce } from './nonceStore.js'
 
 export function loginRoute (serverWallet: ProofVerifierWallet) {
   return async (req: Request, res: Response): Promise<void> => {
+    if (req.body == null || typeof req.body !== 'object') { res.status(400).json({ error: 'expected a JSON auth proof' }); return }
     const result = await verifyAuthProof(serverWallet, req.body, { action: 'login' }, consumeNonce)
     if (!result.valid) { res.status(401).json({ error: 'invalid proof' }); return }
     res.json({ identityKey: result.identityKey })
@@ -106,7 +109,7 @@ const CLIENT_USAGE = `- \`WalletLogin.tsx\` (client page) — login UI at \`/log
 - \`useWalletLogin.tsx\` (client hook) — \`const { login } = useWalletLogin()\` for a custom UI; pass \`{ serverIdentityKey }\` to pin a key instead of auto-fetching.`
 const SERVER_USAGE = `- \`loginRoute.ts\` (server) — \`app.post('/api/login', loginRoute(serverWallet))\`; verifies the proof and returns \`{ identityKey }\`.`
 const CLIENT_ENV = `- Client (in the client's \`bsv/config.ts\`): \`API_BASE_URL\` (default \`http://localhost:3000\`, override with \`VITE_API_URL\`).`
-const SERVER_ENV = `- Server environment (new glued projects read it in the server's \`bsv/config.ts\`; otherwise your server entry reads \`process.env\`): \`SERVER_PRIVATE_KEY\` (the \`serverWallet\` key; random dev fallback), \`PORT\`, \`CLIENT_ORIGIN\` (browser CORS sharing only, not authorization), \`SERVER_ORIGIN\` (address a phone uses to reach the server for wallet pairing; set \`http://<your LAN IP>:<your server port>\` to pair on the same network). Production requires explicit stable key and HTTPS origin values.`
+const SERVER_ENV = `- Server environment (new glued projects read it in the server's \`bsv/config.ts\`; otherwise your server entry reads \`process.env\`): \`SERVER_PRIVATE_KEY\` (the \`serverWallet\` key; random dev fallback), \`PORT\`, \`CLIENT_ORIGIN\` (browser CORS sharing only, not authorization), \`SERVER_ORIGIN\` (address a phone uses to reach the server for wallet pairing; to pair a phone in development, an HTTPS tunnel URL; \`http://<your LAN IP>:<your server port>\` pairs only with wallets that enable local-network HTTP). Production requires explicit stable key and HTTPS origin values.`
 // The session sketch extends loginRoute.ts, so it needs the server side.
 const SERVER_SESSION = `After \`/api/login\` verifies the proof you hold a trusted \`identityKey\`; mint a session from it however your app prefers. A minimal JWT example with \`jose\` (read a secret from env, like \`serverWallet\` does its key):
 \`\`\`ts

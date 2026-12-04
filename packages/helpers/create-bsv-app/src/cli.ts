@@ -3,13 +3,21 @@ import type { ProjectConfig, PackageManager } from './config/model.js'
 import { readValidManifest, type ProjectManifest } from './config/project-manifest.js'
 import { detectExistingProject } from './config/detect.js'
 import { readConfigFile } from './config/file.js'
-import { draftToConfigInput, resolveDraft, seedDraft, type ConfigDraft } from './config/draft.js'
+import {
+  draftToConfigInput,
+  resolveDraft,
+  seedDraft,
+  type ConfigDraft,
+  type SeededDraft
+} from './config/draft.js'
 import type { RunCommand } from './scaffold/base-scaffolder.js'
 import type { ConfigProvider } from './prompts.js'
 import {
   applyConfig,
   formatDependencyChanges,
   pendingBsvUpgrades,
+  type BeforeInstall,
+  type InstallReport,
   type RunResult
 } from './pipeline.js'
 import {
@@ -17,12 +25,14 @@ import {
   formatConfigError,
   requestedCapabilityIds,
   resolveBsvDir,
+  unknownConfigKeys,
   resolveConfig,
   resolveDir,
   resolveMode
 } from './config/validate.js'
 import { formatPulledNotice } from './config/requires.js'
 import { getStarter } from './starters.js'
+import { ensureEmpty } from './scaffold/new-project.js'
 
 export type StartUi = (opts: {
   existing: ProjectManifest | null
@@ -46,6 +56,7 @@ export interface CliArgs {
 export const CLI_HELP = `Usage: create-bsv-app [new|add] [directory] [options]
 
 Create a new BSV application or add capabilities to an existing project.
+Without a directory, an interactive new project goes in a folder named after it.
 
 Options:
   --dir <path>                 Target directory
@@ -107,7 +118,10 @@ const VALUE_FLAGS: Record<string, ValueFlagHandler> = {
     args.draft.bsvDir = v
   },
   '--capabilities': (args, v) => {
-    args.draft.capabilities = (v ?? '').split(',').filter(Boolean)
+    args.draft.capabilities = (v ?? '')
+      .split(',')
+      .map(id => id.trim())
+      .filter(Boolean)
   },
   '--package-manager': (args, v) => {
     if (!['npm', 'pnpm', 'yarn', 'bun'].includes(v ?? ''))
@@ -206,18 +220,46 @@ function flagsWithDefaultName(
   return mode === 'new' ? withDefaultName(args.draft, targetDir) : { ...args.draft }
 }
 
+/** Prints a non-fatal warning; main() sends it to stderr. */
+export type Warn = (message: string) => void
+
+// config key each flag sets, in help order; --mode is the one flag that overrides the file
+const FILE_KEY_FLAGS: Array<[keyof ConfigDraft, string, (value: unknown) => string]> = [
+  ['name', 'name', () => '--name'],
+  ['starter', 'starter', () => '--starter'],
+  ['frontend', 'stack', () => '--frontend'],
+  ['backend', 'stack', () => '--backend'],
+  ['frontendVariant', 'stack', () => '--variant'],
+  ['bsvDir', 'bsvDir', () => '--bsv-dir'],
+  ['capabilities', 'capabilities', () => '--capabilities'],
+  ['glue', 'glue', v => (v === false ? '--no-glue' : '--glue')],
+  ['install', 'install', v => (v === false ? '--skip-install' : '--install')],
+  ['packageManager', 'packageManager', () => '--package-manager'],
+  ['network', 'network', () => '--network']
+]
+
+function ignoredFileFlags(draft: ConfigDraft): Array<{ name: string; key: string }> {
+  return FILE_KEY_FLAGS.filter(([field]) => draft[field] !== undefined).map(
+    ([field, key, name]) => ({ name: name(draft[field]), key })
+  )
+}
+
 /**
- * The `--file` door. In add mode, every key the file leaves unset comes from the project's
+ * The `--file` door. Config flags other than `--mode` are ignored, with a warning each, as are
+ * unknown keys. In add mode, every key the file leaves unset comes from the project's
  * manifest, through `seedDraft` as for the other doors, and its capabilities are merged into the
  * recorded ones; keys the file sets win. Only a manifest counts, since `--file` is the way round a
  * layout that detection cannot infer.
  */
-function resolveFileConfig(file: string, args: CliArgs): ProjectConfig {
+function resolveFileConfig(file: string, args: CliArgs, warn: Warn): ProjectConfig {
   const input = readConfigFile(file)
   const opts = { overrideMode: args.draft.mode }
   if (input === null || typeof input !== 'object' || Array.isArray(input))
     return resolveConfig(input, opts) // throws the governed error
   const raw = input as Record<string, unknown>
+  for (const flag of ignoredFileFlags(args.draft))
+    warn(`${flag.name} is ignored: --file is authoritative (set "${flag.key}" in the file)`)
+  for (const key of unknownConfigKeys(raw)) warn(`unknown key in the --file config: "${key}"`)
   const manifest =
     resolveMode(raw, opts.overrideMode) === 'add'
       ? readValidManifest(args.dir ?? resolveDir(raw))
@@ -232,35 +274,82 @@ function resolveFileConfig(file: string, args: CliArgs): ProjectConfig {
   return resolveConfig({ ...raw, ...fromManifest, capabilities: seeded.capabilities }, opts)
 }
 
+const NO_STACK =
+  'a new project needs at least a frontend or a backend: pass --starter full-stack (or --frontend react --backend express)'
+
+// --yes has no prompt defaults to fall back on, so a stackless new draft names the flags to pass
+function stackedDraft(draft: SeededDraft): SeededDraft {
+  const stackless =
+    draft.mode === 'new' &&
+    draft.starter === 'custom' &&
+    draft.frontend !== 'react' &&
+    draft.backend !== 'express'
+  if (stackless) throw new ConfigError(NO_STACK)
+  return draft
+}
+
+// with no directory given, an interactive new project goes in a folder named after it
+function interactiveTarget(args: CliArgs, config: ProjectConfig): string {
+  if (args.dir !== undefined) return args.dir
+  return config.mode === 'new' ? config.name : config.dir
+}
+
 async function resolveCliConfig(
   args: CliArgs,
   targetDir: string,
-  provider?: ConfigProvider
+  provider: ConfigProvider | undefined,
+  warn: Warn
 ): Promise<ProjectConfig> {
-  if (args.file !== undefined) return resolveFileConfig(args.file, args)
+  if (args.file !== undefined) return resolveFileConfig(args.file, args, warn)
 
   const existing = existingProject(targetDir)
   if (args.yes)
-    return resolveDraft(seedDraft(existing, flagsWithDefaultName(args, existing, targetDir)))
+    return resolveDraft(
+      stackedDraft(seedDraft(existing, flagsWithDefaultName(args, existing, targetDir)))
+    )
   if (provider === undefined) throw new Error('interactive run requires a config provider')
+  // fail before the questions, not after them, when a new project cannot go where asked
+  if (args.dir !== undefined && existing == null && args.draft.mode !== 'add') ensureEmpty(args.dir)
   // ask before a cross-major raise, unless the flag already said yes
   const majorUpgrades = args.upgradeBsvDeps
     ? undefined
-    : (config: ProjectConfig) => pendingBsvUpgrades(config, args.dir ?? config.dir)
-  return await provider({ existing, flags: args.draft, majorUpgrades })
+    : (config: ProjectConfig) => pendingBsvUpgrades(config, interactiveTarget(args, config))
+  const checkName =
+    args.dir === undefined
+      ? (name: string) => {
+          if (name.trim().length === 0) throw new ConfigError('name is required')
+          ensureEmpty(name.trim())
+        }
+      : undefined
+  return await provider({ existing, flags: args.draft, majorUpgrades, checkName })
 }
 
 /** Pulled-notice lines for the run summary; prompts and `--ui` show them before generating. */
-export function summaryNotice(argv: string[], result: RunResult): string[] {
+export function summaryNotice(argv: string[], result: Pick<RunResult, 'pulled'>): string[] {
   const args = parseArgs(argv)
   const prompted = !args.yes && args.file === undefined
   return args.ui || prompted ? [] : formatPulledNotice(result.pulled)
 }
 
+function reportLines(argv: string[], report: InstallReport): string[] {
+  const lines = summaryNotice(argv, report)
+  if (report.dependencyChanges.length > 0)
+    lines.push(
+      '\nDependency ranges:',
+      ...formatDependencyChanges(report.dependencyChanges).map(line => `  ${line}`)
+    )
+  return lines
+}
+
 export async function run(
   argv: string[],
   provider?: ConfigProvider,
-  deps?: { runCommand?: RunCommand; startUi?: StartUi }
+  deps?: {
+    runCommand?: RunCommand
+    startUi?: StartUi
+    beforeInstall?: BeforeInstall
+    warn?: Warn
+  }
 ): Promise<RunResult> {
   const args = parseArgs(argv)
   const initialTargetDir = args.dir ?? '.'
@@ -292,10 +381,48 @@ export async function run(
     })
   }
 
-  const resolved = await resolveCliConfig(args, initialTargetDir, provider)
+  const resolved = await resolveCliConfig(
+    args,
+    initialTargetDir,
+    provider,
+    deps?.warn ?? (() => {})
+  )
   const config = args.upgradeBsvDeps ? { ...resolved, upgradeBsvDeps: true } : resolved
-  const targetDir = args.dir ?? config.dir
-  return applyConfig(config, targetDir, { runCommand: deps?.runCommand, force: args.force })
+  const prompted = !args.yes && args.file === undefined
+  const targetDir = prompted ? interactiveTarget(args, config) : (args.dir ?? config.dir)
+  return applyConfig(config, targetDir, {
+    runCommand: deps?.runCommand,
+    force: args.force,
+    beforeInstall: deps?.beforeInstall
+  })
+}
+
+function fileListLines(res: RunResult): string[] {
+  const overwritten = res.overwritten ?? []
+  const groups: Array<[string, string[]]> = [
+    ['Written:', res.written.filter(path => !overwritten.includes(path))],
+    ['Overwritten:', overwritten],
+    ['Skipped (already present; pass --force to overwrite):', res.skipped],
+    [
+      'Legacy wiring (re-exports the hook from the 1.3.0 provider file; AGENTS.md says how to migrate):',
+      res.legacy ?? []
+    ]
+  ]
+  return groups
+    .filter(([, paths]) => paths.length > 0)
+    .flatMap(([title, paths]) => [title, ...paths.map(path => `  ${path}`)])
+}
+
+// no `cd .`: a run in the current directory needs no cd step
+function nextSteps(res: RunResult): string[] {
+  const steps = resolve(res.targetDir) === process.cwd() ? [] : [`cd ${res.targetDir}`]
+  if (getStarter(res.starter ?? '')?.kind === 'repository')
+    return [...steps, 'Follow the starter README for its development commands.']
+  if (res.installed === false && res.installCommand !== undefined) steps.push(res.installCommand)
+  steps.push(`${res.packageManager ?? 'npm'} run dev`)
+  if (res.needsApiUrl === true)
+    steps.push("Before a production build, set VITE_API_URL to your API's HTTPS URL.")
+  return steps
 }
 
 /** Where main() prints, and the run it calls; tests replace them. */
@@ -323,14 +450,20 @@ export async function main(
     return 0
   }
   try {
-    const res = await io.run(argv, provider)
-    const verb = res.skipped.length === 0 && res.written.length > 0 ? 'Scaffolded' : 'Updated'
-    log(`\n${verb} ${res.targetDir} (${res.written.length} file(s) written).`)
-    for (const line of summaryNotice(argv, res)) log(line)
-    if (res.dependencyChanges.length > 0) {
-      log('\nDependency ranges:')
-      for (const line of formatDependencyChanges(res.dependencyChanges)) log(`  ${line}`)
+    // shown before install too, so a failed install cannot hide them
+    let reported = false
+    const beforeInstall: BeforeInstall = report => {
+      reported = true
+      for (const line of reportLines(argv, report)) log(line)
     }
+    const warn: Warn = message => io.error(`Warning: ${message}`)
+    const res = await io.run(argv, provider, { beforeInstall, warn })
+    const scaffolded = res.mode !== 'add' && res.skipped.length === 0 && res.written.length > 0
+    log(
+      `\n${scaffolded ? 'Scaffolded' : 'Updated'} ${res.targetDir} (${res.written.length} file(s) written).`
+    )
+    for (const line of fileListLines(res)) log(line)
+    if (!reported) for (const line of reportLines(argv, res)) log(line)
     if (res.installed === false) {
       log(
         '\nDependencies were not installed. Run your package manager install command before starting.'
@@ -338,13 +471,11 @@ export async function main(
     } else if (res.installed === true) {
       log('\nDependencies installed.')
     }
-    if (getStarter(res.starter ?? '')?.kind === 'repository') {
-      log(
-        `\nNext:\n  cd ${res.targetDir}\n  Follow the starter README for its development commands.`
-      )
-    } else {
-      log(`\nNext:\n  cd ${res.targetDir}\n  ${res.packageManager ?? 'npm'} run dev`)
-    }
+    log(
+      `\nNext:\n${nextSteps(res)
+        .map(step => `  ${step}`)
+        .join('\n')}`
+    )
     log(
       '\nSee the generated README/AGENTS.md when present and bsv-scaffold.json for exact provenance.'
     )

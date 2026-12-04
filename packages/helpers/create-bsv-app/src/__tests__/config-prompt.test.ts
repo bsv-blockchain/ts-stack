@@ -12,6 +12,7 @@ describe('runPrompts', () => {
       if (field.key === 'capabilities') capabilityOptions.push(...options)
       const scripted: Record<string, unknown> = {
         mode: 'new',
+        starter: 'custom',
         name: 'demo',
         frontend: 'react',
         frontendVariant: 'react-ts',
@@ -103,11 +104,13 @@ describe('runPrompts', () => {
       askedKeys.push(field.key)
       return field.key === 'name'
         ? 'fromPrompt'
-        : field.key === 'frontend'
-          ? 'react'
-          : field.key === 'capabilities'
-            ? ['wallet-login']
-            : undefined
+        : field.key === 'starter'
+          ? 'custom'
+          : field.key === 'frontend'
+            ? 'react'
+            : field.key === 'capabilities'
+              ? ['wallet-login']
+              : undefined
     }
     const c = await runPrompts({ existing: null, flags: { mode: 'new', name: 'fromFlag' } }, ask)
     expect(askedKeys).not.toContain('mode') // set by flag
@@ -199,6 +202,65 @@ describe('runPrompts', () => {
     const walletConnect = offered.find(o => o.value === 'wallet-connect')
     expect(walletConnect?.requires).toBeUndefined()
     expect(walletConnect?.hint).not.toMatch(/Requires/)
+  })
+
+  test('new mode asks for the starter; a complete example skips the stack and capabilities', async () => {
+    const asked: string[] = []
+    const c = await runPrompts({ existing: null, flags: {} }, async (field, _options, initial) => {
+      asked.push(field.key)
+      if (field.key === 'starter') return 'meter'
+      if (field.key === 'name') return 'demo'
+      return initial
+    })
+    expect(asked[0]).toBe('starter')
+    expect(asked).not.toContain('capabilities')
+    expect(asked).not.toContain('frontend')
+    expect(c.starter).toBe('meter')
+    expect(c.capabilities).toEqual([])
+  })
+
+  test('--starter skips the starter prompt', async () => {
+    const asked: string[] = []
+    await runPrompts(
+      { existing: null, flags: { starter: 'react' } },
+      async (field, _o, initial) => {
+        asked.push(field.key)
+        return field.key === 'name' ? 'demo' : initial
+      }
+    )
+    expect(asked).not.toContain('starter')
+  })
+
+  test('new mode: the capabilities prompt names the always-included capabilities', async () => {
+    let label = ''
+    await runPrompts({ existing: null, flags: { name: 'demo' } }, async (field, _o, initial) => {
+      if (field.key === 'capabilities') label = field.label
+      return initial
+    })
+    expect(label).toBe('Capabilities (always included: wallet-connect, tx-core)')
+  })
+
+  test('checkName runs once the name is known, before the remaining questions', async () => {
+    const asked: string[] = []
+    const checked: string[] = []
+    await expect(
+      runPrompts(
+        {
+          existing: null,
+          flags: {},
+          checkName: name => {
+            checked.push(name)
+            throw new Error(`target directory is not empty: ${name}`)
+          }
+        },
+        async (field, _o, initial) => {
+          asked.push(field.key)
+          return field.key === 'name' ? 'my-app' : initial
+        }
+      )
+    ).rejects.toThrow('target directory is not empty: my-app')
+    expect(checked).toEqual(['my-app'])
+    expect(asked).toEqual(['starter', 'name'])
   })
 
   test('a run that fails to resolve prints no pulled notice', async () => {
