@@ -38,6 +38,15 @@ import {
 } from '../utils/paymentTransport.js'
 import { Beef } from '../../transaction/Beef.js'
 import { validateWalletResult } from '../../wallet/WalletResultValidation.js'
+/** Called once for each new BRC-105 payment, before any wallet action is prepared. */
+export type AuthorizeHttpPayment = (
+  quote: Readonly<{
+    url: string
+    serverIdentityKey: string
+    satoshis: number
+  }>
+) => boolean | Promise<boolean>
+
 /** AuthFetch configuration in its existing transport-options constructor position. */
 export interface AuthFetchOptions extends SimplifiedFetchTransportOptions {
   /**
@@ -229,6 +238,24 @@ export function parseKnownTxidsHeader(headerValue: string | null): string[] | un
  * bytes, and payment derivation material are not included.
  */
 export class AuthFetch {
+  #authorizePayment?: AuthorizeHttpPayment
+  readonly #authorizedContexts = new WeakSet<PaymentRetryContext>()
+
+  /** Construct a client whose caller approves each new charge. Retries reuse the original payment. */
+  static withPaymentAuthorization(
+    wallet: WalletInterface,
+    authorize: AuthorizeHttpPayment,
+    originator?: OriginatorDomainNameStringUnder250Bytes,
+    options?: AuthFetchOptions,
+    fetchClient?: typeof fetch
+  ): AuthFetch {
+    if (typeof authorize !== 'function')
+      throw new TypeError('A payment authorization callback is required.')
+    const client = new AuthFetch(wallet, undefined, undefined, originator, options, fetchClient)
+    client.#authorizePayment = authorize
+    return client
+  }
+
   private readonly sessionManager: SessionManager
   private readonly wallet: WalletInterface
   private readonly pendingRequestNonces: Set<string> = new Set()
@@ -295,6 +322,12 @@ export class AuthFetch {
    * @throws Will throw an error if unsupported headers are used or other validation fails.
    */
   async fetch(url: string, config: SimplifiedFetchRequestOptions = {}): Promise<Response> {
+    if (
+      this.#authorizePayment &&
+      config.paymentContext != null &&
+      !this.#authorizedContexts.has(config.paymentContext)
+    )
+      throw new Error('The payment retry did not originate with this client.')
     const allowPayments = config.allowPayments
     if (allowPayments !== undefined && typeof allowPayments !== 'boolean')
       throw new TypeError('allowPayments must be a boolean.')
@@ -869,6 +902,16 @@ export class AuthFetch {
 
     let paymentContext = config.paymentContext
     if (paymentContext == null) {
+      if (this.#authorizePayment !== undefined) {
+        if (config.signal?.aborted === true)
+          throw new PaymentTransportError('ERR_PAYMENT_CANCELLED', 'Paid request cancelled.')
+        const allowed = await this.#authorizePayment(
+          Object.freeze({ url, serverIdentityKey, satoshis: satoshisRequired })
+        )
+        if (config.signal?.aborted === true)
+          throw new PaymentTransportError('ERR_PAYMENT_CANCELLED', 'Paid request cancelled.')
+        if (allowed !== true) throw new Error('BRC-105 payment was not authorized.')
+      }
       paymentContext = await this.createPaymentContext(
         url,
         config,
@@ -878,6 +921,7 @@ export class AuthFetch {
         knownTxids,
         transports
       )
+      if (this.#authorizePayment) this.#authorizedContexts.add(paymentContext)
     } else {
       const requirementsChanged = !this.isPaymentContextCompatible(
         paymentContext,

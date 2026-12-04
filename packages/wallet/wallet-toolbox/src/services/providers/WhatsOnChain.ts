@@ -2,7 +2,7 @@ import { throwIfAborted } from '../requestDeadline'
 import { Beef, HexString, HttpClientRequestOptions, HttpClientResponse, WhatsOnChainConfig } from '@bsv/sdk'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { convertProofToMerklePath } from '../../utility/tscProofToMerklePath'
-import SdkWhatsOnChain from './SdkWhatsOnChain'
+import { SdkWhatsOnChainBackend as SdkWhatsOnChain } from './SdkWhatsOnChain'
 import { Chain } from '../../sdk/types'
 import {
   BlockHeader,
@@ -145,8 +145,7 @@ export interface WalletToolboxWhatsOnChainConfig extends WhatsOnChainConfig {
   requestTimeoutMsecs?: number
 }
 
-/** @deprecated Retained for explicitly configured legacy integrations. */
-export class WhatsOnChainNoServices extends SdkWhatsOnChain {
+class WhatsOnChainNoServices extends SdkWhatsOnChain {
   private readonly requestGate?: () => Promise<void>
 
   constructor(chain: Chain = 'main', config: WalletToolboxWhatsOnChainConfig = {}) {
@@ -772,11 +771,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
   }
 }
 
-/**
- *
- * @deprecated Retained for explicitly configured legacy integrations.
- */
-export class WhatsOnChain extends WhatsOnChainNoServices {
+class WhatsOnChain extends WhatsOnChainNoServices {
   services: Services
 
   constructor(chain: Chain = 'main', config: WalletToolboxWhatsOnChainConfig = {}, services?: Services) {
@@ -794,7 +789,7 @@ export class WhatsOnChain extends WhatsOnChainNoServices {
     const requestOptions = { method: 'GET', headers: this.getHttpHeaders(), signal }
     const url = `${this.URL}/tx/${txid}/proof/tsc`
 
-    for (let retry = 0; retry < 2; retry++) {
+    const attempt = async (retry: number): Promise<GetMerklePathResult | undefined> => {
       throwIfAborted(signal)
       try {
         const response = await this.request<WhatsOnChainTscProof | WhatsOnChainTscProof[]>(url, requestOptions)
@@ -805,7 +800,7 @@ export class WhatsOnChain extends WhatsOnChainNoServices {
             makeMerklePathNote('getMerklePathRetry', name, { status: response.status, statusText: response.statusText })
           )
           await wait(2000)
-          continue
+          return undefined
         }
         if (classification === 'notFound') {
           r.notes!.push(
@@ -824,6 +819,8 @@ export class WhatsOnChain extends WhatsOnChainNoServices {
       }
       return r
     }
+    const result = (await attempt(0)) ?? (await attempt(1))
+    if (result) return result
     r.notes!.push(makeMerklePathNote('getMerklePathInternal', name))
     throw new WERR_INTERNAL()
   }
@@ -1031,4 +1028,18 @@ export async function getWhatsOnChainBlockHeaderByHash(
   const woc = new WhatsOnChain(chain, config)
   const header = await woc.getBlockHeaderByHash(hash)
   return header
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { WhatsOnChainNoServices as WhatsOnChainNoServicesBackend }
+export {
+  /** @deprecated Retained for explicitly configured legacy integrations. */
+  WhatsOnChainNoServices
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { WhatsOnChain as WhatsOnChainBackend }
+export {
+  /** @deprecated Retained for explicitly configured legacy integrations. */
+  WhatsOnChain
 }

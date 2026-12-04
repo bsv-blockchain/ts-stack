@@ -1,3 +1,4 @@
+import { outpointServicesForUser } from '../../services/providers/paidOutpoints'
 import { awaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite, StorageWriterAdmission } from '../StorageActiveWrite'
 import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
@@ -132,9 +133,13 @@ function auditDetails(
   })
 }
 
-function classifyCandidates(storage: StorageProvider, outputs: TableOutput[]): Promise<UtxoReviewClassification[]> {
+function classifyCandidates(
+  storage: StorageProvider,
+  outputs: TableOutput[],
+  identity: string
+): Promise<UtxoReviewClassification[]> {
   return awaitFromSync(() => {
-    const services = storage.getServices()
+    const services = outpointServicesForUser(storage.getServices(), identity)
     const candidates = outputs.filter(output => output.basketId != null)
     if (services.getOutpointStatuses != null)
       return classifyKnownOutputs(
@@ -259,7 +264,7 @@ export async function reviewUtxoOutputs(
     releaseMode !== 'none' && typeof storage.activeWriteTransaction === 'function'
       ? await storage.activeWriteTransaction(auth)
       : undefined
-  const classifications = await classifyCandidates(storage, outputs)
+  const classifications = await classifyCandidates(storage, outputs, auth.identityKey)
   const confirmedSpentOutputs = classifications
     .filter(result => result.status.verdict === 'spent')
     .map(result => result.output)

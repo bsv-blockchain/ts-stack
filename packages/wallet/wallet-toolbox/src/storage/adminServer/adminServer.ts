@@ -494,6 +494,20 @@ async function getReqDetail(context: MonitorAdminContext, provenTxReqId: number)
   }
 }
 
+/** Operator-requested historical broadcaster using the original raw-transaction wire contract. */
+function postLegacyRaw(
+  services: {
+    arcTaal: { postRawTx(raw: string, txids: string[]): Promise<unknown> }
+    whatsonchain: { postRawTx(raw: string): Promise<unknown> }
+  },
+  provider: 'taal' | 'woc',
+  raw: string,
+  txid: string
+): Promise<unknown> {
+  if (provider === 'taal') return services.arcTaal.postRawTx(raw, [txid])
+  return services.whatsonchain.postRawTx(raw)
+}
+
 async function rebroadcastReq(
   context: MonitorAdminContext,
   provenTxReqId: number,
@@ -517,15 +531,14 @@ async function rebroadcastReq(
       const stored = new Beef()
       await storage.mergeReqToBeefToShareExternally(req, stored, [])
       const beef = await repairBeefProofs(storage, stored)
-      if (!(await beef.verify(await services.getChainTracker()))) throw new Error('Stored transaction evidence failed verification')
+      if (!(await beef.verify(await services.getChainTracker())))
+        throw new Error('Stored transaction evidence failed verification')
       result = await services.postBeef(beef, [req.txid])
       break
     }
     case 'taal':
-      result = await services.arcTaal.postRawTx(rawTxHex, [req.txid])
-      break
     case 'woc':
-      result = await services.whatsonchain.postRawTx(rawTxHex)
+      result = await postLegacyRaw(services, provider, rawTxHex, req.txid)
       break
     default:
       throw new Error(`Unsupported provider "${provider}". Use "configured", "taal" or "woc".`)

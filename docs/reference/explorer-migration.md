@@ -3,8 +3,8 @@ id: explorer-migration
 title: 'Migrating explorer-dependent wallets and services'
 kind: reference
 version: '1.0.0'
-last_updated: '2026-11-30'
-last_verified: '2026-11-30'
+last_updated: '2026-12-03'
+last_verified: '2026-12-03'
 review_cadence_days: 90
 status: stable
 tags: [reference, wallet, migration, infrastructure]
@@ -46,17 +46,27 @@ Each URL points to an operator's Asset Server API root, including `/api/v1`. Wal
 
 The batch accepts up to 64 known outpoints and up to four named providers. The ten-second query deadline includes failover. Track the source, observation time, tip, and item verdict. After a reorg or missed update, query again. Lack of a notification, including after reconnecting, says nothing about a coin's current state. Keep a retained copy of a confirmed spender and its proof before clearing a reservation or admitting the balance change.
 
+### Paid queries and wallet approval
+
+An Asset Service operator can serve a batch for free or quote one fee for the whole batch using BRC-105. For a paid operator, the host supplies its network, HTTPS API root and independently verified BRC-103 identity in `WalletServicesOptions.paidOutpointSources`. Put independent primary operators first and mark the premium recovery operator `lastResort: true`. The original Broadcaster remains the source for transactions it tracks.
+
+A client using `WalletPermissionsManager` delegates payment approval to its ordinary BRC-100 wallet. The client authenticates the operator, reads the quote, and calls the wallet’s `createAction`. A denial ends paid attempts for that query. A host using another permission-managed wallet can supply it as `outpointPaymentWallet`. The optional `maxSatoshisPerRequest` and `maxSatoshisPerQuery` settings limit quoted service fees across retries and providers. The payer wallet controls transaction approval and mining fees. Background work on shared storage needs an explicitly selected payer to pay for a query.
+
+Operators are paid for answering a valid query, including an answer of `unknown` when data has been pruned. A quote conveys no guarantee about retention. The paid response includes the original observation time. Replaying the same accepted payment and request can recover the same observation during its ten-second lifetime. A later check needs a fresh observation. Confirm the spending input and validate its inclusion in the active chain before updating wallet state. [BRC-105](https://github.com/bsv-blockchain/BRCs/blob/master/payments/0105.md)
+
+The BSVA Broadcaster and ChainTracks URLs are already packaged. Paid Asset Service defaults require a separately confirmed HTTPS root, identity and coverage per network. Applications can supply that list once for all their users. The packaged paid list is empty pending BSVA operator qualification. Without a qualified source the wallet reports unresolved external outpoints as `unknown`. [BSVA network endpoints](https://bsvblockchain.com/docs/reference/networks/)
+
 ## Why generic discovery stops scaling
 
 A global script index observes transactions across the chain to answer a question about one wallet. One reused address can require many pages. A reorg between pages can omit or duplicate entries. Each entry may lead to additional parent and proof requests. A client that times out, exhausts a quota, reaches a provider cap, or starts after an indexer's retention cutoff has only a partial answer. Paginate wallet-owned records with a stable snapshot when completeness matters. Bound graph imports, batch sizes and request deadlines. For the legacy funding reader, TS Stack limits an import to 256 outpoints, 4,096 transactions and 64 MiB of source data, with an eight-second fetch deadline.
 
 WoC reduced anonymous access to one request per second on November 18, 2026. A hundred uncached requests can take over a minute before retries or queueing. BRC-234 describes voluntary coverage for free indexing. Its stage-13 baseline ledger can include already-spent outputs. Neither a returned entry nor absence from a page establishes a current UTXO. A provider's own retention and withdrawal policy governs that provider. [WoC changelog](https://docs.whatsonchain.com/change-log) · [BRC-234 accounting guarantees](https://github.com/bsv-blockchain/BRCs/blob/master/opinions/0234.md)
 
-## Reference wallet coverage
+## Guidance for downstream wallet maintainers
 
 Wallet keys derive addresses. Restoring received payments, custom baskets and token records requires retained wallet data or a coverage source that can reconstruct those records. The BSVA mobile wallet documents its encrypted wallet backup separately from its root key. [BSV Browser recovery instructions](https://mobile.bsvb.tech/support.html)
 
-The following released-client paths must be exercised when qualifying a reference build:
+The Desktop, Browser and Expo teams own their application migrations and installed-build qualification. These paths identify work for those teams after the TS Stack release.
 
 - **BSV Desktop** adds its own broadcast and proof fallbacks. Its address-receive screen also queries arbitrary-address unspent outputs. Changing its Toolbox dependency alone cannot migrate the screen or remove those fallbacks. Preserve its historical view until an explicit index or receipt migration reproduces that view. [Desktop provider registration](https://github.com/bsv-blockchain/bsv-desktop/blob/f65213f4202de5ef1b48847287bd47111e5ec436/electron/arcade.ts#L194-L245) · [Address receive](https://github.com/bsv-blockchain/bsv-desktop/blob/f65213f4202de5ef1b48847287bd47111e5ec436/src/lib/pages/Dashboard/Payments/AddressReceive.tsx)
 - **BSV Browser** ships a funding app that retrieves UTXOs by script and requests BEEF from WoC. Its Expo wallet runtime configures additional providers, obtains rates and reconstructs transaction evidence. Qualify both the funding app and the actual installed runtime with legacy access denied. [Funding app](https://github.com/bsv-blockchain/bsv-browser/blob/2df53c3087e13d06e1e5735ca1473ee4b17489e7/funding-app/src/main.ts) · [Expo provider configuration](https://github.com/bsv-blockchain/bsv-wallet/blob/fae6effaa16dc03f2b61bfa34447cc682dfd9cee/packages/expo-wallet-toolbox/core/networks.ts)
@@ -65,7 +75,7 @@ For historical external spends, establish how long the operator retains spender 
 
 ## Qualifying a cutover
 
-Run `node e2e/explorer-migration/qualify.mjs` from a built checkout with the locked dependencies and native wallet test tooling. The suite exercises wallet sends, receipts, proof repair, external spends, messaging and token/overlay flows with legacy destinations denied. Record the candidate SHA, published package versions or image digests, network and reference-wallet build. Check both directions of published-client interoperability.
+Run `node e2e/explorer-migration/qualify.mjs` from a built checkout with the locked dependencies and native wallet test tooling. The suite exercises wallet sends, receipts, proof repair, external spends, messaging and token/overlay flows with legacy destinations denied. Record the candidate SHA, package versions or image digests and network. TS Stack tests the browser and native package contracts. Downstream wallet teams qualify their installed builds separately. Check both directions of published-client interoperability.
 
 To reproduce #545 against the standalone Wallet Storage process, build the service with the candidate SDK and Toolbox. Use a disposable loopback MySQL 8 server and run `MYSQL_PORT=3306 node e2e/explorer-migration/mysql-proof-recovery.mjs /path/to/built/wallet-infra`. The test account needs permission to create and drop its temporary schema. The driver uses authenticated RPC and the service's mock network, orphans the funded output, runs failed-action cleanup, restarts the wallet client and spends after re-mining. The optional directory defaults to `infra/wallet-infra` and tests the dependencies installed there.
 

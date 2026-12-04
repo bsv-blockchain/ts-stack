@@ -1,3 +1,4 @@
+import { runInSeries } from '../utility/runInSeries'
 import {
   queryOutpointStatuses,
   type KnownOutpoint,
@@ -367,9 +368,9 @@ export class MockServices implements WalletServices {
               const tip = await db.getChainTip()
               if (!tip) throw new Error('Mock chain has no active header')
               const results: OutpointObservationBatch['results'] = []
-              for (const point of requested) {
+              await runInSeries(requested, async point => {
                 const row = await db.getUtxo(point.txid, point.vout)
-                if (!row || row.blockHeight == null || (row.isCoinbase && tip.height - row.blockHeight < 100)) {
+                if (row?.blockHeight == null || (row.isCoinbase && tip.height - row.blockHeight < 100)) {
                   results.push({ ...point, status: row?.blockHeight === null ? 'pending' : 'unknown' })
                 } else if (!row.spentByTxid) {
                   results.push({ ...point, status: 'unspent' })
@@ -383,7 +384,7 @@ export class MockServices implements WalletServices {
                     results.push({ ...point, status: 'spent', spender: row.spentByTxid, vin })
                   }
                 }
-              }
+              })
               return { observedAt: Date.now(), tip: { height: tip.height, hash: tip.hash }, results }
             })
         }

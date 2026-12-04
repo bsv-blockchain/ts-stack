@@ -1300,12 +1300,10 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
   private async releaseInputsAllocatedToFailedTransaction(tx: TableTransaction, trx?: TrxToken): Promise<void> {
     const t = new EntityTransaction(tx)
     const inputs = await t.getInputs(this, trx)
-    for (const input of inputs) {
-      // input is a prior output belonging to userId that references this transaction either by `spentBy`
-      // or by txid and vout.
-      if (input.spentBy === tx.transactionId)
-        await this.updateOutput(verifyId(input.outputId), { spendable: true, spentBy: undefined }, trx)
-    }
+    const reserved = inputs.filter(input => input.spentBy === tx.transactionId)
+    await runInSeries(reserved, input =>
+      this.updateOutput(verifyId(input.outputId), { spendable: true, spentBy: undefined }, trx)
+    )
   }
 
   /** @internal The caller owns this wallet's active writer for the failed action. */

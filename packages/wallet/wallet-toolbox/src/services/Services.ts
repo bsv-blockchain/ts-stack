@@ -1,3 +1,5 @@
+import { AuthFetch, type WalletInterface } from '@bsv/sdk'
+import { paidOutpointProviders, paidSourcesForChain, type OutpointPaymentLimits } from './providers/paidOutpoints'
 import { throwIfAborted } from './requestDeadline'
 import { queryOutpointStatuses, type KnownOutpoint, type OutpointStatus } from './outpointStatus'
 import { awaitFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
@@ -11,12 +13,12 @@ import {
 } from '@bsv/sdk'
 import { Writer, toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { ServiceCollection, ServiceToCall } from './ServiceCollection'
-import { arcDefaultUrl, arcGorillaPoolUrl, createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
-import { WhatsOnChain } from './providers/WhatsOnChain'
+import { legacyTaalUrl, legacyGorillaPoolUrl, createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
+import { WhatsOnChainBackend as WhatsOnChain } from './providers/WhatsOnChain'
 import { updateBsvMarketRate, updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
-import { ARC } from './providers/ARC'
+import { ARCBackend as ARC } from './providers/ARC'
 import { Arcade } from './providers/Arcade'
-import { Bitails } from './providers/Bitails'
+import { BitailsBackend as Bitails } from './providers/Bitails'
 import { getBeefForTxid } from './providers/getBeefForTxid'
 import {
   BaseBlockHeader,
@@ -40,6 +42,7 @@ import {
   WalletServices,
   WalletServicesOptions
 } from '../sdk/WalletServices.interfaces'
+import type { ArcConfig } from './providers/arcProviderConfig'
 import type { FiatCurrencyCode } from '../sdk/WalletServices.interfaces'
 import { Chain } from '../sdk/types'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
@@ -71,6 +74,18 @@ import {
 } from './fiatRateValidation'
 import { validateCanonicalMerklePathResult } from './getCanonicalMerklePath'
 
+/** Pull one provider at a time and stop as soon as a candidate succeeds. */
+async function firstProviderResult<T>(
+  count: number,
+  attempt: (index: number) => Promise<T | undefined>
+): Promise<T | undefined> {
+  async function* candidates() {
+    for (let index = 0; index < count; index++) yield attempt(index)
+  }
+  for await (const candidate of candidates()) if (candidate !== undefined) return candidate
+  return undefined
+}
+
 function copyFiatExchangeRates(rates: FiatExchangeRates): FiatExchangeRates {
   return {
     timestamp: new Date(rates.timestamp.getTime()),
@@ -85,7 +100,22 @@ function copyFiatExchangeRates(rates: FiatExchangeRates): FiatExchangeRates {
   }
 }
 
-export class Services implements WalletServices {
+/** Fields used to reconstitute explicitly configured explorer and ARC clients. */
+interface CompatibilityProviderOptions {
+  legacyExplorers?: { whatsOnChain?: boolean; bitails?: boolean }
+  arcUrl: string
+  arcConfig: ArcConfig
+  arcGorillaPoolUrl?: string
+  arcGorillaPoolConfig?: ArcConfig
+  bitailsApiKey?: string
+  whatsOnChainApiKey?: string
+}
+
+class WalletServiceProviders implements WalletServices {
+  private get compatibilityOptions(): CompatibilityProviderOptions {
+    return this.options
+  }
+
   private identityChainTracker?: ChaintracksChainTracker
   private identityChainTrackerInit?: Promise<ChaintracksChainTracker>
   static readonly getStatusForTxidsBatchLimit = 20
@@ -95,15 +125,11 @@ export class Services implements WalletServices {
   }
 
   options: WalletServicesOptions
-  /** @deprecated Use the configured service collections. */
   whatsonchain: WhatsOnChain
-  /** @deprecated Use the configured BSV Broadcaster. */
   arcTaal: ARC
-  /** @deprecated Use the configured BSV Broadcaster. */
   arcGorillaPool?: ARC
   /** Primary Arcade (bsv-blockchain/arcade) broadcaster, when `options.arcadeUrl` is set. */
   arcade?: Arcade
-  /** @deprecated Use the configured service collections. */
   bitails?: Bitails
 
   getMerklePathServices!: ServiceCollection<GetMerklePathService>
@@ -130,9 +156,13 @@ export class Services implements WalletServices {
     this.options = typeof optionsOrChain === 'string' ? Services.createDefaultOptions(this.chain) : optionsOrChain
     this.telemetry = new Telemetry(this.options.telemetry)
 
-    this.whatsonchain = new WhatsOnChain(this.chain, { apiKey: this.options.whatsOnChainApiKey }, this)
+    this.whatsonchain = new WhatsOnChain(this.chain, { apiKey: this.compatibilityOptions.whatsOnChainApiKey }, this)
 
-    this.arcTaal = new ARC(this.options.arcUrl || arcDefaultUrl(this.chain), this.options.arcConfig, 'arcTaal')
+    this.arcTaal = new ARC(
+      this.compatibilityOptions.arcUrl || legacyTaalUrl(this.chain),
+      this.compatibilityOptions.arcConfig,
+      'arcTaal'
+    )
     const { hasBitails, hasWhatsOnChain } = this.configureOptionalProviders()
     this.initializeReadServices(hasBitails, hasWhatsOnChain)
     this.initializePostBeefServices(hasBitails, hasWhatsOnChain)
@@ -140,9 +170,9 @@ export class Services implements WalletServices {
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {
-    const poolUrl = this.options.arcGorillaPoolUrl ?? arcGorillaPoolUrl(this.chain)
+    const poolUrl = this.compatibilityOptions.arcGorillaPoolUrl ?? legacyGorillaPoolUrl(this.chain)
     if (poolUrl) {
-      this.arcGorillaPool = new ARC(poolUrl, this.options.arcGorillaPoolConfig, 'arcGorillaPool')
+      this.arcGorillaPool = new ARC(poolUrl, this.compatibilityOptions.arcGorillaPoolConfig, 'arcGorillaPool')
     }
     if (this.options.arcadeUrl != null && this.options.arcadeUrl !== '') {
       this.arcade = new Arcade(this.options.arcadeUrl, this.options.arcadeConfig, 'arcade')
@@ -150,18 +180,22 @@ export class Services implements WalletServices {
 
     const supportsExplorers = this.chain === 'main' || this.chain === 'test'
 
-    const hasBitails = supportsExplorers && (this.options.legacyExplorers?.bitails ?? Boolean(this.options.bitailsApiKey))
+    const hasBitails =
+      supportsExplorers &&
+      (this.compatibilityOptions.legacyExplorers?.bitails ?? Boolean(this.compatibilityOptions.bitailsApiKey))
     const hasWhatsOnChain = this.usesWhatsOnChain
 
     if (supportsExplorers) {
-      this.bitails = new Bitails(this.chain, { apiKey: this.options.bitailsApiKey })
+      this.bitails = new Bitails(this.chain, { apiKey: this.compatibilityOptions.bitailsApiKey })
     }
     return { hasBitails, hasWhatsOnChain }
   }
 
   private get usesWhatsOnChain(): boolean {
-    return (this.chain === 'main' || this.chain === 'test') &&
-      (this.options.legacyExplorers?.whatsOnChain ?? Boolean(this.options.whatsOnChainApiKey))
+    return (
+      (this.chain === 'main' || this.chain === 'test') &&
+      (this.compatibilityOptions.legacyExplorers?.whatsOnChain ?? Boolean(this.compatibilityOptions.whatsOnChainApiKey))
+    )
   }
 
   private initializeReadServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
@@ -173,7 +207,8 @@ export class Services implements WalletServices {
       this.getMerklePathServices.add({ name: 'Arcade', service: this.arcade.getMerklePath.bind(this.arcade) })
     }
     for (const provider of this.options.outpointProviders ?? []) {
-      if (provider.getMerklePath) this.getMerklePathServices.add({ name: provider.name, service: provider.getMerklePath.bind(provider) })
+      if (provider.getMerklePath)
+        this.getMerklePathServices.add({ name: provider.name, service: provider.getMerklePath.bind(provider) })
     }
     if (hasWhatsOnChain) {
       // prettier-ignore
@@ -187,7 +222,8 @@ export class Services implements WalletServices {
     this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
     for (const provider of this.options.outpointProviders ?? []) {
       const getRawTx = provider.getRawTx?.bind(provider)
-      if (getRawTx) this.getRawTxServices.add({ name: provider.name, service: (txid, _chain, signal) => getRawTx(txid, signal) })
+      if (getRawTx)
+        this.getRawTxServices.add({ name: provider.name, service: (txid, _chain, signal) => getRawTx(txid, signal) })
     }
     if (hasWhatsOnChain) {
       // prettier-ignore
@@ -237,15 +273,18 @@ export class Services implements WalletServices {
       const broadcaster = this.arcade
       this.postBeefServices.add({
         name: 'ArcadeBeef',
-        service: (beef, txids) => broadcaster.postBeef(beef, txids,
-          this.getRawTxServices.count === 0 ? undefined : txid => this.getRawTx(txid))
+        service: (beef, txids) =>
+          broadcaster.postBeef(beef, txids, this.getRawTxServices.count === 0 ? undefined : txid => this.getRawTx(txid))
       })
     }
-    if (this.arcGorillaPool && (this.options.arcGorillaPoolUrl || this.options.arcGorillaPoolConfig?.apiKey)) {
+    if (
+      this.arcGorillaPool &&
+      (this.compatibilityOptions.arcGorillaPoolUrl || this.compatibilityOptions.arcGorillaPoolConfig?.apiKey)
+    ) {
       // prettier-ignore
       this.postBeefServices.add({ name: 'GorillaPoolArcBeef', service: this.arcGorillaPool.postBeef.bind(this.arcGorillaPool) })
     }
-    if (this.arcTaal.URL && (this.options.arcUrl || this.arcTaal.apiKey)) {
+    if (this.arcTaal.URL && (this.compatibilityOptions.arcUrl || this.arcTaal.apiKey)) {
       // prettier-ignore
       this.postBeefServices
         .add({ name: 'TaalArcBeef', service: this.arcTaal.postBeef.bind(this.arcTaal) })
@@ -323,7 +362,10 @@ export class Services implements WalletServices {
 
   async getBsvExchangeRate(): Promise<number> {
     if (this.usesWhatsOnChain) {
-      this.options.bsvExchangeRate = await this.whatsonchain.updateBsvExchangeRate(this.options.bsvExchangeRate, this.options.bsvUpdateMsecs)
+      this.options.bsvExchangeRate = await this.whatsonchain.updateBsvExchangeRate(
+        this.options.bsvExchangeRate,
+        this.options.bsvUpdateMsecs
+      )
     } else {
       this.options.bsvExchangeRate = await updateBsvMarketRate(this.options)
     }
@@ -487,6 +529,34 @@ export class Services implements WalletServices {
     return hash
   }
 
+  /** Bind a payer to this wallet view. Explicit ordinary sources keep their original priority. */
+  withOutpointPayments(wallet: WalletInterface, policy?: OutpointPaymentLimits, signal?: AbortSignal): WalletServices {
+    const sources = paidSourcesForChain(this.chain, this.options.paidOutpointSources).map(source => ({ ...source }))
+    if (!sources.length || typeof AuthFetch?.withPaymentAuthorization !== 'function') return this
+    const limits = policy && { ...policy }
+    let active = false
+    // Preserve any custom service implementations and mutable service collections installed by the host.
+    return Object.create(this, {
+      hasOutpointProvider: { get: () => true },
+      getOutpointStatuses: {
+        value: async (points: readonly KnownOutpoint[]) => {
+          const ordinary = this.options.outpointProviders ?? []
+          if (active || signal?.aborted) return await queryOutpointStatuses(this, ordinary, points)
+          active = true
+          try {
+            return await queryOutpointStatuses(
+              this,
+              [...ordinary, ...paidOutpointProviders(sources, wallet, limits, signal)],
+              points
+            )
+          } finally {
+            active = false
+          }
+        }
+      }
+    }) as WalletServices
+  }
+
   get hasOutpointProvider(): boolean {
     return (this.options.outpointProviders?.length ?? 0) > 0
   }
@@ -497,9 +567,12 @@ export class Services implements WalletServices {
 
   /** @deprecated Use getOutpointStatuses for explicit unknown results and chain context. */
   async isUtxo(output: TableOutput): Promise<boolean> {
-    const services = this.options.outpointProviders?.length ? this : {
-      hashOutputScript: this.hashOutputScript.bind(this), getUtxoStatus: this.getUtxoStatus.bind(this)
-    }
+    const services = this.hasOutpointProvider
+      ? this
+      : {
+          hashOutputScript: this.hashOutputScript.bind(this),
+          getUtxoStatus: this.getUtxoStatus.bind(this)
+        }
     return requireConclusiveUtxo(await classifyOutputUtxo(services, output))
   }
 
@@ -728,7 +801,7 @@ export class Services implements WalletServices {
 
     const r0: GetRawTxResult = { txid: normalizedTxid }
 
-    for (let tries = 0; tries < services.count; tries++) {
+    await firstProviderResult(services.count, async () => {
       throwIfAborted(signal)
       const stc = services.serviceToCall
       try {
@@ -738,12 +811,13 @@ export class Services implements WalletServices {
           stc.providerName
         )
         const done = this.applyRawTxResult(r0, normalizedTxid, result, services, stc)
-        if (done) break
+        if (done) return true
       } catch (error_: unknown) {
         services.addServiceCallError(stc, WalletError.fromUnknown(error_))
       }
       services.next()
-    }
+      return undefined
+    })
     return r0
   }
 
@@ -956,7 +1030,12 @@ export class Services implements WalletServices {
     return false
   }
 
-  async getMerklePath(txid: string, useNext?: boolean, logger?: WalletLoggerInterface, signal?: AbortSignal): Promise<GetMerklePathResult> {
+  async getMerklePath(
+    txid: string,
+    useNext?: boolean,
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
+  ): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
     const services = this.getMerklePathServices
     if (useNext === true && services.count > 0) services.next()
@@ -964,11 +1043,12 @@ export class Services implements WalletServices {
     const result: GetMerklePathResult = { notes: [] }
 
     logger?.group('services getMerklePath')
-    for (let tries = 0; tries < services.count; tries++) {
+    await firstProviderResult(services.count, async () => {
       throwIfAborted(signal)
-      if (await this.tryMerklePathProvider(normalizedTxid, services.serviceToCall, result, logger, signal)) break
+      if (await this.tryMerklePathProvider(normalizedTxid, services.serviceToCall, result, logger, signal)) return true
       services.next()
-    }
+      return undefined
+    })
     logger?.groupEnd?.()
     return result
   }
@@ -983,7 +1063,7 @@ export class Services implements WalletServices {
     const calls = services.allServicesToCall
     const start = services.index
     let error: WalletError | undefined
-    for (let i = 0; i < calls.length; i++) {
+    const accepted = await firstProviderResult(calls.length, async i => {
       throwIfAborted(signal)
       const call = calls[(start + i) % calls.length]
       try {
@@ -1018,9 +1098,10 @@ export class Services implements WalletServices {
       } catch (cause) {
         error = WalletError.fromUnknown(cause)
         services.addServiceCallError(call, error)
+        return undefined
       }
-    }
-    return { error, notes: [] }
+    })
+    return accepted ?? { error, notes: [] }
   }
 
   async updateFiatExchangeRates(
@@ -1232,4 +1313,16 @@ export function toBinaryBaseBlockHeader(header: BaseBlockHeader): number[] {
   writer.writeUInt32LE(header.nonce)
   const r = writer.toArray()
   return r
+}
+
+/** Network services for a wallet, including compatibility properties from earlier releases. */
+export class Services extends WalletServiceProviders {
+  /** @deprecated Use the configured service collections. */
+  declare whatsonchain: WhatsOnChain
+  /** @deprecated Use the configured BSV Broadcaster. */
+  declare arcTaal: ARC
+  /** @deprecated Use the configured BSV Broadcaster. */
+  declare arcGorillaPool?: ARC
+  /** @deprecated Use the configured service collections. */
+  declare bitails?: Bitails
 }

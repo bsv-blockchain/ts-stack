@@ -14,8 +14,17 @@ export * from './sdk/PrivilegedKeyManager'
 export * from './services/Services'
 export * from './services/outpointStatus'
 export * from './services/providers/TeranodeOutpointProvider'
+export type { OutpointPaymentLimits, PaidOutpointSource } from './services/providers/paidOutpoints'
 export type { FundingEvidence } from './fundWalletP2PKH'
-export * from './services/createDefaultWalletServicesOptions'
+export {
+  createDefaultChaintracksClient,
+  createDefaultWalletServicesOptions,
+  arcadeDefaultUrl,
+  arcDefaultUrl,
+  arcGorillaPoolUrl,
+  regtestArcadeUrl,
+  regtestChaintracksUrl
+} from './services/createDefaultWalletServicesOptions'
 export * from './signer/WalletSigner'
 export * from './SimpleWalletManager'
 export * from './wab-client/auth-method-interactors/AuthMethodInteractor'

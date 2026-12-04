@@ -1,3 +1,4 @@
+import { runInSeries } from '../utility/runInSeries'
 import { throwIfAborted, withDeadline } from './requestDeadline'
 import { Transaction } from '@bsv/sdk'
 import type { GetMerklePathResult, GetRawTxResult, WalletServices } from '../sdk/WalletServices.interfaces'
@@ -53,6 +54,16 @@ export type OutpointStatus = OutpointContext &
 
 export const MAX_OUTPOINT_BATCH = 64
 const deadlineMsecs = 10_000
+
+function freshAt(observedAt: number, now: number): boolean {
+  return Number.isSafeInteger(observedAt) && observedAt <= now && now - observedAt < deadlineMsecs
+}
+
+/** Keep provider queries bounded while consuming the caller's inputs in order. */
+export function* outpointBatches<T>(values: readonly T[]): Generator<T[]> {
+  for (let offset = 0; offset < values.length; offset += MAX_OUTPOINT_BATCH)
+    yield values.slice(offset, offset + MAX_OUTPOINT_BATCH)
+}
 
 export function normalizeKnownOutpoints(points: readonly KnownOutpoint[]): KnownOutpoint[] {
   if (!Array.isArray(points) || points.length > MAX_OUTPOINT_BATCH)
@@ -126,6 +137,17 @@ async function verifyObservation(
       return unknown
     return { ...base, status: 'spent', spender: txid, vin: row.vin, blockHeight: evidence.height }
   }
+  return await verifyUnspent(base, row, evidence, services, signal)
+}
+
+async function verifyUnspent(
+  base: OutpointContext,
+  row: Extract<OutpointObservation, { status: 'unspent' }>,
+  evidence: { transaction: Transaction; height: number },
+  services: WalletServices,
+  signal: AbortSignal
+): Promise<OutpointStatus> {
+  const unknown = { ...base, status: 'unknown' as const }
   const output = evidence.transaction.outputs[base.vout]
   if (!output || (row.satoshis !== undefined && row.satoshis !== output.satoshis)) return unknown
   if (
@@ -153,9 +175,7 @@ async function readSource(
   )
   const now = Date.now()
   if (
-    !Number.isSafeInteger(batch.observedAt) ||
-    batch.observedAt > now ||
-    now - batch.observedAt > deadlineMsecs ||
+    !freshAt(batch.observedAt, now) ||
     (batch.tip != null && !sameTip(batch.tip, tip)) ||
     batch.results.length !== points.length
   )
@@ -168,7 +188,7 @@ async function readSource(
     return cached.read
   }
   const results: OutpointStatus[] = []
-  for (const [index, point] of points.entries()) {
+  await runInSeries(points.entries(), async ([index, point]) => {
     throwIfAborted(signal)
     const row = batch.results[index]
     const base = { ...point, tip, source: provider.name, observedAt: batch.observedAt }
@@ -179,7 +199,7 @@ async function readSource(
       // An unavailable body or a proof for another fork cannot settle this outpoint.
       results.push({ ...base, status: 'unknown' })
     }
-  }
+  })
   return results
 }
 
@@ -212,18 +232,18 @@ export async function queryOutpointStatuses(
   const source = names.join(', ')
   const query = async (signal: AbortSignal): Promise<OutpointStatus[]> => {
     const tip = await acceptedTip(services, signal)
-    let results = unknown(source)
+    const results = unknown(source)
     // Each operator sees only unresolved outpoints. Pending/conflicting observations remain visible
     // and are never converted to unspent by falling through to a less complete source.
-    for (const provider of providers) {
-      if (signal.aborted) break
+    await runInSeries(providers, async provider => {
+      if (signal.aborted) return
       const unresolved = points
         .map((_, index) => index)
         .filter(index => {
           const result = results[index]
           return result.status === 'unknown' && !result.observation
         })
-      if (!unresolved.length) break
+      if (!unresolved.length) return
       try {
         const batch = unresolved.map(index => points[index])
         const rows = await withDeadline(
@@ -237,9 +257,14 @@ export async function queryOutpointStatuses(
       } catch {
         // Per-source failure leaves the unresolved inputs for the next configured operator.
       }
-    }
-    if (signal.aborted || !sameTip(await acceptedTip(services, signal), tip)) results = unknown(source)
-    return results
+    })
+    if (signal.aborted || !sameTip(await acceptedTip(services, signal), tip)) return unknown(source)
+    const completedAt = Date.now()
+    return results.map((row, i) =>
+      freshAt(row.observedAt, completedAt)
+        ? row
+        : { ...points[i], status: 'unknown', source: row.source, observedAt: row.observedAt }
+    )
   }
   try {
     return inRequestOrder(await withDeadline(deadlineMsecs, query))

@@ -194,8 +194,7 @@ export async function reviewExternalSpendPage(
     const target = targets[i]
     if (
       row.status !== 'spent' ||
-      !target ||
-      row.txid !== target.txid ||
+      row.txid !== target?.txid ||
       row.vout !== target.vout ||
       row.blockHeight + minimumDepth > tipHeight
     )
@@ -204,11 +203,11 @@ export async function reviewExternalSpendPage(
     group.push(target)
     spenders.set(row.spender, group)
   }
-  for (const [txid, group] of spenders) {
+  await runInSeries(spenders, async ([txid, group]) => {
     const proof = (await EntityProvenTx.fromTxid(txid, services)).proven?.toApi()
-    if (!proof || proof.height + minimumDepth > tipHeight) continue
+    if (!proof || proof.height + minimumDepth > tipHeight) return
     const inputs = inputOutpoints(proof)
-    if (!group.every(target => inputs.has(`${target.txid}.${target.vout}`))) continue
+    if (!group.every(target => inputs.has(`${target.txid}.${target.vout}`))) return
     // Cache only a bound and validated spender. The financial update below independently
     // rechecks the stored row, selected outputs and current primary ownership.
     await validateSyncProof(storage, proof)
@@ -222,7 +221,7 @@ export async function reviewExternalSpendPage(
       })
     )
     if (stored != null) await reconcileConfirmedSpender(storage, stored, group, tipHeight, admission)
-  }
+  })
   return targets.length === matchLimit ? targets[targets.length - 1].outputId : 0
 }
 

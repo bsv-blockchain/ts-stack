@@ -3,7 +3,7 @@ import { BlockHeader, Chain } from '../../../../sdk'
 import { wait } from '../../../../utility/utilityHelpers'
 import { LiveIngestorBase, LiveIngestorBaseOptions } from './LiveIngestorBase'
 import {
-  WhatsOnChainServices,
+  WhatsOnChainServicesBackend as WhatsOnChainServices,
   WhatsOnChainServicesOptions,
   WocGetHeadersHeader,
   wocGetHeadersHeaderToBlockHeader
@@ -57,9 +57,9 @@ export interface LiveIngestorWhatsOnChainOptions extends LiveIngestorBaseOptions
 
 /**
  * Reports new headers by polling periodically.
- * @deprecated Configure a ChainTracks bulk or live source.
+
  */
-export class LiveIngestorWhatsOnChainPoll extends LiveIngestorBase {
+class LiveIngestorWhatsOnChainPoll extends LiveIngestorBase {
   static createLiveIngestorWhatsOnChainOptions(chain: Chain): LiveIngestorWhatsOnChainOptions {
     const options: LiveIngestorWhatsOnChainOptions = {
       ...WhatsOnChainServices.createWhatsOnChainServicesOptions(chain),
@@ -183,4 +183,11 @@ export class LiveIngestorWhatsOnChainPoll extends LiveIngestorBase {
       this.stopListening()
     })
   }
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { LiveIngestorWhatsOnChainPoll as LiveIngestorWhatsOnChainPollBackend }
+export {
+  /** @deprecated Configure a ChainTracks bulk or live source. */
+  LiveIngestorWhatsOnChainPoll
 }

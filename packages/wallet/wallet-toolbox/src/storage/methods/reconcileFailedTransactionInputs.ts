@@ -328,12 +328,9 @@ export async function markConfirmedStaleReqInputs(
       services.getOutpointStatuses.bind(services),
       inputs.map(input => input.outpoint)
     )
+    const classifications = { spent: 'stale', unspent: 'utxo', unknown: 'inconclusive' } as const
     for (const [index, { outpoint }] of inputs.entries()) {
-      const verdict = statuses[index].verdict
-      verdicts.set(
-        `${outpoint.txid}.${outpoint.vout}`,
-        verdict === 'spent' ? 'stale' : verdict === 'unspent' ? 'utxo' : 'inconclusive'
-      )
+      verdicts.set(`${outpoint.txid}.${outpoint.vout}`, classifications[statuses[index].verdict])
     }
   } else {
     await mapWithConcurrency(

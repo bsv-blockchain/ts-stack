@@ -1,3 +1,5 @@
+import type { WalletInterface } from '@bsv/sdk'
+import type { OutpointPaymentLimits, PaidOutpointSource } from '../services/providers/paidOutpoints'
 import type { KnownOutpoint, OutpointProvider, OutpointStatus } from '../services/outpointStatus'
 import {
   Beef,
@@ -15,10 +17,24 @@ import { Chain, ReqHistoryNote } from './types'
 import { WalletError } from './WalletError'
 import { TableOutput } from '../storage/schema/tables/TableOutput'
 import { ChaintracksClientApi } from '../services/chaintracker/chaintracks/Api/ChaintracksClientApi'
+/** Historical script query signature accepted by existing wallet integrations. */
+export type ScriptUtxoLookup = (
+  output: string,
+  outputFormat?: GetUtxoStatusOutputFormat,
+  outpoint?: string,
+  useNext?: boolean
+) => Promise<GetUtxoStatusResult>
+
 /**
  * Defines standard interfaces to access functionality implemented by external transaction processing services.
  */
 export interface WalletServices {
+  /** Create a wallet-scoped BRC-105 client for configured operators. Shared services retain no default payer. */
+  withOutpointPayments?: (
+    wallet: WalletInterface,
+    policy?: OutpointPaymentLimits,
+    signal?: AbortSignal
+  ) => WalletServices
   /** False if no exact-outpoint source has been configured. */
   readonly hasOutpointProvider?: boolean
   /** Resolve a bounded batch of exact outpoints using configured sources and canonical proofs. */
@@ -99,7 +115,12 @@ export interface WalletServices {
    * @param txid transaction hash for which proof is requested
    * @param useNext optional, forces skip to next service before starting service requests cycle.
    */
-  getMerklePath: (txid: string, useNext?: boolean, logger?: WalletLoggerInterface, signal?: AbortSignal) => Promise<GetMerklePathResult>
+  getMerklePath: (
+    txid: string,
+    useNext?: boolean,
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
+  ) => Promise<GetMerklePathResult>
 
   /**
    * Try each configured proof provider once, accepting a result only after the
@@ -165,15 +186,10 @@ export interface WalletServices {
    * @param outpoint if valid, result isUtxo is true only if this txid and vout match an unspent occurance of output script. `${txid}.${vout}` format.
    * @param useNext optional, forces skip to next service before starting service requests cycle.
    * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
-   * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
    */
-  getUtxoStatus: (
-    output: string,
-    outputFormat?: GetUtxoStatusOutputFormat,
-    outpoint?: string,
-    useNext?: boolean
-  ) => Promise<GetUtxoStatusResult>
+  getUtxoStatus: ScriptUtxoLookup
 
+  /** @deprecated Use retained wallet history or an explicitly configured discovery index. */
   getScriptHashHistory: (
     hash: string,
     useNext?: boolean,
@@ -240,6 +256,8 @@ export type FiatCurrencyCode =
   'USD' | 'EUR' | 'GBP' | 'JPY' | 'CNY' | 'INR' | 'AUD' | 'CAD' | 'CHF' | 'HKD' | 'SGD' | 'NZD' | 'SEK' | 'NOK' | 'MXN'
 
 export interface WalletServicesOptions {
+  /** Override the packaged, network-specific BRC-105 Asset operators. An empty array disables them. */
+  paidOutpointSources?: readonly PaidOutpointSource[]
   /** Ordered, operator-configured sources for exact outpoint lookup and optional transaction evidence. */
   outpointProviders?: readonly OutpointProvider[]
 
@@ -684,7 +702,11 @@ export type GetStatusForTxidsService = (txids: string[]) => Promise<GetStatusFor
 
 export type GetScriptHashHistoryService = (hash: string) => Promise<GetScriptHashHistoryResult>
 
-export type GetMerklePathService = (txid: string, services: WalletServices, signal?: AbortSignal) => Promise<GetMerklePathResult>
+export type GetMerklePathService = (
+  txid: string,
+  services: WalletServices,
+  signal?: AbortSignal
+) => Promise<GetMerklePathResult>
 
 export type GetRawTxService = (txid: string, chain: Chain, signal?: AbortSignal) => Promise<GetRawTxResult>
 

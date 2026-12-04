@@ -61,9 +61,9 @@ function firstHeaderHeight(value: unknown): number {
 
 /**
  * Represents a chain tracker based on What's On Chain .
- * @deprecated Retained for explicitly configured legacy integrations.
+
  */
-export default class SdkWhatsOnChain implements ChainTracker {
+class SdkWhatsOnChain implements ChainTracker {
   readonly network: string
   readonly apiKey: string
   protected readonly URL: string
@@ -133,7 +133,11 @@ export default class SdkWhatsOnChain implements ChainTracker {
       if (!this.isAvailable) {
         throw new Error(`WhatsOnChain has no service for network '${this.network}'.`)
       }
-      return withDeadline(this.requestTimeoutMsecs, signal => this.httpClient.request<T, Data>(url, { ...options, signal }), options.signal)
+      return withDeadline(
+        this.requestTimeoutMsecs,
+        signal => this.httpClient.request<T, Data>(url, { ...options, signal }),
+        options.signal
+      )
     })
   }
 
@@ -194,4 +198,11 @@ export default class SdkWhatsOnChain implements ChainTracker {
 
     return headers
   }
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { SdkWhatsOnChain as SdkWhatsOnChainBackend }
+export {
+  /** @deprecated Retained for explicitly configured legacy integrations. */
+  SdkWhatsOnChain as default
 }

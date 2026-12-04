@@ -145,12 +145,10 @@ export function configureWalletServiceOptions(
     toolbox.TeranodeOutpointProvider
   )
   if (providerConfig.taalApiKey) {
-    options.arcUrl ||=
-      chain === 'main'
-        ? 'https://arc.taal.com'
-        : chain === 'test'
-          ? 'https://arc-test.taal.com'
-          : ''
+    if (!options.arcUrl && chain === 'main')
+      options.arcUrl = 'https://arc.taal.com'
+    if (!options.arcUrl && chain === 'test')
+      options.arcUrl = 'https://arc-test.taal.com'
     options.arcConfig.apiKey = providerConfig.taalApiKey
     options.taalApiKey = providerConfig.taalApiKey
   }
@@ -162,6 +160,18 @@ export function configureWalletServiceOptions(
   if (providerConfig.exchangeRatesApiKey) {
     options.exchangeratesapiKey = providerConfig.exchangeRatesApiKey
   }
+  configureBroadcastOverrides(options, env, providerConfig)
+  return providers.length
+    ? { ...options, outpointProviders: providers }
+    : options
+}
+
+function configureBroadcastOverrides(
+  options: SourceOptions,
+  env: NodeJS.ProcessEnv,
+  providerConfig: ReturnType<typeof readWalletProviderConfig>
+): void {
+  const chain = options.chain
   if (env.WALLET_STORAGE_TAAL_ARC_URL) {
     options.arcUrl = env.WALLET_STORAGE_TAAL_ARC_URL
   }
@@ -184,7 +194,4 @@ export function configureWalletServiceOptions(
       callbackToken: providerConfig.arcadeCallbackToken || undefined
     }
   }
-  return providers.length
-    ? { ...options, outpointProviders: providers }
-    : options
 }

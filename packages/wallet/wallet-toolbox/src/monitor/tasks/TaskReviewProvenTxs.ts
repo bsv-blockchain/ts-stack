@@ -104,18 +104,7 @@ export class TaskReviewProvenTxs extends WalletMonitorTask {
     const range = new HeightRange(startHeight, endHeight)
     const retryRecovery = checkpoint?.retryRecovery ?? new ReorgRecovery()
     const retryPlan = ReorgRecovery.parse(JSON.stringify(retryRecovery)) ?? new ReorgRecovery()
-    // Cycle over populated historical heights independently of forward progress. A proof
-    // may have been imported after both monitor cursors passed its height, or the chain
-    // may have reorganized there while this store was offline. Bound this to one stored
-    // height per run. The same event durably records the position and unresolved retries.
-    let historicalHeight: number | undefined
-    if (this.maxHeightsPerRun > 0 && checkpoint?.reviewedThroughHeight != null) {
-      historicalHeight = await this.getFirstProvenHeight(checkpoint.historicalHeight ?? -1)
-      const ceiling = Math.min(checkpoint.reviewedThroughHeight, maxEligibleHeight)
-      if (checkpoint.historicalHeight != null && (historicalHeight == null || historicalHeight > ceiling))
-        historicalHeight = await this.getFirstProvenHeight(-1)
-      if (historicalHeight != null && historicalHeight > ceiling) historicalHeight = undefined
-    }
+    const historicalHeight = await this.nextHistoricalHeight(checkpoint, maxEligibleHeight)
     if (
       historicalHeight == null &&
       range.isEmpty &&
@@ -205,6 +194,20 @@ export class TaskReviewProvenTxs extends WalletMonitorTask {
 
     const firstHeight = await this.getFirstProvenHeight()
     return firstHeight === undefined ? undefined : firstHeight - 1
+  }
+
+  /** Review one populated historical height per run, wrapping when the cursor reaches the last eligible proof. */
+  private async nextHistoricalHeight(
+    checkpoint: Partial<ReviewProvenTxsCheckpoint> | undefined,
+    maxEligibleHeight: number
+  ): Promise<number | undefined> {
+    if (this.maxHeightsPerRun <= 0 || checkpoint?.reviewedThroughHeight == null) return undefined
+    const ceiling = Math.min(checkpoint.reviewedThroughHeight, maxEligibleHeight)
+    let next = await this.getFirstProvenHeight(checkpoint.historicalHeight ?? -1)
+    if (checkpoint.historicalHeight != null && (next == null || next > ceiling)) {
+      next = await this.getFirstProvenHeight(-1)
+    }
+    return next != null && next <= ceiling ? next : undefined
   }
 
   private async getFirstProvenHeight(afterHeight?: number): Promise<number | undefined> {

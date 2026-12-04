@@ -1,3 +1,4 @@
+import { stripTrailingSlash } from '../networkConfig'
 import { throwIfAborted } from '../requestDeadline'
 import { MerklePath } from '@bsv/sdk'
 import { toArray, toHex, ReaderUint8Array } from '@bsv/sdk/primitives/utils'
@@ -65,29 +66,34 @@ function anchoredObservation(row: Record<string, unknown>): OutpointObservation 
         blockHeight: spender.blockHeight
       }
   }
-  if (row.status === 'unspent' && row.funding != null && row.spender == null) {
-    const funding = record(row.funding)
-    if (funding.mined === false && funding.unconfirmed === true) return { status: 'pending' }
-    if (
-      funding.mined === true &&
-      funding.unconfirmed === false &&
-      uint32(funding.blockHeight) &&
-      Number.isSafeInteger(row.satoshis) &&
-      (row.satoshis as number) >= 0
-    ) {
-      return {
-        status: 'unspent',
-        blockHeight: funding.blockHeight,
-        blockHash: normalizeTxid(funding.blockHash),
-        satoshis: row.satoshis as number,
-        lockingScriptSha256: normalizeTxid(row.lockingScriptSha256)
-      }
-    }
-  }
-  return { status: 'unknown' }
+  if (row.status !== 'unspent' || row.funding == null || row.spender != null) return { status: 'unknown' }
+  return fundingObservation(row, record(row.funding))
 }
 
-function decodeAnchoredBatch(bytes: Uint8Array, points: readonly KnownOutpoint[]): OutpointObservationBatch {
+function fundingObservation(row: Record<string, unknown>, funding: Record<string, unknown>): OutpointObservation {
+  if (funding.mined === false && funding.unconfirmed === true) return { status: 'pending' }
+  if (
+    funding.mined !== true ||
+    funding.unconfirmed !== false ||
+    !uint32(funding.blockHeight) ||
+    !Number.isSafeInteger(row.satoshis) ||
+    (row.satoshis as number) < 0
+  )
+    return { status: 'unknown' }
+  return {
+    status: 'unspent',
+    blockHeight: funding.blockHeight,
+    blockHash: normalizeTxid(funding.blockHash),
+    satoshis: row.satoshis as number,
+    lockingScriptSha256: normalizeTxid(row.lockingScriptSha256)
+  }
+}
+
+function decodeAnchoredBatch(
+  bytes: Uint8Array,
+  points: readonly KnownOutpoint[],
+  observedAt: number
+): OutpointObservationBatch {
   const batch = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
   const tip = record(batch.bestBlock)
   if (
@@ -107,7 +113,50 @@ function decodeAnchoredBatch(bytes: Uint8Array, points: readonly KnownOutpoint[]
       return { ...point, status: 'unknown' as const }
     }
   })
-  return { observedAt: Date.now(), tip: { height: tip.height, hash: normalizeTxid(tip.hash) }, results }
+  return { observedAt, tip: { height: tip.height, hash: normalizeTxid(tip.hash) }, results }
+}
+
+async function readResponseBody(
+  body: ReadableStream<Uint8Array>,
+  controller: AbortController,
+  limit: number
+): Promise<Uint8Array> {
+  const reader = body.getReader()
+  const cancelRead = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  controller.signal.addEventListener('abort', cancelRead, { once: true })
+  if (controller.signal.aborted) cancelRead()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    // Basic browser streams need only getReader(), without ReadableStream asyncIterator.
+    const chunksFromReader = {
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<Uint8Array>> => {
+          const { done, value } = await reader.read()
+          if (controller.signal.aborted) throw new Error('Teranode read cancelled')
+          return done ? { done: true, value: undefined } : { done: false, value }
+        }
+      })
+    }
+    for await (const value of chunksFromReader) {
+      total += value.length
+      if (total > limit) throw new Error('Teranode response too large')
+      chunks.push(value)
+    }
+  } finally {
+    controller.abort()
+    controller.signal.removeEventListener('abort', cancelRead)
+    reader.releaseLock()
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.length
+  }
+  return bytes
 }
 
 /** Teranode Asset Server's deployed binary APIs. Set the base URL to the
@@ -119,7 +168,8 @@ export class TeranodeOutpointProvider implements OutpointProvider {
     readonly name: string,
     baseUrl: string,
     private readonly fetchImpl: typeof fetch = globalThis.fetch,
-    private readonly mode: 'bulk' | 'anchored' = 'bulk'
+    private readonly mode: 'bulk' | 'anchored' = 'bulk',
+    private readonly requireObservationTime = false
   ) {
     if (mode !== 'bulk' && mode !== 'anchored') throw new TypeError('Invalid Teranode outpoint mode')
     const url = new URL(baseUrl)
@@ -132,7 +182,7 @@ export class TeranodeOutpointProvider implements OutpointProvider {
       url.password
     )
       throw new TypeError('Teranode API root must be an HTTPS URL, or HTTP on loopback')
-    this.root = url.href.replace(/\/+$/, '')
+    this.root = stripTrailingSlash(url.href)
   }
 
   async lookup(requested: readonly KnownOutpoint[], signal: AbortSignal): Promise<OutpointObservationBatch> {
@@ -145,10 +195,10 @@ export class TeranodeOutpointProvider implements OutpointProvider {
       request.setUint32(index * 36 + 32, point.vout, true)
     }
     if (this.mode === 'anchored') {
-      const bytes = await this.read('utxos/status', 1024 * (points.length + 1), signal, body)
-      return decodeAnchoredBatch(bytes, points)
+      const { bytes, headers } = await this.read('utxos/status', 1024 * (points.length + 1), signal, body)
+      return decodeAnchoredBatch(bytes, points, this.observationTime(headers))
     }
-    const raw = await this.read('utxos', points.length * 48, signal, body)
+    const { bytes: raw, headers } = await this.read('utxos', points.length * 48, signal, body)
     if (raw.byteLength !== points.length * 48) throw new Error('Incomplete Teranode outpoint response')
     const response = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
     const results: OutpointObservationBatch['results'] = points.map((point, index) => {
@@ -164,12 +214,12 @@ export class TeranodeOutpointProvider implements OutpointProvider {
       // A zero or a missing row is unanchored. It cannot establish unspentness.
       return { ...point, status: 'unknown' }
     })
-    return { observedAt: Date.now(), results }
+    return { observedAt: this.observationTime(headers), results }
   }
 
   async getRawTx(requested: string, signal?: AbortSignal): Promise<GetRawTxResult> {
     const txid = normalizeTxid(requested)
-    const bytes = await this.read('tx/' + txid, MAX_RAW_TRANSACTION_BYTES, signal)
+    const { bytes } = await this.read('tx/' + txid, MAX_RAW_TRANSACTION_BYTES, signal)
     if (asString(doubleSha256BE(bytes)) === txid) return { txid, rawTx: Array.from(bytes), name: this.name }
     const raw = stripExtendedFields(bytes)
     if (asString(doubleSha256BE(raw)) !== txid) throw new Error('Teranode transaction ID mismatch')
@@ -178,7 +228,7 @@ export class TeranodeOutpointProvider implements OutpointProvider {
 
   async getMerklePath(requested: string, services: WalletServices, signal?: AbortSignal): Promise<GetMerklePathResult> {
     const txid = normalizeTxid(requested)
-    const bytes = await this.read('merkle_proof/' + txid, 1024 * 1024, signal)
+    const { bytes } = await this.read('merkle_proof/' + txid, 1024 * 1024, signal)
     throwIfAborted(signal)
     const { merklePath } = copyMerklePath(txid, MerklePath.fromBinary(bytes))
     const bytesAtHeight = await services.getHeaderForHeight(merklePath.blockHeight, signal)
@@ -188,12 +238,24 @@ export class TeranodeOutpointProvider implements OutpointProvider {
     return { merklePath, header, name: this.name }
   }
 
+  private observationTime(headers: Headers): number {
+    // AuthFetch returns this original, BRC-104-signed value even for a paid replay.
+    const value = headers.get('x-bsv-outpoint-observed-at')
+    if (value === null && !this.requireObservationTime) return Date.now()
+    if (value === null || !/^[1-9]\d{0,15}$/.test(value))
+      throw new Error('Missing or invalid outpoint observation time')
+    const observedAt = Number(value)
+    const age = Date.now() - observedAt
+    if (!Number.isSafeInteger(observedAt) || age < 0 || age >= 10_000) throw new Error('Stale outpoint observation')
+    return observedAt
+  }
+
   private async read(
     path: string,
     limit: number,
     signal?: AbortSignal,
     body?: Uint8Array<ArrayBuffer>
-  ): Promise<Uint8Array> {
+  ): Promise<{ bytes: Uint8Array; headers: Headers }> {
     const controller = new AbortController()
     const abort = () => controller.abort()
     if (signal?.aborted) throw new Error('Teranode request cancelled')
@@ -211,35 +273,8 @@ export class TeranodeOutpointProvider implements OutpointProvider {
       if (!response.ok || !response.body) throw new Error(`Teranode request failed (HTTP ${response.status})`)
       if (body != null && Number(response.headers.get('age')) > 0) throw new Error('Cached Teranode outpoint response')
       if (Number(response.headers.get('content-length')) > limit) throw new Error('Teranode response too large')
-      const reader = response.body.getReader()
-      const cancelRead = () => {
-        void reader.cancel().catch(() => undefined)
-      }
-      controller.signal.addEventListener('abort', cancelRead, { once: true })
-      if (controller.signal.aborted) cancelRead()
-      const chunks: Uint8Array[] = []
-      let total = 0
-      try {
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (controller.signal.aborted) throw new Error('Teranode read cancelled')
-          if (done) break
-          total += value.length
-          if (total > limit) throw new Error('Teranode response too large')
-          chunks.push(value)
-        }
-      } finally {
-        controller.abort()
-        controller.signal.removeEventListener('abort', cancelRead)
-        reader.releaseLock()
-      }
-      const bytes = new Uint8Array(total)
-      let offset = 0
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset)
-        offset += chunk.length
-      }
-      return bytes
+      const bytes = await readResponseBody(response.body, controller, limit)
+      return { bytes, headers: response.headers }
     } finally {
       clearTimeout(timer)
       controller.abort()

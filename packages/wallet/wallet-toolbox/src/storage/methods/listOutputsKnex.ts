@@ -1,4 +1,3 @@
-import { isProofHeldChange } from './managedChange'
 import { repairBeefProofs } from './repairBeefProofs'
 import type { StorageWriterAdmission } from '../StorageActiveWrite'
 import { applyBrc38NativeManagedChangeText } from '../portable/Brc38NativeManagedChangeTextNode'
@@ -17,7 +16,7 @@ import { verifyId, verifyOne } from '../../utility/utilityHelpers'
 import { TableOutputTag } from '../schema/tables/TableOutputTag'
 import { TableOutput } from '../schema/tables/TableOutput'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
-import { managedChangeOutputFields } from './managedChange'
+import { isProofHeldChange, managedChangeOutputFields } from './managedChange'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 import {
   withBrc38NativePackedWalletTransaction,

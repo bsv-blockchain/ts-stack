@@ -1,4 +1,3 @@
-import { isProofHeldChange } from './managedChange'
 import { repairBeefProofs } from './repairBeefProofs'
 import { type ValidListOutputsArgs } from '@bsv/sdk/wallet/validationHelpers'
 import { Beef, ListOutputsResult, OriginatorDomainNameStringUnder250Bytes, WalletOutput } from '@bsv/sdk'
@@ -9,7 +8,7 @@ import { verifyId } from '../../utility/utilityHelpers'
 import { TableOutput } from '../schema/tables/TableOutput'
 import { TransactionStatus } from '../../sdk/types'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
-import { isManagedChangeOutput, managedChangeOutputFields } from './managedChange'
+import { isManagedChangeOutput, isProofHeldChange, managedChangeOutputFields } from './managedChange'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 
 interface ResolvedListTags {

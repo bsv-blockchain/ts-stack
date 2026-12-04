@@ -328,7 +328,7 @@ function normalizeStorageIdentityKey(value: unknown): string {
   return value
 }
 
-function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean): RemoteStorageSettings {
+function remoteSettingsProperties(value: unknown): PropertyDescriptorMap {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Wallet storage returned invalid settings.')
   }
@@ -341,7 +341,10 @@ function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean):
   ) {
     throw new Error('Wallet storage returned invalid settings.')
   }
+  return properties
+}
 
+function validateRemoteMetadata(properties: PropertyDescriptorMap, allowMockChain: boolean): void {
   normalizeStorageIdentityKey(properties.storageIdentityKey?.value)
   const storageName = properties.storageName?.value
   if (
@@ -375,6 +378,9 @@ function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean):
   ) {
     throw new Error('Wallet storage returned invalid settings.')
   }
+}
+
+function validateRemoteDates(properties: PropertyDescriptorMap): void {
   for (const key of ['created_at', 'updated_at'] as const) {
     const date = properties[key]?.value
     if (date !== undefined && !(date instanceof Date) && !(typeof date === 'string' || typeof date === 'number')) {
@@ -384,6 +390,9 @@ function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean):
       throw new Error('Wallet storage returned invalid settings.')
     }
   }
+}
+
+function validateRemoteVersions(properties: PropertyDescriptorMap): void {
   if (properties.syncCheckpointVersion != null && properties.syncCheckpointVersion.value !== 1) {
     throw new Error('Wallet storage returned invalid settings.')
   }
@@ -402,6 +411,9 @@ function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean):
   for (const name of ['snapshotJournalFieldArchiveRecoveryVersion', 'snapshotJournalFieldRecoveryVersion'])
     if (properties[name] !== undefined && properties[name].value !== 1)
       throw new TypeError('Invalid field recovery capability')
+}
+
+function validateRemoteArchiveCapabilities(properties: PropertyDescriptorMap): void {
   if (properties.snapshotJournalFields != null)
     validateSnapshotJournalFieldRpcCapabilities(properties.snapshotJournalFields.value)
   if (properties.snapshotJournalDataContent != null)
@@ -427,6 +439,14 @@ function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean):
   ) {
     throw new Error('Wallet storage returned invalid settings.')
   }
+}
+
+function validateRemoteStorageSettings(value: unknown, allowMockChain: boolean): RemoteStorageSettings {
+  const properties = remoteSettingsProperties(value)
+  validateRemoteMetadata(properties, allowMockChain)
+  validateRemoteDates(properties)
+  validateRemoteVersions(properties)
+  validateRemoteArchiveCapabilities(properties)
   return value as RemoteStorageSettings
 }
 

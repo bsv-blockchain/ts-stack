@@ -1,3 +1,4 @@
+import { runInSeries } from '../../utility/runInSeries'
 import type * as sdk from '../../sdk'
 import { StorageIdb } from '../StorageIdb'
 
@@ -32,7 +33,7 @@ async function collectFailedTransactionIds(
   const failedTxs = await storage.findTransactions({ partial: { status: 'failed' }, noRawTx: true })
   const failedTransactionIds = new Set<number>()
   const safeFailedTransactionIds = new Set<number>()
-  for (const tx of failedTxs) {
+  await runInSeries(failedTxs, async tx => {
     failedTransactionIds.add(tx.transactionId)
     let hasBlockingReq = false
     if (tx.txid != null && tx.txid !== '') {
@@ -57,7 +58,7 @@ async function collectFailedTransactionIds(
       hasBlockingReq = reqs.some(req => !provenTxReqStatusesSafeForInputRestore.has(req.status))
     }
     if (!hasBlockingReq) safeFailedTransactionIds.add(tx.transactionId)
-  }
+  })
   return { failedTransactionIds, safeFailedTransactionIds }
 }
 

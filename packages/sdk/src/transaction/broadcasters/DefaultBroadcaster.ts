@@ -2,7 +2,7 @@ import type Transaction from '../Transaction.js'
 import type { BroadcastFailure, BroadcastResponse, Broadcaster } from '../Broadcaster.js'
 import { publicBSVBroadcasterUrl } from '../BSVBroadcasterEndpoints.js'
 import { defaultHttpClient } from '../http/DefaultHttpClient.js'
-import ARC, { type ArcConfig, submitArcTransaction } from './ARC.js'
+import { ARCBackend as ARC, type ArcConfig, submitArcTransaction } from './ARC.js'
 
 // The single-transaction endpoint accepts the ARC JSON envelope and status fields.
 class BSVBroadcaster implements Broadcaster {
@@ -35,11 +35,15 @@ class BSVBroadcaster implements Broadcaster {
     )
   }
 
+  private async *submitInOrder(txs: Transaction[]) {
+    for (const tx of txs) yield this.broadcast(tx)
+  }
+
   async broadcastMany(txs: Transaction[]): Promise<object[]> {
     // /txs returns aggregate counts and cannot confirm the identity of each accepted tx.
     // Preserve the per-transaction result contract and caller's dependency order.
     const results: object[] = []
-    for (const tx of txs) results.push(await this.broadcast(tx))
+    for await (const response of this.submitInOrder(txs)) results.push(response)
     return results
   }
 }

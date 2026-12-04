@@ -1,3 +1,4 @@
+import { bindPermissionedOutpointPayer } from './services/walletOutpointPayer'
 import { readUMPActionReceipt, registerUMPActionReceiptReader } from './utility/umpActionReceipt'
 import { awaitFromSync, promiseFromSync, mapAwaitFromSync } from './utility/promiseFromSync'
 import { validateCreateActionArgs, validateSatoshis } from '@bsv/sdk/wallet/validationHelpers'
@@ -1033,6 +1034,8 @@ export class WalletPermissionsManager implements WalletInterface {
         }
       }
     }
+    // Use this same permission manager for any paid outpoint reads made by its local wallet.
+    bindPermissionedOutpointPayer(underlyingWallet, this)
   }
 
   /* ---------------------------------------------------------------------

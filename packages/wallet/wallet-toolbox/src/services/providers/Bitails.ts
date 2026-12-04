@@ -206,11 +206,7 @@ function markBitailsServiceFailure(result: PostBeefResult): void {
   }
 }
 
-/**
- *
- * @deprecated Retained for explicitly configured legacy integrations.
- */
-export class Bitails {
+class Bitails {
   readonly chain: Chain
   readonly apiKey: string
   readonly URL: string
@@ -363,8 +359,12 @@ export class Bitails {
 
     const headers = this.getHttpHeaders()
     try {
-      const response = await withDeadline(this.requestTimeoutMsecs, requestSignal =>
-        this.httpClient.request<BitailsMerkleProof>(url, { method: 'GET', headers, signal: requestSignal }), signal)
+      const response = await withDeadline(
+        this.requestTimeoutMsecs,
+        requestSignal =>
+          this.httpClient.request<BitailsMerkleProof>(url, { method: 'GET', headers, signal: requestSignal }),
+        signal
+      )
       throwIfAborted(signal)
 
       const nne = () => ({ ...nn(), txid, url, status: response.status, statusText: response.statusText })
@@ -418,4 +418,11 @@ export interface BitailsMerkleProof {
   txOrId: string
   target: string
   nodes: string[]
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { Bitails as BitailsBackend }
+export {
+  /** @deprecated Retained for explicitly configured legacy integrations. */
+  Bitails
 }

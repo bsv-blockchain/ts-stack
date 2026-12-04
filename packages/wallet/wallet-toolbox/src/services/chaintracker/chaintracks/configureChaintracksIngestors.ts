@@ -2,8 +2,14 @@ import { Chain } from '../../../sdk'
 import { ChaintracksOptions } from './Api/ChaintracksApi'
 import { Chaintracks } from './Chaintracks'
 import { BulkIngestorCDNBabbage } from './Ingest/BulkIngestorCDNBabbage'
-import { LiveIngestorWhatsOnChainOptions, LiveIngestorWhatsOnChainPoll } from './Ingest/LiveIngestorWhatsOnChainPoll'
-import { BulkIngestorWhatsOnChainCdn, BulkIngestorWhatsOnChainOptions } from './Ingest/BulkIngestorWhatsOnChainCdn'
+import {
+  LiveIngestorWhatsOnChainOptions,
+  LiveIngestorWhatsOnChainPollBackend as LiveIngestorWhatsOnChainPoll
+} from './Ingest/LiveIngestorWhatsOnChainPoll'
+import {
+  BulkIngestorWhatsOnChainCdnBackend as BulkIngestorWhatsOnChainCdn,
+  BulkIngestorWhatsOnChainOptions
+} from './Ingest/BulkIngestorWhatsOnChainCdn'
 import { ChaintracksFetchApi } from './Api/ChaintracksFetchApi'
 import { BulkIngestorCDNOptions } from './Ingest/BulkIngestorCDN'
 import { WhatsOnChainServicesOptions } from './Ingest/WhatsOnChainServices'
@@ -240,7 +246,7 @@ export function buildChaintracksOptionsWithIngestors(
     )
   }
 
-  if ((chain === 'main' || chain === 'test') && (sources.disableWhatsOnChain === false || (sources.disableWhatsOnChain == null && whatsonchainApiKey !== ''))) {
+  if ((chain === 'main' || chain === 'test') && legacyIngestEnabled(sources, whatsonchainApiKey)) {
     const wocOptions: WhatsOnChainServicesOptions = {
       chain,
       apiKey: whatsonchainApiKey,
@@ -280,4 +286,9 @@ function createPublicChaintracksSource(chain: Chain): ChaintracksClientApi | und
   return new GoChaintracksServiceClient(chain, serviceUrl, {
     apiPrefix: '/chaintracks/v2'
   })
+}
+
+/** Interpret the original tri-state option only at the legacy ingestion boundary. */
+function legacyIngestEnabled(options: { disableWhatsOnChain?: boolean }, apiKey: string): boolean {
+  return options.disableWhatsOnChain === false || (options.disableWhatsOnChain == null && apiKey !== '')
 }

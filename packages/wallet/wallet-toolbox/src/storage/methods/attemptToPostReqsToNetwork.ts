@@ -1,4 +1,6 @@
-import { MAX_OUTPOINT_BATCH } from '../../services/outpointStatus'
+import { outpointBatches, type KnownOutpoint, type OutpointStatus } from '../../services/outpointStatus'
+import type { LegacyUtxoLookup, OutputUtxoVerdict } from '../../services/classifyOutputUtxo'
+import { runInSeries } from '../../utility/runInSeries'
 import { promiseFromSync, awaitFromSync } from '../../utility/promiseFromSync'
 import { StorageReqWrite } from '../StorageReqWrite'
 import { Beef, Transaction, WalletLoggerInterface } from '@bsv/sdk'
@@ -294,7 +296,7 @@ export async function updateReqsFromAggregateResults(
     return await updateCapturedResults(txids, r, apbrs, storage, writes, services, logger)
   }
   logger?.group('update storage from aggregate results')
-  for (const txid of txids) {
+  await runInSeries(txids, async txid => {
     const ar = apbrs[txid]
     const req = ar.vreq.req
     await req.refreshFromStorage(storage, trx)
@@ -319,7 +321,7 @@ export async function updateReqsFromAggregateResults(
       const details = r.details.find(d => d.txid === txid)!
       details.status = ar.status
       details.competingTxs = ar.competingTxs
-      continue
+      return
     }
 
     if (ar.status === 'doubleSpend' && services != null && trx == null) await confirmDoubleSpend(ar, r.beef, services)
@@ -369,7 +371,7 @@ export async function updateReqsFromAggregateResults(
     details.status = ar.status
     details.competingTxs = ar.competingTxs
     logger?.log(`updated ${txid}`)
-  }
+  })
   logger?.group('update storage from aggregate results')
 }
 
@@ -397,7 +399,7 @@ async function updateCapturedResults(
   services?: sdk.WalletServices,
   logger?: WalletLoggerInterface
 ): Promise<void> {
-  for (const txid of txids) {
+  await runInSeries(txids, async txid => {
     const ar = apbrs[txid]
     const req = ar.vreq.req
     const broadcastStatus = ar.status,
@@ -460,7 +462,7 @@ async function updateCapturedResults(
     const details = r.details.find(detail => detail.txid === txid)!
     details.status = ar.status
     details.competingTxs = ar.competingTxs
-  }
+  })
 }
 
 /**
@@ -482,20 +484,7 @@ async function confirmDoubleSpend(
   const req = ar.vreq.req
   const note: ReqHistoryNote = { when: new Date().toISOString(), what: 'confirmDoubleSpend' }
 
-  let known = false
-
-  for (let retry = 0; retry < 3; retry++) {
-    const gsr = await services.getStatusForTxids([req.txid])
-    const errCode = gsr.error != null ? gsr.error.code : ''
-    note[`getStatus${retry}`] = `${gsr.status}${errCode},${gsr.results[0]?.status}`
-    if (gsr.status !== 'success' || gsr.results[0].status === 'unknown') {
-      await wait(1000)
-    } else {
-      known = true
-      break
-    }
-  }
-
+  const known = await recordBroadcastStatus(req.txid, services, note)
   if (known) {
     // doubleSpend -> success
     ar.status = 'success'
@@ -522,61 +511,94 @@ async function confirmDoubleSpend(
   req.addHistoryNote(note)
 }
 
+async function recordBroadcastStatus(
+  txid: string,
+  services: sdk.WalletServices,
+  note: ReqHistoryNote,
+  retry = 0
+): Promise<boolean> {
+  const reply = await services.getStatusForTxids([txid])
+  note[`getStatus${retry}`] = `${reply.status}${reply.error?.code ?? ''},${reply.results[0]?.status}`
+  if (reply.status === 'success' && reply.results[0]?.status != null && reply.results[0].status !== 'unknown')
+    return true
+  await wait(1000)
+  return retry < 2 && (await recordBroadcastStatus(txid, services, note, retry + 1))
+}
+
+type BroadcastUtxoServices = LegacyUtxoLookup & Pick<sdk.WalletServices, 'hashOutputScript' | 'getOutpointStatuses'>
+type SpendCounts = Record<OutputUtxoVerdict, number>
+
+function competingInputVerdict(point: KnownOutpoint, status: OutpointStatus, ourTxid: string): OutputUtxoVerdict {
+  if (status?.txid !== point.txid || status.vout !== point.vout) return 'unknown'
+  if (status.status === 'spent') return status.spender === ourTxid ? 'unknown' : 'spent'
+  return status.status === 'unspent' ? 'unspent' : 'unknown'
+}
+
+async function readBroadcastSpendPage(
+  lookup: NonNullable<sdk.WalletServices['getOutpointStatuses']>,
+  points: KnownOutpoint[],
+  ourTxid: string,
+  counts: SpendCounts,
+  competitors?: Set<string>
+): Promise<void> {
+  try {
+    const statuses = await lookup(points)
+    if (statuses.length !== points.length) throw new Error('Incomplete outpoint response')
+    for (const [index, point] of points.entries()) {
+      const status = statuses[index]
+      const verdict = competingInputVerdict(point, status, ourTxid)
+      counts[verdict]++
+      if (verdict === 'spent' && status.status === 'spent') competitors?.add(status.spender)
+    }
+  } catch {
+    counts.unknown += points.length
+  }
+}
+
+/** Old custom service implementations can supply their explicit script lookup until they implement exact statuses. */
+async function legacyBroadcastInputVerdict(
+  input: Transaction['inputs'][number],
+  beef: Beef,
+  services: BroadcastUtxoServices
+): Promise<OutputUtxoVerdict> {
+  try {
+    const { sourceTXID, sourceOutputIndex } = input
+    if (sourceTXID == null || !Number.isSafeInteger(sourceOutputIndex) || sourceOutputIndex < 0) return 'unknown'
+    const source = beef.findTxid(sourceTXID)?.tx?.outputs[sourceOutputIndex]
+    if (source == null) return 'unknown'
+    const outpoint = normalizeWalletOutpoint(`${sourceTXID}.${sourceOutputIndex}`)!
+    const hash = services.hashOutputScript(source.lockingScript.toHex())
+    const reply = validateUtxoStatusResult(await services.getUtxoStatus(hash, undefined, outpoint), outpoint)
+    if (reply.status !== 'success') return 'unknown'
+    return reply.isUtxo ? 'unspent' : 'spent'
+  } catch {
+    return 'unknown'
+  }
+}
+
 export async function classifyBroadcastInputSpendEvidence(
   tx: Transaction,
   beef: Beef,
-  services: Pick<sdk.WalletServices, 'hashOutputScript' | 'getUtxoStatus' | 'getOutpointStatuses'>,
+  services: BroadcastUtxoServices,
   competitors?: Set<string>
-): Promise<{ spent: number; unspent: number; unknown: number }> {
-  let spent = 0
-  let unspent = 0
-  let unknown = 0
-  if (services.getOutpointStatuses != null) {
-    const ourTxid = tx.id('hex')
-    for (let i = 0; i < tx.inputs.length; i += MAX_OUTPOINT_BATCH) {
-      const points = tx.inputs.slice(i, i + MAX_OUTPOINT_BATCH).map(input => ({
-        txid: input.sourceTXID ?? input.sourceTransaction?.id('hex') ?? '',
-        vout: input.sourceOutputIndex
-      }))
-      try {
-        const statuses = await services.getOutpointStatuses(points)
-        if (statuses.length !== points.length) throw new Error('Incomplete outpoint response')
-        for (const [index, status] of statuses.entries()) {
-          if (status.txid !== points[index].txid || status.vout !== points[index].vout) unknown++
-          else if (status.status === 'spent' && status.spender !== ourTxid) {
-            spent++
-            competitors?.add(status.spender)
-          } else if (status.status === 'unspent') unspent++
-          else unknown++
-        }
-      } catch {
-        unknown += points.length
-      }
-    }
-    return { spent, unspent, unknown }
+): Promise<SpendCounts> {
+  const counts: SpendCounts = { spent: 0, unspent: 0, unknown: 0 }
+  if (services.getOutpointStatuses == null) {
+    await runInSeries(tx.inputs, async input => {
+      counts[await legacyBroadcastInputVerdict(input, beef, services)]++
+    })
+    return counts
   }
-  // Pre-migration custom services retain their explicitly configured script lookup.
-  for (const input of tx.inputs) {
-    try {
-      const sourceTxid = input.sourceTXID
-      const sourceOutputIndex = input.sourceOutputIndex
-      if (sourceTxid == null || !Number.isSafeInteger(sourceOutputIndex) || sourceOutputIndex < 0) {
-        throw new Error('invalid input outpoint')
-      }
-      const sourceTx = beef.findTxid(sourceTxid)?.tx
-      const sourceOutput = sourceTx?.outputs[sourceOutputIndex]
-      if (sourceOutput == null) throw new Error('missing input source')
-      const outpoint = normalizeWalletOutpoint(`${sourceTxid}.${sourceOutputIndex}`)!
-      const hash = services.hashOutputScript(sourceOutput.lockingScript.toHex())
-      const result = validateUtxoStatusResult(await services.getUtxoStatus(hash, undefined, outpoint), outpoint)
-      if (result.status !== 'success') unknown++
-      else if (result.isUtxo) unspent++
-      else spent++
-    } catch {
-      unknown++
-    }
-  }
-  return { spent, unspent, unknown }
+  const lookup = services.getOutpointStatuses.bind(services)
+  const ourTxid = tx.id('hex')
+  await runInSeries(outpointBatches(tx.inputs), async batch => {
+    const points = batch.map(input => ({
+      txid: input.sourceTXID ?? input.sourceTransaction?.id('hex') ?? '',
+      vout: input.sourceOutputIndex
+    }))
+    await readBroadcastSpendPage(lookup, points, ourTxid, counts, competitors)
+  })
+  return counts
 }
 
 /**
@@ -599,8 +621,7 @@ export async function classifyBroadcastInputSpendEvidence(
  * Different broadcasters classify the same on-chain reality differently
  * (ARC → doubleSpend, WhatsOnChain/Bitails → invalidTx via
  * 'missing-inputs'); this helper is broadcaster-agnostic because its
- * decision is based on services.isUtxo, not the aggregate failure
- * classification.
+ * decision requires independent evidence about each consumed outpoint.
  *
  * Pre-broadcast races where concurrent createActions reach the same
  * UTXO across separate app processes are out of scope; see PR

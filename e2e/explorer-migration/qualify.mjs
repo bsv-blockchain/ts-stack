@@ -18,7 +18,7 @@ const env = {
 
 const suites = [
   [
-    '@bsv/sdk',
+    'packages/sdk',
     [
       'src/transaction/broadcasters/__tests/DefaultBroadcaster.test.ts',
       'src/transaction/chaintrackers/__tests/DefaultChainTracker.test.ts',
@@ -26,7 +26,7 @@ const suites = [
     ]
   ],
   [
-    '@bsv/wallet-toolbox',
+    'packages/wallet/wallet-toolbox',
     [
       'src/monitor/tasks/__tests/TaskReviewProvenTxs.storage.test.ts',
       'src/services/__tests/Services.arcade.test.ts',
@@ -35,16 +35,17 @@ const suites = [
       'test/monitor/reorgRecentProofs.test.ts',
       'src/storage/methods/repairBeefProofs.test.ts',
       'src/storage/methods/reconcileConfirmedSpends.test.ts',
-      'src/services/__tests/outpointStatus.test.ts'
+      'src/services/__tests/outpointStatus.test.ts',
+      'src/services/__tests/paidOutpoints.test.ts'
     ]
   ],
-  ['@bsv/message-box-client', ['src/__tests/PeerPayClientUnit.test.ts']],
-  ['@bsv/paymail', ['src/__tests__/paymailExamples.security.test.ts']],
+  ['packages/messaging/message-box-client', ['src/__tests/PeerPayClientUnit.test.ts']],
+  ['packages/messaging/ts-paymail', ['src/__tests__/paymailExamples.security.test.ts']],
   [
-    '@bsv/overlay-topics',
+    'packages/overlays/topics',
     ['src/btms/__tests/BTMSTopicManager.test.ts', 'src/btms/__tests/BTMSLookupService.test.ts']
   ],
-  ['@bsv/overlay-express', ['src/__tests__/OverlayExpress.test.ts']]
+  ['packages/overlays/overlay-express', ['src/__tests__/OverlayExpress.test.ts']]
 ]
 
 try {
@@ -70,12 +71,24 @@ try {
   }
   writeFileSync(log, '')
   for (const [project, paths] of suites) {
-    const flags = project === '@bsv/overlay-topics' ? [] : ['--runInBand']
+    const cwd = join(root, project)
+    const usesVmModules = [
+      'packages/messaging/message-box-client',
+      'packages/overlays/topics',
+      'packages/overlays/overlay-express'
+    ].includes(project)
     const result = spawnSync(
-      'pnpm',
-      ['--filter', project, 'test', ...flags, '--runTestsByPath', ...paths],
+      process.execPath,
+      [
+        ...(usesVmModules ? ['--experimental-vm-modules'] : []),
+        join(cwd, 'node_modules/jest/bin/jest.js'),
+        '--runInBand',
+        '--watchman=false',
+        '--runTestsByPath',
+        ...paths
+      ],
       {
-        cwd: root,
+        cwd,
         env,
         stdio: 'inherit'
       }
@@ -83,7 +96,7 @@ try {
     if (result.error) throw result.error
     const attempts = readFileSync(log, 'utf8').trim()
     if (attempts)
-      throw new Error(project + ' attempted legacy access to ' + attempts.split('\n').join(', '))
+      throw new Error(project + ' attempted legacy access to ' + attempts.replaceAll('\n', ', '))
     if (result.status !== 0) throw new Error(project + ' qualification failed')
   }
   console.log('All selected reference scenarios passed with zero attempted legacy requests.')

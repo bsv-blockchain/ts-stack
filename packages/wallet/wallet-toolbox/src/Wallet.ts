@@ -145,6 +145,8 @@ import {
   WalletBalance
 } from './sdk/types'
 import { WalletServices } from './sdk/WalletServices.interfaces'
+import { registerOutpointPayerReceiver } from './services/walletOutpointPayer'
+import { registerWalletOutpointServices, type OutpointPaymentLimits } from './services/providers/paidOutpoints'
 import { PrivilegedKeyManager } from './sdk/PrivilegedKeyManager'
 import {
   WERR_INTERNAL,
@@ -291,6 +293,10 @@ export interface WalletArgs {
   keyDeriver: KeyDeriverApi
   storage: WalletStorageManager
   services?: WalletServices
+  /** Optional quote ceilings. The selected BRC-100 wallet controls spending. */
+  outpointPayments?: OutpointPaymentLimits
+  /** Select a BRC-100 payer. WalletPermissionsManager supplies itself automatically to its underlying Wallet. */
+  outpointPaymentWallet?: WalletInterface
   monitor?: Monitor
   privilegedKeyManager?: PrivilegedKeyManager
   settingsManager?: WalletSettingsManager
@@ -387,6 +393,10 @@ export class Wallet implements WalletInterface, ProtoWallet {
   readonly actionBatch: ActionBatchController
   readonly scriptVerifier?: WalletScriptVerifier
   readonly telemetry: Telemetry
+  private outpointPaymentsLifetime?: AbortController
+  private readonly outpointBaseServices?: WalletServices
+  private readonly outpointPolicy?: OutpointPaymentLimits
+  private releaseOutpointServices?: () => void
   private adminOriginatorValue?: string
 
   /**
@@ -433,6 +443,8 @@ export class Wallet implements WalletInterface, ProtoWallet {
     this.storage = args.storage
     this.proto = new ProtoWallet(args.keyDeriver)
     this.services = args.services
+    this.outpointBaseServices = args.services
+    this.outpointPolicy = args.outpointPayments && { ...args.outpointPayments }
     this.monitor = args.monitor
     this.privilegedKeyManager = args.privilegedKeyManager
     this.makeLogger = args.makeLogger
@@ -448,15 +460,32 @@ export class Wallet implements WalletInterface, ProtoWallet {
     this.beef = new BeefParty([this.userParty])
     this.trustSelf = 'known'
 
-    if (this.services != null) {
-      this.storage.setServices(this.services)
+    if (args.services) {
+      this.storage.setServices(args.services)
+      if (args.services.withOutpointPayments && args.services.chain === this.chain)
+        registerOutpointPayerReceiver(this, payer => this.setOutpointPaymentWallet(payer))
     }
+    if (args.outpointPaymentWallet) this.setOutpointPaymentWallet(args.outpointPaymentWallet)
     registerUMPActionReceiptReader(this, (operationId, originator) =>
       this.readStoredUMPActionReceipt(operationId, originator)
     )
   }
 
+  /** Install this wallet's permission-managed BRC-100 payer. Shared background tasks retain their own services. */
+  setOutpointPaymentWallet(payer: WalletInterface): void {
+    const shared = this.outpointBaseServices
+    if (!shared?.withOutpointPayments || shared.chain !== this.chain) return
+    this.outpointPaymentsLifetime?.abort()
+    this.releaseOutpointServices?.()
+    this.outpointPaymentsLifetime = new AbortController()
+    this.services = shared.withOutpointPayments(payer, this.outpointPolicy, this.outpointPaymentsLifetime.signal)
+    if (this.services !== shared)
+      this.releaseOutpointServices = registerWalletOutpointServices(shared, this.identityKey, this.services)
+  }
+
   async destroy(): Promise<void> {
+    this.outpointPaymentsLifetime?.abort()
+    this.releaseOutpointServices?.()
     this._identityEvidenceClosed = true
     this._identityEvidenceVerifier?.dispose()
     this._overlayEvidenceCache.clear()

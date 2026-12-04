@@ -1,7 +1,7 @@
 import { awaitFromSync, mapAwaitFromSync } from '../../../../utility/promiseFromSync'
 import { Chain } from '../../../../sdk/types'
 import { BlockHeader } from '../../../../sdk/WalletServices.interfaces'
-import { convertWocToBlockHeaderHex, WhatsOnChain, WocChainInfo, WocHeader } from '../../../providers/WhatsOnChain'
+import { convertWocToBlockHeaderHex, WhatsOnChainBackend as WhatsOnChain, WocChainInfo, WocHeader } from '../../../providers/WhatsOnChain'
 import { WOC_ANONYMOUS_REQUEST_INTERVAL_MS } from '../../../providers/whatsOnChainHelpers'
 import { ChaintracksFetchApi } from '../Api/ChaintracksFetchApi'
 import { ChaintracksFetch } from '../util/ChaintracksFetch'
@@ -164,8 +164,7 @@ export interface WhatsOnChainServicesOptions {
   minRequestIntervalMsecs?: number
 }
 
-/** @deprecated Configure a ChainTracks bulk or live source. */
-export class WhatsOnChainServices {
+class WhatsOnChainServices {
   static createWhatsOnChainServicesOptions(chain: Chain): WhatsOnChainServicesOptions {
     const options: WhatsOnChainServicesOptions = {
       chain,
@@ -452,4 +451,11 @@ export interface GetHeaderByteFileLinksResult {
   data: Uint8Array | undefined
   /** The URL came from a remote resource manifest and must remain public HTTPS. */
   publicNetworkOnly: true
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { WhatsOnChainServices as WhatsOnChainServicesBackend }
+export {
+  /** @deprecated Configure a ChainTracks bulk or live source. */
+  WhatsOnChainServices
 }

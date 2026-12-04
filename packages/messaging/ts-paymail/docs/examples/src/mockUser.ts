@@ -243,15 +243,18 @@ export class MockUser {
 
   async broadcastTransaction(tx: Transaction) {
     const arcApiKey = process.env.ARC_API_KEY
+    if (!arcApiKey) {
+      if (this.services.broadcastTransaction)
+        throw new Error('ARC_API_KEY is required by the configured broadcast service')
+      const result = await tx.broadcast()
+      if (result.status === 'error') throw new Error(result.description)
+      return
+    }
     if (this.services.broadcastTransaction) {
-      if (!arcApiKey) throw new Error('ARC_API_KEY is required by the configured broadcast service')
       await this.services.broadcastTransaction(tx, arcApiKey)
       return
     }
-    const result = arcApiKey
-      ? await tx.broadcast(new ARC('https://api.taal.com/arc', arcApiKey))
-      : await tx.broadcast()
-    if (result.status === 'error') throw new Error(result.description)
+    await tx.broadcast(new ARC('https://api.taal.com/arc', arcApiKey))
   }
 
   // Clean user wallet by consolidating outputs

@@ -1,8 +1,10 @@
+import { outpointServicesForUser } from '../../services/providers/paidOutpoints'
+import { runInSeries } from '../../utility/runInSeries'
 import type { Beef } from '@bsv/sdk'
 import { WERR_INVALID_MERKLE_ROOT, WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 import type { StorageProvider } from '../StorageProvider'
 import type { StorageActiveWrite } from '../StorageActiveWrite'
-import { MAX_OUTPOINT_BATCH, type KnownOutpoint as Outpoint } from '../../services/outpointStatus'
+import { MAX_OUTPOINT_BATCH, outpointBatches, type KnownOutpoint as Outpoint } from '../../services/outpointStatus'
 import { repairBeefProofs } from './repairBeefProofs'
 import { mapProofWork } from './proofWork'
 import type { TableOutput } from '../schema/tables'
@@ -49,10 +51,10 @@ export async function recordFundingProofFailure(
   await write.transaction(async trx => {
     const [basket] = await storage.findOutputBaskets({ partial: { userId, name: 'default' }, trx })
     const current = await storage.findOutputsByOutpointsForUpdate(userId, affected, trx)
-    for (const output of Object.values(current)) {
+    await runInSeries(Object.values(current), async output => {
       if (basket != null && output.basketId === basket.basketId && isManagedChangeOutput(output))
         await storage.updateOutput(output.outputId, { purpose: heldChangePurpose }, trx)
-    }
+    })
   })
 }
 
@@ -85,7 +87,12 @@ function eligibleForProofRecovery(output: TableOutput, basketId: number): boolea
   return output.basketId === basketId && output.spendable && output.spentBy == null && isProofHeldChange(output)
 }
 
-async function qualifyHeldFunding(storage: StorageProvider, candidates: TableOutput[], basketId: number) {
+async function qualifyHeldFunding(
+  storage: StorageProvider,
+  candidates: TableOutput[],
+  basketId: number,
+  identity?: string
+) {
   const points = candidates.flatMap(out =>
     out.txid != null && eligibleForProofRecovery(out, basketId) ? [{ txid: out.txid, vout: out.vout }] : []
   )
@@ -103,9 +110,8 @@ async function qualifyHeldFunding(storage: StorageProvider, candidates: TableOut
   const current = new Set(proofs.filter(proof => proof.error == null).map(proof => proof.txid))
   const proven = points.filter(point => current.has(point.txid))
   const approved: Outpoint[] = []
-  for (let start = 0; start < proven.length; start += MAX_OUTPOINT_BATCH) {
-    const batch = proven.slice(start, start + MAX_OUTPOINT_BATCH)
-    const states = await storage.getServices().getOutpointStatuses?.(batch)
+  await runInSeries(outpointBatches(proven), async batch => {
+    const states = await outpointServicesForUser(storage.getServices(), identity).getOutpointStatuses?.(batch)
     for (const point of batch) {
       const observations = states?.filter(item => item.txid === point.txid && item.vout === point.vout)
       if (observations?.length === 1 && observations[0].status === 'unspent') approved.push(point)
@@ -114,7 +120,7 @@ async function qualifyHeldFunding(storage: StorageProvider, candidates: TableOut
           `Funding ${point.txid}.${point.vout} requires current confirmed unspent evidence after an orphaned proof.`
         )
     }
-  }
+  })
   if (!approved.length && error != null) throw error
   return approved
 }
@@ -126,22 +132,23 @@ export async function recoverHeldFunding(
   userId: number,
   basketId: number,
   write: StorageActiveWrite,
-  requested?: Outpoint[]
+  requested?: Outpoint[],
+  identity?: string
 ): Promise<boolean> {
   const candidates =
     requested == null
       ? await nextHeldFundingPage(storage, userId, basketId)
       : Object.values(await storage.findOutputsByOutpoints(userId, requested))
-  const approved = await qualifyHeldFunding(storage, candidates, basketId)
+  const approved = await qualifyHeldFunding(storage, candidates, basketId, identity)
   if (!approved.length) return false
   return await write.transaction(async trx => {
     const current = await storage.findOutputsByOutpointsForUpdate(userId, approved, trx)
     let changed = false
-    for (const output of Object.values(current)) {
-      if (!eligibleForProofRecovery(output, basketId)) continue
+    await runInSeries(Object.values(current), async output => {
+      if (!eligibleForProofRecovery(output, basketId)) return
       await storage.updateOutput(output.outputId, { purpose: managedChangeOutputFields.purpose }, trx)
       changed = true
-    }
+    })
     return changed
   })
 }

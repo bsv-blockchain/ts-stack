@@ -418,3 +418,26 @@ test('bounded verification works with the basic browser AbortController interfac
     any.mockRestore()
   }
 })
+
+test('the original observation must still be fresh when the final header and proof are verified', async () => {
+  const clock = jest.spyOn(Date, 'now')
+  const start = Date.now()
+  clock.mockReturnValue(start)
+  const services = makeServices()
+  let heights = 0
+  services.getHeight.mockImplementation(async () => {
+    if (++heights === 2) clock.mockReturnValue(start + 1100)
+    return tip.height
+  })
+  const paid = provider({ status: 'unspent' })
+  const observedAt = start - 9000
+  paid.lookup = async points => ({ observedAt, tip, results: points.map(p => ({ ...p, status: 'unspent' })) })
+  try {
+    expect((await queryOutpointStatuses(services as unknown as WalletServices, [paid], [point]))[0]).toMatchObject({
+      status: 'unknown',
+      observedAt
+    })
+  } finally {
+    clock.mockRestore()
+  }
+})

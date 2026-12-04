@@ -80,20 +80,28 @@ async function serve() {
     }
   )
   const url = `http://127.0.0.1:${port}`
-  for (let i = 0; i < 300; i++) {
+  async function waitUntilReady(attempt) {
     assert.equal(child.exitCode, null, 'Wallet Storage exited during startup')
     const ready = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(500) }).catch(
       () => undefined
     )
     if (ready?.ok) return url
+    if (attempt >= 299) throw new Error('Wallet Storage did not become ready')
     await delay(100)
+    return waitUntilReady(attempt + 1)
   }
-  throw new Error('Wallet Storage did not become ready')
+  return waitUntilReady(0)
 }
 
 // Mine a wallet payment and deliver its BRC-29 receipt through the authenticated API.
 async function fund(wallet, network) {
-  while ((await network.getHeight()) < 105) await network.mineBlock()
+  const height = await network.getHeight()
+  async function mineRemaining(count) {
+    if (count <= 0) return
+    await network.mineBlock()
+    return mineRemaining(count - 1)
+  }
+  await mineRemaining(105 - height)
   const coinbase = await db('mockchain_utxos')
     .where({ isCoinbase: true, spentByTxid: null })
     .where('blockHeight', '<=', (await network.getHeight()) - 100)
@@ -102,8 +110,8 @@ async function fund(wallet, network) {
   const source = Transaction.fromBinary(
     Array.from((await network.storage.getTransaction(coinbase.txid)).rawTx)
   )
-  const derivationPrefix = Utils.toBase64(Array(16).fill(21)),
-    derivationSuffix = Utils.toBase64(Array(16).fill(22))
+  const derivationPrefix = Utils.toBase64(new Uint8Array(16).fill(21)),
+    derivationSuffix = Utils.toBase64(new Uint8Array(16).fill(22))
   const keys = wallet.getClientChangeKeyPair()
   const template = new ScriptTemplateBRC29({
     derivationPrefix,
@@ -254,7 +262,7 @@ try {
     `PASS: authenticated MySQL Wallet Storage rejected the orphan, retained the hold through cleanup, recovered the proof at ${height + 1} and spent it.`
   )
 } finally {
-  if (child && child.exitCode === null && child.signalCode === null) {
+  if (child?.exitCode === null && child.signalCode === null) {
     const stopped = once(child, 'exit')
     child.kill('SIGTERM')
     const kill = setTimeout(() => child.kill('SIGKILL'), 3000)

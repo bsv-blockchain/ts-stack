@@ -182,7 +182,7 @@ async function createActionCore(
       )
       logger?.log('found change basket')
 
-      const noSendChangeIn = await validateNoSendChange(storage, userId, vargs, changeBasket, write)
+      const noSendChangeIn = await validateNoSendChange(storage, auth, vargs, changeBasket, write)
       logger?.log('validated noSendChange')
       span?.end({
         attributes: {
@@ -213,7 +213,7 @@ async function createActionCore(
     async error => {
       if (
         !(error instanceof WERR_INSUFFICIENT_FUNDS) ||
-        !(await recoverHeldFunding(storage, userId, changeBasket.basketId, write))
+        !(await recoverHeldFunding(storage, userId, changeBasket.basketId, write, undefined, auth.identityKey))
       )
         throw error
       return await prepareFundingPlanWithLiquidityPolicy(storage, fundingContext, parent)
@@ -344,8 +344,7 @@ async function createActionCore(
       allocatedChange,
       beef,
       allocatedBeefPrefetch,
-      write,
-      parent
+      { write, parent }
     )
     logger?.log('merged allocated change beefs')
 
@@ -1131,7 +1130,7 @@ async function resolveInputScript(
 
 async function validateNoSendChange(
   storage: StorageProvider,
-  userId: number,
+  auth: AuthId,
   vargs: ValidCreateActionArgs,
   changeBasket: TableOutputBasket,
   write: StorageActiveWrite
@@ -1140,12 +1139,13 @@ async function validateNoSendChange(
 
   if (!vargs.isNoSend) return []
 
+  const userId = auth.userId!
   const noSendChange = vargs.options.noSendChange
 
   if (noSendChange && noSendChange.length > 0) {
     let byOutpoint = await storage.findOutputsByOutpoints(userId, noSendChange)
     if (Object.values(byOutpoint).some(output => output.purpose === heldChangePurpose)) {
-      await recoverHeldFunding(storage, userId, changeBasket.basketId, write, noSendChange)
+      await recoverHeldFunding(storage, userId, changeBasket.basketId, write, noSendChange, auth.identityKey)
       byOutpoint = await storage.findOutputsByOutpoints(userId, noSendChange)
     }
     for (const op of noSendChange) {
@@ -2042,8 +2042,7 @@ async function mergeAllocatedChangeBeefs(
   allocatedChange: TableOutput[],
   beef: Beef,
   prefetch: Promise<AllocatedChangeBeefPrefetchResult>,
-  write: StorageActiveWrite,
-  parent?: TelemetrySpan
+  { write, parent }: { write: StorageActiveWrite; parent?: TelemetrySpan }
 ): Promise<{ inputBeef: Uint8Array | undefined; preparations: PreparedBeefPreparation[] }> {
   const options: StorageGetBeefOptions = {
     trustSelf: undefined,

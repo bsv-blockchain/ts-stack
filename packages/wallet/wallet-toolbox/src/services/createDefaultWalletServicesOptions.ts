@@ -132,14 +132,15 @@ export function createDefaultWalletServicesOptions(
     chaintracks,
     // Arcade uses EF at /tx. Legacy ARC uses BEEF at /v1/tx and has no
     // compatible TTN or regtest endpoint, so do not install it as their fallback.
-    arcUrl: taalArcApiKey || arcCallbackUrl || arcCallbackToken ? arcDefaultUrl(chain) : '',
+    arcUrl: taalArcApiKey || arcCallbackUrl || arcCallbackToken ? legacyTaalUrl(chain) : '',
     arcConfig: {
       apiKey: taalArcApiKey ?? undefined,
       deploymentId,
       callbackUrl: arcCallbackUrl ?? undefined,
       callbackToken: arcCallbackToken ?? undefined
     },
-    arcGorillaPoolUrl: gorillaPoolArcApiKey || arcCallbackUrl || arcCallbackToken ? arcGorillaPoolUrl(chain) : undefined,
+    arcGorillaPoolUrl:
+      gorillaPoolArcApiKey || arcCallbackUrl || arcCallbackToken ? legacyGorillaPoolUrl(chain) : undefined,
     arcGorillaPoolConfig: {
       apiKey: gorillaPoolArcApiKey ?? undefined,
       deploymentId,
@@ -157,7 +158,8 @@ export function createDefaultWalletServicesOptions(
       deploymentId,
       // SSE (pull) flow: token scopes the /events subscription; no webhook callbackUrl
       // (Arcade rejects private/loopback URLs). Must match Monitor.options.callbackToken.
-      callbackToken: arcadeCallbackToken ?? (arcadeUrl || chain === 'ttn' || chain === 'regtest' ? arcCallbackToken : undefined)
+      callbackToken:
+        arcadeCallbackToken ?? (arcadeUrl || chain === 'ttn' || chain === 'regtest' ? arcCallbackToken : undefined)
     }
   }
 
@@ -188,7 +190,10 @@ export function arcadeDefaultUrl(chain: Chain): string | undefined {
 }
 
 /** @deprecated Legacy ARC service URL, for explicit compatibility use. */
-export function arcDefaultUrl(chain: Chain): string {
+export const arcDefaultUrl = legacyTaalUrl
+
+/** @internal Endpoint used only by explicitly configured legacy clients. */
+export function legacyTaalUrl(chain: Chain): string {
   switch (chain) {
     case 'main':
       return 'https://arc.taal.com'
@@ -210,6 +215,9 @@ export function arcDefaultUrl(chain: Chain): string {
 }
 
 /** @deprecated Legacy ARC service URL, for explicit compatibility use. */
-export function arcGorillaPoolUrl(chain: Chain): string | undefined {
+export const arcGorillaPoolUrl = legacyGorillaPoolUrl
+
+/** @internal Endpoint used only by explicitly configured legacy clients. */
+export function legacyGorillaPoolUrl(chain: Chain): string | undefined {
   return chain === 'main' ? 'https://arc.gorillapool.io' : undefined
 }

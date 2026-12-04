@@ -196,10 +196,7 @@ export async function submitArcTransaction(
   }
 }
 
-/**
- * @deprecated For new submissions use the default BSV Broadcaster or an explicit Teranode broadcaster.
- */
-export default class ARC implements Broadcaster {
+class ARC implements Broadcaster {
   readonly URL: string
   readonly apiKey: string | undefined
   readonly deploymentId: string
@@ -360,4 +357,11 @@ export default class ARC implements Broadcaster {
       return txs.map(() => errorResponse)
     }
   }
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { ARC as ARCBackend }
+export {
+  /** @deprecated Use the default BSV Broadcaster or an explicit Teranode broadcaster. */
+  ARC as default
 }

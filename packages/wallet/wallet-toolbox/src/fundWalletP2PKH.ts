@@ -1,3 +1,4 @@
+import { runInSeries } from './utility/runInSeries'
 /**
  * Shared helpers for fundWalletFromP2PKHOutpoints.
  * Used by both Setup (Node) and SetupClient (browser/isomorphic).
@@ -35,11 +36,7 @@ const FETCH_TIMEOUT_MS = 8000
 
 class FundingResourceLimitError extends Error {}
 
-async function readBoundedResponse(
-  response: Response,
-  maximumBytes: number,
-  label: string
-): Promise<Uint8Array> {
+async function readBoundedResponse(response: Response, maximumBytes: number, label: string): Promise<Uint8Array> {
   const declared = response.headers.get('content-length')
   if (declared != null) {
     if (!/^\d+$/.test(declared)) throw new Error(`${label} returned an invalid Content-Length`)
@@ -96,7 +93,7 @@ async function fetchBounded(url: string, maximumBytes: number, label: string): P
 }
 
 /** Strictly parse an outpoint string into txid and vout components. */
-export function parseOutpoint (s: string): ParsedOutpoint {
+export function parseOutpoint(s: string): ParsedOutpoint {
   if (typeof s !== 'string') throw new TypeError('Outpoint must be a string')
   const m = /^([0-9a-fA-F]{64})\.(\d+)$/.exec(s)
   if (m == null) throw new Error(`Invalid outpoint format: ${s}`)
@@ -109,7 +106,7 @@ export function parseOutpoint (s: string): ParsedOutpoint {
 }
 
 /** Parse raw hex into a Transaction and assert its hash matches the expected txid. */
-export function parseTxAndAssertId (rawHex: string, expectedTxid: string): Transaction {
+export function parseTxAndAssertId(rawHex: string, expectedTxid: string): Transaction {
   if (typeof rawHex !== 'string' || rawHex.length === 0 || rawHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(rawHex)) {
     throw new Error('Fetched transaction must be non-empty canonical hexadecimal bytes')
   }
@@ -125,7 +122,7 @@ export function parseTxAndAssertId (rawHex: string, expectedTxid: string): Trans
 }
 
 /** Verify that a locking script is standard P2PKH and its hash160 matches the given public key. */
-export function verifyP2PKHOwnership (lockingScript: LockingScript, publicKey: PublicKey): void {
+export function verifyP2PKHOwnership(lockingScript: LockingScript, publicKey: PublicKey): void {
   const chunks = lockingScript.chunks
   if (chunks.length !== 5) throw new Error('UTXO is not standard P2PKH')
   if (chunks[0].op !== 118) throw new Error('UTXO is not P2PKH (missing OP_DUP)')
@@ -143,7 +140,7 @@ export function verifyP2PKHOwnership (lockingScript: LockingScript, publicKey: P
 }
 
 /** @internal */
-export function resolveAutoSigned (car: CreateActionResult, txid: string, vout: number): string {
+export function resolveAutoSigned(car: CreateActionResult, txid: string, vout: number): string {
   if (!car.txid || !/^[0-9a-f]{64}$/i.test(car.txid)) {
     throw new Error('createAction returned no signableTransaction and no valid txid')
   }
@@ -164,7 +161,7 @@ export function resolveAutoSigned (car: CreateActionResult, txid: string, vout: 
 }
 
 /** @internal */
-export async function signAndComplete (
+export async function signAndComplete(
   wallet: WalletInterface,
   st: SignableTransaction,
   txid: string,
@@ -201,7 +198,7 @@ export async function signAndComplete (
 }
 
 /** @internal */
-export async function importSingleOutpoint (
+export async function importSingleOutpoint(
   wallet: WalletInterface,
   beef: Beef,
   beefBin: BEEF,
@@ -211,8 +208,10 @@ export async function importSingleOutpoint (
 ): Promise<string> {
   const { outpoint, txid, vout } = parsed
   const btx = beef.findTxid(txid)
-  if ((btx?.tx) == null) throw new Error(`Transaction ${txid} not found in inputBEEF`)
-  if (vout < 0 || vout >= btx.tx.outputs.length) { throw new Error(`vout ${vout} out of range (tx has ${btx.tx.outputs.length} outputs)`) }
+  if (btx?.tx == null) throw new Error(`Transaction ${txid} not found in inputBEEF`)
+  if (vout < 0 || vout >= btx.tx.outputs.length) {
+    throw new Error(`vout ${vout} out of range (tx has ${btx.tx.outputs.length} outputs)`)
+  }
   const output = btx.tx.outputs[vout]
   const satoshis = output.satoshis
   if (!satoshis || satoshis <= 0) throw new Error(`Output ${outpoint} has no satoshis`)
@@ -236,13 +235,13 @@ export async function importSingleOutpoint (
  * Accepts outpoints + a P2PKH key pair, optionally with a pre-built BEEF.
  * A Toolbox wallet can use its own configured services when the caller omits evidence.
  */
-export async function fundWalletFromP2PKHOutpoints (
+export async function fundWalletFromP2PKHOutpoints(
   wallet: WalletInterface,
   outpoints: string[],
   p2pkhKey: KeyPairAddress,
   getUnlockP2PKH: (priv: KeyPairAddress['privateKey'], satoshis: number) => ScriptTemplateUnlock,
   inputBEEF?: FundingEvidence
-): Promise<Array<{ outpoint: string, txid?: string, success: boolean, error?: string }>> {
+): Promise<Array<{ outpoint: string; txid?: string; success: boolean; error?: string }>> {
   if (!Array.isArray(outpoints) || outpoints.length === 0 || outpoints.length > MAX_OUTPOINTS) {
     throw new Error(`outpoints must contain between 1 and ${MAX_OUTPOINTS} entries`)
   }
@@ -255,7 +254,7 @@ export async function fundWalletFromP2PKHOutpoints (
   }
   const beefBin = await resolveFundingEvidence(wallet, outpoints, parsed, inputBEEF)
   const beef = Beef.fromBinaryStrict(beefBin)
-  const results: Array<{ outpoint: string, txid?: string, success: boolean, error?: string }> = []
+  const results: Array<{ outpoint: string; txid?: string; success: boolean; error?: string }> = []
   for (const p of parsed) {
     try {
       const resultTxid = await importSingleOutpoint(wallet, beef, beefBin, p, p2pkhKey, getUnlockP2PKH)
@@ -268,15 +267,18 @@ export async function fundWalletFromP2PKHOutpoints (
 }
 
 async function resolveFundingEvidence(
-  wallet: WalletInterface, outpoints: string[], parsed: ParsedOutpoint[], evidence?: FundingEvidence
+  wallet: WalletInterface,
+  outpoints: string[],
+  parsed: ParsedOutpoint[],
+  evidence?: FundingEvidence
 ): Promise<BEEF> {
   if (Array.isArray(evidence) || evidence instanceof Uint8Array) return evidence
-  if (evidence === 'legacy-explorers') return await buildBeefForOutpoints(outpoints)
+  if (evidence === 'legacy-explorers') return await readLegacyFundingBeef(outpoints)
   const source = evidence ?? (wallet as WalletInterface & { getServices?: () => WalletServices }).getServices?.()
   if (!source) throw new Error('Supply funding BEEF or a configured getBeefForTxid source for these outpoints')
   const combined = new Beef()
   let totalBytes = 0
-  for (const txid of new Set(parsed.map(point => point.txid))) {
+  await runInSeries(new Set(parsed.map(point => point.txid)), async txid => {
     const receipt = await source.getBeefForTxid(txid)
     const bytes = receipt.toBinary()
     totalBytes += bytes.length
@@ -286,8 +288,9 @@ async function resolveFundingEvidence(
     const verified = Beef.fromBinaryStrict(bytes)
     if (!verified.findTxid(txid)?.tx) throw new Error(`Transaction ${txid} not found in funding evidence`)
     combined.mergeBeef(verified)
-    if (combined.txs.length > MAX_BEEF_TRANSACTIONS) throw new FundingResourceLimitError('Too many funding transactions')
-  }
+    if (combined.txs.length > MAX_BEEF_TRANSACTIONS)
+      throw new FundingResourceLimitError('Too many funding transactions')
+  })
   return combined.toBinary()
 }
 
@@ -303,7 +306,9 @@ async function resolveFundingEvidence(
  * @internal
  * @deprecated Explicit legacy explorer lookup for existing funding integrations.
  */
-export async function buildBeefForOutpoints (outpoints: string[], maxDepth = 10): Promise<BEEF> {
+export const buildBeefForOutpoints = readLegacyFundingBeef
+
+async function readLegacyFundingBeef(outpoints: string[], maxDepth = 10): Promise<BEEF> {
   if (!Array.isArray(outpoints) || outpoints.length === 0 || outpoints.length > MAX_OUTPOINTS) {
     throw new Error(`outpoints must contain between 1 and ${MAX_OUTPOINTS} entries`)
   }
@@ -314,7 +319,7 @@ export async function buildBeefForOutpoints (outpoints: string[], maxDepth = 10)
   const fetched = new Set<string>()
   let sourceBytes = 0
 
-  async function fetchRawTx (txid: string): Promise<string | null> {
+  async function fetchRawTx(txid: string): Promise<string | null> {
     const providers = [
       `https://ordinals.gorillapool.io/api/tx/${txid}/hex`,
       `https://api.whatsonchain.com/v1/bsv/main/tx/${txid}/hex`
@@ -326,9 +331,7 @@ export async function buildBeefForOutpoints (outpoints: string[], maxDepth = 10)
         parseTxAndAssertId(rawHex, txid)
         sourceBytes += bytes.length
         if (sourceBytes > MAX_BEEF_SOURCE_BYTES) {
-          throw new FundingResourceLimitError(
-            `BEEF source material exceeds ${MAX_BEEF_SOURCE_BYTES} bytes`
-          )
+          throw new FundingResourceLimitError(`BEEF source material exceeds ${MAX_BEEF_SOURCE_BYTES} bytes`)
         }
         return rawHex
       } catch (error) {
@@ -339,7 +342,7 @@ export async function buildBeefForOutpoints (outpoints: string[], maxDepth = 10)
     return null
   }
 
-  async function fetchMerklePath (txid: string): Promise<MerklePath | null> {
+  async function fetchMerklePath(txid: string): Promise<MerklePath | null> {
     try {
       const bytes = await fetchBounded(
         `https://ordinals.gorillapool.io/api/tx/${txid}/proof`,
@@ -354,9 +357,7 @@ export async function buildBeefForOutpoints (outpoints: string[], maxDepth = 10)
       merklePath.computeRoot(txid)
       sourceBytes += bytes.length
       if (sourceBytes > MAX_BEEF_SOURCE_BYTES) {
-        throw new FundingResourceLimitError(
-          `BEEF source material exceeds ${MAX_BEEF_SOURCE_BYTES} bytes`
-        )
+        throw new FundingResourceLimitError(`BEEF source material exceeds ${MAX_BEEF_SOURCE_BYTES} bytes`)
       }
       return merklePath
     } catch (error) {
@@ -365,7 +366,7 @@ export async function buildBeefForOutpoints (outpoints: string[], maxDepth = 10)
     }
   }
 
-  async function addTxToBeef (txid: string, depth: number): Promise<void> {
+  async function addTxToBeef(txid: string, depth: number): Promise<void> {
     if (fetched.has(txid)) return
     if (depth > maxDepth) {
       throw new Error(`BEEF build exceeded maxDepth=${maxDepth} while resolving ${txid}`)
