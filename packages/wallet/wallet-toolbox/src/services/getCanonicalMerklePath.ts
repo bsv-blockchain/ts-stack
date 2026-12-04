@@ -1,3 +1,4 @@
+import { throwIfAborted } from './requestDeadline'
 import { awaitVoidFromSync } from '../utility/promiseFromSync'
 import { ChainTracker, MerklePath } from '@bsv/sdk'
 import { WalletError } from '../sdk/WalletError'
@@ -18,7 +19,8 @@ import {
 export async function validateCanonicalMerklePathResult(
   txid: string,
   result: GetMerklePathResult,
-  chaintracker: ChainTracker
+  chaintracker: ChainTracker,
+  signal?: AbortSignal
 ): Promise<void> {
   const requestedTxid = normalizeTxid(txid)
   const snapshot = snapshotMerklePathResult(result, true) as GetMerklePathResult & {
@@ -32,6 +34,7 @@ export async function validateCanonicalMerklePathResult(
   const header = snapshot.header == null ? undefined : copyValidatedBlockHeader(snapshot.header, false, false)
   const canonical: MerklePath[] = []
   for (const path of paths) {
+    throwIfAborted(signal)
     try {
       const proof = copyMerklePath(requestedTxid, path)
       if (header != null && (proof.merklePath.blockHeight !== header.height || proof.root !== header.merkleRoot)) {
@@ -63,14 +66,20 @@ export async function validateCanonicalMerklePathResult(
 export async function getCanonicalMerklePath(
   services: WalletServices,
   chaintracker: ChainTracker,
-  txid: string
+  txid: string,
+  signal?: AbortSignal
 ): Promise<GetMerklePathResult> {
   const validate = (result: GetMerklePathResult): Promise<void> =>
-    awaitVoidFromSync(() => validateCanonicalMerklePathResult(txid, result, chaintracker))
+    awaitVoidFromSync(() => validateCanonicalMerklePathResult(txid, result, chaintracker, signal))
 
   let result: GetMerklePathResult
   try {
-    result = snapshotMerklePathResult(await services.getMerklePath(normalizeTxid(txid)), true) as GetMerklePathResult
+    throwIfAborted(signal)
+    const normalized = normalizeTxid(txid)
+    const proof = signal
+      ? await services.getMerklePath(normalized, undefined, undefined, signal)
+      : await services.getMerklePath(normalized)
+    result = snapshotMerklePathResult(proof, true) as GetMerklePathResult
   } catch (cause) {
     return { error: WalletError.fromUnknown(cause), notes: [] }
   }
@@ -82,7 +91,8 @@ export async function getCanonicalMerklePath(
     if (returnedProof && services.getValidatedMerklePath != null) {
       let fallbackNotes: GetMerklePathResult['notes'] = []
       try {
-        const fallback = await services.getValidatedMerklePath(normalizeTxid(txid), validate)
+        throwIfAborted(signal)
+        const fallback = await services.getValidatedMerklePath(normalizeTxid(txid), validate, signal)
         const snapshot = snapshotMerklePathResult(fallback, true) as GetMerklePathResult
         fallbackNotes = snapshot.notes ?? []
         await validate(snapshot)

@@ -1,7 +1,8 @@
 import { awaitFromSync, mapAwaitFromSync } from '../../../../utility/promiseFromSync'
 import { Chain } from '../../../../sdk/types'
 import { BlockHeader } from '../../../../sdk/WalletServices.interfaces'
-import { convertWocToBlockHeaderHex, WhatsOnChain, WocChainInfo, WocHeader } from '../../../providers/WhatsOnChain'
+import { convertWocToBlockHeaderHex, WhatsOnChainBackend as WhatsOnChain, WocChainInfo, WocHeader } from '../../../providers/WhatsOnChain'
+import { WOC_ANONYMOUS_REQUEST_INTERVAL_MS } from '../../../providers/whatsOnChainHelpers'
 import { ChaintracksFetchApi } from '../Api/ChaintracksFetchApi'
 import { ChaintracksFetch } from '../util/ChaintracksFetch'
 import { HeightRange } from '../util/HeightRange'
@@ -134,7 +135,7 @@ async function resolveHeaderFileLink(
 export interface WhatsOnChainServicesOptions {
   /**
    * Which chain is being tracked. The public WhatsOnChain fallback is only
-   * configured automatically for mainnet and testnet.
+   * supported for mainnet and testnet.
    */
   chain: Chain
   /**
@@ -159,11 +160,11 @@ export interface WhatsOnChainServicesOptions {
    * How long chainInfo is considered still valid before updating (msecs).
    */
   chainInfoMsecs: number
-  /** Minimum interval between keyless API request starts. Defaults below 3 requests/second. */
+  /** Minimum interval between keyless API request starts. Defaults to one request per second. */
   minRequestIntervalMsecs?: number
 }
 
-export class WhatsOnChainServices {
+class WhatsOnChainServices {
   static createWhatsOnChainServicesOptions(chain: Chain): WhatsOnChainServicesOptions {
     const options: WhatsOnChainServicesOptions = {
       chain,
@@ -172,7 +173,7 @@ export class WhatsOnChainServices {
       userAgent: 'BabbageWhatsOnChainServices',
       enableCache: true,
       chainInfoMsecs: 5000,
-      minRequestIntervalMsecs: 350
+      minRequestIntervalMsecs: WOC_ANONYMOUS_REQUEST_INTERVAL_MS
     }
     return options
   }
@@ -224,7 +225,7 @@ export class WhatsOnChainServices {
     ) {
       throw new Error('WhatsOnChain chainInfoMsecs must be an integer from 0 through 86400000.')
     }
-    const minRequestIntervalMsecs = options.minRequestIntervalMsecs ?? 350
+    const minRequestIntervalMsecs = options.minRequestIntervalMsecs ?? WOC_ANONYMOUS_REQUEST_INTERVAL_MS
     if (
       !Number.isSafeInteger(minRequestIntervalMsecs) ||
       minRequestIntervalMsecs < 0 ||
@@ -450,4 +451,11 @@ export interface GetHeaderByteFileLinksResult {
   data: Uint8Array | undefined
   /** The URL came from a remote resource manifest and must remain public HTTPS. */
   publicNetworkOnly: true
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { WhatsOnChainServices as WhatsOnChainServicesBackend }
+export {
+  /** @deprecated Configure a ChainTracks bulk or live source. */
+  WhatsOnChainServices
 }

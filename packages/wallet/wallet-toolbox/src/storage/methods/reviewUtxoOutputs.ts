@@ -1,9 +1,11 @@
+import { outpointServicesForUser } from '../../services/providers/paidOutpoints'
 import { awaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite, StorageWriterAdmission } from '../StorageActiveWrite'
 import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, WERR_UTXO_REVIEW_INCONCLUSIVE } from '../../sdk/WERR_errors'
 import {
   classifyOutputUtxo,
+  classifyKnownOutputs,
   mapWithConcurrency,
   type OutputUtxoClassification,
   UTXO_PROVIDER_MAX_CONCURRENCY
@@ -131,10 +133,20 @@ function auditDetails(
   })
 }
 
-function classifyCandidates(storage: StorageProvider, outputs: TableOutput[]): Promise<UtxoReviewClassification[]> {
+function classifyCandidates(
+  storage: StorageProvider,
+  outputs: TableOutput[],
+  identity: string
+): Promise<UtxoReviewClassification[]> {
   return awaitFromSync(() => {
-    const services = storage.getServices()
+    const services = outpointServicesForUser(storage.getServices(), identity)
     const candidates = outputs.filter(output => output.basketId != null)
+    if (services.getOutpointStatuses != null)
+      return classifyKnownOutputs(
+        services.getOutpointStatuses.bind(services),
+        candidates,
+        UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
+      ).then(statuses => candidates.map((output, index) => ({ output, status: statuses[index] })))
     return mapWithConcurrency(candidates, UTXO_PROVIDER_MAX_CONCURRENCY, async output => {
       try {
         await storage.validateOutputScript(output)
@@ -252,7 +264,7 @@ export async function reviewUtxoOutputs(
     releaseMode !== 'none' && typeof storage.activeWriteTransaction === 'function'
       ? await storage.activeWriteTransaction(auth)
       : undefined
-  const classifications = await classifyCandidates(storage, outputs)
+  const classifications = await classifyCandidates(storage, outputs, auth.identityKey)
   const confirmedSpentOutputs = classifications
     .filter(result => result.status.verdict === 'spent')
     .map(result => result.output)

@@ -989,7 +989,7 @@ export function renderAdminPage(): string {
         const rebroadcast = document.createElement('button')
         rebroadcast.textContent = 'Rebroadcast'
         rebroadcast.onclick = async () => {
-          const provider = prompt('Provider? Use "taal" or "woc".', 'taal')
+          const provider = prompt('Provider? Use "configured" or a deprecated fallback ("taal" or "woc").', 'configured')
           if (!provider) return
           const result = await api('/admin/api/proven-tx-reqs/' + row.provenTxReqId + '/rebroadcast', {
             method: 'POST',

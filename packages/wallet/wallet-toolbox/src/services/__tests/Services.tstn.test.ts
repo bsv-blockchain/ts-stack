@@ -34,7 +34,8 @@ describe('tstn network wiring', () => {
     expect(arcDefaultUrl('tstn')).toBe(ARCADE)
     // ChainTracks falls back to the Arcade host when TSTN_CHAINTRACKS_URL is unset.
     const options = createDefaultWalletServicesOptions('tstn')
-    expect(options.arcUrl).toBe(ARCADE)
+    expect(options.arcUrl).toBe('')
+    expect(options.arcadeUrl).toBe(ARCADE)
 
     process.env.TSTN_CHAINTRACKS_URL = 'https://tstn-chaintracks.example.internal/v1'
     const options2 = createDefaultWalletServicesOptions('tstn')

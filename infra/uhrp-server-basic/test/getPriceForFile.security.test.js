@@ -1,7 +1,7 @@
 process.env.PRICE_PER_GB_MO = '1'
 
 jest.mock('axios', () => ({
-  get: jest.fn(async () => ({ data: { rate: 30 } }))
+  get: jest.fn(async () => ({ data: { data: { currency: 'BSV', rates: { USD: '30' } } } }))
 }))
 
 const getPriceForFile = require('../out/src/utils/getPriceForFile').default
@@ -21,7 +21,7 @@ test.each([
 test('returns a bounded integer price for valid inputs', async () => {
   await expect(getPriceForFile({ fileSize: 1024, retentionPeriod: 60 })).resolves.toBe(10)
   expect(axios.get).toHaveBeenCalledWith(
-    'https://api.whatsonchain.com/v1/bsv/main/exchangerate',
+    'https://api.coinbase.com/v2/exchange-rates?currency=BSV',
     expect.objectContaining({
       timeout: 10000,
       maxRedirects: 0,

@@ -17,7 +17,7 @@ let valid
 
 describe('getPriceForFile', () => {
   beforeEach(() => {
-    axios.get.mockReturnValue({ data: { rate: 200 } })
+    axios.get.mockReturnValue({ data: { data: { currency: 'BSV', rates: { USD: '200' } } } })
     valid = {
       fileSize: 580 * 1000000, // 580 MB
       retentionPeriod: 525600 * 8 // 8 years
@@ -30,7 +30,7 @@ describe('getPriceForFile', () => {
     const returnValue = await getPriceForFile(valid)
     expect(returnValue).toEqual(846799)
     expect(axios.get).toHaveBeenCalledWith(
-      'https://api.whatsonchain.com/v1/bsv/main/exchangerate',
+      'https://api.coinbase.com/v2/exchange-rates?currency=BSV',
       expect.objectContaining({
         timeout: 10000,
         maxRedirects: 0,
@@ -55,7 +55,7 @@ describe('getPriceForFile', () => {
     )
   })
   it.each([
-    [{ rate: '200' }, 'string'],
+    [{ data: { currency: 'BTC', rates: { USD: '200' } } }, 'wrong currency'],
     [{ rate: Number.NaN }, 'NaN'],
     [{ rate: Number.POSITIVE_INFINITY }, 'infinite'],
     [{ rate: 1_000_001 }, 'implausibly high'],
@@ -63,7 +63,12 @@ describe('getPriceForFile', () => {
     [{ rate: 0 }, 'zero'],
     [{ rate: -1 }, 'negative']
   ])('rejects a %s exchange rate and uses the safe fallback (%s)', async data => {
-    axios.get.mockReturnValue({ data })
+    axios.get.mockReturnValue({
+      data:
+        data.rate === undefined
+          ? data
+          : { data: { currency: 'BSV', rates: { USD: String(data.rate) } } }
+    })
 
     await expect(getPriceForFile(valid)).resolves.toEqual(5645333)
     expect(log.error).toHaveBeenCalledWith(
@@ -77,19 +82,19 @@ describe('getPriceForFile', () => {
   })
   it('Works with different exchange rates', async () => {
     // As the exchange rate increases, number of satoshis decreases as they are more valuable
-    axios.get.mockReturnValue({ data: { rate: 300 } })
+    axios.get.mockReturnValue({ data: { data: { currency: 'BSV', rates: { USD: '300' } } } })
     let returnValue = await getPriceForFile(valid)
     expect(returnValue).toEqual(564533)
-    axios.get.mockReturnValue({ data: { rate: 400 } })
+    axios.get.mockReturnValue({ data: { data: { currency: 'BSV', rates: { USD: '400' } } } })
     returnValue = await getPriceForFile(valid)
     expect(returnValue).toEqual(423399)
-    axios.get.mockReturnValue({ data: { rate: 500 } })
+    axios.get.mockReturnValue({ data: { data: { currency: 'BSV', rates: { USD: '500' } } } })
     returnValue = await getPriceForFile(valid)
     expect(returnValue).toEqual(338719)
-    axios.get.mockReturnValue({ data: { rate: 40000 } })
+    axios.get.mockReturnValue({ data: { data: { currency: 'BSV', rates: { USD: '40000' } } } })
     returnValue = await getPriceForFile(valid)
     expect(returnValue).toEqual(4233)
-    axios.get.mockReturnValue({ data: { rate: 800000 } })
+    axios.get.mockReturnValue({ data: { data: { currency: 'BSV', rates: { USD: '800000' } } } })
     returnValue = await getPriceForFile(valid)
     expect(returnValue).toEqual(211)
   })

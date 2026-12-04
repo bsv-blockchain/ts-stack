@@ -1,12 +1,27 @@
 import { runInSeries } from '../../utility/runInSeries'
 import { findProofRecords, mapProofWork } from './proofWork'
-import { Beef, MerklePath } from '@bsv/sdk'
+import { Beef, MerklePath, type ChainTracker } from '@bsv/sdk'
 import { WERR_INVALID_MERKLE_ROOT } from '../../sdk/WERR_errors'
 import type { TrxToken } from '../../sdk/WalletStorage.interfaces'
 import type { StorageProvider } from '../StorageProvider'
 import type { TableProvenTx } from '../schema/tables'
 import { refreshSyncProof } from './refreshSyncProof'
 import { validateSyncProof } from './validateSyncProof'
+
+/** Validate each distinct root once through the provider's bounded proof queue. */
+export async function staleBeefProofs(beef: Beef, tracker: ChainTracker): Promise<Set<MerklePath>> {
+  const roots = new Map<string, { root: string; height: number }>()
+  for (const bump of beef.bumps) {
+    const root = bump.computeRoot()
+    roots.set(`${bump.blockHeight}:${root}`, { root, height: bump.blockHeight })
+  }
+  const checks = await mapProofWork(
+    [...roots.entries()],
+    async ([key, { root, height }]) => [key, (await tracker.isValidRootForHeight(root, height)) === true] as const
+  )
+  const valid = new Map(checks)
+  return new Set(beef.bumps.filter(bump => !valid.get(`${bump.blockHeight}:${bump.computeRoot()}`)))
+}
 
 /**
  * Validate the assembled graph, including cached and embedded ancestry. Only a
@@ -18,17 +33,7 @@ export async function repairBeefProofs(storage: StorageProvider, beef: Beef, trx
   if (beef.bumps.length === 0) return beef
   const services = storage.getServices()
   const tracker = await services.getChainTracker()
-  const roots = new Map<string, { root: string; height: number }>()
-  for (const bump of beef.bumps) {
-    const root = bump.computeRoot()
-    roots.set(`${bump.blockHeight}:${root}`, { root, height: bump.blockHeight })
-  }
-  const checks = await mapProofWork(
-    [...roots.entries()],
-    async ([key, { root, height }]) => [key, (await tracker.isValidRootForHeight(root, height)) === true] as const
-  )
-  const valid = new Map(checks)
-  const stale = new Set(beef.bumps.filter(bump => !valid.get(`${bump.blockHeight}:${bump.computeRoot()}`)))
+  const stale = await staleBeefProofs(beef, tracker)
   if (stale.size === 0) return beef
 
   const affected = beef.txs.filter(tx => tx.bumpIndex != null && stale.has(beef.bumps[tx.bumpIndex]))

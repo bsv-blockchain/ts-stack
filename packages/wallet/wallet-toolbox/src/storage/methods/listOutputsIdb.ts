@@ -1,3 +1,4 @@
+import { repairBeefProofs } from './repairBeefProofs'
 import { type ValidListOutputsArgs } from '@bsv/sdk/wallet/validationHelpers'
 import { Beef, ListOutputsResult, OriginatorDomainNameStringUnder250Bytes, WalletOutput } from '@bsv/sdk'
 import { getListOutputsSpecOp, type ListOutputsSpecOp } from './ListOutputsSpecOp'
@@ -7,7 +8,7 @@ import { verifyId } from '../../utility/utilityHelpers'
 import { TableOutput } from '../schema/tables/TableOutput'
 import { TransactionStatus } from '../../sdk/types'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
-import { isManagedChangeOutput, managedChangeOutputFields } from './managedChange'
+import { isManagedChangeOutput, isProofHeldChange, managedChangeOutputFields } from './managedChange'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 
 interface ResolvedListTags {
@@ -145,7 +146,7 @@ async function hydrateIdbWalletOutput(
 ): Promise<WalletOutput> {
   const walletOutput: WalletOutput = {
     satoshis: Number(output.satoshis),
-    spendable: !!output.spendable,
+    spendable: !!output.spendable && !isProofHeldChange(output),
     outpoint: `${output.txid}.${output.vout}`
   }
   if (vargs.includeCustomInstructions && output.customInstructions) {
@@ -183,7 +184,7 @@ async function hydrateIdbOutputResult(
   for (const output of outputs) {
     result.outputs.push(await hydrateIdbWalletOutput(storage, output, vargs, labelsByTxid, beef))
   }
-  if (vargs.includeTransactions) result.BEEF = beef.toBinary()
+  if (vargs.includeTransactions) result.BEEF = (await repairBeefProofs(storage, beef)).toBinary()
 }
 
 export async function listOutputsIdb(

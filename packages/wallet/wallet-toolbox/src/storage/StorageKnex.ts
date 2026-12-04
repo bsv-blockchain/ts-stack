@@ -188,7 +188,7 @@ import { listActions } from './methods/listActionsKnex'
 import { listOutputs } from './methods/listOutputsKnex'
 import { DBType } from './StorageReader'
 import { reviewStatus, reviewStatusPage } from './methods/reviewStatus'
-import { reviewConfirmedSpendPage, reviewConfirmedSpendRecoveries } from './methods/reconcileConfirmedSpends'
+import { reviewConfirmedSpendPage, reviewConfirmedSpendRecoveries, reviewExternalSpendPage } from './methods/reconcileConfirmedSpends'
 import { ServicesCallHistory, WalletServices } from '../sdk/WalletServices.interfaces'
 import {
   AuthId,
@@ -3707,8 +3707,10 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
     return this.validateEntities(r, undefined, ['notified', 'wasBroadcast'])
   }
 
-  override async getProvenTxsReviewStartHeight(): Promise<number | undefined> {
-    const [row] = await this.toDb()('proven_txs').min('height as minimum')
+  override async getProvenTxsReviewStartHeight(afterHeight?: number): Promise<number | undefined> {
+    const query = this.toDb()('proven_txs').min('height as minimum')
+    if (afterHeight != null) query.where('height', '>', afterHeight)
+    const [row] = await query
     return row.minimum == null ? undefined : Number(row.minimum)
   }
 
@@ -4349,6 +4351,14 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
   ) {
     if (!(await this.supportsPrimaryWriteFences()) || !(await this.hasMonitorState())) return undefined
     return await reviewConfirmedSpendPage(this, after, tipHeight, admission, partial, limit)
+  }
+
+  override reviewExternalSpendPage(
+    after: number,
+    tipHeight: number,
+    admission: StorageWriterAdmission
+  ): Promise<number> {
+    return reviewExternalSpendPage(this, after, tipHeight, admission)
   }
 
   override reviewConfirmedSpendRecoveries(

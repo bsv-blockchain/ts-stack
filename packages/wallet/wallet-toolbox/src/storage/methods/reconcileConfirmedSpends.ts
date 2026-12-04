@@ -1,3 +1,4 @@
+import { EntityProvenTx } from '../schema/entities/EntityProvenTx'
 import { runInSeries } from '../../utility/runInSeries'
 import { Transaction } from '@bsv/sdk'
 import type { StorageKnex } from '../StorageKnex'
@@ -160,6 +161,68 @@ async function findTargets(storage: StorageKnex, keys: string[], afterOutput: nu
     .select<ConfirmedSpendTarget[]>('o.outputId', 'o.txid', 'o.vout', 'o.userId')
     .orderBy('o.outputId')
     .limit(matchLimit + 1)
+}
+
+/** Discover an external confirmed spender even when the wallet never received its transaction.
+ * Persist its validated proof and use the same guarded writes and rollback receipts as local spends. */
+export async function reviewExternalSpendPage(
+  storage: StorageKnex,
+  after: number,
+  tipHeight: number,
+  admission: StorageWriterAdmission
+): Promise<number> {
+  const services = storage.getServices()
+  if (!services.getOutpointStatuses || services.hasOutpointProvider === false) return 0
+  const targets = await storage
+    .knex('outputs as o')
+    .join('users as u', 'u.userId', 'o.userId')
+    .join('transactions as t', 't.transactionId', 'o.transactionId')
+    .where('u.activeStorage', storage.getSettings().storageIdentityKey)
+    .whereRaw('?? = ?? AND ?? = ??', ['o.txid', 't.txid', 'o.userId', 't.userId'])
+    .whereIn('t.status', confirmedSourceStatuses)
+    .where({ 'o.spendable': true })
+    .whereNotNull('o.basketId')
+    .whereNull('o.spentBy')
+    .where('o.outputId', '>', after)
+    .orderBy('o.outputId')
+    .limit(matchLimit)
+    .select<ConfirmedSpendTarget[]>('o.outputId', 'o.userId', 'o.txid', 'o.vout')
+  if (!targets.length) return 0
+  const statuses = await services.getOutpointStatuses(targets.map(({ txid, vout }) => ({ txid, vout })))
+  const spenders = new Map<string, ConfirmedSpendTarget[]>()
+  for (const [i, row] of statuses.entries()) {
+    const target = targets[i]
+    if (
+      row.status !== 'spent' ||
+      row.txid !== target?.txid ||
+      row.vout !== target.vout ||
+      row.blockHeight + minimumDepth > tipHeight
+    )
+      continue
+    const group = spenders.get(row.spender) ?? []
+    group.push(target)
+    spenders.set(row.spender, group)
+  }
+  await runInSeries(spenders, async ([txid, group]) => {
+    const proof = (await EntityProvenTx.fromTxid(txid, services)).proven?.toApi()
+    if (!proof || proof.height + minimumDepth > tipHeight) return
+    const inputs = inputOutpoints(proof)
+    if (!group.every(target => inputs.has(`${target.txid}.${target.vout}`))) return
+    // Cache only a bound and validated spender. The financial update below independently
+    // rechecks the stored row, selected outputs and current primary ownership.
+    await validateSyncProof(storage, proof)
+    const stored = await admission(() =>
+      storage.transaction(async trx => {
+        const { proven } = await storage.findOrInsertProvenTx(proof, trx)
+        if (sameSyncProof(proven, proof)) return proven
+        if (!(await storage.compareAndSetProvenTxProof(proven, proof, trx))) return undefined
+        await storage.invalidatePreparedBeefs(trx)
+        return { ...proof, provenTxId: proven.provenTxId }
+      })
+    )
+    if (stored != null) await reconcileConfirmedSpender(storage, stored, group, tipHeight, admission)
+  })
+  return targets.length === matchLimit ? targets[targets.length - 1].outputId : 0
 }
 
 const outpointsPerBatch = 128

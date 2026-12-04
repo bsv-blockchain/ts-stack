@@ -21,9 +21,9 @@ import { managedChangeOutputFields } from './managedChange'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
 import type { RequestSyncChunkArgs, SyncChunk, WalletStorageSyncReader } from '../../sdk/WalletStorage.interfaces'
 
-function fixture() {
+function fixture(satoshis = 5000, outputCount = 1) {
   const tx = new Transaction()
-  tx.addOutput({ satoshis: 5000, lockingScript: Script.fromHex('51') })
+  for (let n = 0; n < outputCount; n++) tx.addOutput({ satoshis, lockingScript: Script.fromHex('51') })
   const txid = tx.id('hex')
   const old = new MerklePath(100, [[{ offset: 0, hash: txid, txid: true }]])
   const current = new MerklePath(101, [
@@ -58,7 +58,18 @@ function fixture() {
     async (candidate: string, height: number) => candidate === root && height === 101
   )
   const getHeaderForHeight = jest.fn(async () => [...header])
+  const getOutpointStatuses = jest.fn(async (points: ReadonlyArray<{ txid: string; vout: number }>) =>
+    points.map(point => ({
+      ...point,
+      status: 'unspent' as 'unspent' | 'unknown',
+      source: 'qualified fixture',
+      observedAt: Date.now(),
+      tip: { height: 101, hash: asString(doubleSha256BE(header)) },
+      blockHeight: 101
+    }))
+  )
   const services = {
+    getOutpointStatuses,
     getMerklePath,
     getHeaderForHeight,
     getChainTracker: async () => ({ isValidRootForHeight })
@@ -66,7 +77,19 @@ function fixture() {
   const beef = new Beef()
   beef.mergeRawTx(record.rawTx)
   beef.mergeBump(old)
-  return { beef, record, services, current, root, header, getMerklePath, isValidRootForHeight, getHeaderForHeight }
+  return {
+    satoshis,
+    beef,
+    record,
+    services,
+    current,
+    root,
+    header,
+    getOutpointStatuses,
+    getMerklePath,
+    isValidRootForHeight,
+    getHeaderForHeight
+  }
 }
 
 async function seedFunding(storage: StorageProvider, f: ReturnType<typeof fixture>, identityKey: string) {
@@ -79,7 +102,7 @@ async function seedFunding(storage: StorageProvider, f: ReturnType<typeof fixtur
     provenTxId: f.record.provenTxId,
     status: 'completed'
   })
-  const output = await _tu.insertTestOutput(storage, tx, 0, 5000, basket, true, {
+  const output = await _tu.insertTestOutput(storage, tx, 0, f.satoshis, basket, true, {
     ...managedChangeOutputFields,
     txid: f.record.txid,
     lockingScript: [0x51],
@@ -441,7 +464,20 @@ describe.each(['IndexedDB', 'SQLite'])('canonical BEEF recovery on %s', backend 
         expect(retained.spendable).toBe(true)
         expect(retained.spentBy).toBeUndefined()
         expect(await storage.findTransactions({ partial: { userId: user.userId }, status: ['failed'] })).toHaveLength(1)
+        const auth = { identityKey: user.identityKey, userId: user.userId }
+        const list = Validation.validateListOutputsArgs({ basket: 'default', include: 'entire transactions' })
+        await expect(storage.listOutputs(auth, list)).rejects.toMatchObject({ txid: f.record.txid, blockHeight: 100 })
+        const txidOnly = { ...args, options: { ...args.options, returnTXIDOnly: true, knownTxids: [f.record.txid] } }
+        await expect(storage.createAction(auth, txidOnly)).rejects.toBeInstanceOf(WERR_INVALID_MERKLE_ROOT)
+        expect(await storage.findTransactions({ partial: { userId: user.userId }, status: ['failed'] })).toHaveLength(1)
         f.getMerklePath.mockResolvedValue({ merklePath: f.current })
+        const listed = await storage.listOutputs(auth, list)
+        expect(Beef.fromBinary(listed.BEEF!).bumps.map(bump => bump.computeRoot())).toEqual([f.root])
+        f.getOutpointStatuses.mockResolvedValueOnce([])
+        await expect(storage.createAction(auth, txidOnly)).rejects.toThrow(
+          'requires current confirmed unspent evidence'
+        )
+        expect((await storage.findOutputs({ partial: { outputId: output.outputId } }))[0].spentBy).toBeUndefined()
       }
       const created = await storage.createAction({ identityKey: user.identityKey, userId: user.userId }, args)
       expect(Beef.fromBinary(created.inputBeef!).bumps.map(bump => bump.computeRoot())).toEqual([f.root])
@@ -449,6 +485,82 @@ describe.each(['IndexedDB', 'SQLite'])('canonical BEEF recovery on %s', backend 
       expect(created.inputs[0].sourceTxid).toBe(f.record.txid)
     }
   )
+
+  test('rotates the bounded review past 64 still-orphaned outputs on the next funding attempt', async () => {
+    const stale = fixture(5000, 64)
+    const current = fixture(5300)
+    const identity = PrivateKey.fromRandom().toPublicKey().toString()
+    storage.setServices(stale.services)
+    stale.record.provenTxId = await storage.insertProvenTx(stale.record)
+    const { user, output, args } = await seedFunding(storage, stale, identity)
+    await storage.updateOutput(output.outputId, { purpose: 'change-proof-hold' })
+    for (let vout = 1; vout < 64; vout++) {
+      await storage.insertOutput({ ...output, outputId: 0, vout, purpose: 'change-proof-hold' })
+    }
+    current.record.provenTxId = await storage.insertProvenTx(current.record)
+    const last = await seedFunding(storage, current, identity)
+    await storage.updateOutput(last.output.outputId, { purpose: 'change-proof-hold' })
+    stale.isValidRootForHeight.mockImplementation(
+      async (root, height) => root === current.record.merkleRoot && height === 100
+    )
+    stale.getMerklePath.mockResolvedValue({ merklePath: undefined! })
+    const auth = { userId: user.userId, identityKey: identity }
+    await expect(storage.createAction(auth, args)).rejects.toMatchObject({ txid: stale.record.txid })
+    expect(stale.getOutpointStatuses).not.toHaveBeenCalled()
+    const funded = await storage.createAction(auth, args)
+    expect(funded.inputs.map(input => input.sourceTxid)).toEqual([current.record.txid])
+    expect(stale.getOutpointStatuses.mock.calls).toEqual([[[{ txid: current.record.txid, vout: 0 }]]])
+    expect(
+      await storage.findOutputs({ partial: { userId: user.userId, purpose: 'change-proof-hold' } })
+    ).toHaveLength(64)
+  })
+
+  test('a still-orphaned coin cannot displace clean funding or another action’s reservation', async () => {
+    const stale = fixture()
+    const identity = PrivateKey.fromRandom().toPublicKey().toString()
+    storage.setServices(stale.services)
+    stale.record.provenTxId = await storage.insertProvenTx(stale.record)
+    const { user, output, args } = await seedFunding(storage, stale, identity)
+    const auth = { userId: user.userId, identityKey: identity }
+    stale.getMerklePath.mockResolvedValue({ merklePath: undefined! })
+    await expect(storage.createAction(auth, args)).rejects.toBeInstanceOf(WERR_INVALID_MERKLE_ROOT)
+    const clean = fixture(5100)
+    clean.record.provenTxId = await storage.insertProvenTx(clean.record)
+    await seedFunding(storage, clean, identity)
+    stale.isValidRootForHeight.mockImplementation(
+      async (root, height) => height === 100 && root === clean.record.merkleRoot
+    )
+    stale.getMerklePath.mockClear()
+    const created = await storage.createAction(auth, args)
+    expect(created.inputs.map(input => input.sourceTxid)).toEqual([clean.record.txid])
+    expect(stale.getMerklePath).not.toHaveBeenCalled()
+    const [prior] = await storage.findTransactions({ partial: { userId: user.userId }, status: ['failed'] })
+    // Legacy cleanup may derive an input from the signed bytes even after
+    // another action has acquired it. It must leave that reservation intact.
+    const tx = new Transaction()
+    tx.addInput({ sourceTXID: stale.record.txid, sourceOutputIndex: 0, unlockingScript: Script.fromHex('') })
+    tx.addOutput({ satoshis: 1000, lockingScript: Script.fromHex('51') })
+    const signed = tx.id('hex')
+    await storage.updateTransaction(prior.transactionId, { txid: signed, rawTx: tx.toBinary(), status: 'unprocessed' })
+    const req = EntityProvenTxReq.fromTxid(signed, tx.toBinary())
+    req.addNotifyTransactionId(prior.transactionId)
+    req.status = 'unprocessed'
+    req.updateApi()
+    await storage.insertProvenTxReq(req.api)
+    const [owner] = await storage.findTransactions({ partial: { userId: user.userId, reference: created.reference } })
+    await storage.updateOutput(output.outputId, { spentBy: owner.transactionId, spendable: false })
+    await storage.updateTransactionStatus('failed', prior.transactionId)
+    expect((await storage.findOutputs({ partial: { outputId: output.outputId } }))[0]).toMatchObject({
+      spentBy: owner.transactionId
+    })
+    expect((await storage.findProvenTxReqs({ partial: { txid: signed } }))[0].status).toBe('invalid')
+    // Historical versions already marked the action failed but left this
+    // request unprocessed. Ordinary status review also retires that row.
+    await storage.updateProvenTxReq(req.id, { status: 'unprocessed' })
+    if (backend === 'SQLite') await storage.reviewStatusPage({ agedLimit: new Date(), pageSize: 2048 }, 0)
+    else await storage.reviewStatus({ agedLimit: new Date() })
+    expect((await storage.findProvenTxReqs({ partial: { txid: signed } }))[0].status).toBe('invalid')
+  })
 
   test.each([false, true])(
     'checks the final rebuilt send bundle before broadcast (recovery unavailable=%s)',
@@ -523,7 +635,22 @@ test('remote selected-change recovery binds the authenticated wallet and preserv
       txid: f.record.txid,
       blockHeight: 100
     })
+    const owner = client.storage.getActive() as StorageClient
+    const list = Validation.validateListOutputsArgs({ basket: 'default', include: 'entire transactions' })
+    await expect(owner.listOutputs(forgedAuth, list)).rejects.toMatchObject({ txid: f.record.txid, blockHeight: 100 })
+    const txidOnly = { ...args, options: { ...args.options, returnTXIDOnly: true, knownTxids: [f.record.txid] } }
+    await expect(owner.createAction(forgedAuth, txidOnly)).rejects.toMatchObject({
+      txid: f.record.txid,
+      blockHeight: 100
+    })
+    await expect((stranger.storage.getActive() as StorageClient).listOutputs(forgedAuth, list)).rejects.toThrow()
     f.getMerklePath.mockResolvedValue({ merklePath: f.current })
+    const restored = await owner.listOutputs(forgedAuth, list)
+    expect(Beef.fromBinary(restored.BEEF!).bumps.map(bump => bump.computeRoot())).toEqual([f.root])
+    f.getOutpointStatuses.mockResolvedValueOnce([])
+    await expect(owner.createAction(forgedAuth, txidOnly)).rejects.toThrow(
+      'requires current confirmed unspent evidence'
+    )
     const created = await (client.storage.getActive() as StorageClient).createAction(forgedAuth, args)
     expect(Beef.fromBinary(created.inputBeef!).bumps.map(bump => bump.computeRoot())).toEqual([f.root])
   } finally {

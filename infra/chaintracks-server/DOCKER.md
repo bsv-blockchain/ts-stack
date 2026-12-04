@@ -64,7 +64,7 @@ WHATSONCHAIN_API_KEY=
 CHAINTRACKS_UPSTREAM_URL=
 CHAINTRACKS_UPSTREAM_API_PREFIX=
 CHAINTRACKS_UPSTREAM_MAX_HEADERS=1000
-CHAINTRACKS_DISABLE_WHATSONCHAIN=false
+CHAINTRACKS_DISABLE_WHATSONCHAIN=true
 STN_ARCADE_URL=
 STN_CHAINTRACKS_URL=
 TSTN_ARCADE_URL=
@@ -122,7 +122,7 @@ For production deployment:
    }
    ```
 
-3. **Add WhatsOnChain API key** for better rate limits
+3. Check the configured ChainTracks upstream and its rate limits
 
 ## Docker Commands
 
@@ -261,7 +261,7 @@ docker compose restart chaintracks-server
 
 ### Slow sync
 
-- Add `WHATSONCHAIN_API_KEY` for better rate limits
+- Check the configured header-source request limits
 - Increase `SOURCE_CDN_URL` if you have a closer CDN
 - Check resource limits in `docker-compose.yml`
 

@@ -1,3 +1,4 @@
+import { staleBeefProofs } from './storage/methods/repairBeefProofs'
 import { registerUMPActionReceiptReader, umpUpdateActionLabel } from './utility/umpActionReceipt'
 import { verifyUnlockScripts } from './signer/methods/verifyUnlockScripts'
 import { validateInternalizeActionArgs } from './utility/validateInternalizeActionArgs'
@@ -144,6 +145,8 @@ import {
   WalletBalance
 } from './sdk/types'
 import { WalletServices } from './sdk/WalletServices.interfaces'
+import { registerOutpointPayerReceiver } from './services/walletOutpointPayer'
+import { registerWalletOutpointServices, type OutpointPaymentLimits } from './services/providers/paidOutpoints'
 import { PrivilegedKeyManager } from './sdk/PrivilegedKeyManager'
 import {
   WERR_INTERNAL,
@@ -290,6 +293,10 @@ export interface WalletArgs {
   keyDeriver: KeyDeriverApi
   storage: WalletStorageManager
   services?: WalletServices
+  /** Optional quote ceilings. The selected BRC-100 wallet controls spending. */
+  outpointPayments?: OutpointPaymentLimits
+  /** Select a BRC-100 payer. WalletPermissionsManager supplies itself automatically to its underlying Wallet. */
+  outpointPaymentWallet?: WalletInterface
   monitor?: Monitor
   privilegedKeyManager?: PrivilegedKeyManager
   settingsManager?: WalletSettingsManager
@@ -386,6 +393,10 @@ export class Wallet implements WalletInterface, ProtoWallet {
   readonly actionBatch: ActionBatchController
   readonly scriptVerifier?: WalletScriptVerifier
   readonly telemetry: Telemetry
+  private outpointPaymentsLifetime?: AbortController
+  private readonly outpointBaseServices?: WalletServices
+  private readonly outpointPolicy?: OutpointPaymentLimits
+  private releaseOutpointServices?: () => void
   private adminOriginatorValue?: string
 
   /**
@@ -432,6 +443,8 @@ export class Wallet implements WalletInterface, ProtoWallet {
     this.storage = args.storage
     this.proto = new ProtoWallet(args.keyDeriver)
     this.services = args.services
+    this.outpointBaseServices = args.services
+    this.outpointPolicy = args.outpointPayments && { ...args.outpointPayments }
     this.monitor = args.monitor
     this.privilegedKeyManager = args.privilegedKeyManager
     this.makeLogger = args.makeLogger
@@ -447,15 +460,32 @@ export class Wallet implements WalletInterface, ProtoWallet {
     this.beef = new BeefParty([this.userParty])
     this.trustSelf = 'known'
 
-    if (this.services != null) {
-      this.storage.setServices(this.services)
+    if (args.services) {
+      this.storage.setServices(args.services)
+      if (args.services.withOutpointPayments && args.services.chain === this.chain)
+        registerOutpointPayerReceiver(this, payer => this.setOutpointPaymentWallet(payer))
     }
+    if (args.outpointPaymentWallet) this.setOutpointPaymentWallet(args.outpointPaymentWallet)
     registerUMPActionReceiptReader(this, (operationId, originator) =>
       this.readStoredUMPActionReceipt(operationId, originator)
     )
   }
 
+  /** Install this wallet's permission-managed BRC-100 payer. Shared background tasks retain their own services. */
+  setOutpointPaymentWallet(payer: WalletInterface): void {
+    const shared = this.outpointBaseServices
+    if (!shared?.withOutpointPayments || shared.chain !== this.chain) return
+    this.outpointPaymentsLifetime?.abort()
+    this.releaseOutpointServices?.()
+    this.outpointPaymentsLifetime = new AbortController()
+    this.services = shared.withOutpointPayments(payer, this.outpointPolicy, this.outpointPaymentsLifetime.signal)
+    if (this.services !== shared)
+      this.releaseOutpointServices = registerWalletOutpointServices(shared, this.identityKey, this.services)
+  }
+
   async destroy(): Promise<void> {
+    this.outpointPaymentsLifetime?.abort()
+    this.releaseOutpointServices?.()
     this._identityEvidenceClosed = true
     this._identityEvidenceVerifier?.dispose()
     this._overlayEvidenceCache.clear()
@@ -762,12 +792,43 @@ export class Wallet implements WalletInterface, ProtoWallet {
       this.actionBatch.hasWorkspace && vargs.basket !== specOpWalletBalance && !vargs.tags.includes(specOpWalletBalance)
         ? { ...vargs, limit: 10000, offset: 0 }
         : vargs
-    const r = this.actionBatch.overlayListOutputs(await this.storage.listOutputs(storageArgs), vargs)
+    const read = async (query: ValidListOutputsArgs) =>
+      this.actionBatch.overlayListOutputs(await this.storage.listOutputs(query), vargs)
+    let r = await read(storageArgs)
+    if (r.BEEF == null) return r
+    this.beef.mergeBeefFromParty(this.storageParty, asArray(r.BEEF))
+    if (this.returnTxidOnly) return r
+    const received = Beef.fromBinaryStrict(r.BEEF)
+    if (!received.txs.some(tx => tx.isTxidOnly)) {
+      r.BEEF = received.toBinary()
+      return r
+    }
+    const complete = this.verifyReturnedTxidOnly(received)
+    // Cached bytes may contain a proof from before a reorg. Let the store
+    // repair the listing only when its omitted evidence is no longer current.
+    if (await this.cachedListingRootsAreCurrent(complete)) {
+      r.BEEF = complete.toBinary()
+      return r
+    }
+    r = await read({ ...storageArgs, knownTxids: [] })
     if (r.BEEF != null) {
+      const fresh = Beef.fromBinaryStrict(r.BEEF)
+      if (fresh.txs.some(tx => tx.isTxidOnly))
+        throw new WERR_INTERNAL('Storage returned an incomplete proof graph after a complete listing was requested.')
       this.beef.mergeBeefFromParty(this.storageParty, asArray(r.BEEF))
-      r.BEEF = this.verifyReturnedTxidOnlyBEEF(r.BEEF)
+      r.BEEF = fresh.toBinary()
     }
     return r
+  }
+
+  private async cachedListingRootsAreCurrent(beef: Beef): Promise<boolean> {
+    if (beef.bumps.length === 0) return true
+    if (this.services == null) return false
+    try {
+      return (await staleBeefProofs(beef, await this.services.getChainTracker())).size === 0
+    } catch {
+      return false
+    }
   }
 
   async listCertificates(

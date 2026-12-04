@@ -47,13 +47,6 @@ function createServices(chain: sdk.Chain): Services {
   }
   if (env.whatsonchainApiKey) options.whatsOnChainApiKey = env.whatsonchainApiKey
   if (env.bitailsApiKey) options.bitailsApiKey = env.bitailsApiKey
-  logger(`
-API Keys:
-TAAL ${options.taalApiKey!.slice(0, 20)}
-WHATSONCHAIN ${options.whatsOnChainApiKey!.slice(0, 20)}
-BITAILS ${options.bitailsApiKey!.slice(0, 20)}
-`)
-
   const services = new Services(options)
   return services
 }

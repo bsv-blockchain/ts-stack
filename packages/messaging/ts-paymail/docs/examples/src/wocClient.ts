@@ -1,4 +1,4 @@
-import { FetchHttpClient, Transaction, WhatsOnChain, type HttpClient } from '@bsv/sdk'
+import { FetchHttpClient, Transaction, type HttpClient } from '@bsv/sdk'
 
 const WOC_BASE_URL = 'https://api.whatsonchain.com/v1/bsv/main'
 const MAX_WOC_RESPONSE_BYTES = 1024 * 1024
@@ -26,7 +26,6 @@ const httpClient = createWocHttpClient()
 
 // This configured service is authoritative for the example's current chain and
 // unspent view. The client still binds every response to its exact local query.
-export const wocHeadersClient = new WhatsOnChain('main', { httpClient })
 
 function ownDataProperties(value: unknown, label: string): Record<string, PropertyDescriptor> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {

@@ -21,11 +21,21 @@ export * from './Ingest/LiveIngestorBase'
 
 export * from './Ingest/BulkIngestorCDN'
 export * from './Ingest/BulkIngestorCDNBabbage'
-export * from './Ingest/BulkIngestorWhatsOnChainCdn'
+export { BulkIngestorWhatsOnChainCdn } from './Ingest/BulkIngestorWhatsOnChainCdn'
+export type { BulkIngestorWhatsOnChainOptions } from './Ingest/BulkIngestorWhatsOnChainCdn'
 export * from './Ingest/BulkIngestorChaintracks'
-export * from './Ingest/LiveIngestorWhatsOnChainPoll'
+export { LiveIngestorWhatsOnChainPoll } from './Ingest/LiveIngestorWhatsOnChainPoll'
+export type { LiveIngestorWhatsOnChainOptions } from './Ingest/LiveIngestorWhatsOnChainPoll'
 export * from './Ingest/LiveIngestorChaintracksSSE'
-export * from './Ingest/WhatsOnChainServices'
+export { WhatsOnChainServices, parseFileLink, wocGetHeadersHeaderToBlockHeader } from './Ingest/WhatsOnChainServices'
+export type {
+  ErrorHandler,
+  EnqueueHandler,
+  WhatsOnChainServicesOptions,
+  WocGetHeaderByteFileLinks,
+  WocGetHeadersHeader,
+  GetHeaderByteFileLinksResult
+} from './Ingest/WhatsOnChainServices'
 
 export * from './Storage/BulkStorageBase'
 export * from './Storage/ChaintracksStorageBase'

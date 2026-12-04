@@ -1,3 +1,4 @@
+import { repairBeefProofs } from './repairBeefProofs'
 import type { StorageWriterAdmission } from '../StorageActiveWrite'
 import { applyBrc38NativeManagedChangeText } from '../portable/Brc38NativeManagedChangeTextNode'
 import { hasBrc38NativePackedTextSchema } from '../portable/Brc38NativePackedTextSchemaNode'
@@ -15,7 +16,7 @@ import { verifyId, verifyOne } from '../../utility/utilityHelpers'
 import { TableOutputTag } from '../schema/tables/TableOutputTag'
 import { TableOutput } from '../schema/tables/TableOutput'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
-import { managedChangeOutputFields } from './managedChange'
+import { isProofHeldChange, managedChangeOutputFields } from './managedChange'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 import {
   withBrc38NativePackedWalletTransaction,
@@ -226,7 +227,7 @@ async function hydrateKnexWalletOutput(
 ): Promise<WalletOutput> {
   const walletOutput: WalletOutput = {
     satoshis: Number(output.satoshis),
-    spendable: !!output.spendable,
+    spendable: !!output.spendable && !isProofHeldChange(output),
     outpoint: `${output.txid}.${output.vout}`
   }
   if (vargs.includeCustomInstructions && output.customInstructions) {
@@ -278,6 +279,10 @@ export async function listOutputs(
     'transactionId',
     'basketId',
     'spendable',
+    'purpose',
+    'change',
+    'providedBy',
+    'type',
     'txid',
     'vout',
     'satoshis',
@@ -377,6 +382,6 @@ export async function listOutputs(
       )
     )
   }
-  if (vargs.includeTransactions) result.BEEF = beef.toUint8Array()
+  if (vargs.includeTransactions) result.BEEF = (await repairBeefProofs(dsk, beef)).toUint8Array()
   return result
 }
