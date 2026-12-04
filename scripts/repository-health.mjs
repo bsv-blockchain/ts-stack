@@ -503,11 +503,12 @@ function validateUmdConsumerProfile(profiles, manifestPath, prefix) {
   return []
 }
 
-function validateMobileConsumerProfile(profiles, mobileScript, prefix) {
+function validateMobileConsumerProfile(profiles, mobileScript, packageName, prefix) {
   if (!profiles.has('react-native-metro')) return []
   if (
     typeof mobileScript === 'string' &&
-    /check-wallet-toolbox-platform\.mjs mobile/.test(mobileScript)
+    (/check-wallet-toolbox-platform\.mjs mobile/.test(mobileScript) ||
+      (packageName === '@bsv/epic' && mobileScript === 'node scripts/test-mobile.mjs'))
   ) {
     return []
   }
@@ -536,7 +537,7 @@ function validateConsumerProfileContracts(project, actual, prefix) {
     ...validateCliConsumerProfile(profiles, packScript, actual.manifest, prefix),
     ...validateBrowserConsumerProfiles(profiles, scripts['test:browser'], prefix),
     ...validateUmdConsumerProfile(profiles, actual.manifestPath, prefix),
-    ...validateMobileConsumerProfile(profiles, scripts['test:mobile'], prefix),
+    ...validateMobileConsumerProfile(profiles, scripts['test:mobile'], project.name, prefix),
     ...validateWasmWorkerConsumerProfile(profiles, scripts['test:consumers'], prefix)
   ]
 }

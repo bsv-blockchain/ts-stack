@@ -216,8 +216,7 @@ complete gates, failure handling, and rollback path.
 
 ### Held first publication during registry verification
 
-A governed `publishedVersion: "0.0.0"` identifies a candidate awaiting its first
-publication. The verifier records an explicit initial-release hold only when
+A governed `publishedVersion: null` with `releaseType: initial` identifies a candidate awaiting its first publication. Existing legacy zero-baseline records retain their original meaning. The verifier records an explicit initial-release hold only when
 the public npm registry returns a completed `E404`. It retains that package in
 the complete report and creates no fictional published consumer for it.
 Authentication, transport, timeout and malformed responses remain errors; a
