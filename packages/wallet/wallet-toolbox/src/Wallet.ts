@@ -419,6 +419,8 @@ export class Wallet implements WalletInterface, ProtoWallet {
       )
     }
 
+    args.storage.setWalletChain(args.chain)
+
     this.telemetry = new Telemetry(args.telemetry)
     this.settingsManager = args.settingsManager || new WalletSettingsManager(this)
     this.chain = args.chain

@@ -25,6 +25,7 @@ import { Wallet } from './Wallet'
 import { Chain } from './sdk/types'
 import { randomBytesHex } from './utility/utilityHelpers'
 import { StorageClient } from './storage/remoting/StorageClient'
+import { remoteStorageUrl } from './utility/remoteStorageUrl'
 import type { ManagedChangePolicyOptions } from './storage/methods/managedChangePolicy'
 
 /**
@@ -84,7 +85,12 @@ export abstract class SetupClient {
    *
    * @param args.chain - 'main' or 'test'
    * @param args.rootKeyHex  - Root private key for wallet's key deriver.
-   * @param args.storageUrl - Optional. `StorageClient` and `chain` compatible endpoint URL.
+   * @param args.storageUrl - Optional. `StorageClient` endpoint URL on the same chain. Defaults to BSVA's
+   * Go wallet storage: https://go-wallet-us-1.bsvblockchain.tech for 'main',
+   * https://go-wallet-testnet-us-1.bsvblockchain.tech for 'test', https://go-wallet-ttn-us-1.bsvblockchain.tech
+   * for 'ttn' and https://go-wallet-tstn-us-1.bsvblockchain.tech for 'tstn'; required for any other chain.
+   * @throws {WERR_INVALID_PARAMETER} When `storageUrl` is omitted for a chain without a default.
+   * @throws {WERR_NETWORK_CHAIN} When the storage reports a chain other than `chain`.
    * @param args.privilegedKeyGetter - Optional. Method that will return the privileged `PrivateKey`, on demand.
    */
   static async createWalletClientNoEnv(args: {
@@ -95,7 +101,7 @@ export abstract class SetupClient {
     scriptVerifier?: WalletScriptVerifier
   }): Promise<Wallet> {
     const chain = args.chain
-    const endpointUrl = args.storageUrl || `https://${args.chain !== 'main' ? 'staging-' : ''}storage.babbage.systems`
+    const endpointUrl = remoteStorageUrl(chain, 'storageUrl', args.storageUrl)
     const rootKey = PrivateKey.fromHex(args.rootKeyHex)
     const keyDeriver = new CachedKeyDeriver(rootKey)
     const storage = new WalletStorageManager(keyDeriver.identityKey)
@@ -120,9 +126,8 @@ export abstract class SetupClient {
    * @publicbody
    */
   static async createWalletClient(args: SetupClientWalletClientArgs): Promise<SetupWalletClient> {
+    const endpointUrl = remoteStorageUrl(args.chain, 'endpointUrl', args.endpointUrl)
     const wo = await SetupClient.createWallet(args)
-
-    const endpointUrl = args.endpointUrl || `https://${args.chain !== 'main' ? 'staging-' : ''}storage.babbage.systems`
 
     const client = new StorageClient(wo.wallet, endpointUrl)
     await wo.storage.addWalletStorageProvider(client)
@@ -330,6 +335,12 @@ export interface SetupClientWalletClientArgs extends SetupClientWalletArgs {
    * The endpoint URL of a service hosting the `StorageServer` JSON-RPC service to
    * which a `StorageClient` instance should connect to function as
    * the active storage provider of the newly created wallet.
+   *
+   * Defaults to BSVA's Go wallet storage: https://go-wallet-us-1.bsvblockchain.tech for 'main',
+   * https://go-wallet-testnet-us-1.bsvblockchain.tech for 'test', https://go-wallet-ttn-us-1.bsvblockchain.tech
+   * for 'ttn' and https://go-wallet-tstn-us-1.bsvblockchain.tech for 'tstn'. Required for any other chain,
+   * otherwise `createWalletClient` throws `WERR_INVALID_PARAMETER`. Storage on another chain than the
+   * wallet's is refused with `WERR_NETWORK_CHAIN`.
    */
   endpointUrl?: string
 }
