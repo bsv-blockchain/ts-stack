@@ -911,6 +911,12 @@ replay, payment authorization, wire change or consumer migration is introduced.
 
 ---
 
+## [4.2.2] - 2026-12-03
+
+- Transaction.verify() and the default Spend interpreter reject a signature whose sighash omits SIGHASH_FORKID, the same requirement the node enforces. Callers that pass verifyFlags keep the previous rule: the bit is required only when that set includes it. Signatures produced by the SDK, public types and wallet wire formats are unchanged.
+
+  Migration: A caller that verifies a pre-fork signature through Transaction.verify() or Spend without verifyFlags must pass an explicit verifyFlags set that omits SIGHASH_FORKID. No other migration is required.
+
 ## [4.2.1] - 2026-12-01
 
 - createAction refuses an input that omits unlockingScript and sets unlockingScriptLength to 0. The field is a BRC-100 PositiveInteger (minimum 1); lengths of 1 and above remain accepted. An empty unlockingScript is still refused as a hexadecimal string, before the length check.

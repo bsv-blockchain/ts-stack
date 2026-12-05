@@ -178,10 +178,15 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           PUSH_BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          REPOSITORY_SCAN: ${{ vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           BASE_SHA="$PR_BASE_SHA"
           if [ -z "$BASE_SHA" ]; then BASE_SHA="$PUSH_BASE_SHA"; fi
-          if [ -n "$BASE_SHA" ] &&
+          # The main-branch Sonar scan measures the whole tree. Affected-only
+          # LCOV would report unchanged packages as having zero coverage.
+          if [ "$REPOSITORY_SCAN" = true ]; then
+            SCOPE=$(node scripts/ci-affected-scope.mjs --all)
+          elif [ -n "$BASE_SHA" ] &&
              [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] &&
              git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             SCOPE=$(node scripts/ci-affected-scope.mjs --base "$BASE_SHA" --head "$HEAD_SHA")
