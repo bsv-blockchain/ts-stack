@@ -612,7 +612,7 @@ export default class Spend {
       }
       return
     }
-    if (!this.#hasFlag('STRICTENC')) return
+    if (!this.#shouldEnforceStrictEncoding()) return
     if (this.#hasFlag('SIGHASH_FORKID') && !hasForkId) {
       this.#scriptEvaluationError('The signature must use SIGHASH_FORKID.')
     }

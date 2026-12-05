@@ -3,7 +3,7 @@ release:
   '@bsv/sdk': patch
 ---
 
-Apply explicit Spend verification flags consistently when the optional verifier is cold or declines a Script and the SDK evaluates it in TypeScript. Keep transaction and source-output Script literals unchanged during evaluation.
+Apply explicit Spend verification flags consistently when the optional verifier is cold or declines a Script and the SDK evaluates it in TypeScript. Enforce the signature fork ID whenever the flag is enabled, using the node's implied strict encoding. Keep transaction and source-output Script literals unchanged during evaluation.
 
 ## Migration
 
