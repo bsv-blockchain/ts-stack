@@ -2064,9 +2064,9 @@ node-only patterns do not. Exact canonical mutation and full functional scopes
 remain unchanged, and routing controls grant no runtime qualification.
 
 The unchanged native request-sync oracle measured47.3 seconds for its two
-complete23.5-second preparations. Its selected case now receives90 seconds,
-within the original function's120-second finite ceiling; the other59 cases
-retain30 seconds. Shared test-only budgets align the catalogue, driver, CDP and
+complete23.5-second preparations. ubuntu-24.04-arm reached the previous90-second
+case bound, so that case now receives110 seconds, within the original
+function's120-second finite ceiling; the other59 cases retain30 seconds. Shared test-only budgets align the catalogue, driver, CDP and
 Jest timers with startup and the retained30-second cleanup allowance. The
 original28/30-second failures remain evidence. All original data, assertions,
 crypto parameters, production expiries and memory/PID bounds remain unchanged.

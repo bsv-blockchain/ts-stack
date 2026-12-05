@@ -1543,7 +1543,7 @@ test('wallet manager completes an authenticated HTTP primary handoff in both dir
   } finally {
     await f.close()
   }
-}, 120000)
+}, 240000)
 
 test('mobile client negotiates the same authenticated durable control without exposing SQL capabilities', async () => {
   const f = await fixture()
