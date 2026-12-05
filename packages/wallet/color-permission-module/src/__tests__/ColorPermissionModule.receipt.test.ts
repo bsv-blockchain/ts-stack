@@ -14,6 +14,7 @@ import {
   deployAsset,
   FakeProvider,
   FakeWallet,
+  mined,
   SUFFIX_TAG_FORM,
   tokenPayment
 } from './fixtures.js'
@@ -295,6 +296,23 @@ describe('receipts with profiles registered', () => {
     )
     expect(walletCalls).toBe(0)
     await expect(receive(module, base)).resolves.toBeDefined()
+  })
+
+  it('judges a proven receipt by its output: its inputs carry no sources', async () => {
+    const { tx: deployTx, assetId } = fixtureDeploy(A141A.C)
+    provider.admit(assetId, deployTx, 0)
+    const paid = await tokenPayment(new FakeWallet(), wallet, assetId, 40n)
+    const received = { tx: mined(paid.tx, wallet), customInstructions: paid.customInstructions }
+    const module = moduleWith()
+    await expect(receive(module, receiptArgs(received, assetId))).rejects.toThrow(
+      'not admitted and unspent'
+    )
+    provider.admit(assetId, paid.tx, 0)
+    const forwarded = await receive(module, receiptArgs(received, assetId))
+    expect(forwarded.outputs[0].insertionRemittance?.customInstructions).toBe(
+      paid.customInstructions
+    )
+    expect(walletCalls).toBe(1)
   })
 
   it('an unsupported required profile fails closed before anything is credited', async () => {
