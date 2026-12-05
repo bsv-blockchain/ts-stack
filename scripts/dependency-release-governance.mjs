@@ -545,6 +545,13 @@ export async function createDirectLatestInventory(now = new Date()) {
   }
 }
 
+function isInitialReleaseRecord(entry) {
+  return (
+    entry.publishedVersion === '0.0.0' ||
+    (entry.publishedVersion === null && entry.releaseType === 'initial')
+  )
+}
+
 function publishedBaselines(notes) {
   const result = new Map()
   for (const entry of notes.entries ?? []) {
@@ -571,6 +578,9 @@ export async function verifyPublishedPackages() {
   )
   const notes = readJson(RELEASE_NOTES_PATH)
   const baselines = publishedBaselines(notes)
+  const initialNames = new Set(
+    notes.entries.filter(isInitialReleaseRecord).map(entry => entry.name)
+  )
   const packages = await mapWithConcurrency(projects, 8, async project => {
     const manifest = readJson(path.join(ROOT, project.path, 'package.json'))
     const baseline = baselines.get(project.name)
@@ -585,7 +595,7 @@ export async function verifyPublishedPackages() {
         'peerDependencies',
         'peerDependenciesMeta'
       ],
-      baseline === '0.0.0'
+      initialNames.has(project.name)
     )
     if (metadata.registryNotFound === true) {
       return {
@@ -761,9 +771,7 @@ export function publishedInstallContexts(
   expectedNames = readJson(PROJECTS_PATH)
     .projects.filter(project => project.release === 'npm-oidc')
     .map(project => project.name),
-  initialReleaseNames = readJson(RELEASE_NOTES_PATH)
-    .entries.filter(entry => entry.publishedVersion === '0.0.0')
-    .map(entry => entry.name)
+  initialReleaseEntries = readJson(RELEASE_NOTES_PATH).entries.filter(isInitialReleaseRecord)
 ) {
   if (
     report?.schemaVersion !== 1 ||
@@ -775,7 +783,13 @@ export function publishedInstallContexts(
     throw new Error('Published install requires a complete successful verification report')
   }
   const expected = new Set(expectedNames)
-  const initialReleases = new Set(initialReleaseNames)
+  const initialReleases = new Map(
+    initialReleaseEntries
+      .filter(entry => typeof entry === 'string' || isInitialReleaseRecord(entry))
+      .map(entry =>
+        typeof entry === 'string' ? [entry, '0.0.0'] : [entry.name, entry.publishedVersion]
+      )
+  )
   const seen = new Set()
   const exactVersion =
     /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
@@ -797,7 +811,7 @@ export function publishedInstallContexts(
       if (item.status === 'first-party-initial-release-held') {
         if (
           !initialReleases.has(item.name) ||
-          item.recordedPublishedBaseline !== '0.0.0' ||
+          item.recordedPublishedBaseline !== initialReleases.get(item.name) ||
           item.registryNotFound !== true ||
           item.publishedLatest !== null ||
           typeof item.sourceVersion !== 'string' ||
@@ -807,7 +821,7 @@ export function publishedInstallContexts(
           item.provenance !== undefined
         ) {
           throw new Error(
-            'Initial publication hold requires an explicit zero baseline and registry absence'
+            'Initial publication hold requires a matching unpublished baseline and registry absence'
           )
         }
         return null

@@ -137,6 +137,13 @@
       "migration": "No migration required. note and paymail are optional and absent on older senders."
     },
     {
+      "name": "@bsv/epic",
+      "publishedVersion": null,
+      "releaseType": "initial",
+      "summary": "Introduces wallet, overlay, checkout and covenant support for BRC-265 EPIC.",
+      "migration": "New package. Select a chain, wallet, local persistence and trusted evidence providers before enabling payments."
+    },
+    {
       "name": "@bsv/output-knowledge",
       "publishedVersion": "0.1.1",
       "releaseType": "none",

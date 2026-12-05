@@ -137,7 +137,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      local-ci-certified: ${{ steps.certificate.outputs.local-ci-certified }}
+      local-ci-certified: ${{ contains(fromJSON(steps.lanes.outputs.coverage-other-packages || '[]'), '@bsv/epic') && 'false' || steps.certificate.outputs.local-ci-certified }}
       direct-projects: ${{ steps.scope.outputs.direct-projects }}
       affected-projects: ${{ steps.scope.outputs.affected-projects }}
       build-projects: ${{ steps.scope.outputs.build-projects }}
@@ -910,7 +910,7 @@ jobs:
             packages+=("$package")
           done < <(jq -r '.[]' <<<"$SHARD_PACKAGES")
 
-          if printf '%s\n' "${packages[@]}" | grep -Fxq '@bsv/wallet-toolbox'; then
+          if printf '%s\n' "${packages[@]}" | grep -Exq '@bsv/(wallet-toolbox|epic)'; then
             pnpm --filter @bsv/wallet-toolbox rebuild better-sqlite3
           fi
           if printf '%s\n' "${packages[@]}" | grep -Fxq '@bsv/overlay-topics'; then
@@ -988,18 +988,23 @@ jobs:
           done < <(jq -r '.[]' <<<"$BROWSER_PACKAGES")
 
           filters=()
+          chromium_consumers=()
           echo "Browser consumer shard ${{ matrix.shard }}/${{ matrix.total }}:"
           for package in "${packages[@]}"; do
             echo "  - $package"
-            filters+=(--filter "$package")
+            case "$package" in
+              @bsv/epic|output-knowledge-reference-app) chromium_consumers+=("$package") ;;
+              *) filters+=(--filter "$package") ;;
+            esac
           done
+          run_consumer="$GITHUB_WORKSPACE/scripts/run-prebuilt-package-script.mjs"
           if [ "${#filters[@]}" -gt 0 ]; then
-            pnpm -r --no-sort "${filters[@]}" exec node \
-              "$GITHUB_WORKSPACE/scripts/run-prebuilt-package-script.mjs" \
-              --script test:browser
-          else
-            echo "No affected browser packages in this shard."
+            pnpm -r --no-sort "${filters[@]}" exec node "$run_consumer" --script test:browser
           fi
+          # Give each persistent browser and its restart exclusive use of this runner.
+          for package in "${chromium_consumers[@]}"; do
+            pnpm --filter "$package" exec node "$run_consumer" --script test:browser
+          done
       - name: Retain exact browser composition evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -1638,6 +1643,16 @@ jobs:
         run: >-
           node scripts/output-knowledge-coverage.mjs collect
           "${{ matrix.application }}" ".coverage-output/shard-${{ matrix.application }}"
+      - name: Verify EPIC native settlement, shared storage and mobile bundles
+        if: matrix.application == 0 && contains(matrix.packages, '@bsv/epic')
+        run: |
+          pnpm --filter @bsv/wallet-toolbox rebuild better-sqlite3
+          docker pull --platform linux/amd64 bitcoinsv/bitcoin-sv@sha256:d96fe4786a00e5fc10bc9e0e76a6006376f9472d4eb74d07e4c1e0d019493d33
+          pnpm --filter @bsv/epic run test:regtest
+          pnpm --filter @bsv/epic run test:property
+          pnpm --filter @bsv/epic run test:mobile
+          docker pull mysql@sha256:869218921e61d6c3c89820955d63cca42971f0e3e6c1e2792247bbd944ebc6e9
+          pnpm --filter @bsv/epic exec tsx --test test/qualification.regtest.ts
       - name: Generate coverage for other affected packages
         if: matrix.application == 0
         env:
@@ -1667,9 +1682,13 @@ jobs:
           echo '| --- | --- |' >> "$GITHUB_STEP_SUMMARY"
           for package in "${packages[@]}"; do
             started=$SECONDS
-            pnpm --filter "$package" exec node \
-              "$GITHUB_WORKSPACE/scripts/run-prebuilt-package-script.mjs" \
-              --script test:coverage
+            if [ "$package" = '@bsv/epic' ]; then
+              EPIC_MYSQL_COVERAGE=1 pnpm --filter "$package" run test:coverage
+            else
+              pnpm --filter "$package" exec node \
+                "$GITHUB_WORKSPACE/scripts/run-prebuilt-package-script.mjs" \
+                --script test:coverage
+            fi
             elapsed=$((SECONDS - started))
             echo "coverage-other-duration $package ${elapsed}s"
             echo "| \`$package\` | $elapsed |" >> "$GITHUB_STEP_SUMMARY"
@@ -1801,8 +1820,16 @@ jobs:
           echo "files=$FILES" >> "$GITHUB_OUTPUT"
 
       - name: Report repository patch coverage against its 90% target
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && !contains(fromJSON(needs.prepare.outputs.coverage-other-packages), '@bsv/epic')
         continue-on-error: true
+        run: >-
+          node scripts/patch-coverage.mjs
+          --base "${{ github.event.pull_request.base.sha }}"
+          --lcov-directory .coverage-artifacts
+          --target 90
+
+      - name: Require 90% patch coverage for EPIC changes
+        if: github.event_name == 'pull_request' && contains(fromJSON(needs.prepare.outputs.coverage-other-packages), '@bsv/epic')
         run: >-
           node scripts/patch-coverage.mjs
           --base "${{ github.event.pull_request.base.sha }}"

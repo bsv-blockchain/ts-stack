@@ -494,6 +494,12 @@ test('explicit initial-release holds stay in complete reports without inventing 
     registryNotFound: true
   }
   report.packages[1] = initial
+  const canonical = { ...initial, recordedPublishedBaseline: null }
+  const canonicalReport = { ...report, packages: [report.packages[0], canonical] }
+  const records = [{ name: '@bsv/new', publishedVersion: null, releaseType: 'initial' }]
+  assert.equal(publishedInstallContexts(canonicalReport, names, records).length, 1)
+  assert.throws(() => publishedInstallContexts(report, names, records))
+  assert.throws(() => publishedInstallContexts(canonicalReport, names, ['@bsv/new']))
   const contexts = publishedInstallContexts(report, names, ['@bsv/new'])
   assert.equal(contexts.length, 1)
   assert.equal(contexts[0].name, '@bsv/sdk')
