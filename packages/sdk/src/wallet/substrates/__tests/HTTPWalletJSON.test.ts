@@ -330,6 +330,205 @@ describe('HTTPWalletJSON – api() error responses', () => {
     await expect(client.getVersion({})).rejects.toThrow('Invalid getVersion wallet error code')
   })
 
+  const internalizeRequest = {
+    tx: MINIMAL_BEEF,
+    outputs: [
+      {
+        outputIndex: 0,
+        protocol: 'wallet payment' as const,
+        paymentRemittance: {
+          derivationPrefix: 'AQ==',
+          derivationSuffix: 'Ag==',
+          senderIdentityKey: VALID_PUBLIC_KEY
+        }
+      }
+    ],
+    description: 'hello world'
+  }
+
+  it('throws WERR_REVIEW_ACTIONS (code 5) for internalizeAction', async () => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: MINIMAL_TXID, status: 'doubleSpend' }],
+      sendWithResults: [{ txid: MINIMAL_TXID, status: 'failed' }],
+      txid: MINIMAL_TXID
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client.internalizeAction(internalizeRequest).catch(caught => caught)
+
+    expect(error).toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.code).toBe(5)
+    expect(error.txid).toBe(MINIMAL_TXID)
+    expect(error.tx).toBeUndefined()
+    expect(error.noSendChange).toBeUndefined()
+    expect(error.reviewActionResults).toEqual(errorBody.reviewActionResults)
+    expect(error.sendWithResults).toEqual(errorBody.sendWithResults)
+  })
+
+  it('rejects an internalizeAction review for a different transaction', async () => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: VALID_TXID, status: 'doubleSpend' }],
+      sendWithResults: [{ txid: VALID_TXID, status: 'failed' }],
+      txid: VALID_TXID
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client.internalizeAction(internalizeRequest).catch(caught => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.message).toContain('txid')
+  })
+
+  it('rejects an internalizeAction review that carries tx or noSendChange', async () => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: MINIMAL_TXID, status: 'serviceError' }],
+      sendWithResults: [{ txid: MINIMAL_TXID, status: 'failed' }],
+      txid: MINIMAL_TXID,
+      tx: MINIMAL_BEEF,
+      noSendChange: [`${MINIMAL_TXID}.0`]
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client.internalizeAction(internalizeRequest).catch(caught => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.message).toContain('internalizeAction review')
+  })
+
+  it.each([
+    ['a non-string txid', { txid: 5 }, 'txid'],
+    ['a malformed txid', { txid: 'abcd' }, 'txid'],
+    ['only noSendChange', { noSendChange: [`${MINIMAL_TXID}.0`] }, 'internalizeAction review'],
+    [
+      'a signable transaction',
+      { signableTransaction: { reference: 'AQ==' } },
+      'internalizeAction review'
+    ],
+    ['a sendWith result that is not an object', { sendWithResults: [null] }, 'sendWithResults[0]'],
+    [
+      'a malformed sendWith txid',
+      { sendWithResults: [{ txid: 'nope', status: 'failed' }] },
+      'sendWithResults[0].txid'
+    ],
+    [
+      'a sendWith txid for a different transaction',
+      { sendWithResults: [{ txid: VALID_TXID, status: 'failed' }] },
+      'sendWithResults[0].txid'
+    ],
+    [
+      'a duplicate sendWith txid',
+      {
+        sendWithResults: [
+          { txid: MINIMAL_TXID, status: 'failed' },
+          { txid: MINIMAL_TXID.toUpperCase(), status: 'sending' }
+        ]
+      },
+      'sendWithResults[1].txid'
+    ],
+    [
+      'an unsupported sendWith status',
+      { sendWithResults: [{ txid: MINIMAL_TXID, status: 'doubleSpend' }] },
+      'sendWithResults[0].status'
+    ]
+  ])('rejects an internalizeAction review with %s', async (_name, changes, message) => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: MINIMAL_TXID, status: 'serviceError' }],
+      sendWithResults: [{ txid: MINIMAL_TXID, status: 'failed' }],
+      txid: MINIMAL_TXID,
+      ...changes
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client.internalizeAction(internalizeRequest).catch(caught => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.message).toContain(message)
+  })
+
+  it('rejects an internalizeAction review with too many sendWith results', async () => {
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: MINIMAL_TXID, status: 'serviceError' }],
+      sendWithResults: Array.from({ length: 1002 }, () => ({
+        txid: MINIMAL_TXID,
+        status: 'failed'
+      })),
+      txid: MINIMAL_TXID
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    await expect(client.internalizeAction(internalizeRequest)).rejects.toThrow('sendWithResults')
+  })
+
+  it('rejects an internalizeAction review when the submitted transaction is replaced', async () => {
+    let respond: (value: unknown) => void = () => {}
+    const mockFetch = jest.fn().mockImplementation(
+      () =>
+        new Promise(resolve => {
+          respond = resolve
+        })
+    )
+    const client = makeClient(mockFetch)
+    const args = {
+      ...internalizeRequest,
+      tx: [...MINIMAL_BEEF]
+    }
+    const pending = client.internalizeAction(args)
+    args.tx = [1, 2, 3]
+    respond({
+      ok: false,
+      status: 400,
+      json: () =>
+        Promise.resolve({
+          isError: true,
+          code: 5,
+          reviewActionResults: [{ txid: MINIMAL_TXID, status: 'serviceError' }],
+          sendWithResults: [],
+          txid: MINIMAL_TXID
+        })
+    })
+
+    const error = await pending.catch(caught => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.message).toContain('txid')
+  })
+
+  it('binds a createAction review to a requested sendWith transaction', async () => {
+    const other = 'cd'.repeat(32)
+    const errorBody = {
+      isError: true,
+      code: 5,
+      reviewActionResults: [{ txid: other, status: 'invalidTx' }],
+      sendWithResults: [{ txid: other, status: 'failed' }],
+      txid: VALID_TXID
+    }
+    const client = makeClient(makeFetch(errorBody, { ok: false, status: 400 }))
+
+    const error = await client
+      .createAction({
+        description: 'hello world',
+        options: { sendWith: [other] }
+      })
+      .catch(caught => caught)
+
+    expect(error).toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.reviewActionResults).toEqual(errorBody.reviewActionResults)
+  })
+
   it('binds reviewed transaction IDs to the returned action and requested batch', async () => {
     const errorBody = {
       isError: true,
