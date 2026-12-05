@@ -97,7 +97,8 @@ async function rootDirectory(filename, expected) {
  * fixtures. Root UID, actual target and immutable registry are read internally.
  * POSIX/root ownership is not a Darwin ACL verdict; the ordinary wallet actor
  * must subsequently use the original SDK protected-path checks and contracts.
- * Failed files remain as evidence; this function never unlinks a pathname.
+ * A failed copy stays inside a root-only staging directory. The final name
+ * is reserved exclusively after the staged bytes and mode are verified.
  * @param {string} source @param {string} directory */
 async function copyPinnedRootOwnedExecutable(source, directory) {
   if (retained.size !== 0) throw new Error('Original root native installation descriptors remain retained')
@@ -135,10 +136,15 @@ async function copyPinnedRootOwnedExecutable(source, directory) {
     )
       throw new Error('Root native preparation requires its immutable exact source file')
     await rootDirectory(directory, originalDirectory)
+    const stage = await fs.mkdtemp(path.join(directory, '.native-copy-'))
+    const stageIdentity = await rootDirectory(stage)
+    if ((stageIdentity.mode & 0o777n) !== 0o700n)
+      throw new Error('Root native preparation staging directory is not owner-only')
+    const staged = path.join(stage, 'native-contract')
     const output = await fs.open(
-      destination,
+      staged,
       constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      0o500
+      0o555
     )
     handles.add(output)
     const created = await output.stat({ bigint: true }),
@@ -172,7 +178,7 @@ async function copyPinnedRootOwnedExecutable(source, directory) {
       copied.size !== BigInt(pin.bytes) ||
       copied.dev !== created.dev ||
       copied.ino !== created.ino ||
-      (copied.mode & 0o777n) !== 0o500n
+      (copied.mode & 0o777n) !== 0o555n
     )
       throw new Error('Root native preparation exclusive target identity differs')
     const posthash = crypto.createHash('sha256')
@@ -186,8 +192,12 @@ async function copyPinnedRootOwnedExecutable(source, directory) {
       throw new Error('Root native preparation actual target bytes differ')
     await output.sync()
     await rootDirectory(directory, originalDirectory)
-    await output.chmod(0o555)
-    await output.sync()
+    await rootDirectory(stage, stageIdentity)
+    if (!same(await fs.lstat(staged, { bigint: true }), copied, fileFields))
+      throw new Error('Root native preparation staged file identity differs')
+    await fs.link(staged, destination)
+    await fs.unlink(staged)
+    await fs.rmdir(stage)
     await parent.sync()
     await rootDirectory(directory, originalDirectory)
     const actual = await fs.lstat(destination, { bigint: true }),
