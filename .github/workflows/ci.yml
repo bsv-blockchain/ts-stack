@@ -88,6 +88,9 @@ jobs:
       - name: Enforce persistent dependency and release governance
         run: node scripts/dependency-release-governance.mjs check
 
+      - name: Verify third-party license evidence and notices
+        run: node scripts/third-party-license-policy.mjs
+
       - name: Report dependency review evidence
         if: github.event_name == 'pull_request'
         env:
