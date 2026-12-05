@@ -509,11 +509,11 @@
     {
       "id": "bdk-wasm",
       "name": "Bitcoin Development Kit (BDK)",
-      "version": "1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix a70c1d9f12b08fe923a8483d8ec0aa7418fc0571",
+      "version": "1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix 1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9",
       "licenseExpression": "LicenseRef-Open-BSV-License-Legacy AND MIT",
       "licenseText": "bdk-1.2.2",
       "copyright": ["Copyright holders listed in the accompanying BDK license"],
-      "source": "https://github.com/ty-everett/bdk/tree/a70c1d9f12b08fe923a8483d8ec0aa7418fc0571",
+      "source": "https://github.com/ty-everett/bdk/tree/1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9",
       "incorporation": "compiled into bundled JavaScript and WebAssembly",
       "paths": ["packages/verifast/src/wasm"]
     },

@@ -202,7 +202,7 @@ the SDK implementation. Worker scheduling and its internal table-snapshot ABI
 remain in the full ESM/worker artifact, so the classic path ships only the
 public typed verifier and cryptography APIs. The build rejects a complete
 classic-script payload over 300,000 bytes, counting both loaders and WASM; the
-current payload is 274,065 bytes. Exact-tarball browser checks additionally
+current payload is 294,978 bytes. Exact-tarball browser checks additionally
 enforce raw, gzip, and Brotli Vite, esbuild, and complete classic-payload
 budgets.
 
@@ -239,16 +239,16 @@ names throw rather than being ignored.
 
 The bundled module is built from BDK 1.4.0 at `bitcoin-sv/bdk` commit
 `1031c948c0043de322fc817cd35bcc6ff67d8421`, with the upstream WASM build fix at
-`a70c1d9f12b08fe923a8483d8ec0aa7418fc0571`, plus Bitcoin SV Node v1.2.3
+`1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9`, plus Bitcoin SV Node v1.2.3
 commit `6504a3aff65ba97c0f6c80962b033e35ecbfed4b`, Emscripten 4.0.23, and Boost
 1.85.0. The verifier-only target does not link OpenSSL. The main and classic
 WASM binaries have SHA-256 hashes
-`53f7e3621745aefcffb2486b08ca0a943cb9e7526711bd011bd68f8cda4907f9` and
-`1df3dc7b549f3b985dbdafde67bbbf613bcd5c3c8bc10da56dcf11b858dc42a9`;
+`baf12858d1f2286085a9c1053e65347f8f7e25e5d00ffe0ebf34ce232a006b1c` and
+`4c86b7b60ca7ab0d057013476d01f1fa7365fc08f2945649350d89a309693228`;
 the build verifies every pinned generated artifact before copying it. BDK's
 `module/typesbdk/wasm/build.sh` performs the build from separate BDK and node
-source trees. The WASM build uses native WebAssembly exception handling
-to preserve structured Script errors. Run `ctest --output-on-failure` from the resulting
+source trees. The core and JavaScript binding use the same exception mode
+to preserve structured Script errors on existing runtimes. Run `ctest --output-on-failure` from the resulting
 `build-wasm` directory to check the optimized payload, libsecp256k1, and
 the Node ESM, browser ESM, full UMD, and slim UMD ABIs. This package ships
 the full Node and browser WASM and the slim classic-script WASM.

@@ -22,11 +22,11 @@ blocked while any item marked `required` remains unresolved.
 - **2026-stack-license-uniformization-authority — cleared:** The uniformization changed 107 total paths, including 55 license or policy texts; all 28 preexisting license/policy files are inventoried and every prior grant remains scoped to its snapshot code, so no blanket retroactive relicensing authority is relied upon.
   Accepted evidence: governance/license-continuity.json, governance/license-evidence/pre-uniformization-root-policy.md, and the nine hash-pinned historical Open BSV texts.
 
-## Bitcoin Development Kit (BDK) (1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix a70c1d9f12b08fe923a8483d8ec0aa7418fc0571)
+## Bitcoin Development Kit (BDK) (1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix 1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9)
 
 - License: `LicenseRef-Open-BSV-License-Legacy AND MIT`
 - Use in this stack: compiled into bundled JavaScript and WebAssembly
-- Upstream: https://github.com/ty-everett/bdk/tree/a70c1d9f12b08fe923a8483d8ec0aa7418fc0571
+- Upstream: https://github.com/ty-everett/bdk/tree/1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9
 - License text: [bdk-1.2.2.txt](./LICENSES/bdk-1.2.2.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
