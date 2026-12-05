@@ -62,7 +62,7 @@ type RemoteTransaction = {
 type Block = { height: number; tx: string[] }
 
 test(
-  'direct BSV checkout recovers an exact mined payment into persistent wallet storage without client retry',
+  'direct BSV checkout recovers one credit through a lost processor reply, conflicting spend and re-inclusion',
   {
     timeout: 240_000
   },
@@ -426,9 +426,9 @@ test(
       },
       async spend(id, vout) {
         if (rpc('gettxout', id, vout)) return 'unspent'
-        // This bounded fixture has a single competing subject in its last block.
+        // The fixture only puts its payment in the current block or mempool.
         const block = json<Block>('getblock', await view())
-        for (const candidate of block.tx.slice(1)) {
+        for (const candidate of [...block.tx.slice(1), ...json<string[]>('getrawmempool')]) {
           const actual = json<RemoteTransaction>('getrawtransaction', candidate, 1)
           if (actual.vin.some(input => input.txid === id && input.vout === vout))
             return { spender: candidate }
@@ -503,5 +503,57 @@ test(
       (await recovered.process(payer, { op: 'status', code, attempt })).state,
       'accepted'
     )
+    const originalBlock = rpc('getbestblockhash')
+    const originalTime = json<{ time: number }>('getblockheader', originalBlock).time
+    const proof = inclusion(txid)
+    assert(proof && (await proof.verify(txid, tracker)))
+    rpc('invalidateblock', originalBlock)
+    assert.equal(await proof.verify(txid, tracker), false)
+    assert.equal(inclusion(txid), undefined)
+    assert.deepEqual(await ports.processor.status(txid), { accepted: txid })
+
+    const competing = new Transaction(
+      1,
+      [
+        {
+          sourceTransaction: funds.tx,
+          sourceOutputIndex: funds.vout,
+          sequence: 0xffffffff,
+          unlockingScriptTemplate: new P2PKH().unlock(payerKey)
+        }
+      ],
+      [{ satoshis: 949_999, lockingScript: lock(child) }],
+      0
+    )
+    await competing.sign()
+    assert.throws(
+      () => rpc('sendrawtransaction', competing.toHex(), 'true'),
+      (error: NodeJS.ErrnoException & { stderr?: string }) =>
+        /txn-mempool-conflict|missing inputs|bad-txns-inputs-spent/i.test(
+          error.stderr ?? error.message
+        )
+    )
+    assert.equal(observedTransaction(competing.id('hex')), undefined)
+    assert.deepEqual(
+      await recovered.recoverPending(16, error => {
+        throw error
+      }),
+      { checked: 1, failed: 0 }
+    )
+    assert.equal((await wallet.listOutputs({ basket: 'default' })).totalOutputs, 1)
+
+    rpc('setmocktime', originalTime + 1)
+    rpc('generate', 1)
+    assert.notEqual(rpc('getbestblockhash'), originalBlock)
+    const replacement = inclusion(txid)
+    assert(replacement && (await replacement.verify(txid, tracker)))
+    assert.deepEqual(
+      await recovered.recoverPending(16, error => {
+        throw error
+      }),
+      { checked: 1, failed: 0 }
+    )
+    assert.equal((await wallet.listOutputs({ basket: 'default' })).totalOutputs, 1)
+    assert.equal(dispatches, 1)
   }
 )
