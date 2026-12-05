@@ -60,7 +60,6 @@ function packageRootCandidates(name) {
 }
 
 function resolvePackageRoot(component) {
-  const matches = []
   for (const manifest of packageRootCandidates(component.name)) {
     if (!fs.existsSync(manifest)) continue
     let candidate
@@ -70,10 +69,10 @@ function resolvePackageRoot(component) {
       continue
     }
     if (candidate.name === component.name && candidate.version === component.version) {
-      matches.push(path.dirname(manifest))
+      return path.dirname(manifest)
     }
   }
-  return [...new Set(matches)][0]
+  return undefined
 }
 
 function packageForSource(mapFile, source) {
