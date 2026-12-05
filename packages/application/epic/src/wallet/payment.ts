@@ -384,6 +384,10 @@ export async function buildProtectedPayment(
     r.scheme === 'epic' || reservation.expectedBeneficiary !== undefined
       ? verifyEpicBeneficiary(reservation.expectedBeneficiary, payee, terms.url)
       : undefined
+  const reviewBeneficiary = {
+    beneficiary: hex(payee),
+    ...(expected ? { beneficiaryName: expected.displayName } : {})
+  }
   const { lock, receipt, extra } = await beneficiaryOutput(
     client,
     mode,
@@ -469,8 +473,7 @@ export async function buildProtectedPayment(
     await reservation.approve({
       tx,
       receipt,
-      beneficiary: hex(payee),
-      ...(expected ? { beneficiaryName: expected.displayName } : {}),
+      ...reviewBeneficiary,
       asset,
       amount: reservation.amount,
       fee: cost

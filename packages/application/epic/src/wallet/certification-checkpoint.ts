@@ -20,21 +20,27 @@ export class EpicJournalCertificationCheckpoint implements EpicRegisterCheckpoin
 
   async observe(next: EpicRegisterCheckpoint): Promise<boolean> {
     if (!valid(next)) return false
+    const encoded = new TextEncoder().encode(JSON.stringify(next))
     for (;;) {
-      const revision = await this.store.tail(stream)
-      if (revision !== 0) {
-        const [bytes] = await this.store.read(stream, revision - 1, 1)
-        if (!bytes) return false
-        const previous = JSON.parse(new TextDecoder().decode(bytes)) as EpicRegisterCheckpoint
-        if (!valid(previous) || previous.epoch > next.epoch) return false
-        if (previous.epoch === next.epoch) {
-          // Ensure another process did not advance the watermark while we read it.
-          if ((await this.store.tail(stream)) !== revision) continue
-          return previous.digest === next.digest
-        }
+      const current = await this.read()
+      if (!current) return false
+      const { revision, record } = current
+      if (record && record.epoch > next.epoch) return false
+      if (record?.epoch === next.epoch) {
+        // Recheck the revision so another process cannot advance our observed watermark.
+        if ((await this.store.tail(stream)) !== revision) continue
+        return record.digest === next.digest
       }
-      const bytes = new TextEncoder().encode(JSON.stringify(next))
-      if (await this.store.append(stream, revision, bytes)) return true
+      if (await this.store.append(stream, revision, encoded)) return true
     }
+  }
+
+  private async read(): Promise<{ revision: number; record?: EpicRegisterCheckpoint } | undefined> {
+    const revision = await this.store.tail(stream)
+    if (revision === 0) return { revision }
+    const [bytes] = await this.store.read(stream, revision - 1, 1)
+    if (!bytes) return undefined
+    const record = JSON.parse(new TextDecoder().decode(bytes)) as EpicRegisterCheckpoint
+    return valid(record) ? { revision, record } : undefined
   }
 }

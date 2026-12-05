@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { EpicCheckout } from '../src/server/index.js'
 import { SqliteAttemptStore } from '../src/server/sqlite.js'
 
 const fixture = fileURLToPath(new URL('./fixtures/checkout-crash.ts', import.meta.url))
@@ -89,7 +90,6 @@ test('retention compacts expired legacy evidence and keeps the pending claim and
   run(dir, 'submit', 'claimed')
   const store = new SqliteAttemptStore(join(dir, 'claims.sqlite'), new Uint8Array(32).fill(3))
   t.after(() => store.close())
-  const { EpicCheckout } = await import('../src/server/index.js')
   const checkout = new EpicCheckout({
     store,
     chain: new Uint8Array(32).fill(7),
@@ -152,3 +152,68 @@ test('retention compacts expired legacy evidence and keeps the pending claim and
   assert.equal(journal.guard?.claimed, true)
   assert.deepEqual(journal.signed, Uint8Array.of(17, 23, 42))
 })
+
+test(
+  'supervised recovery repeats and drains an in-flight cycle before shutdown',
+  { timeout: 2_000 },
+  async t => {
+    const store = new SqliteAttemptStore(':memory:')
+    t.after(() => store.close())
+    const checkout = new EpicCheckout({
+      store,
+      scheme: 'epic-unsafe',
+      chain: new Uint8Array(32),
+      now: () => 100,
+      backend: {
+        resolve: async () => {
+          throw Error('unexpected resolve')
+        },
+        authorize: async () => {
+          throw Error('unexpected authorize')
+        },
+        preflight: async () => {
+          throw Error('unexpected preflight')
+        },
+        publishOrRecover: async () => {
+          throw Error('unexpected publish')
+        }
+      }
+    })
+    const clock = new AbortController()
+    let enter!: () => void, release!: () => void
+    const entered = new Promise<void>(resolve => {
+        enter = resolve
+      }),
+      running = new Promise<void>(resolve => {
+        release = resolve
+      })
+    let cycles = 0,
+      stopped = false
+    checkout.recoverPending = async () => {
+      if (++cycles === 2) {
+        enter()
+        await running
+      }
+      return { checked: 0, failed: 0 }
+    }
+    const done = checkout
+      .runRecovery({
+        signal: clock.signal,
+        onError: error => {
+          throw error
+        },
+        intervalMs: 5,
+        retentionCutoff: () => 99
+      })
+      .then(() => {
+        stopped = true
+      })
+    await entered
+    clock.abort()
+    await Promise.resolve()
+    assert.equal(stopped, false)
+    release()
+    await done
+    assert.equal(cycles, 2)
+  }
+)

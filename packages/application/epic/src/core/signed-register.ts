@@ -7,7 +7,7 @@ const isi = 'ISI-7@0.1.0'
 const maxBytes = 4_000_000
 const maxDecisions = 4096
 const maxLifetime = 86_400
-const roles = [
+const roles = new Set([
   'issuer',
   'payer',
   'receiver',
@@ -18,8 +18,8 @@ const roles = [
   'taker',
   'verifier',
   'overlay'
-]
-const modes = [
+])
+const modes = new Set([
   'direct',
   'facilitated',
   'public',
@@ -28,7 +28,7 @@ const modes = [
   'basic',
   'once',
   'disclosure'
-]
+])
 const profilePattern =
   /^https:\/\/brc\.dev\/epic\/v1\/(?:bsv-pay|bsv-invoice|1color-invoice|intrinsic-tip|expiring-pay|legacy-address|swap-offer|auction|crowdfund|fixed-key-invoice)$/
 const digestPattern = /^[a-f0-9]{64}$/
@@ -92,12 +92,13 @@ function canonicalObject<T extends object>(bytes: Uint8Array, fields: string): T
 
 function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
   check(typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value), 'invalid register base64url')
-  const decoded = atob(value.replace(/-/g, '+').replace(/_/g, '/'))
+  const decoded = atob(value.replaceAll('-', '+').replaceAll('_', '/'))
+  const unpaddedLength = Math.ceil((decoded.length * 4) / 3)
   check(
-    btoa(decoded).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === value,
+    btoa(decoded).slice(0, unpaddedLength).replaceAll('+', '-').replaceAll('/', '_') === value,
     'noncanonical register base64url'
   )
-  return Uint8Array.from(decoded, char => char.charCodeAt(0))
+  return Uint8Array.from(decoded, char => char.codePointAt(0)!)
 }
 
 function subjectKey(d: CertificationDecision): string {
@@ -130,12 +131,12 @@ function validatePayload(payload: RegisterPayload, minimumEpoch: number, now: nu
         digestPattern.test(d.artifactDigest) &&
         typeof d.evidenceDigest === 'string' &&
         digestPattern.test(d.evidenceDigest) &&
-        roles.includes(d.role) &&
+        roles.has(d.role) &&
         typeof d.profile === 'string' &&
         profilePattern.test(d.profile) &&
         Array.isArray(d.modes) &&
         d.modes.length === 1 &&
-        modes.includes(d.modes[0]) &&
+        modes.has(d.modes[0]) &&
         d.isi === isi &&
         integer(d.epoch) &&
         d.epoch <= payload.epoch &&

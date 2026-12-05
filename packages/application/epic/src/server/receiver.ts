@@ -712,6 +712,23 @@ export class EpicReceiverBackend implements CheckoutBackend {
     const status = await this.ports.processor.status(id)
     return typeof status === 'object' && status.accepted === id
   }
+  private async observePublication(
+    tx: Transaction,
+    id: string
+  ): Promise<'observed' | 'absent' | 'uncertain'> {
+    const { chain, processor } = this.ports
+    if (tx.merklePath && (await tx.merklePath.verify(id, chain))) return 'observed'
+    const current = await this.ports.inclusion?.(id)
+    if (current && (await current.verify(id, chain))) {
+      tx.merklePath = current
+      return 'observed'
+    }
+    tx.merklePath = undefined
+    const status = await processor.status(id)
+    if (status === 'absent') return 'absent'
+    return typeof status === 'object' && status.accepted === id ? 'observed' : 'uncertain'
+  }
+
   async publishOrRecover(claim: Claim): Promise<'pending' | 'accepted' | 'delivered'> {
     const { body, tx, receipt } = parseDelivery(claim.delivery),
       id = tx.id('hex')
@@ -722,20 +739,9 @@ export class EpicReceiverBackend implements CheckoutBackend {
     const terms: CheckoutTerms = { ...claim, option: false }
     const { ports } = this
     const anchor = await lifecycle(body, tx, claim.payer, claim.until, ports.lifecycleNetwork)
-    const existing = tx.merklePath
-    let mined = existing !== undefined && (await existing.verify(id, ports.chain))
-    if (!mined && ports.inclusion) {
-      const current = await ports.inclusion(id)
-      if (current && (await current.verify(id, ports.chain))) {
-        tx.merklePath = current
-        mined = true
-      }
-    }
-    if (!mined) tx.merklePath = undefined
-    const status = mined ? 'absent' : await ports.processor.status(id)
-    if (!mined && (status === 'unknown' || (typeof status === 'object' && status.accepted !== id)))
-      return 'pending'
-    const observed = mined || typeof status === 'object'
+    const observation = await this.observePublication(tx, id)
+    if (observation === 'uncertain') return 'pending'
+    const observed = observation === 'observed'
     if (!observed && (claim.reconcileOnly || this.now() >= claim.until)) return 'pending'
     await this.inspect(tx, terms, anchor, true, observed)
     const output = await paymentOutput(ports, terms, claim.payer, tx, receipt)
