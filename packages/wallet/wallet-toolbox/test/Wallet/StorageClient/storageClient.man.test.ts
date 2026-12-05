@@ -1,5 +1,6 @@
 import { sdk, StorageClient } from '../../../src/index.all'
 import { _tu, TestWalletOnly } from '../../utils/TestUtilsWalletStorage'
+import { remoteStorageUrl } from '../../../src/utility/remoteStorageUrl'
 
 /**
  * WARNING: This test hangs the commit to master automated test run cycle if included in regular tests...
@@ -30,7 +31,7 @@ describe('walletStorageClient test', () => {
 
     {
       const backupCount = storage.getBackupStores().length
-      const client = new StorageClient(wallet, 'https://staging-storage.babbage.systems')
+      const client = new StorageClient(wallet, remoteStorageUrl(wallet.chain, 'endpointUrl'))
       await storage.addWalletStorageProvider(client)
       expect(storage.getBackupStores()).toHaveLength(backupCount + 1)
       const log = await storage.updateBackups()
@@ -41,8 +42,7 @@ describe('walletStorageClient test', () => {
 
   test('2 create storage client backup for test wallet', async () => {
     const ctx = await _tu.createTestWalletWithStorageClient({
-      rootKeyHex: '1'.repeat(64),
-      endpointUrl: 'https://staging-storage.babbage.systems'
+      rootKeyHex: '1'.repeat(64)
     })
     ctxs.push(ctx)
     const { wallet: _wallet, storage } = ctx
