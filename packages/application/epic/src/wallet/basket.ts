@@ -36,7 +36,7 @@ export class EpicBasket {
     return this.prefix + scheme + ' ' + Utils.toHex(digest)
   }
 
-  async save(reference: EpicCodeReference): Promise<string> {
+  async save(reference: EpicCodeReference, selectProfile = false): Promise<string> {
     const { digest, scheme } = decodeCode(reference.code)
     const normal = {
       code: encodeCode(digest, scheme),
@@ -47,8 +47,11 @@ export class EpicBasket {
     const key = this.key(normal.code)
     const previous = await this.kv.get(key)
     const serialized = JSON.stringify(normal)
-    if (previous !== undefined && previous !== serialized)
-      throw new Error('Conflicting saved EPIC reference')
+    if (previous !== undefined && previous !== serialized) {
+      const saved = JSON.parse(previous) as EpicCodeReference
+      if (!selectProfile || saved.code !== normal.code || saved.issuerTxid !== normal.issuerTxid)
+        throw new Error('Conflicting saved EPIC reference')
+    }
     return await this.kv.set(key, serialized)
   }
 

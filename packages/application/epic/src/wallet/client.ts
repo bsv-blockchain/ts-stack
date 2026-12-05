@@ -186,10 +186,10 @@ export class EpicWalletClient {
     role = 'payer'
   ): Promise<EpicResolved> {
     const { scheme, digest } = decodeCode(input)
-    check(
-      scheme === 'epic-unsafe' || this.options.certification,
-      'certification required before production lookup'
-    )
+    if (scheme === 'epic') {
+      check(selected !== undefined, 'select an EPIC profile before production lookup')
+      await requireScope(this.options.certification, scheme, selected, role, mode)
+    }
     const code = encodeCode(digest, scheme)
     let tx: Transaction | undefined
     if (this.options.verifyCachedIntrinsic) {
@@ -244,11 +244,14 @@ export class EpicWalletClient {
           detail: { beef: Uint8Array.from(r.tx.toAtomicBEEF()) }
         })
     }
-    const ref = await this.basket.save({
-      code: r.code,
-      issuerTxid: r.tx.id('hex'),
-      profile: choices(r.registration.payload.p)[0].profile as string
-    })
+    const ref = await this.basket.save(
+      {
+        code: r.code,
+        issuerTxid: r.tx.id('hex'),
+        profile: r.profile
+      },
+      true
+    )
     return ref
   }
 
@@ -534,7 +537,9 @@ export class EpicWalletClient {
       )
     if (!reconcileOnly) {
       await this.issuerScopes(scheme, choices(r.payload.p))
-      await this.basket.save({ code, issuerTxid: signed.txid, profile })
+      const saved = await this.basket.find(code)
+      check(!saved || saved.issuerTxid === signed.txid, 'conflicting saved EPIC issuance')
+      if (!saved) await this.basket.save({ code, issuerTxid: signed.txid, profile })
     }
     return signed.txid
   }

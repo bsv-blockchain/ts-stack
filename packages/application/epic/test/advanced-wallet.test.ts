@@ -1,3 +1,4 @@
+import { fixtureCertification } from './fixture-certification.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
@@ -69,7 +70,18 @@ test('BRC-100 economic actions persist signed bid, pledge and fill artifacts; fe
     store,
     wallet: root as unknown as WalletInterface,
     chain: { genesis, branch: 'fixture-a' },
-    certification: { authorize: async () => certified },
+    certification: fixtureCertification(
+      [
+        ...['onchain', 'basic', 'once'].map(mode => ({
+          profile: base + 'crowdfund',
+          role: 'contributor',
+          mode
+        })),
+        { profile: base + 'auction', role: 'bidder', mode: 'onchain' },
+        { profile: base + 'swap-offer', role: 'taker', mode: 'direct' }
+      ],
+      () => certified
+    ),
     async verify(tx: Transaction) {
       assert.ok([...regs.values()].some(t => t.id('hex') === tx.id('hex')))
     },

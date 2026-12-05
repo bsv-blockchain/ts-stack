@@ -9,11 +9,11 @@ In a TS Stack workspace use `@bsv/epic: workspace:^` and a compatible `@bsv/sdk`
 ```ts
 import { decodeCode, encodeCode } from '@bsv/epic'
 
-const { scheme, digest } = decodeCode('epic-unsafe:fbCRMdHGCwQxEos99FNqVcgfPK')
+const { scheme, digest } = decodeCode('epic-unsafe:6pAawKp4tJXTqnPF6v7oenjrUq')
 const canonical = encodeCode(digest, scheme)
 ```
 
-Use the entire URI for QR or clipboard sharing. Binary QR is reserved for certified deployments. Codecs can manipulate conformance fixtures in isolation. Interactive development uses `epic-unsafe:`. A production host needs a current TPNIL decision for its own artifact, profile, role and enabled modes. Configure `RegisterCertificationGate` with an authenticated register and a durable monotonic epoch store. The SDK does not confer certification on its host.
+Use the entire URI for QR or clipboard sharing. Binary QR is reserved for certified deployments. Codecs can manipulate conformance fixtures in isolation. Interactive development uses `epic-unsafe:`. A production host needs a current TPNIL decision for its own artifact, profile, role and enabled modes. Configure `SignedEpicCertificationGate` with the independently pinned [TPNIL ISI-7 register and trust anchor](https://github.com/p2ppsr/interop/pull/28). The SDK checks Ed25519 signatures, exact artifact and scope, freshness, and the monotonic register checkpoint before dispatching production actions. Use `EpicJournalCertificationCheckpoint` with a dedicated durable SQLite or IndexedDB store. Preserve the checkpoint across restarts, trust-root changes and recovery from application backups. The TPNIL companion proposal contains a laboratory self-test vector. Deployments need a separately approved trust anchor, signed live decisions and assessed host integrations.
 
 ## Wallet integration
 
@@ -43,7 +43,7 @@ Use `basket.page()` to enumerate references and `basket.forget(code)` to remove 
 
 For issuance, reserve an input with `createAnchor`, use its serialized outpoint as `c`, choose the profile fields and script suffix, and pass the complete plan to `issue`. Persist the attempt before the first wallet call. `publishIssued` submits the exact issuance. After an uncertain publication use the stored transaction and admission evidence. For a private or public addressed invoice, `InvoiceIntroduction` and `WalletInvoiceIssuer` reserve a stable input and handle the payer's authenticated viewing-key exchange. Generate separate invoice-scoped recovery keys and protect them before publishing.
 
-For ordinary checkout construct the wallet-side `EpicCheckoutClient` with the wallet client, a public-only transport and a BRC-177 lifecycle source. The application approves the resolved beneficiary, route, amount, asset, actual input set, outputs and fee. Call `prepare`, `sign`, and `reconcile(code, attempt, 'submit')` in sequence. Save the attempt ID. On a lost response, call `reconcile(code, attempt, 'status')` on the original route. The wallet can handle `pending`, `delivered`, and `accepted` separately. Show confirmation only after independently checking block inclusion. A confidential invoice uses `openInvoiceOption` with its saved viewer, the authenticated merchant and the original issuance context.
+For ordinary checkout construct `EpicCheckoutClient` with a BRC-177 lifecycle source and `createNodeEpicFetch()` on Node, or `createPlatformEpicFetch(socket)` over an assessed native socket bridge. The bridge resolves all addresses, pins its connection to the approved public set, and validates TLS for the original hostname. Production checkout also requires an independent `expectedBeneficiary` with the intended identity, display name, and approved origins. Obtain those from an authenticated directory, local contact or separate channel before scanning. The application approves the resolved beneficiary, route, amount, asset, actual input set, outputs and fee. Call `prepare`, `sign`, and `reconcile(code, attempt, 'submit')` in sequence. Save the attempt ID. On a lost response, call `reconcile(code, attempt, 'status')` on the original route. The wallet can handle `pending`, `delivered`, and `accepted` separately. Show confirmation only after independently checking block inclusion. A confidential invoice uses `openInvoiceOption` with its saved viewer, the authenticated merchant and the original issuance context.
 
 The [wallet integration guide](src/wallet/README.md) covers private introductions, BRC-207 funding, custody and crash recovery.
 
@@ -55,7 +55,7 @@ The [wallet integration guide](src/wallet/README.md) covers private introduction
 | BSV Invoice       | Exact amount, designated payer, one-of-two marker settlement or unilateral merchant cancellation.                                                                     |
 | 1Color Invoice    | The same invoice flow with exact units, custody, lineage and admission of the specified asset.                                                                        |
 | Intrinsic Tip     | An archived one-satoshi burn offers BSV and/or particular 1Color assets. Check which assets the issuer actually listed.                                               |
-| Expiring Pay      | Reject fresh approvals, signing and publication at the exclusive cutoff. Continue reconciling earlier releases.                                                       |
+| Expiring Pay      | Reject fresh approvals, signing and publication at the exclusive cutoff. Continue reconciling earlier releases. Exported signatures remain valid after expiry.        |
 | Legacy Address    | `signChainPayment` and `publishChainPayment` apply BRC-234 stage and current spendability checks on every release. The receiver can use chain scanning.               |
 | Swap Offer        | Construct and verify both legs, sign a whole fill, retain exact owner jobs and reconcile a single final BEEF. Covers token/token and either BSV leg.                  |
 | Auction           | Reconstruct confirmed escrow and public bid history, verify the 1Color lot independently, fund a BSV bid with its prior refund, and close after the committed height. |

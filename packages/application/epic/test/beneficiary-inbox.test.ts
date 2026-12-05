@@ -1,3 +1,4 @@
+import { fixtureCertification } from './fixture-certification.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
@@ -71,11 +72,10 @@ test('beneficiary validates partial reads, exact BEEF subject and durable credit
     replyDropped = true,
     proof: Uint8Array | undefined
   let original = delivery
-  const gate = {
-    async authorize() {
-      return approved
-    }
-  }
+  const gate = fixtureCertification(
+    [{ profile, role: 'receiver', mode: 'facilitated' }],
+    () => approved
+  )
   const transport = {
     async exchange(m: EpicMap): Promise<EpicMap> {
       if (m.op === 'collect') return { items: [{ ...entry, partial: true }], next: null }

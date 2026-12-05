@@ -22,6 +22,7 @@ import {
   pubkey,
   validateTerms
 } from '../profiles/index.js'
+import { verifyEpicBeneficiary, type EpicBeneficiaryExpectation } from './beneficiary.js'
 import { deriveInvoiceKeys, digest, hex } from '../protocol/invoices.js'
 import {
   actionLabel,
@@ -35,6 +36,7 @@ export interface PaymentReview {
   tx: Transaction
   receipt: EpicMap
   beneficiary: string
+  beneficiaryName?: string
   asset: string
   amount: string
   fee: number
@@ -46,6 +48,7 @@ export interface ReservedPayment {
   attempt: string
   amount: string
   asset: string
+  expectedBeneficiary?: EpicBeneficiaryExpectation
   /** For an addressed invoice, open and authenticate §5.2 options with the protocol helpers. */
   openInvoice?: (resolved: EpicResolved) => Promise<{ terms: EpicMap; q: Uint8Array }>
   /** Present the verified beneficiary, fees, change, and each actual confirmed funding source. */
@@ -377,6 +380,10 @@ export async function buildProtectedPayment(
     terms
   )
   check(mode === verifiedMode, 'receiving mode mismatch')
+  const expected =
+    r.scheme === 'epic' || reservation.expectedBeneficiary !== undefined
+      ? verifyEpicBeneficiary(reservation.expectedBeneficiary, payee, terms.url)
+      : undefined
   const { lock, receipt, extra } = await beneficiaryOutput(
     client,
     mode,
@@ -463,6 +470,7 @@ export async function buildProtectedPayment(
       tx,
       receipt,
       beneficiary: hex(payee),
+      ...(expected ? { beneficiaryName: expected.displayName } : {}),
       asset,
       amount: reservation.amount,
       fee: cost

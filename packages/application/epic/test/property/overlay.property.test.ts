@@ -1,3 +1,4 @@
+import { reusableCancellationSuffix } from '../../src/profiles/index.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fc from 'fast-check'
@@ -32,7 +33,7 @@ test('overlay keys preserve the exact issued digest and reject a registration bo
         const txid = Utils.toHex(Array.from(id)),
           payload = { p, c: outpoint(txid, vout), e: nonce }
         const lockingScript = LockingScript.fromBinary(
-          registrationScript(payload, Uint8Array.of(81))
+          registrationScript(payload, reusableCancellationSuffix(p.payee, payload.c))
         )
         const transaction = new Transaction(
           1,

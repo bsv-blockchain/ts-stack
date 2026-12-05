@@ -12,6 +12,7 @@ import {
   type ChainTracker,
   type InternalizeActionArgs,
   type InternalizeOutput,
+  type MerklePath,
   type WalletInterface,
   type WalletProtocol
 } from '@bsv/sdk'
@@ -53,6 +54,7 @@ type ReceiptWallet = Pick<WalletInterface, 'getPublicKey' | 'internalizeAction'>
 
 /** Every method is scoped to the configured chain. Read operations must consult a synchronized view. */
 export interface ReceiverPorts {
+  /** Atomically deduplicate credits by wallet and exact transaction outpoint, including after a lost reply. */
   wallet: ReceiptWallet
   originator?: string
   lifecycleNetwork: 'mainnet' | 'testnet'
@@ -66,6 +68,8 @@ export interface ReceiverPorts {
     profile: string
   ) => Promise<void>
   chain: ChainTracker
+  /** Obtain fresh evidence for the exact subject even when its saved delivery predates mining. */
+  inclusion?: (txid: string) => Promise<MerklePath | undefined>
   /** Consensus finality includes absolute/relative locks under the current branch's rules. */
   assertFinal: (tx: Transaction) => Promise<void>
   /** An authoritative current UTXO observation; a known spender is named by its exact txid. */
@@ -718,8 +722,17 @@ export class EpicReceiverBackend implements CheckoutBackend {
     const terms: CheckoutTerms = { ...claim, option: false }
     const { ports } = this
     const anchor = await lifecycle(body, tx, claim.payer, claim.until, ports.lifecycleNetwork)
-    const status = await ports.processor.status(id)
-    const mined = tx.merklePath !== undefined && (await tx.merklePath.verify(id, ports.chain))
+    const existing = tx.merklePath
+    let mined = existing !== undefined && (await existing.verify(id, ports.chain))
+    if (!mined && ports.inclusion) {
+      const current = await ports.inclusion(id)
+      if (current && (await current.verify(id, ports.chain))) {
+        tx.merklePath = current
+        mined = true
+      }
+    }
+    if (!mined) tx.merklePath = undefined
+    const status = mined ? 'absent' : await ports.processor.status(id)
     if (!mined && (status === 'unknown' || (typeof status === 'object' && status.accepted !== id)))
       return 'pending'
     const observed = mined || typeof status === 'object'

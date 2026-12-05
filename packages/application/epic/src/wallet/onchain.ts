@@ -12,8 +12,12 @@ import {
   amount,
   invoiceSuffix,
   isAddressed,
+  isReusablePayment,
   profileId,
-  pubkey
+  pubkey,
+  reusableCancellationKeyId,
+  reusableCancellationProtocol,
+  reusableCancellationSuffix
 } from '../profiles/index.js'
 import { deriveInvoiceKeys, digest, hex } from '../protocol/invoices.js'
 import {
@@ -33,6 +37,7 @@ export type ChainPayment =
     }
   | { kind: 'fixed-invoice'; maxWitnessBytes?: number }
   | { kind: 'cancel-invoice'; profile: string; q: Uint8Array; payer: Uint8Array }
+  | { kind: 'cancel-reusable'; profile: string }
 
 export interface OnChainReview {
   maxFee: number
@@ -40,10 +45,17 @@ export interface OnChainReview {
   approve(tx: Transaction, fee: number, registration: EpicResolved): Promise<void>
 }
 
+function isCancellation(plan: ChainPayment): boolean {
+  return plan.kind === 'cancel-invoice' || plan.kind === 'cancel-reusable'
+}
+
 function choice(plan: ChainPayment): string {
   if (plan.kind === 'legacy') return profileId('legacy-address')
   if (plan.kind === 'fixed-invoice') return profileId('fixed-key-invoice')
-  check(isAddressed(plan.profile), 'not an addressed invoice')
+  check(
+    plan.kind === 'cancel-reusable' ? isReusablePayment(plan.profile) : isAddressed(plan.profile),
+    'wrong cancellation profile'
+  )
   return plan.profile
 }
 async function resolveChain(
@@ -55,7 +67,7 @@ async function resolveChain(
     code,
     choice(plan),
     'onchain',
-    plan.kind === 'cancel-invoice' ? 'issuer' : 'payer'
+    isCancellation(plan) ? 'issuer' : 'payer'
   )
   if (plan.kind === 'legacy') eligibleLegacyAddress(r.option.address, await plan.stage())
   return r
@@ -120,23 +132,48 @@ export async function signChainPayment(
       return Promise.resolve(script)
     }
   } else {
-    const keys = await deriveInvoiceKeys(client.wallet, plan.q, pubkey(plan.payer), 'payee')
-    check(
-      compare(invoiceSuffix(keys.settleKey, keys.cancelKey), r.registration.suffix) === 0,
-      'wallet does not control invoice cancellation'
-    )
-    const unlock = new PushDrop(client.wallet, client.originator).unlock(
-      [2, 'epic invoice spend'],
-      Utils.toBase64(Array.from(plan.q)) + ' payee',
-      hex(plan.payer),
-      'all',
-      false,
-      1,
-      r.tx.outputs[0].lockingScript
-    )
-    signers[marker] = async (tx, i) =>
-      new UnlockingScript([{ op: 0 }, ...(await unlock.sign(tx, i)).chunks])
-    witnessLimit = 75
+    const template = new PushDrop(client.wallet, client.originator)
+    const lockingScript = r.tx.outputs[0].lockingScript
+    if (plan.kind === 'cancel-reusable') {
+      const payee = pubkey(r.option.payee)
+      check(
+        hex(payee) === client.identityKey &&
+          compare(
+            reusableCancellationSuffix(payee, r.registration.payload.c),
+            r.registration.suffix
+          ) === 0,
+        'wallet does not control reusable cancellation'
+      )
+      const unlock = template.unlock(
+        reusableCancellationProtocol(),
+        reusableCancellationKeyId(r.registration.payload.c),
+        'anyone',
+        'all',
+        false,
+        1,
+        lockingScript
+      )
+      signers[marker] = (tx, i) => unlock.sign(tx, i)
+      witnessLimit = 74
+    } else {
+      const keys = await deriveInvoiceKeys(client.wallet, plan.q, pubkey(plan.payer), 'payee')
+      check(
+        compare(invoiceSuffix(keys.settleKey, keys.cancelKey), r.registration.suffix) === 0,
+        'wallet does not control invoice cancellation'
+      )
+      const unlock = template.unlock(
+        [2, 'epic invoice spend'],
+        Utils.toBase64(Array.from(plan.q)) + ' payee',
+        hex(plan.payer),
+        'all',
+        false,
+        1,
+        lockingScript
+      )
+      signers[marker] = async (tx, i) =>
+        new UnlockingScript([{ op: 0 }, ...(await unlock.sign(tx, i)).chunks])
+      witnessLimit = 75
+    }
     // One supplied output ensures a valid transaction even for a one-satoshi marker. Any
     // additional change belongs to the funder and is checked during approval.
     const refund = await client.wallet.getPublicKey(
@@ -173,7 +210,7 @@ export async function signChainPayment(
     client.scopes(
       r.scheme,
       r.profile,
-      plan.kind === 'cancel-invoice' ? 'issuer' : 'payer',
+      isCancellation(plan) ? 'issuer' : 'payer',
       walletModes(r.option)
     )
   for (const [point, sign] of Object.entries(signers))
@@ -229,7 +266,7 @@ export async function signChainPayment(
     {
       version: 1,
       lockTime: 0,
-      description: plan.kind === 'cancel-invoice' ? 'Cancel EPIC invoice' : 'Pay EPIC on chain',
+      description: isCancellation(plan) ? 'Cancel EPIC registration' : 'Pay EPIC on chain',
       labels: [actionLabel(attempt)],
       outputs,
       options: { noSend: true, randomizeOutputs: false },
@@ -271,7 +308,9 @@ export async function recoverChainPayment(
     }
   check(
     authorization &&
-      ['legacy', 'fixed-invoice', 'cancel-invoice'].includes(String(authorization.operation)) &&
+      ['legacy', 'fixed-invoice', 'cancel-invoice', 'cancel-reusable'].includes(
+        String(authorization.operation)
+      ) &&
       authorization.template instanceof Uint8Array &&
       compare(templateHash(tx), authorization.template) === 0 &&
       tx.inputs.every(i => i.unlockingScript?.toBinary().length),
@@ -318,7 +357,7 @@ export async function publishChainPayment(
     await client.scopes(
       decodeCode(code).scheme,
       profile,
-      plan.kind === 'cancel-invoice' ? 'issuer' : 'payer',
+      isCancellation(plan) ? 'issuer' : 'payer',
       walletModes(r.option)
     )
     await client.publishSpend(tx, profile)

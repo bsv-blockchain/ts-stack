@@ -54,9 +54,16 @@ export class SqliteAttemptStore implements AttemptStore {
         const index = this.#cipher.id(k)
         upsert.run(index, this.#cipher.seal(index, v))
       }
+      const remove = this.#db.prepare('DELETE FROM epic_checkout WHERE k=?')
       const result = fn({
-        getBytes: k => read('blob/' + k),
+        getBytes: k => {
+          const value = read('blob/' + k)
+          return value && Uint8Array.from(value)
+        },
         putBytes: (k, v) => write('blob/' + k, v),
+        deleteBytes: k => {
+          remove.run(this.#cipher.id('blob/' + k))
+        },
         get: k => {
           const b = read('row/' + k)
           if (!b) return
@@ -64,7 +71,10 @@ export class SqliteAttemptStore implements AttemptStore {
           check(isMap(x), 'invalid journal record')
           return x
         },
-        put: (k, v) => write('row/' + k, encodeLocalCanonical(v))
+        put: (k, v) => write('row/' + k, encodeLocalCanonical(v)),
+        delete: k => {
+          remove.run(this.#cipher.id('row/' + k))
+        }
       })
       check(!(result instanceof Promise), 'store transactions must be synchronous')
       this.#db.exec('COMMIT')

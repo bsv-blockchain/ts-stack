@@ -1,4 +1,4 @@
-import { PublicKey, Utils } from '@bsv/sdk'
+import { KeyDeriver, PublicKey, Utils, type WalletProtocol } from '@bsv/sdk'
 import {
   check,
   compare,
@@ -81,6 +81,35 @@ export function endpointUrl(v: unknown): string {
   )
   return v
 }
+export function isReusablePayment(profile: unknown): boolean {
+  return profile === profileId('bsv-pay') || profile === profileId('expiring-pay')
+}
+
+export function reusableCancellationKeyId(point: Uint8Array): string {
+  return Utils.toBase64(Array.from(bytes(point, 36)))
+}
+
+/** BRC-42/43 public derivation of the issuer's BRC-265 reusable cancellation key. */
+export function reusableCancellationSuffix(payee: Uint8Array, point: Uint8Array): Uint8Array {
+  const anyone = new KeyDeriver('anyone')
+  const identity = Utils.toHex(pubkey(payee))
+  check(identity !== anyone.identityKey, 'public issuer cancellation key')
+  const child = anyone.derivePublicKey(
+    reusableCancellationProtocol(),
+    reusableCancellationKeyId(point),
+    identity
+  )
+  return concat(
+    Uint8Array.of(33),
+    Uint8Array.from(child.encode(true) as number[]),
+    Uint8Array.of(172)
+  )
+}
+
+export function reusableCancellationProtocol(): WalletProtocol {
+  return [2, 'epic reusable cancellation']
+}
+
 export function invoiceSuffix(settle: Uint8Array, cancel: Uint8Array): Uint8Array {
   pubkey(settle)
   pubkey(cancel)

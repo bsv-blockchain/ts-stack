@@ -1,3 +1,8 @@
+import {
+  reusableCancellationKeyId,
+  reusableCancellationProtocol,
+  reusableCancellationSuffix
+} from '../src/profiles/index.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,13 +12,28 @@ import { once } from 'node:events'
 import { test } from 'node:test'
 import { Engine, KnexStorage, KnexStorageMigrations } from '@bsv/overlay'
 import { Setup } from '@bsv/wallet-toolbox'
-import { LockingScript, MerklePath, PrivateKey, Transaction, UnlockingScript } from '@bsv/sdk'
+import {
+  LockingScript,
+  MerklePath,
+  PrivateKey,
+  ProtoWallet,
+  PushDrop,
+  Transaction,
+  UnlockingScript,
+  type WalletInterface
+} from '@bsv/sdk'
 import {
   MemoryJournal,
   type ChainViewResolver,
   type VerificationContext
 } from '@bsv/output-knowledge'
-import { encodeCanonical, registrationScript, outpoint, MAX_PAYLOAD } from '../src/core/index.js'
+import {
+  encodeCanonical,
+  registrationScript,
+  outpoint,
+  readRegistration,
+  MAX_PAYLOAD
+} from '../src/core/index.js'
 import {
   EPIC_TOPIC,
   epicArchiveEntry,
@@ -37,7 +57,7 @@ function issue(intrinsic = false, parent?: Transaction) {
     : { profile: 'https://brc.dev/epic/v1/bsv-pay', ...basic }
   const locking = registrationScript(
     { c: outpoint(source, index), p },
-    intrinsic ? Uint8Array.of(0, 105) : Uint8Array.of(81)
+    intrinsic ? Uint8Array.of(0, 105) : reusableCancellationSuffix(key, outpoint(source, index))
   )
   const tx = new Transaction(
     1,
@@ -59,6 +79,28 @@ function issue(intrinsic = false, parent?: Transaction) {
         { offset: 1, hash: tx.id('hex'), txid: true }
       ]
     ])
+  return tx
+}
+
+async function cancel(parent: Transaction): Promise<Transaction> {
+  const tx = new Transaction(
+    1,
+    [{ sourceTransaction: parent, sourceOutputIndex: 0 }],
+    [{ satoshis: 1, lockingScript: LockingScript.fromBinary([81]) }],
+    0
+  )
+  const wallet = new ProtoWallet(new PrivateKey(5)) as WalletInterface
+  const { payload } = readRegistration(parent)
+  const signer = new PushDrop(wallet).unlock(
+    reusableCancellationProtocol(),
+    reusableCancellationKeyId(payload.c),
+    'anyone',
+    'all',
+    false,
+    1,
+    parent.outputs[0].lockingScript
+  )
+  tx.inputs[0].unlockingScript = await signer.sign(tx, 0)
   return tx
 }
 
@@ -96,12 +138,7 @@ test('topic admission, archival discovery, pending-spend withdrawal, reorg, dura
       'outputIndex'
     ])
     const rev = archive.revision()
-    const spend = new Transaction(
-      1,
-      [{ sourceTransaction: pay, sourceOutputIndex: 0, unlockingScript: new UnlockingScript() }],
-      [{ satoshis: 1, lockingScript: LockingScript.fromBinary([81]) }],
-      0
-    )
+    const spend = await cancel(pay)
     const spendBeef = spend.toAtomicBEEF()
     assert.deepEqual(await manager.identifyAdmissibleOutputs(spendBeef), {
       outputsToAdmit: [],
@@ -191,12 +228,7 @@ test('overlay Engine admits verified issuance and applies a spend-only transacti
     const question = epicLookupQuestion(entry.digest)
     archive.synchronize(archive.revision(), 'engine-current', [])
     assert.equal((await service.answer(question)).outputs.length, 1)
-    const spend = new Transaction(
-      1,
-      [{ sourceTransaction: tx, sourceOutputIndex: 0, unlockingScript: new UnlockingScript() }],
-      [{ satoshis: 1, lockingScript: LockingScript.fromBinary([81]) }],
-      0
-    )
+    const spend = await cancel(tx)
     const spent = await engine.submit(tag(spend))
     assert.deepEqual(spent[EPIC_TOPIC].coinsRemoved, [0])
     archive.synchronize(archive.revision(), 'engine-current', [])
@@ -444,7 +476,7 @@ test('independent index verifies the 8,000,000 byte registration limit and refus
     i: { padding: new Uint8Array(65536) }
   }
   payload.i.padding = new Uint8Array(MAX_PAYLOAD - (encodeCanonical(payload).length - 65536))
-  const script = registrationScript(payload, Uint8Array.of(81))
+  const script = registrationScript(payload, reusableCancellationSuffix(key, payload.c))
   const tx = new Transaction(
     1,
     [{ sourceTXID: source, sourceOutputIndex: 1, unlockingScript: new UnlockingScript() }],

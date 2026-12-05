@@ -14,6 +14,8 @@ interface Delivery {
   vout: number
   beneficiary: string
   delivery: Uint8Array
+  /** Checkout already retains this exact signed artifact in its durable claim. */
+  retainInClaim?: boolean
 }
 function queueKey(namespace: string, code: Uint8Array, peer: string) {
   return namespace + '/inbox/' + hex(code) + '/' + peer
@@ -28,12 +30,22 @@ export function saveDelivery(
     id = inboxId(d.chain, d.code, d.attempt, d.profile, d.txid, d.vout, h)
   const queue = queueKey(namespace, d.code, d.beneficiary),
     key = queue + '/' + hex(id)
+  const deliveryKey = d.retainInClaim ? 'delivery/' + attemptKey : key
   const prior = t.get(key)
   if (prior) {
     check(
       prior.attemptKey === attemptKey && compare(bytes(prior.hash, 32), h) === 0,
       'conflicting delivery'
     )
+    if (d.retainInClaim && prior.deliveryKey !== deliveryKey) {
+      check(
+        compare(digest(t.getBytes(deliveryKey) ?? new Uint8Array()), h) === 0,
+        'missing claimed delivery'
+      )
+      prior.deliveryKey = deliveryKey
+      t.put(key, prior)
+      t.deleteBytes(key)
+    }
     // A new admission after a reorganization requires fresh wallet acceptance.
     // Keep its original cursor and make it discoverable from null again.
     if (prior.acked === true && t.get(attemptKey)?.phase === 'pending') {
@@ -44,10 +56,10 @@ export function saveDelivery(
   }
   const seq = Number(t.get(queue)?.seq ?? 0) + 1
   const item = { id, attempt: d.attempt, profile: d.profile, txid: d.txid, vout: d.vout }
-  t.put(key, { item, hash: h, seq, attemptKey })
+  t.put(key, { item, hash: h, seq, attemptKey, deliveryKey })
   t.put(queue, { seq })
   t.put(queue + '/seq/' + seq, { id })
-  t.putBytes(key, d.delivery)
+  if (!d.retainInClaim) t.putBytes(key, d.delivery)
 }
 function appendDelivery(
   t: AttemptTransaction,
@@ -100,7 +112,16 @@ export async function inboxRequest(
           row.acked !== true &&
           ['delivered', 'accepted'].includes(String(t.get(String(row.attemptKey))?.phase))
         ) {
-          if (!appendDelivery(t, key, row.item, id, items)) break
+          if (
+            !appendDelivery(
+              t,
+              typeof row.deliveryKey === 'string' ? row.deliveryKey : key,
+              row.item,
+              id,
+              items
+            )
+          )
+            break
         }
         last = id
       }
@@ -120,7 +141,7 @@ export async function inboxRequest(
     exact(m, ['op', 'code', 'id'])
     return store.transaction(t => {
       const row = t.get(key),
-        blob = t.getBytes(key)
+        blob = t.getBytes(typeof row?.deliveryKey === 'string' ? row.deliveryKey : key)
       check(
         row &&
           blob &&

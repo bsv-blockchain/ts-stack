@@ -35,6 +35,12 @@ The codec checks encodings and the registration commitment. Resolve liveness and
 - [Overlay indexing, archive recovery and Output Knowledge](src/overlay/README.md)
 - [Receiver publication, 1Color admission and wallet receipt](src/server/RECEIVER.md)
 
+## Production dispatch and fulfillment
+
+A production host initializes `SignedEpicCertificationGate` with its exact artifact digest and an independently provisioned TPNIL trust anchor. Persist the global epoch and signed payload digest before authorizing the profile, role and mode. Reuse the checkpoint after publication-root rotation. The seeded test trust anchor grants only synthetic fixture scope. Browser and mobile clients need an assessed DNS-pinning socket bridge. A production payer selects the profile and mode before looking up an external code.
+
+A merchant defines its confirmation and conflict threshold for each asset and fulfillment class. An `accepted` protocol reply identifies processor acceptance or verified inclusion together with the original wallet credit. A reorganization can change the current outcome. Keep a distinct fulfillment record, reconcile every later revision, and apply idempotent accounting reversals to the exact original credit when required. Expiry governs new publication. External holders may retain and submit previously exported signatures.
+
 ## Authenticated transport deadlines
 
 `EpicEndpointClient(wallet, route, publicFetch, originator, timeouts)` accepts optional `requestTimeoutMs` for the HTTP fetch and response-body read, and `responseTimeoutMs` for the authenticated reply. Each defaults to 30,000 milliseconds and accepts integers from 1 through 2,147,483,647. Configure both deadlines for the expected link speed, envelope size and wallet signing time. The 16,000,000-byte duplex integration test uses 120,000 milliseconds for both client deadlines and the receiver's request reader. A timeout can occur after an endpoint has accepted a request. Reconcile the existing attempt by its identifier before taking another payment action.

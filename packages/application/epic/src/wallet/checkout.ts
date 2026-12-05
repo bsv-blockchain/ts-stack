@@ -29,6 +29,8 @@ import { digest, hex, verifyRecord } from '../protocol/invoices.js'
 import { newEpicAttempt, walletModes, type EpicWalletClient } from './client.js'
 import { buildProtectedPayment, paymentDelivery, type ReservedPayment } from './payment.js'
 import type { ActivityKind, EpicActivity } from './journal.js'
+import { requireEpicPublicTransport } from '../protocol/transport.js'
+import { verifyEpicBeneficiary, type EpicBeneficiaryExpectation } from './beneficiary.js'
 
 const binary = (s: string) => Uint8Array.from(Utils.toArray(s, 'hex'))
 type LifecycleSource = Parameters<typeof paymentDelivery>[2]
@@ -41,7 +43,11 @@ export interface CheckoutDisclosure {
 export interface CheckoutPolicy extends Omit<ReservedPayment, 'until' | 'attempt' | 'authorize'> {
   disclosure?: CheckoutDisclosure
   /** Enforce route disclosure, independent recipient identity and valuation policy before the first request. */
-  approveRoute(terms: EpicMap, mode: 'direct' | 'facilitated'): Promise<void>
+  approveRoute(
+    terms: EpicMap,
+    mode: 'direct' | 'facilitated',
+    beneficiary?: EpicBeneficiaryExpectation
+  ): Promise<void>
 }
 /** Authenticated §6 checkout and restart recovery. No implicit HTTP or facilitator endpoint. */
 export class EpicCheckoutClient {
@@ -60,6 +66,7 @@ export class EpicCheckoutClient {
     policy: CheckoutPolicy,
     attempt = newEpicAttempt()
   ): Promise<string> {
+    if (decodeCode(code).scheme === 'epic') requireEpicPublicTransport(this.publicFetch)
     const r = await this.client.resolve(code, profile, mode)
     const opened = isAddressed(profile) ? await policy.openInvoice?.(r) : undefined
     check(!isAddressed(profile) || opened, 'verified invoice opening required')
@@ -95,7 +102,13 @@ export class EpicCheckoutClient {
     if (profile === profileId('intrinsic-tip'))
       check(Array.isArray(t.assets) && t.assets.includes(policy.asset), 'unoffered tip asset')
     else check(policy.asset === (t.asset ?? 'bsv'), 'unoffered asset')
-    await policy.approveRoute(t, mode)
+    const beneficiary =
+      r.scheme === 'epic' || policy.expectedBeneficiary !== undefined
+        ? verifyEpicBeneficiary(policy.expectedBeneficiary, payee, t.url)
+        : undefined
+    const terms = encodeCanonical(t)
+    await policy.approveRoute(t, mode, beneficiary)
+    check(compare(terms, encodeCanonical(t)) === 0, 'checkout terms changed during approval')
     const request: EpicMap = {
       op: 'prepare',
       code: r.registration.digest,
@@ -114,6 +127,9 @@ export class EpicCheckoutClient {
       request,
       amount: policy.amount,
       asset: policy.asset,
+      ...(beneficiary
+        ? { beneficiary: { ...beneficiary, origins: [...beneficiary.origins] } }
+        : {}),
       ...(Object.hasOwn(t, 'expires') ? { expires: t.expires } : {})
     }
     await this.client.journal.transition(r.code, attempt, [undefined], {
@@ -137,12 +153,36 @@ export class EpicCheckoutClient {
   }
   private async events(code: string, attempt: string, forRelease = true): Promise<EpicActivity[]> {
     const events = []
+    if (decodeCode(code).scheme === 'epic') requireEpicPublicTransport(this.publicFetch)
     for await (const event of this.client.journal.forAttempt(code, attempt))
       if (event.attempt === attempt) events.push(event)
     check(events[0]?.kind === 'created', 'unrecognized checkout attempt')
     const { profile, mode } = events[0].detail
     check(typeof profile === 'string' && typeof mode === 'string', 'invalid checkout binding')
-    if (forRelease) await this.client.scope(decodeCode(code).scheme, profile, 'payer', mode)
+    if (forRelease) {
+      const scheme = decodeCode(code).scheme
+      if (scheme === 'epic') {
+        const { beneficiary, payee, url } = events[0].detail
+        check(
+          isMap(beneficiary) &&
+            typeof beneficiary.displayName === 'string' &&
+            typeof beneficiary.identityKey === 'string' &&
+            Array.isArray(beneficiary.origins) &&
+            beneficiary.origins.every(origin => typeof origin === 'string'),
+          'checkout needs an independent beneficiary before release'
+        )
+        verifyEpicBeneficiary(
+          {
+            displayName: beneficiary.displayName,
+            identityKey: beneficiary.identityKey,
+            origins: beneficiary.origins as string[]
+          },
+          pubkey(payee),
+          url
+        )
+      }
+      await this.client.scope(scheme, profile, 'payer', mode)
+    }
     return events
   }
   private async presentPolicy(

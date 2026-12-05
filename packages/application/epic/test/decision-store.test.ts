@@ -1,3 +1,4 @@
+import { fixtureCertification } from './fixture-certification.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
@@ -40,12 +41,10 @@ test('facilitator records only independent expected policy decisions and preserv
     branch: 'branch-A',
     scheme: 'epic' as const,
     now: () => now,
-    gate: {
-      async authorize(scope: { profile: string; role: string; mode: string }) {
-        assert.deepEqual(scope, { profile: local.profile, role: 'facilitator', mode: 'disclosure' })
-        return covers
-      }
-    }
+    gate: fixtureCertification(
+      [{ profile: profileId('bsv-pay'), role: 'facilitator', mode: 'disclosure' }],
+      () => covers
+    )
   }
   const service = () => new PolicyDecisionRegistry(options),
     allow = await signPolicyDecision(verifier, chain, local, pk(20), true, now)

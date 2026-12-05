@@ -1,3 +1,4 @@
+import { reusableCancellationSuffix } from '../src/profiles/index.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -42,7 +43,7 @@ test('an expired disclosure is renewed in the same attempt, with a fresh nonce a
       {
         satoshis: 1,
         lockingScript: LockingScript.fromBinary(
-          Array.from(registrationScript(payload, Uint8Array.of(81)))
+          Array.from(registrationScript(payload, reusableCancellationSuffix(verifier, payload.c)))
         )
       }
     ],

@@ -5,8 +5,10 @@ import { digest, hex } from '../protocol/invoices.js'
 export interface AttemptTransaction {
   getBytes(key: string): Uint8Array | undefined
   putBytes(key: string, value: Uint8Array): void
+  deleteBytes(key: string): void
   get(key: string): EpicMap | undefined
   put(key: string, value: EpicMap): void
+  delete(key: string): void
 }
 export interface AttemptStore {
   /** The callback is synchronous and retryable. Keep network, wallet and other external effects outside it. */

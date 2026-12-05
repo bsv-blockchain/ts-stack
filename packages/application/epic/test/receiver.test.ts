@@ -449,3 +449,30 @@ for (const color of [false, true]) {
     }
   )
 }
+
+test('receiver can reconcile verified later inclusion after processor evidence disappears', async () => {
+  const f = await setup(false, false)
+  const id = f.tx.id('hex')
+  const proof = new MerklePath(199, [
+    [
+      { offset: 0, hash: 'fe'.repeat(32) },
+      { offset: 1, hash: id, txid: true }
+    ]
+  ])
+  const oldVerify = f.ports.chain.isValidRootForHeight.bind(f.ports.chain)
+  f.ports.chain.isValidRootForHeight = (root, height) =>
+    height === 199 && root === proof.computeRoot(id)
+      ? Promise.resolve(true)
+      : oldVerify(root, height)
+  f.ports.processor.status = async () => 'unknown'
+  f.ports.spend = async () => ({ spender: id })
+  f.time.value = f.until + 1
+  assert.equal(await f.backend.publishOrRecover({ ...f.claim, reconcileOnly: true }), 'pending')
+  f.ports.inclusion = async subject => {
+    assert.equal(subject, id)
+    return proof
+  }
+  assert.equal(await f.backend.publishOrRecover({ ...f.claim, reconcileOnly: true }), 'accepted')
+  assert.equal(f.result().submissions, 0)
+  assert.equal(f.seen.size, 1)
+})

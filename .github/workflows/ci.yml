@@ -137,7 +137,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      local-ci-certified: ${{ steps.certificate.outputs.local-ci-certified }}
+      local-ci-certified: ${{ contains(fromJSON(steps.lanes.outputs.coverage-other-packages || '[]'), '@bsv/epic') && 'false' || steps.certificate.outputs.local-ci-certified }}
       direct-projects: ${{ steps.scope.outputs.direct-projects }}
       affected-projects: ${{ steps.scope.outputs.affected-projects }}
       build-projects: ${{ steps.scope.outputs.build-projects }}
@@ -1649,9 +1649,10 @@ jobs:
           pnpm --filter @bsv/wallet-toolbox rebuild better-sqlite3
           docker pull --platform linux/amd64 bitcoinsv/bitcoin-sv@sha256:d96fe4786a00e5fc10bc9e0e76a6006376f9472d4eb74d07e4c1e0d019493d33
           pnpm --filter @bsv/epic run test:regtest
+          pnpm --filter @bsv/epic run test:property
           pnpm --filter @bsv/epic run test:mobile
           docker pull mysql@sha256:869218921e61d6c3c89820955d63cca42971f0e3e6c1e2792247bbd944ebc6e9
-          pnpm --filter @bsv/epic run test:mysql
+          pnpm --filter @bsv/epic exec tsx --test test/qualification.regtest.ts
       - name: Generate coverage for other affected packages
         if: matrix.application == 0
         env:
@@ -1681,9 +1682,13 @@ jobs:
           echo '| --- | --- |' >> "$GITHUB_STEP_SUMMARY"
           for package in "${packages[@]}"; do
             started=$SECONDS
-            pnpm --filter "$package" exec node \
-              "$GITHUB_WORKSPACE/scripts/run-prebuilt-package-script.mjs" \
-              --script test:coverage
+            if [ "$package" = '@bsv/epic' ]; then
+              EPIC_MYSQL_COVERAGE=1 pnpm --filter "$package" run test:coverage
+            else
+              pnpm --filter "$package" exec node \
+                "$GITHUB_WORKSPACE/scripts/run-prebuilt-package-script.mjs" \
+                --script test:coverage
+            fi
             elapsed=$((SECONDS - started))
             echo "coverage-other-duration $package ${elapsed}s"
             echo "| \`$package\` | $elapsed |" >> "$GITHUB_STEP_SUMMARY"
@@ -1815,8 +1820,16 @@ jobs:
           echo "files=$FILES" >> "$GITHUB_OUTPUT"
 
       - name: Report repository patch coverage against its 90% target
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && !contains(fromJSON(needs.prepare.outputs.coverage-other-packages), '@bsv/epic')
         continue-on-error: true
+        run: >-
+          node scripts/patch-coverage.mjs
+          --base "${{ github.event.pull_request.base.sha }}"
+          --lcov-directory .coverage-artifacts
+          --target 90
+
+      - name: Require 90% patch coverage for EPIC changes
+        if: github.event_name == 'pull_request' && contains(fromJSON(needs.prepare.outputs.coverage-other-packages), '@bsv/epic')
         run: >-
           node scripts/patch-coverage.mjs
           --base "${{ github.event.pull_request.base.sha }}"

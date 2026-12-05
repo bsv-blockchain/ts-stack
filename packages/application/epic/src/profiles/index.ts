@@ -15,9 +15,11 @@ import {
   exact,
   invoiceSuffix,
   isAddressed,
+  isReusablePayment,
   profileId,
   profileNames,
   pubkey,
+  reusableCancellationSuffix,
   validateTerms
 } from './terms.js'
 import { validateAdvancedRegistration } from '../advanced/index.js'
@@ -161,7 +163,14 @@ export class ProfileRegistry {
       ) {
         if (id === profileId('swap-offer')) validateTerms(t, r.suffix)
         validateAdvancedRegistration(tx, r.bytes)
-      } else validateTerms(t, r.suffix)
+      } else {
+        validateTerms(t, r.suffix)
+        if (isReusablePayment(id))
+          check(
+            compare(r.suffix, reusableCancellationSuffix(pubkey(t.payee), r.payload.c)) === 0,
+            'invalid reusable cancellation marker'
+          )
+      }
     }
     return { intrinsic: opts[0].profile === profileId('intrinsic-tip') }
   }

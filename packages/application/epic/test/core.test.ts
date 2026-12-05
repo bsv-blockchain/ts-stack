@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { EpicJournalCertificationCheckpoint } from '../src/wallet/index.js'
+import { SqliteEpicStore } from '../src/wallet/sqlite.js'
 import fc from 'fast-check'
 import { LockingScript, Transaction, Utils } from '@bsv/sdk'
 import {
@@ -18,35 +23,40 @@ import {
   payloadDigest,
   readRegistration,
   registrationScript,
-  RegisterCertificationGate,
+  SignedEpicCertificationGate,
   requireScope,
-  type CertificationDecision,
+  type SignedEpicRegisterOptions,
   type EpicMap
 } from '../src/core/index.js'
 import {
   eligibleLegacyAddress,
   profileId,
   ProfileRegistry,
+  reusableCancellationSuffix,
   validateTerms
 } from '../src/profiles/index.js'
 const raw = (s: string) => Uint8Array.from(Buffer.from(s, 'hex')),
   hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
-const recipient = raw('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
+const recipient = raw('02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9')
 const txid = hex(Uint8Array.from({ length: 32 }, (_, i) => 31 - i))
 const p = {
   c: outpoint(txid, 7),
-  e: raw('01ee'),
+  e: raw('0240'),
   p: { url: 'https://pay.example/epic', payee: recipient, profile: profileId('bsv-pay') }
 }
-const suffix = Uint8Array.from([33, ...recipient, 172])
+const suffix = reusableCancellationSuffix(recipient, p.c)
 test('BRC-265 §9 encoding matches literal interimplementation vector', () => {
   const b = encodeCanonical(p),
     d = payloadDigest(b)
   assert.equal(b.length, 161)
-  assert.equal(hex(d), 'd2ca5574c1697ca902cc6e4fe7aa807f9b91ae00')
-  assert.equal(encodeCode(d, 'epic'), 'epic:fbCRMdHGCwQxEos99FNqVcgfPK')
-  assert.equal(hex(encodeBinary(d, 'epic')), '45504943d2ca5574c1697ca902cc6e4fe7aa807f9b91ae')
-  assert.deepEqual(decodeCode('EPIC:fbCRMdHGCwQxEos99FNqVcgfPK'), { scheme: 'epic', digest: d })
+  assert.equal(
+    hex(suffix),
+    '2102b4ade95863bf837bf34550db0adad658b64635edff87bf9b7963ab5e0a51aaeeac'
+  )
+  assert.equal(hex(d), '1fc0f70dae1ee029d0b56a73d5fa5aab0a0e3200')
+  assert.equal(encodeCode(d, 'epic'), 'epic:6pAawKp4tJXTqnPF6v7oenjrUq')
+  assert.equal(hex(encodeBinary(d, 'epic')), '455049431fc0f70dae1ee029d0b56a73d5fa5aab0a0e32')
+  assert.deepEqual(decodeCode('EPIC:6pAawKp4tJXTqnPF6v7oenjrUq'), { scheme: 'epic', digest: d })
   assert.throws(() => decodeCode('epic:3wKwQW38n7hAiowrJwQTP3JW4RUT'))
   assert.throws(() => encodeBinary(d, 'epic-unsafe'))
   const tx = new Transaction()
@@ -200,49 +210,68 @@ test('expiry, stages, asset quantities, mandatory unknowns and intrinsic grammar
     () => new ProfileRegistry([{ uri: profileId('bsv-pay'), intrinsic: true, validate() {} }])
   )
 })
-test('certified dispatch requires a current exact decision and retains withdrawal epoch', async () => {
-  let highest = 0
-  const scope = { profile: profileId('bsv-pay'), role: 'payer', mode: 'direct' },
-    digest = 'a'.repeat(64)
-  const decision: CertificationDecision = {
-    ...scope,
-    product: 'shop',
-    artifactDigest: digest,
-    modes: ['direct'],
-    isi: 'v1',
-    epoch: 1,
-    status: 'active',
-    notBefore: 0,
-    notAfter: 200,
-    nextUpdate: 140
-  }
-  const gate = new RegisterCertificationGate(
-    'shop',
-    digest,
-    {
-      verifiedDecision: async () => decision,
-      observeEpoch: async (_s, n) => {
-        if (n < highest) return false
-        highest = n
-        return true
-      }
-    },
-    () => 100
+test('TPNIL signed register binds exact scope and retains withdrawal across SQLite restarts', async t => {
+  const fixture = JSON.parse(
+    await readFile(new URL('./certification-fixtures/tpnil-register.json', import.meta.url), 'utf8')
   )
-  await requireScope(gate, 'epic', scope.profile, 'payer', 'direct')
-  for (const [role, mode] of [
-    ['receiver', 'direct'],
-    ['payer', 'facilitated']
-  ])
-    await assert.rejects(requireScope(gate, 'epic', scope.profile, role, mode))
-  decision.epoch = 2
-  decision.status = 'withdrawn'
-  await assert.rejects(requireScope(gate, 'epic', scope.profile, 'payer', 'direct'))
-  decision.epoch = 1
-  decision.status = 'active'
-  await assert.rejects(requireScope(gate, 'epic', scope.profile, 'payer', 'direct'))
-  await assert.rejects(requireScope(undefined, 'epic', scope.profile, 'payer', 'direct'))
-  await requireScope(undefined, 'epic-unsafe', scope.profile, 'payer', 'direct')
+  assert.equal(fixture.claim, 'LAB_SELF_TEST_ONLY')
+  const dir = await mkdtemp(join(tmpdir(), 'epic-register-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const db = join(dir, 'checkpoint.sqlite')
+  const encode = (s: string) => new TextEncoder().encode(s)
+  let envelope = fixture.active.envelope
+  let time = fixture.now
+  const scope = fixture.scope
+  const first = new SqliteEpicStore(db)
+  t.after(() => first.close())
+  const options: SignedEpicRegisterOptions = {
+    product: scope.product,
+    artifactDigest: scope.artifactDigest,
+    trust: fixture.anchor,
+    now: () => time,
+    load: async () => encode(envelope),
+    checkpoint: new EpicJournalCertificationCheckpoint(first)
+  }
+  const gate = new SignedEpicCertificationGate(options)
+  const run = (actual = gate) => requireScope(actual, 'epic', scope.profile, scope.role, scope.mode)
+  await run()
+  await assert.rejects(
+    requireScope({ authorize: async () => true }, 'epic', scope.profile, scope.role, scope.mode)
+  )
+  await assert.rejects(requireScope(gate, 'epic', scope.profile, 'receiver', scope.mode))
+  await assert.rejects(requireScope(gate, 'epic', scope.profile, scope.role, 'facilitated'))
+  await assert.rejects(
+    requireScope(gate, 'epic', profileId('expiring-pay'), scope.role, scope.mode)
+  )
+  await assert.rejects(
+    run(new SignedEpicCertificationGate({ ...options, artifactDigest: 'dd'.repeat(32) }))
+  )
+  await assert.rejects(
+    run(
+      new SignedEpicCertificationGate({ ...options, trust: { ...options.trust, minimumEpoch: 42 } })
+    )
+  )
+  time += 86_400
+  await assert.rejects(run())
+  time = fixture.now
+  envelope = fixture.active.envelope.replace(/signature":"./, 'signature":"Z')
+  await assert.rejects(run())
+  envelope = ' ' + fixture.active.envelope
+  await assert.rejects(run())
+  envelope = fixture.withdrawn.envelope
+  await assert.rejects(run())
+  assert.equal(await options.checkpoint.observe({ epoch: 42, digest: '33'.repeat(32) }), false)
+  assert.equal(await options.checkpoint.observe(fixture.withdrawn.checkpoint), true)
+  const restored = new SqliteEpicStore(db)
+  t.after(() => restored.close())
+  const restarted = new SignedEpicCertificationGate({
+    ...options,
+    checkpoint: new EpicJournalCertificationCheckpoint(restored)
+  })
+  envelope = fixture.active.envelope
+  await assert.rejects(run(restarted))
+  await assert.rejects(requireScope(undefined, 'epic', scope.profile, scope.role, scope.mode))
+  await requireScope(undefined, 'epic-unsafe', scope.profile, scope.role, scope.mode)
 })
 
 test('canonical strings retain Unicode scalar values and reject isolated UTF-16 surrogates', () => {

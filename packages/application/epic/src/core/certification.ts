@@ -1,5 +1,11 @@
 import type { EpicCertificationGate } from './index.js'
 import { check } from './cbor.js'
+export interface EpicCertificationScope {
+  profile: string
+  role: string
+  mode: string
+}
+
 export interface CertificationDecision {
   product: string
   artifactDigest: string

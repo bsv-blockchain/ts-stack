@@ -1,3 +1,5 @@
+import { fixtureCertification } from './fixture-certification.js'
+import { createPlatformEpicFetch } from '../src/protocol/transport.js'
 import test from 'node:test'
 import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
@@ -47,7 +49,7 @@ import {
   outpoint,
   minimalPush
 } from '../src/core/index.js'
-import { profileId } from '../src/profiles/index.js'
+import { profileId, reusableCancellationSuffix } from '../src/profiles/index.js'
 import { createSealedOptions, deriveInvoiceKeys, freshInvoiceId } from '../src/protocol/invoices.js'
 import { fixedInvoiceOutputs } from '../src/advanced/fixed-invoice.js'
 import { OneColor } from '@bsv/templates'
@@ -228,16 +230,32 @@ test(
       const payeePublic = (await payee.getPublicKey({ identityKey: true })).publicKey
       let published: Transaction | undefined
       let grant = true
-      const modes: string[] = []
+      const profiles = [
+        'bsv-pay',
+        'bsv-invoice',
+        '1color-invoice',
+        'fixed-key-invoice',
+        'legacy-address',
+        'intrinsic-tip'
+      ] as const
+      const walletScopes = profiles.flatMap(name =>
+        ['issuer', 'payer', 'subject'].flatMap(role =>
+          ['direct', 'onchain', 'sealed', 'facilitated', 'public', 'disclosure'].map(mode => ({
+            profile: profileId(name),
+            role,
+            mode
+          }))
+        )
+      )
+      const expectedBeneficiary = {
+        identityKey: payeePublic,
+        displayName: 'Isolated merchant',
+        origins: ['https://pay.example']
+      }
       const client = await EpicWalletClient.connect({
         wallet,
         store,
-        certification: {
-          authorize: async s => {
-            modes.push(s.mode)
-            return grant
-          }
-        },
+        certification: fixtureCertification(walletScopes, () => grant),
         chain: { genesis: '00'.repeat(32), branch: 'mockchain' },
         async resolve() {
           assert.ok(published)
@@ -274,14 +292,13 @@ test(
       const { tx, code } = await client.issue({
         scheme: 'epic',
         payload,
-        suffix: Uint8Array.from([33, ...Utils.toArray(payeePublic, 'hex'), 172]),
+        suffix: reusableCancellationSuffix(payload.p.payee, payload.c),
         inputs: [anchor]
       })
       assert.equal(await client.publishIssued(code), tx.id('hex'))
       const beforeRetry = await db('transactions').count({ n: '*' }).first()
       assert.equal(await client.publishIssued(code), tx.id('hex'))
       assert.deepEqual(await db('transactions').count({ n: '*' }).first(), beforeRetry)
-      assert.ok(modes.includes('direct') && !modes.includes('issue'))
       assert.equal((await client.basket.find(code))?.issuerTxid, tx.id('hex'))
       assert.equal((await client.basket.page()).references[0]?.code, code)
       const attempt = newEpicAttempt()
@@ -289,6 +306,7 @@ test(
       const result = await buildProtectedPayment(client, code, profileId('bsv-pay'), 'direct', {
         amount: '100',
         asset: 'bsv',
+        expectedBeneficiary,
         attempt,
         until: Math.floor(Date.now() / 1000) + 250,
         maxFee: 10000,
@@ -420,7 +438,9 @@ test(
         branch: 'mockchain',
         scheme: 'epic',
         chain: new Uint8Array(32),
-        gate: { authorize: async () => true },
+        gate: fixtureCertification([
+          { profile: profileId('bsv-pay'), role: 'receiver', mode: 'direct' }
+        ]),
         store: receiptStore,
         backend: receiver
       })
@@ -438,10 +458,22 @@ test(
         assert.equal(route.origin, 'https://pay.example')
         return fetch('http://127.0.0.1:' + addr.port + route.pathname, init)
       }
-      const cashier = new EpicCheckoutClient(client, testTransport, rootPolicy)
+      const cashier = new EpicCheckoutClient(
+        client,
+        createPlatformEpicFetch({
+          async resolve() {
+            return ['93.184.216.34']
+          },
+          async connect(url, [address], init) {
+            return { address, response: await testTransport(url, init) }
+          }
+        }),
+        rootPolicy
+      )
       const nativePolicy = {
         amount: '125',
         asset: 'bsv',
+        expectedBeneficiary,
         maxFee: 10000,
         approveRoute: async () => {},
         approve: async () => {},
@@ -546,6 +578,7 @@ test(
         buildProtectedPayment(client, code, profileId('bsv-pay'), 'direct', {
           amount: '100',
           asset: 'bsv',
+          expectedBeneficiary,
           attempt,
           until: Math.floor(Date.now() / 1000) + 250,
           maxFee: 10000,
@@ -569,7 +602,11 @@ test(
         'epic',
         async () => expires,
         async () => undefined,
-        [{ profile: profileId('bsv-invoice'), mode: 'direct', visibility: 'sealed' }]
+        (['bsv-invoice', '1color-invoice'] as const).map(name => ({
+          profile: profileId(name),
+          mode: 'direct' as const,
+          visibility: 'sealed' as const
+        }))
       )
       const reservation = await invoiceIssuer.reserve(request, sourcePayer)
       assert.deepEqual(await invoiceIssuer.reserve(request, sourcePayer), reservation)
@@ -588,30 +625,34 @@ test(
       }
       const view = () =>
         Uint8Array.from(Utils.toArray(PrivateKey.fromRandom().toPublicKey().toString(), 'hex'))
-      const [sealed] = await createSealedOptions(wallet, context, [invoiceTerms], {
+      const alternative = {
+        ...invoiceTerms,
+        profile: profileId('1color-invoice'),
+        asset: 'dc'.repeat(32) + '_0'
+      }
+      const sealed = await createSealedOptions(wallet, context, [invoiceTerms, alternative], {
         payer: view(),
         merchant: view()
       })
-      const invoice = await invoiceIssuer.issueOrRecover(
-        request,
-        { p: sealed, c: context.c },
-        context,
-        expires
-      )
+      const invoicePayload = {
+        c: context.c,
+        p: {
+          profile: sealed.map(option => option.profile),
+          options: sealed.map(({ profile: _profile, ...option }) => option)
+        }
+      }
+      const invoice = await invoiceIssuer.issueOrRecover(request, invoicePayload, context, expires)
       assert.ok(invoice)
-      assert.ok(modes.includes('sealed'))
       grant = false
       assert.equal(
-        await invoiceIssuer.issueOrRecover(
-          request,
-          { p: sealed, c: context.c },
-          context,
-          expires,
-          true
-        ),
+        await invoiceIssuer.issueOrRecover(request, invoicePayload, context, expires, true),
         invoice
       )
       grant = true
+      assert.equal((await client.basket.find(invoice))?.profile, profileId('bsv-invoice'))
+      await services.mineBlock()
+      await client.remember(invoice, profileId('1color-invoice'))
+      assert.equal((await client.basket.find(invoice))?.profile, profileId('1color-invoice'))
       const cancel = {
         kind: 'cancel-invoice',
         q,
@@ -828,6 +869,7 @@ test(
         {
           amount: '35',
           asset,
+          expectedBeneficiary,
           attempt: newEpicAttempt(),
           until: Math.floor(Date.now() / 1000) + 180,
           maxFee: 10000,

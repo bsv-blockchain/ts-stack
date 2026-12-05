@@ -1,3 +1,4 @@
+import { authenticateProductionScope } from './signed-register.js'
 import { Hash, Utils, type Transaction } from '@bsv/sdk'
 import {
   check,
@@ -183,8 +184,7 @@ export function readRegistration(tx: Transaction): Registration {
   )
   return { bytes, payload, digest: payloadDigest(bytes), suffix: raw.subarray(off + n + 1) }
 }
-/** An application-owned verifier checks the actual authenticated TPNIL register, artifact,
- * time window and monotonic epoch before approving this exact production action. */
+/** Legacy authorization interface. Use SignedEpicCertificationGate for production processing. */
 export interface EpicCertificationGate {
   authorize(scope: { profile: string; role: string; mode: string }): Promise<boolean>
 }
@@ -199,8 +199,15 @@ export async function requireScope(
   profileUri(profile)
   if (scheme === 'epic')
     check(
-      gate && (await gate.authorize({ profile, role, mode })) === true,
+      await authenticateProductionScope(gate, { profile, role, mode }),
       'EPIC production certification required'
     )
 }
 export * from './certification.js'
+export {
+  SignedEpicCertificationGate,
+  type EpicRegisterTrustAnchor,
+  type EpicRegisterCheckpoint,
+  type EpicRegisterCheckpointStore,
+  type SignedEpicRegisterOptions
+} from './signed-register.js'

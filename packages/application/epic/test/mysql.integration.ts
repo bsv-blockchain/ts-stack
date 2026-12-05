@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createPool, type RowDataPacket } from 'mysql2/promise'
-import { MySqlAttemptStore } from '../src/server/mysql.js'
+import { deriveLegacyJournalKeys, MySqlAttemptStore } from '../src/server/mysql.js'
 import { EpicCheckout, type CheckoutBackend } from '../src/server/index.js'
 import { profileId } from '../src/profiles/index.js'
 import { PrivateKey } from '@bsv/sdk/primitives'
@@ -16,6 +16,7 @@ test(
   { timeout: 150_000 },
   async t => {
     const password = randomBytes(24).toString('hex')
+    const rootPassword = randomBytes(24).toString('hex')
     const id = docker(
       'run',
       '--rm',
@@ -26,7 +27,7 @@ test(
       '--tmpfs',
       '/var/lib/mysql:rw,size=1200m',
       '-e',
-      'MYSQL_ROOT_PASSWORD=' + randomBytes(24).toString('hex'),
+      'MYSQL_ROOT_PASSWORD=' + rootPassword,
       '-e',
       'MYSQL_DATABASE=epic',
       '-e',
@@ -128,6 +129,7 @@ test(
     )
     const signed = { op: 'submit', attempt, code, delivery: release }
     assert.equal((await servers[0].process(payer, signed)).state, 'pending')
+    assert.deepEqual(await servers[1].recoverPending(), { checked: 1, failed: 0 })
     assert.equal(
       (await servers[1].process(payer, { op: 'status', attempt, code })).state,
       'accepted'
@@ -142,5 +144,69 @@ test(
         rows.every(row => !Buffer.from(row.ciphertext).includes(Buffer.from(payer)))
     )
     await assert.rejects(MySqlAttemptStore.open(pools[1], randomBytes(32), false))
+
+    const { indexKey, legacyDataKey } = deriveLegacyJournalKeys(key)
+    const dataKey = randomBytes(32),
+      keys = new Map([
+        [0, legacyDataKey],
+        [1, dataKey]
+      ])
+    const prepared = { indexKey, dataKeys: keys, initialVersion: 1, legacySecret: key }
+    const rotator = await MySqlAttemptStore.open(pools[0], prepared, false)
+    t.after(() => rotator.close())
+    await rotator.activateDataKey(1)
+    await assert.rejects(rotator.activateDataKey(1), /must increase/)
+    await assert.rejects(stores[0].transaction(tx => tx.put('stale-writer', { invalid: true })))
+    let next: Uint8Array | undefined,
+      rewritten = 0
+    do {
+      const page = await rotator.rekeyPage(next, 2)
+      rewritten += page.rewritten
+      next = page.next
+    } while (next)
+    assert.ok(rewritten > 0)
+    const retired = { indexKey, dataKeys: new Map([[1, dataKey]]), initialVersion: 1 }
+    const verified = await rotator.verifySnapshot()
+    assert.ok(verified.rows > 1)
+
+    // Export the real encrypted table and restore it to an independent database namespace.
+    const mysql = (args: string[], input?: string) =>
+      execFileSync('docker', ['exec', '-i', '-e', 'MYSQL_PWD=' + rootPassword, id, ...args], {
+        input,
+        encoding: 'utf8',
+        timeout: 30_000
+      })
+    const dump = mysql([
+      'mysqldump',
+      '-uroot',
+      '--single-transaction',
+      '--no-tablespaces',
+      '--set-gtid-purged=OFF',
+      '--hex-blob',
+      'epic',
+      'epic_checkout_v1'
+    ])
+    mysql([
+      'mysql',
+      '-uroot',
+      '-e',
+      "CREATE DATABASE epic_restore; GRANT SELECT,INSERT,UPDATE,DELETE ON epic_restore.* TO 'epic'@'%'"
+    ])
+    mysql(['mysql', '-uroot', 'epic_restore'], dump)
+    const restoredPool = createPool({ ...config, database: 'epic_restore' })
+    t.after(async () => {
+      await restoredPool.end()
+    })
+    await assert.rejects(
+      MySqlAttemptStore.open(restoredPool, { ...retired, indexKey: randomBytes(32) }, false)
+    )
+    const restored = await MySqlAttemptStore.open(restoredPool, retired, false)
+    t.after(() => restored.close())
+    assert.deepEqual(await restored.verifySnapshot(verified.sha256), verified)
+    const restoredServer = new EpicCheckout({ ...servers[0].options, store: restored })
+    assert.deepEqual(await restoredServer.recoverPending(), { checked: 1, failed: 0 })
+    assert.equal((await restoredServer.process(payer, signed)).state, 'accepted')
+    assert.equal(processorActions, 1)
+    await assert.rejects(restored.verifySnapshot(verified.sha256), /fingerprint mismatch/)
   }
 )
