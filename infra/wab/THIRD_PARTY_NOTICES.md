@@ -37,11 +37,11 @@ blocked while any item marked `required` remains unresolved.
 
 Copyright (c) 2019 Taner Mansur
 
-## Bitcoin Development Kit (BDK) (1.2.2 at 6d1e8092e8a9917d2544cddc9e20c6dc38242d93)
+## Bitcoin Development Kit (BDK) (1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix a70c1d9f12b08fe923a8483d8ec0aa7418fc0571)
 
 - License: `LicenseRef-Open-BSV-License-Legacy AND MIT`
 - Use in this stack: compiled into bundled JavaScript and WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bdk/tree/6d1e8092e8a9917d2544cddc9e20c6dc38242d93
+- Upstream: https://github.com/ty-everett/bdk/tree/a70c1d9f12b08fe923a8483d8ec0aa7418fc0571
 - License text: [bdk-1.2.2.txt](./LICENSES/bdk-1.2.2.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
@@ -83,11 +83,11 @@ Authors: Marek Palatinus, Pavol Rusnak, Aaron Voisine, and Sean Bowe
 
 Copyright holders listed in the accompanying bitcoin-sv license
 
-## bitcoin-sv node (879fc8b42168dd0e608dafd51b39c6dabad37d4d)
+## bitcoin-sv node (6504a3aff65ba97c0f6c80962b033e35ecbfed4b)
 
 - License: `LicenseRef-Open-BSV-License-5 AND MIT`
 - Use in this stack: compiled into bundled WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d
+- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b
 - License text: [bitcoin-sv-879fc8b4.txt](./LICENSES/bitcoin-sv-879fc8b4.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
@@ -286,11 +286,11 @@ Copyright (c) 2026 Matias Jackson
 
 Copyright (c) 2025 BSV Blockchain Association
 
-## libsecp256k1 (bitcoin-sv vendored snapshot at 879fc8b42168dd0e608dafd51b39c6dabad37d4d)
+## libsecp256k1 (bitcoin-sv vendored snapshot at 6504a3aff65ba97c0f6c80962b033e35ecbfed4b)
 
 - License: `MIT`
 - Use in this stack: compiled into bundled WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d/src/secp256k1
+- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b/src/secp256k1
 - License text: [libsecp256k1-MIT.txt](./LICENSES/libsecp256k1-MIT.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
