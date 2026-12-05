@@ -42,6 +42,7 @@ test('actual Linux root file-copy fixture preserves exact bytes, closes descript
   expect(actual.mode & 0o777).toBe(0o555)
   expect(actual.uid).toBe(0)
   expect(actual.nlink).toBe(1)
+  expect(await fs.readdir(fixture.destination)).toEqual(['native-contract'])
   expect(result.pin).toBe(pin)
   expect(result.engineExecuted).toBe(false)
   expect(result.runtimeAdmitted).toBe(false)
@@ -71,8 +72,14 @@ test.each(['symlink', 'writable', 'hard-link', 'truncated', 'corrupted'])(
     await expect(
       require('../../../../tools/Brc38RootNativeInstallation.cjs').copyPinnedRootOwnedExecutable(source, f.destination)
     ).rejects.toThrow()
-    if (defect === 'corrupted') expect((await fs.lstat(f.output)).mode & 0o777).toBe(0o500)
-    else expect(await fs.readdir(f.destination)).toEqual([])
+    const remaining = await fs.readdir(f.destination)
+    if (defect === 'corrupted') {
+      expect(remaining).toEqual([expect.stringMatching(/^\.native-copy-/)])
+      const staged = path.join(f.destination, remaining[0])
+      expect((await fs.lstat(staged)).mode & 0o777).toBe(0o700)
+    } else {
+      expect(remaining).toEqual([])
+    }
   }
 )
 test('a replaced root-copy parent refuses before creating a file in either directory', async () => {
@@ -103,7 +110,7 @@ test('root-copy failed close retains the actual descriptor and blocks another co
     attempts = 0
   jest.spyOn(fs, 'open').mockImplementation(async (...args) => {
     const handle = await original(...args)
-    if (args[0] === f.output) {
+    if (path.dirname(args[0]).startsWith(path.join(f.destination, '.native-copy-'))) {
       retainedHandle = handle
       const close = handle.close.bind(handle)
       handle.close = async () => {
