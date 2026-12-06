@@ -152,7 +152,7 @@ The command runs the full matrix and rewrites:
 - `packages/wallet/wallet-toolbox/simulations/utxo-inventory/results/chart-data.json`
 - `docs/assets/diagrams/utxo-inventory/*.svg`
 
-Running it twice on an unchanged generator produces byte-identical files. Wallet randomness comes from a fixed `randomVals` stream, one block per action. The ordinary wallet test `utxo-inventory.sim.test.ts` runs the first four everyday events at 50 sat/kB so the harness still executes when the full matrix is not requested.
+Running it twice on an unchanged generator produces byte-identical files. These files were produced from commit `e93be969a307934f9ef325fd12985f8fc9f99459`. A commit that only records that identifier does not change the generator. Wallet randomness comes from a fixed `randomVals` stream, one block per action. The ordinary wallet test `utxo-inventory.sim.test.ts` runs the first four everyday events at 50 sat/kB so the harness still executes when the full matrix is not requested.
 
 SHA-256 of the committed measurement files:
 
