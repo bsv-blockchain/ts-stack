@@ -7,10 +7,13 @@ if (profile === 'full') {
   test(
     'utxo inventory simulation writes the committed measurement',
     async () => {
-      await runSimulation('full', {
+      const output = await runSimulation('full', {
         resultsDir: join(process.cwd(), 'simulations/utxo-inventory/results'),
         chartsDir: join(process.cwd(), '../../../docs/assets/diagrams/utxo-inventory')
       })
+      expect(output.summaries).toHaveLength(18)
+      expect(output.runs).toHaveLength(18)
+      expect(output.summaries.every(summary => summary.outgoingPayments > 0)).toBe(true)
     },
     60 * 60 * 1000
   )

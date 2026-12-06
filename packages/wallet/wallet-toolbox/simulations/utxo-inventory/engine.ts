@@ -122,11 +122,17 @@ interface LiveWallet {
   inventoryOutpoints: Set<string>
 }
 
+async function mineBlocks(services: MockServices, count: number): Promise<void> {
+  if (count <= 0) return
+  await services.mineBlock()
+  await mineBlocks(services, count - 1)
+}
+
 async function openChain(): Promise<MockServices> {
   const chainDb = memoryKnex()
   const services = new MockServices(chainDb)
   await services.initialize()
-  for (let height = 0; height < 160; height++) await services.mineBlock()
+  await mineBlocks(services, 160)
   return services
 }
 
@@ -230,18 +236,11 @@ async function snapshotUtxos(live: LiveWallet, event: PaymentEvent, eventIndex: 
     partial: { userId: live.userId, spendable: true }
   })
   const unspent = outputs.filter(output => output.spentBy == null && output.change === true)
-  const statuses = new Map<string, string>()
-  let confirmed = 0
-  for (const output of unspent) {
-    const txid = output.txid
-    if (txid == null) continue
-    let status = statuses.get(txid)
-    if (status == null) {
-      status = await transactionStatus(live, txid)
-      statuses.set(txid, status)
-    }
-    if (status === 'completed') confirmed++
-  }
+  const txids = [...new Set(unspent.flatMap(output => (output.txid == null ? [] : [output.txid])))]
+  const statuses = new Map(
+    await Promise.all(txids.map(async txid => [txid, await transactionStatus(live, txid)] as const))
+  )
+  const confirmed = unspent.filter(output => output.txid != null && statuses.get(output.txid) === 'completed').length
   return {
     eventIndex,
     day: event.day,
@@ -323,6 +322,51 @@ async function payFromCoinbase(live: LiveWallet, event: PaymentEvent, eventIndex
   return txid
 }
 
+function inputTotals(
+  live: LiveWallet,
+  tx: Transaction,
+  txBytes: number
+): { inputSatoshis: number; inventoryInputs: number; inventoryInputMarginalFee: number } {
+  let inputSatoshis = 0
+  let inventoryInputs = 0
+  let inventoryInputMarginalFee = 0
+  for (const input of tx.inputs) {
+    const sourceTxid = input.sourceTXID || input.sourceTransaction?.id('hex')
+    const sourceOutput = input.sourceTransaction?.outputs[input.sourceOutputIndex]
+    inputSatoshis += sourceOutput?.satoshis ?? 0
+    const outpoint = `${sourceTxid ?? ''}.${input.sourceOutputIndex}`
+    if (!live.inventoryOutpoints.has(outpoint)) continue
+    inventoryInputs++
+    const scriptLength = input.unlockingScript?.toBinary().length ?? 0
+    const inputBytes = transactionInputSize(scriptLength)
+    inventoryInputMarginalFee +=
+      requiredFee(txBytes, live.feeRate) - requiredFee(Math.max(0, txBytes - inputBytes), live.feeRate)
+  }
+  return { inputSatoshis, inventoryInputs, inventoryInputMarginalFee }
+}
+
+function changeRecords(
+  live: LiveWallet,
+  storedOutputs: Awaited<ReturnType<StorageKnex['findOutputs']>>
+): { changeKeys: string[]; extraBytes: number; changeOutputCount: number } {
+  const changeOutputs = storedOutputs.filter(output => output.change === true && output.purpose === 'change')
+  const changeKeys = changeOutputs
+    .filter(output => output.derivationPrefix != null && output.derivationSuffix != null)
+    .map(output => derivationKey(live, output.derivationPrefix ?? '', output.derivationSuffix ?? ''))
+  if (changeOutputs.length > 1) {
+    for (const output of changeOutputs) {
+      if (output.txid != null) live.inventoryOutpoints.add(`${output.txid}.${output.vout}`)
+    }
+  }
+  const extraBytes =
+    changeOutputs.length > 1
+      ? changeOutputs
+          .slice(1)
+          .reduce((sum, output) => sum + transactionOutputSize(output.lockingScript?.length ?? 25), 0)
+      : 0
+  return { changeKeys, extraBytes, changeOutputCount: changeOutputs.length }
+}
+
 async function payRecipient(live: LiveWallet, event: PaymentEvent): Promise<TxRecord> {
   live.wallet.randomVals = randomBlock(live.rng, 2048)
   const lockingScript = recipientScript(event.recipient)
@@ -352,24 +396,8 @@ async function payRecipient(live: LiveWallet, event: PaymentEvent): Promise<TxRe
   if (status !== 'completed') {
     throw new Error(`payment ${event.label} status ${status} after proof synthesis\n${settleLog}`)
   }
-  let inputSatoshis = 0
-  let inventoryInputs = 0
-  let inventoryInputMarginalFee = 0
   const txBytes = tx.toBinary().length
-  for (const input of tx.inputs) {
-    const sourceTxid = input.sourceTXID || input.sourceTransaction?.id('hex')
-    const sourceOutput = input.sourceTransaction?.outputs[input.sourceOutputIndex]
-    const value = sourceOutput?.satoshis ?? 0
-    inputSatoshis += value
-    const scriptLength = input.unlockingScript?.toBinary().length ?? 0
-    const outpoint = `${sourceTxid ?? ''}.${input.sourceOutputIndex}`
-    if (live.inventoryOutpoints.has(outpoint)) {
-      inventoryInputs++
-      const inputBytes = transactionInputSize(scriptLength)
-      inventoryInputMarginalFee +=
-        requiredFee(txBytes, live.feeRate) - requiredFee(Math.max(0, txBytes - inputBytes), live.feeRate)
-    }
-  }
+  const { inputSatoshis, inventoryInputs, inventoryInputMarginalFee } = inputTotals(live, tx, txBytes)
   const paymentOutputs = tx.outputs.filter(
     output => output.satoshis === event.satoshis && output.lockingScript.toHex() === lockingScript
   )
@@ -381,21 +409,7 @@ async function payRecipient(live: LiveWallet, event: PaymentEvent): Promise<TxRe
     storedTx == null
       ? []
       : await live.provider.findOutputs({ partial: { userId: live.userId, transactionId: storedTx.transactionId } })
-  const changeOutputs = storedOutputs.filter(output => output.change === true && output.purpose === 'change')
-  const changeKeys = changeOutputs
-    .filter(output => output.derivationPrefix != null && output.derivationSuffix != null)
-    .map(output => derivationKey(live, output.derivationPrefix ?? '', output.derivationSuffix ?? ''))
-  if (changeOutputs.length > 1) {
-    for (const output of changeOutputs) {
-      if (output.txid != null) live.inventoryOutpoints.add(`${output.txid}.${output.vout}`)
-    }
-  }
-  let extraBytes = 0
-  if (changeOutputs.length > 1) {
-    for (const output of changeOutputs.slice(1)) {
-      extraBytes += transactionOutputSize(output.lockingScript?.length ?? 25)
-    }
-  }
+  const { changeKeys, extraBytes, changeOutputCount } = changeRecords(live, storedOutputs)
   const inventoryCreationFeeSatoshis =
     extraBytes === 0
       ? 0
@@ -409,7 +423,7 @@ async function payRecipient(live: LiveWallet, event: PaymentEvent): Promise<TxRe
     paidSatoshis: event.satoshis,
     inputSatoshis,
     inputCount: tx.inputs.length,
-    changeOutputCount: changeOutputs.length,
+    changeOutputCount,
     feeSatoshis,
     inventoryCreationFeeSatoshis,
     txBytes,
@@ -420,6 +434,64 @@ async function payRecipient(live: LiveWallet, event: PaymentEvent): Promise<TxRe
     inventoryInputs,
     inventoryInputMarginalFee
   }
+}
+
+function incomingRecord(event: PaymentEvent, eventIndex: number, txid: string, status: string): TxRecord {
+  return {
+    eventIndex,
+    day: event.day,
+    kind: 'in',
+    label: event.label,
+    recipient: event.recipient,
+    paidSatoshis: event.satoshis,
+    inputSatoshis: 0,
+    inputCount: 0,
+    changeOutputCount: 0,
+    feeSatoshis: 0,
+    inventoryCreationFeeSatoshis: 0,
+    txBytes: 0,
+    txid,
+    status,
+    ratio: null,
+    changeKeys: [],
+    inventoryInputs: 0,
+    inventoryInputMarginalFee: 0
+  }
+}
+
+async function applyEvent(
+  live: LiveWallet,
+  event: PaymentEvent,
+  eventIndex: number,
+  transactions: TxRecord[],
+  utxoSeries: UtxoPoint[],
+  uniqueChangeKeys: Set<string>
+): Promise<void> {
+  if (event.kind === 'in') {
+    const txid = await payFromCoinbase(live, event, eventIndex)
+    const status = await transactionStatus(live, txid)
+    transactions.push(incomingRecord(event, eventIndex, txid, status))
+  } else {
+    const record = await payRecipient(live, event)
+    record.eventIndex = eventIndex
+    for (const key of record.changeKeys) uniqueChangeKeys.add(key)
+    transactions.push(record)
+  }
+  utxoSeries.push(await snapshotUtxos(live, event, eventIndex))
+}
+
+async function applyEvents(
+  live: LiveWallet,
+  events: PaymentEvent[],
+  eventIndex: number,
+  transactions: TxRecord[],
+  utxoSeries: UtxoPoint[],
+  uniqueChangeKeys: Set<string>
+): Promise<void> {
+  const event = events[eventIndex]
+  if (event == null) return
+  await applyEvent(live, event, eventIndex, transactions, utxoSeries, uniqueChangeKeys)
+  await applyEvents(live, events, eventIndex + 1, transactions, utxoSeries, uniqueChangeKeys)
 }
 
 export async function runToolboxScenario(
@@ -435,39 +507,7 @@ export async function runToolboxScenario(
   const utxoSeries: UtxoPoint[] = []
   const uniqueChangeKeys = new Set<string>()
   try {
-    for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
-      const event = events[eventIndex]
-      if (event.kind === 'in') {
-        const txid = await payFromCoinbase(live, event, eventIndex)
-        const status = await transactionStatus(live, txid)
-        transactions.push({
-          eventIndex,
-          day: event.day,
-          kind: 'in',
-          label: event.label,
-          recipient: event.recipient,
-          paidSatoshis: event.satoshis,
-          inputSatoshis: 0,
-          inputCount: 0,
-          changeOutputCount: 0,
-          feeSatoshis: 0,
-          inventoryCreationFeeSatoshis: 0,
-          txBytes: 0,
-          txid,
-          status,
-          ratio: null,
-          changeKeys: [],
-          inventoryInputs: 0,
-          inventoryInputMarginalFee: 0
-        })
-      } else {
-        const record = await payRecipient(live, event)
-        record.eventIndex = eventIndex
-        for (const key of record.changeKeys) uniqueChangeKeys.add(key)
-        transactions.push(record)
-      }
-      utxoSeries.push(await snapshotUtxos(live, event, eventIndex))
-    }
+    await applyEvents(live, events, 0, transactions, utxoSeries, uniqueChangeKeys)
   } finally {
     await closeWallet(live)
   }
@@ -477,6 +517,6 @@ export async function runToolboxScenario(
     feeRate,
     transactions,
     utxoSeries,
-    uniqueChangeKeys: [...uniqueChangeKeys].sort()
+    uniqueChangeKeys: [...uniqueChangeKeys].sort((left, right) => left.localeCompare(right))
   }
 }

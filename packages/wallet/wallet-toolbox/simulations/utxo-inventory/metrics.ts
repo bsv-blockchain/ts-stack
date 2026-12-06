@@ -64,7 +64,7 @@ export function summarize(run: ScenarioRun): ScenarioSummary {
   const inventoryCreationFees = outgoing.reduce((sum, tx) => sum + tx.inventoryCreationFeeSatoshis, 0)
   const shapingTransactions = outgoing.filter(tx => tx.changeOutputCount > 1).length
   const multiInputPayments = outgoing.filter(tx => tx.inputCount > 1).length
-  const last = run.utxoSeries[run.utxoSeries.length - 1]
+  const last = run.utxoSeries.at(-1)
   const averageTxBytes = outgoing.length === 0 ? 0 : outgoing.reduce((sum, tx) => sum + tx.txBytes, 0) / outgoing.length
   return {
     config: run.config,

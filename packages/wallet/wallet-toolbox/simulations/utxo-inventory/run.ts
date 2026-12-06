@@ -52,17 +52,32 @@ function selection(profile: 'tiny' | 'full'): { mixes: MixId[]; fees: number[]; 
   return { mixes: MIXES, fees: [...FEE_RATES] }
 }
 
+interface ScenarioJob {
+  mix: MixId
+  feeRate: number
+  config: (typeof TOOLBOX_CONFIGS)[number]
+  events: ReturnType<typeof buildMix>
+}
+
+function scenarioJobs(profile: 'tiny' | 'full'): ScenarioJob[] {
+  const selected = selection(profile)
+  return selected.mixes.flatMap(mix => {
+    const events = buildMix(mix).slice(0, selected.maxEvents)
+    return selected.fees.flatMap(feeRate => TOOLBOX_CONFIGS.map(config => ({ mix, feeRate, config, events })))
+  })
+}
+
+async function runJobs(jobs: ScenarioJob[], index: number, runs: ScenarioRun[]): Promise<void> {
+  const job = jobs[index]
+  if (job == null) return
+  runs.push(await runToolboxScenario(job.config, job.mix, job.feeRate, job.events))
+  await runJobs(jobs, index + 1, runs)
+}
+
 export async function runSimulation(profile: 'tiny' | 'full', write?: WriteTargets): Promise<SimulationOutput> {
   const selected = selection(profile)
   const runs: ScenarioRun[] = []
-  for (const mix of selected.mixes) {
-    const events = buildMix(mix).slice(0, selected.maxEvents)
-    for (const feeRate of selected.fees) {
-      for (const config of TOOLBOX_CONFIGS) {
-        runs.push(await runToolboxScenario(config, mix, feeRate, events))
-      }
-    }
-  }
+  await runJobs(scenarioJobs(profile), 0, runs)
   const summaries = runs.map(summarize)
   const single = summaries.filter(summary => summary.config === 'single-change')
   const output: SimulationOutput = {
