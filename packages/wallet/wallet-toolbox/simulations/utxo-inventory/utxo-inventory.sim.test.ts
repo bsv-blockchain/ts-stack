@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { OUTPUT_ORDER, scoreTransactions } from './adversary'
 import { runSimulation, simulationJson } from './run'
 
 const profile = process.env.UTXO_INVENTORY_PROFILE === 'full' ? 'full' : 'tiny'
@@ -23,15 +24,17 @@ if (profile === 'full') {
     const second = simulationJson(await runSimulation('tiny'))
     expect(first).toBe(second)
     const parsed = JSON.parse(first) as {
-      summaries: Array<{ config: string; reusedChangeOutputs: number; changeOutputs: number }>
+      privacy: { outputOrder: { shuffled: boolean } }
       runs: Array<{
         config: string
         transactions: Array<{
-          kind: string
+          kind: 'in' | 'out'
           label: string
           changeOutputCount: number
           status: string
-          changeKeys: string[]
+          inputValues: number[]
+          outputValues: number[]
+          paymentOutputIndex: number
         }>
       }>
     }
@@ -43,8 +46,19 @@ if (profile === 'full') {
     expect(inventoryRent?.status).toBe('completed')
     expect(singleRent?.changeOutputCount).toBe(1)
     expect(inventoryRent?.changeOutputCount).toBeGreaterThan(1)
-    expect(parsed.summaries.every(summary => summary.reusedChangeOutputs === 0)).toBe(true)
-    const singleKeys = single?.transactions.flatMap(tx => tx.changeKeys) ?? []
-    expect(new Set(singleKeys).size).toBe(singleKeys.length)
+    expect(OUTPUT_ORDER.shuffled).toBe(true)
+    expect(parsed.privacy.outputOrder.shuffled).toBe(true)
+    expect(OUTPUT_ORDER.citations.some(citation => citation.includes('randomizeOutputs'))).toBe(true)
+    const outgoing = (single?.transactions ?? []).filter(tx => tx.kind === 'out')
+    expect(new Set(outgoing.map(tx => tx.paymentOutputIndex)).size).toBeGreaterThan(1)
+    for (const run of parsed.runs) {
+      const privacy = scoreTransactions(run.transactions)
+      for (const score of privacy.outgoing) {
+        expect(score.correctRate).toBeGreaterThanOrEqual(0)
+        expect(score.correctRate).toBeLessThanOrEqual(1)
+        expect(score.abstainRate).toBeGreaterThanOrEqual(0)
+        expect(score.abstainRate).toBeLessThanOrEqual(1)
+      }
+    }
   }, 180_000)
 }

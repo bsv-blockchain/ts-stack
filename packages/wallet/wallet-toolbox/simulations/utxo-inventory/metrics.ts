@@ -15,9 +15,6 @@ export interface ScenarioSummary {
   multiInputPayments: number
   multiInputPercent: number
   changeOutputs: number
-  uniqueChangeKeys: number
-  reusedChangeOutputs: number
-  keysUsedMoreThanOnce: number
   totalFees: number
   inventoryCreationFees: number
   inventorySpendFees: number
@@ -48,18 +45,6 @@ export function summarize(run: ScenarioRun): ScenarioSummary {
   const outgoing = run.transactions.filter(tx => tx.kind === 'out')
   const ratios = outgoing.map(tx => tx.ratio ?? 0).sort((left, right) => left - right)
   const changeOutputs = outgoing.reduce((sum, tx) => sum + tx.changeOutputCount, 0)
-  const counts = new Map<string, number>()
-  for (const tx of outgoing) {
-    for (const key of tx.changeKeys) counts.set(key, (counts.get(key) ?? 0) + 1)
-  }
-  let reusedChangeOutputs = 0
-  let keysUsedMoreThanOnce = 0
-  for (const count of counts.values()) {
-    if (count > 1) {
-      keysUsedMoreThanOnce++
-      reusedChangeOutputs += count - 1
-    }
-  }
   const totalFees = outgoing.reduce((sum, tx) => sum + tx.feeSatoshis, 0)
   const inventoryCreationFees = outgoing.reduce((sum, tx) => sum + tx.inventoryCreationFeeSatoshis, 0)
   const shapingTransactions = outgoing.filter(tx => tx.changeOutputCount > 1).length
@@ -79,9 +64,6 @@ export function summarize(run: ScenarioRun): ScenarioSummary {
     multiInputPayments,
     multiInputPercent: outgoing.length === 0 ? 0 : round2((100 * multiInputPayments) / outgoing.length),
     changeOutputs,
-    uniqueChangeKeys: run.uniqueChangeKeys.length,
-    reusedChangeOutputs,
-    keysUsedMoreThanOnce,
     totalFees,
     inventoryCreationFees,
     inventorySpendFees: totalFees - inventoryCreationFees,
@@ -113,7 +95,10 @@ export function transactionsToCsv(runs: ScenarioRun[]): string {
     'txBytes',
     'status',
     'ratio',
-    'txid'
+    'txid',
+    'paymentOutputIndex',
+    'inputValues',
+    'outputValues'
   ]
   const lines = [header.join(',')]
   for (const run of runs) {
@@ -141,7 +126,10 @@ function csvRow(run: ScenarioRun, tx: TxRecord): string {
     String(tx.txBytes),
     tx.status,
     tx.ratio == null ? '' : String(round6(tx.ratio)),
-    tx.txid
+    tx.txid,
+    String(tx.paymentOutputIndex),
+    tx.inputValues.join('|'),
+    tx.outputValues.join('|')
   ]
   return cells.map(csvCell).join(',')
 }

@@ -1,3 +1,4 @@
+import { HEURISTIC_NAMES, type HeuristicScore } from './adversary'
 import { type ScenarioRun } from './engine'
 import { type ScenarioSummary } from './metrics'
 
@@ -92,6 +93,42 @@ export function multiInputChart(summaries: ScenarioSummary[]): string {
       values: [{ name: 'multi-input', value: summary.multiInputPercent, color: '#1d4e89' }]
     }))
   )
+}
+
+export function privacyChart(scenarios: Array<{ config: string; outgoing: HeuristicScore[] }>): string {
+  const names = [...HEURISTIC_NAMES, 'random' as const]
+  const colors = ['#9a3412', '#1d4e89']
+  const body = names.map((name, nameIndex) => {
+    const bars = scenarios.map((scenario, scenarioIndex) => {
+      const score = scenario.outgoing.find(item => item.heuristic === name)
+      const value = name === 'random' ? (scenario.outgoing[0]?.randomCorrectRate ?? 0) : (score?.correctRate ?? 0)
+      const height = value * 240
+      const x = 70 + nameIndex * 120 + scenarioIndex * 36
+      const y = 300 - height
+      return `<rect x="${x}" y="${y.toFixed(2)}" width="28" height="${height.toFixed(2)}" fill="${colors[scenarioIndex] ?? '#333'}"/>
+<text x="${x}" y="${Math.max(64, y - 4).toFixed(2)}" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">${value.toFixed(2)}</text>`
+    })
+    return `${bars.join('\n')}
+<text x="${70 + nameIndex * 120}" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">${escapeXml(name)}</text>`
+  })
+  const legend = scenarios
+    .map(
+      (scenario, index) =>
+        `<rect x="${24 + index * 220}" y="348" width="14" height="14" fill="${colors[index] ?? '#333'}"/><text x="${44 + index * 220}" y="360" font-size="13" font-family="ui-sans-serif, sans-serif" fill="#1c1915">${escapeXml(scenario.config)}</text>`
+    )
+    .join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="400" viewBox="0 0 980 400" role="img">
+<title>Adversary accuracy, everyday mix at 100 sat/kB</title>
+<rect width="100%" height="100%" fill="#f7f4ef"/>
+<text x="24" y="32" font-family="Georgia, serif" font-size="18" fill="#1c1915">Adversary accuracy, everyday mix at 100 sat/kB</text>
+<line x1="60" y1="60" x2="60" y2="300" stroke="#222"/>
+<line x1="60" y1="300" x2="940" y2="300" stroke="#222"/>
+<text x="16" y="68" font-size="12" font-family="ui-sans-serif, sans-serif" fill="#444">1</text>
+${body.join('\n')}
+${legend}
+</svg>
+`
 }
 
 interface BarGroup {

@@ -45,17 +45,14 @@ The fee model is `sat/kb`. `Setup.createStorageKnex` sets the storage default to
 
 With one desired UTXO, `targetNetCount` is `1` minus the number of healthy outputs. Once one healthy output exists, the target is no longer positive, so surplus is not split. The wallet still derives a fresh key for that single change output.
 
-## Three strategies, two toolbox configurations
+## Two toolbox configurations
 
-| Essay case                           | What this page runs          | Toolbox settings                                                                                                                                             |
-| ------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1. One change output                 | `conventional-single-change` | Real wallet. `numberOfDesiredUTXOs = 1`. Minimum stays 5,000. Cap stays 8.                                                                                   |
-| 2. Fresh keys, no denomination split | `fresh-keys-single-change`   | The same run as case 1. The toolbox always uses a fresh BRC-29 change key, so "one change output" and "fresh keys, one change output" are one configuration. |
-| 3. Adaptive inventory                | `default-inventory`          | Real wallet with the defaults above: 144, 5,000, and 8.                                                                                                      |
+| Strategy             | Basket                                                                                                                       |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Single change output | Real wallet with `numberOfDesiredUTXOs = 1`. The preferred output value stays 5,000 satoshis and the per-action cap stays 8. |
+| Default inventory    | Real wallet with the defaults above: 144, 5,000, and 8.                                                                      |
 
-Reused change keys are 0 in every toolbox run. A separate baseline, labelled **not wallet-toolbox**, only counts a counterfactual: if those same change outputs had all paid one key, the number of reused outputs would be one less than the change-output count. That baseline does not select inputs or compute fees.
-
-Merchant scripts in the timeline are stable (the café is one address). That reuse is part of the scripted payments. It is not the wallet's change key.
+Each change output still receives its own BRC-29 key. That is how the toolbox works in both configurations, so fresh keys are not a third strategy.
 
 ## Timeline
 
@@ -82,7 +79,7 @@ Fee rates are 1, 50, and 100 satoshis per kilobyte. **100 sat/kB is the headline
 
 ## Charts
 
-Everyday mix at the storage default, 100 sat/kB. Case 1 and case 2 are the `single-change` line. Case 3 is `default-inventory`.
+Everyday mix at the storage default, 100 sat/kB. The two lines are `single-change` and `default-inventory`.
 
 ![Spendable change outputs after each event. The single-change wallet stays near one output per incoming payment. The default inventory climbs through the first month and then levels off around 150.](../assets/diagrams/utxo-inventory/utxo-count-everyday-100.svg)
 
@@ -96,24 +93,22 @@ The series behind the charts is `results/chart-data.json`.
 
 ## Results
 
-Everyday mix at 100 sat/kB, the storage default. Cases 1 and 2 share one toolbox run.
+Everyday mix at 100 sat/kB, the storage default.
 
-|                                                   | Case 1 and case 2: one change output | Case 3: default inventory |
-| ------------------------------------------------- | -----------------------------------: | ------------------------: |
-| Outgoing payments                                 |                                   87 |                        87 |
-| Median input / paid                               |                           204.714236 |                  5.371521 |
-| 90th percentile input / paid                      |                       108,094.945946 |                135.216216 |
-| Maximum input / paid                              |                       249,124,994.25 |              1,666.666667 |
-| Payments with more than one input                 |                                   0% |                     8.05% |
-| Change outputs created                            |                                   87 |                       234 |
-| Distinct change keys                              |                                   87 |                       234 |
-| Reused change keys                                |                                    0 |                         0 |
-| Total wallet fees (satoshis)                      |                                2,001 |                     2,610 |
-| Marginal fee of extra change outputs              |                                    0 |                       503 |
-| Remainder of the fee                              |                                2,001 |                     2,107 |
-| Payments that created more than one change output |                                   0% |                    24.14% |
-| Average transaction size (bytes)                  |                               225.46 |                    294.84 |
-| Spendable change outputs at day 89                |                    10, all confirmed |        150, all confirmed |
+|                                                   | Single change output |  Default inventory |
+| ------------------------------------------------- | -------------------: | -----------------: |
+| Outgoing payments                                 |                   87 |                 87 |
+| Median input / paid                               |           204.714236 |           5.371521 |
+| 90th percentile input / paid                      |       108,094.945946 |         135.216216 |
+| Maximum input / paid                              |       249,124,994.25 |       1,666.666667 |
+| Payments with more than one input                 |                   0% |              8.05% |
+| Change outputs created                            |                   87 |                234 |
+| Total wallet fees (satoshis)                      |                2,001 |              2,610 |
+| Marginal fee of extra change outputs              |                    0 |                503 |
+| Remainder of the fee                              |                2,001 |              2,107 |
+| Payments that created more than one change output |                   0% |             24.14% |
+| Average transaction size (bytes)                  |               225.46 |             294.84 |
+| Spendable change outputs at day 89                |    10, all confirmed | 150, all confirmed |
 
 The same 100 sat/kB rate for the other mixes:
 
@@ -145,6 +140,44 @@ Two payments from the everyday mix at 100 sat/kB show the shape behind the media
 
 The one-change wallet keeps a single large output, so a later small payment spends that output. The default wallet has usually split surplus into several outputs by then, and the selector takes a smaller one. A large purchase can go the other way: on day 45 the default inventory spent 1,999,999,977 satoshis to pay 500,000,000 (ratio 4), while the one-change wallet spent 710,999,279 (ratio 1.421999). Splitting value does not make every later payment smaller.
 
+## Telling the payment from the change
+
+An observer in this measurement sees only the values and order of inputs and outputs, plus earlier transactions in the same run. The observer does not see who owns a key. Each rule below either names one output as the payment or abstains. **Correct** means that unique guess is the payment the simulation created. An abstention is not counted as correct. **Random** is the mean of `1 / (number of outputs)` over the same transactions: a uniform draw among every output. Entropy is `log2` of the candidate-set size, in bits. A unique guess has entropy 0 even when it is wrong. A larger set means the observer is less sure.
+
+The rules:
+
+- **Round.** An output is a candidate when its value is an exact US cent at 50 USD per BSV (a multiple of 20,000 satoshis, and at least one cent) or a round satoshi amount (at least 1,000 satoshis and at least three trailing zeros). Coffee, beer, groceries, rent, and the large purchase are exact cent amounts. Articles of 1–100 satoshis are not.
+- **Largest is change.** If one output is strictly the largest, every other output is a payment candidate. A two-output transaction then names the smaller one. More than one other output is an abstention.
+- **Unnecessary input.** An output is a candidate when at least one input is individually large enough to pay it. In these runs a single input covers every output, so the rule abstains.
+- **Output position.** The guess is vout 0. The toolbox does not leave outputs in a fixed order. `randomizeOutputs` defaults to true (`packages/sdk/src/wallet/validationHelpers.ts` line 686). `createAction` applies that flag after it has appended the payment outputs and the change outputs (`packages/wallet/wallet-toolbox/src/storage/methods/createAction.ts` line 755). `randomizeOutputVouts` then reassigns vouts with a Fisher-Yates shuffle (`packages/wallet/wallet-toolbox/src/storage/methods/actionPlanning.ts` lines 96–104). The simulation does not turn the flag off. On the everyday mix at 100 sat/kB this guess is right 41% of the time with one change output (random is 50%) and 36% of the time with the default inventory (random is 41%). Position is not a useful signal.
+- **Denomination.** Outputs in the closed band from 5,000 to 10,000 satoshis, the published `minimumDesiredUTXOValue` through twice that value, are treated as change. Every output outside the band is a payment candidate. The rule names a payment only when exactly one output sits outside the band.
+
+**Combined guess:** the first unique guess in the order round, denomination, unnecessary input, largest-is-change. Position is not a vote. If none of those four is unique, the combined guess abstains.
+
+![Correct-guess rate for each rule, the combined guess, and a uniform random draw. Everyday mix, 100 sat/kB.](../assets/diagrams/utxo-inventory/privacy-everyday-100.svg)
+
+Everyday mix, 100 sat/kB, outgoing payments only. The user is the sender.
+
+| Rule                         | Single change: correct | Single change: abstain | Single change: mean entropy (bits) | Default inventory: correct | Default inventory: abstain | Default inventory: mean entropy (bits) |
+| ---------------------------- | ---------------------: | ---------------------: | ---------------------------------: | -------------------------: | -------------------------: | -------------------------------------: |
+| Round                        |               0.712644 |               0.287356 |                                  0 |                   0.666667 |                   0.333333 |                               0.045977 |
+| Largest is change            |               0.931034 |                      0 |                                  0 |                    0.62069 |                   0.241379 |                               0.724138 |
+| Unnecessary input            |                      0 |                      1 |                                  1 |                          0 |                          1 |                               1.523775 |
+| Output position (vout 0)     |               0.413793 |                      0 |                                  0 |                   0.356322 |                          0 |                                      0 |
+| Denomination near 5,000 sats |                      0 |                      1 |                                  1 |                   0.022989 |                   0.977011 |                               1.460418 |
+| Combined                     |                      1 |                      0 |                                  0 |                   0.954023 |                   0.045977 |                               0.045977 |
+| Random draw                  |                    0.5 |                      0 |                                  1 |                    0.40613 |                          0 |                               1.523775 |
+
+A uniform draw on the default-inventory transactions averages 0.40613 because many of those transactions have more than two outputs. The single-change transactions in this mix all have two outputs, so the random rate is 1/2 and the random entropy is 1 bit.
+
+Where the payment stands out:
+
+- **Rent and the large purchase are exact dollar amounts.** On both strategies the round rule names them every time (3 rents and 1 large purchase in the everyday mix). The denomination rule does not. The change from a 2,000,000,000-satoshi rent or a 500,000,000-satoshi purchase is far above 5,000 satoshis, so several outputs, including the payment, sit outside the 5,000–10,000 band and the denomination rule abstains. The payment is visible because it is a round fiat amount, not because a 5,000-satoshi change output points at it.
+- **Articles are the opposite.** They are not round, so the round rule abstains on all 25 everyday articles. Under both strategies every one of those article transactions has exactly two outputs, and the article is the smaller one, so "largest is change" names it every time. On the default inventory, 2 of those 25 are also the only output outside the 5,000–10,000 band. The articles stand out as the tiny output beside one change output, not as a round price.
+- **Coffee, beer, and groceries** are exact cent prices, so the round rule names them on the single-change wallet every time. On the default inventory it names 95% of coffees, 86% of beers, and 92% of grocery payments, and abstains on the rest when a change output is also a round number. It does not guess those wrong.
+
+Incoming payments, where this wallet is the recipient and not the sender, are not in the table above. The simulated payer puts the wallet output at vout 0 and an `OP_TRUE` change output after it, and those payment amounts are exact cents. The combined guess names that wallet output in all 10 everyday incoming transactions at 100 sat/kB. That transaction is not built by the wallet's output shuffle.
+
 ## Rerun
 
 From a checkout of this tree, with the repository's package manager and Node:
@@ -159,6 +192,7 @@ The command runs the full matrix and rewrites:
 - `packages/wallet/wallet-toolbox/simulations/utxo-inventory/results/manifest.json`
 - `packages/wallet/wallet-toolbox/simulations/utxo-inventory/results/transactions.csv`
 - `packages/wallet/wallet-toolbox/simulations/utxo-inventory/results/chart-data.json`
+- `packages/wallet/wallet-toolbox/simulations/utxo-inventory/results/privacy.json`
 - `docs/assets/diagrams/utxo-inventory/*.svg`
 
 Running it twice on an unchanged generator produces byte-identical files. Wallet randomness comes from a fixed `randomVals` stream, one block per action. The ordinary wallet test `utxo-inventory.sim.test.ts` runs the first four everyday events at 100 sat/kB so the harness still executes when the full matrix is not requested.
@@ -167,18 +201,20 @@ SHA-256 of the committed measurement files:
 
 | File               | SHA-256                                                            |
 | ------------------ | ------------------------------------------------------------------ |
-| `summary.json`     | `aafb7f799cdc6d632e332130e28a84b484005a03ac9934f7b24995114674cef4` |
-| `manifest.json`    | `72bc9b1c07de64ee76fc07acc707b728d4b0925497c54b11b24ad9fea2683098` |
-| `transactions.csv` | `008ef55052dfe0e12bb60c69dfe8986a76dc2a8bdde87ecefd15cb0da2b25bb5` |
-| `chart-data.json`  | `9d6fae1b34282fcb0bfbad1fcd1cb5261d5657790374b0ad959a8fb472598751` |
+| `summary.json`     | `8f9fc85ad7a3127bab19959d878de12ed64dc094389950c8a2d1e99bbdcb1110` |
+| `manifest.json`    | `4e89ca592037c076f227f166b5bf9f7a2dbd886b06adb08188554d520695feee` |
+| `transactions.csv` | `3afa2b19809d0a30fe7c322cab524223050c4ae56672c5704cec74e53d721951` |
+| `chart-data.json`  | `f002949f75b18cc61122a4f5edb2ef8fcf267c7c36d05334ec9a56f1767fd541` |
+| `privacy.json`     | `c465f9037a9b2131f1cfb4dc30fa5e95deb55f708ce05546437a12dbff9d8769` |
 
 ## Limitations
 
 - The chain is the toolbox mock chain. Broadcasts succeed and proofs are mined locally. Nothing is sent to a public BSV network, and the run does not include propagation delay or a reorg.
 - `acceptDelayedBroadcast` is set false so each payment is broadcast before the next block. The default monitor would send the same transaction after a short wait. Input selection and change splitting are unchanged.
 - Production draws `randomVals` from `Random()` when the caller does not supply them. This run supplies a fixed stream so the files match. The stream is new for every action, which is what keeps change keys distinct.
-- Incoming payments use the same BRC-29 internalization pattern as the toolbox's mock-chain tests, including a sender identity equal to the receiving wallet. The satoshis are real managed change after internalization.
-- Cases 1 and 2 are one configuration. The toolbox cannot be told to reuse a destination key. The single-key figure is a labelled count, not a second wallet.
+- Incoming payments use the same BRC-29 internalization pattern as the toolbox's mock-chain tests, including a sender identity equal to the receiving wallet. The satoshis are real managed change after internalization. Those incoming transactions are scored apart from payments this wallet sends.
+- The privacy rules see values and output order only. They do not cluster keys. The round-amount rule is strong on this timeline because coffee, rent, groceries, beer, and the large purchase are exact cent conversions at the stated rate. A payment whose amount is not a round number does not get that advantage.
+- The denomination band is 5,000 through 10,000 satoshis. Outputs created from surplus are often far outside it, so a lone 5,000-satoshi output does not by itself identify the payment.
 - "Fee to create the inventory" is only the marginal `ceil` fee of change outputs after the first. It is not a separate setup transaction. At 1 sat/kB that margin is often zero. The rest of each fee is reported as the spend remainder, which still includes the bytes of the inputs and the payment output.
 - The script is 90 days of fixed payments at 50 USD per BSV. It is not a recording of a person's wallet, and the rate does not move.
 - One wallet pays at a time. The run does not exercise concurrent `createAction` reservations.

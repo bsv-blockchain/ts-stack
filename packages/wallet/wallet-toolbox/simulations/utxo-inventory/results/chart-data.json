@@ -1189,9 +1189,6 @@
       "multiInputPayments": 0,
       "multiInputPercent": 0,
       "changeOutputs": 87,
-      "uniqueChangeKeys": 87,
-      "reusedChangeOutputs": 0,
-      "keysUsedMoreThanOnce": 0,
       "totalFees": 2001,
       "inventoryCreationFees": 0,
       "inventorySpendFees": 2001,
@@ -1215,9 +1212,6 @@
       "multiInputPayments": 7,
       "multiInputPercent": 8.05,
       "changeOutputs": 234,
-      "uniqueChangeKeys": 234,
-      "reusedChangeOutputs": 0,
-      "keysUsedMoreThanOnce": 0,
       "totalFees": 2610,
       "inventoryCreationFees": 503,
       "inventorySpendFees": 2107,
@@ -1227,6 +1221,1254 @@
       "averageTxBytes": 294.84,
       "finalUtxoCount": 150,
       "finalConfirmedUtxoCount": 150
+    }
+  ],
+  "privacy": [
+    {
+      "config": "single-change",
+      "mix": "everyday",
+      "feeRate": 100,
+      "outgoing": [
+        {
+          "heuristic": "round",
+          "transactions": 87,
+          "correct": 62,
+          "abstained": 25,
+          "correctRate": 0.712644,
+          "abstainRate": 0.287356,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 87,
+          "correct": 81,
+          "abstained": 0,
+          "correctRate": 0.931034,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 87,
+          "correct": 0,
+          "abstained": 87,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 87,
+          "correct": 36,
+          "abstained": 0,
+          "correctRate": 0.413793,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 87,
+          "correct": 0,
+          "abstained": 87,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 87,
+          "correct": 87,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        }
+      ],
+      "incoming": [
+        {
+          "heuristic": "round",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 10,
+          "correct": 7,
+          "abstained": 0,
+          "correctRate": 0.7,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        }
+      ],
+      "segments": [
+        {
+          "segment": "beer",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 7,
+              "correct": 7,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 7,
+              "correct": 7,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 7,
+              "correct": 2,
+              "abstained": 0,
+              "correctRate": 0.285714,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 7,
+              "correct": 7,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "big purchase",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "coffee",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 38,
+              "correct": 38,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 38,
+              "correct": 37,
+              "abstained": 0,
+              "correctRate": 0.973684,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 38,
+              "correct": 15,
+              "abstained": 0,
+              "correctRate": 0.394737,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 38,
+              "correct": 38,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "groceries",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 13,
+              "correct": 13,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 13,
+              "correct": 12,
+              "abstained": 0,
+              "correctRate": 0.923077,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 13,
+              "correct": 6,
+              "abstained": 0,
+              "correctRate": 0.461538,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 13,
+              "correct": 13,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "micropayments",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 25,
+              "correct": 10,
+              "abstained": 0,
+              "correctRate": 0.4,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "rent",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 3,
+              "correct": 2,
+              "abstained": 0,
+              "correctRate": 0.666667,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "config": "default-inventory",
+      "mix": "everyday",
+      "feeRate": 100,
+      "outgoing": [
+        {
+          "heuristic": "round",
+          "transactions": 87,
+          "correct": 58,
+          "abstained": 29,
+          "correctRate": 0.666667,
+          "abstainRate": 0.333333,
+          "meanCandidateSize": 1.05,
+          "meanEntropyBits": 0.045977,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 87,
+          "correct": 54,
+          "abstained": 21,
+          "correctRate": 0.62069,
+          "abstainRate": 0.241379,
+          "meanCandidateSize": 2.69,
+          "meanEntropyBits": 0.724138,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 87,
+          "correct": 0,
+          "abstained": 87,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 3.69,
+          "meanEntropyBits": 1.523775,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 87,
+          "correct": 31,
+          "abstained": 0,
+          "correctRate": 0.356322,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 87,
+          "correct": 2,
+          "abstained": 85,
+          "correctRate": 0.022989,
+          "abstainRate": 0.977011,
+          "meanCandidateSize": 3.44,
+          "meanEntropyBits": 1.460418,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 87,
+          "correct": 83,
+          "abstained": 4,
+          "correctRate": 0.954023,
+          "abstainRate": 0.045977,
+          "meanCandidateSize": 1.05,
+          "meanEntropyBits": 0.045977,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        }
+      ],
+      "incoming": [
+        {
+          "heuristic": "round",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 10,
+          "correct": 7,
+          "abstained": 0,
+          "correctRate": 0.7,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        }
+      ],
+      "segments": [
+        {
+          "segment": "beer",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 7,
+              "correct": 6,
+              "abstained": 1,
+              "correctRate": 0.857143,
+              "abstainRate": 0.142857,
+              "meanCandidateSize": 1.14,
+              "meanEntropyBits": 0.142857,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 7,
+              "correct": 3,
+              "abstained": 2,
+              "correctRate": 0.428571,
+              "abstainRate": 0.285714,
+              "meanCandidateSize": 3,
+              "meanEntropyBits": 0.857143,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4,
+              "meanEntropyBits": 1.619979,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 7,
+              "correct": 4,
+              "abstained": 0,
+              "correctRate": 0.571429,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 3.57,
+              "meanEntropyBits": 1.543908,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 7,
+              "correct": 6,
+              "abstained": 1,
+              "correctRate": 0.857143,
+              "abstainRate": 0.142857,
+              "meanCandidateSize": 1.14,
+              "meanEntropyBits": 0.142857,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            }
+          ]
+        },
+        {
+          "segment": "big purchase",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "coffee",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 38,
+              "correct": 36,
+              "abstained": 2,
+              "correctRate": 0.947368,
+              "abstainRate": 0.052632,
+              "meanCandidateSize": 1.05,
+              "meanEntropyBits": 0.052632,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 38,
+              "correct": 18,
+              "abstained": 13,
+              "correctRate": 0.473684,
+              "abstainRate": 0.342105,
+              "meanCandidateSize": 3.39,
+              "meanEntropyBits": 1.026316,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.39,
+              "meanEntropyBits": 1.742343,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 38,
+              "correct": 9,
+              "abstained": 0,
+              "correctRate": 0.236842,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.05,
+              "meanEntropyBits": 1.681819,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 38,
+              "correct": 36,
+              "abstained": 2,
+              "correctRate": 0.947368,
+              "abstainRate": 0.052632,
+              "meanCandidateSize": 1.05,
+              "meanEntropyBits": 0.052632,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            }
+          ]
+        },
+        {
+          "segment": "groceries",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 13,
+              "correct": 12,
+              "abstained": 1,
+              "correctRate": 0.923077,
+              "abstainRate": 0.076923,
+              "meanCandidateSize": 1.08,
+              "meanEntropyBits": 0.076923,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 13,
+              "correct": 7,
+              "abstained": 5,
+              "correctRate": 0.538462,
+              "abstainRate": 0.384615,
+              "meanCandidateSize": 3.69,
+              "meanEntropyBits": 1.153846,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.69,
+              "meanEntropyBits": 1.834587,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 13,
+              "correct": 4,
+              "abstained": 0,
+              "correctRate": 0.307692,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.46,
+              "meanEntropyBits": 1.795373,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 13,
+              "correct": 12,
+              "abstained": 1,
+              "correctRate": 0.923077,
+              "abstainRate": 0.076923,
+              "meanCandidateSize": 1.08,
+              "meanEntropyBits": 0.076923,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            }
+          ]
+        },
+        {
+          "segment": "micropayments",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 25,
+              "correct": 14,
+              "abstained": 0,
+              "correctRate": 0.56,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 25,
+              "correct": 2,
+              "abstained": 23,
+              "correctRate": 0.08,
+              "abstainRate": 0.92,
+              "meanCandidateSize": 1.92,
+              "meanEntropyBits": 0.92,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "rent",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 0.333333,
+              "meanCandidateSize": 3.33,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.33,
+              "meanEntropyBits": 1.723308,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4,
+              "meanEntropyBits": 1.666667,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            }
+          ]
+        }
+      ]
     }
   ]
 }
