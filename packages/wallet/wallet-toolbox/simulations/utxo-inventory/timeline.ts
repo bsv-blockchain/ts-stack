@@ -144,8 +144,9 @@ export function buildMix(mix: MixId): PaymentEvent[] {
 
 export const MIXES: MixId[] = ['micropayment-heavy', 'everyday', 'few-large']
 
-/** Fee rates in satoshis per kilobyte, matching the toolbox `sat/kb` model. 100 is the storage default. */
+/** Fee rates in satoshis per kilobyte. 100 matches `Setup.createStorageKnex`. 1 and 50 are sensitivity cases. */
 export const FEE_RATES = [1, 50, 100] as const
 
-export const MID_FEE_RATE = 50
+/** Headline rate: the toolbox storage default, 100 satoshis per kilobyte. */
+export const HEADLINE_FEE_RATE = 100
 export const DEFAULT_MIX: MixId = 'everyday'

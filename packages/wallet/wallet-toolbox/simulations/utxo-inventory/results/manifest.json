@@ -10,7 +10,7 @@
       100
     ],
     "defaultMix": "everyday",
-    "midFeeRate": 50
+    "headlineFeeRate": 100
   },
   "strategyMap": [
     {

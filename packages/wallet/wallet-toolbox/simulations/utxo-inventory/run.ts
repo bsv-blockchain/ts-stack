@@ -7,7 +7,7 @@ import {
   BSV_USD,
   DEFAULT_MIX,
   FEE_RATES,
-  MID_FEE_RATE,
+  HEADLINE_FEE_RATE,
   MIXES,
   SATS_PER_USD,
   SIMULATED_DAYS,
@@ -23,7 +23,7 @@ export interface SimulationOutput {
     feeModel: 'sat/kb'
     feeRates: number[]
     defaultMix: MixId
-    midFeeRate: number
+    headlineFeeRate: number
   }
   strategyMap: Array<{
     essay: number
@@ -48,7 +48,7 @@ export interface WriteTargets {
 }
 
 function selection(profile: 'tiny' | 'full'): { mixes: MixId[]; fees: number[]; maxEvents?: number } {
-  if (profile === 'tiny') return { mixes: [DEFAULT_MIX], fees: [MID_FEE_RATE], maxEvents: 4 }
+  if (profile === 'tiny') return { mixes: [DEFAULT_MIX], fees: [HEADLINE_FEE_RATE], maxEvents: 4 }
   return { mixes: MIXES, fees: [...FEE_RATES] }
 }
 
@@ -88,7 +88,7 @@ export async function runSimulation(profile: 'tiny' | 'full', write?: WriteTarge
       feeModel: 'sat/kb',
       feeRates: selected.fees,
       defaultMix: DEFAULT_MIX,
-      midFeeRate: MID_FEE_RATE
+      headlineFeeRate: HEADLINE_FEE_RATE
     },
     strategyMap: [
       {
@@ -134,9 +134,9 @@ export async function runSimulation(profile: 'tiny' | 'full', write?: WriteTarge
 function writeResults(output: SimulationOutput, write: WriteTargets): void {
   mkdirSync(write.resultsDir, { recursive: true })
   mkdirSync(write.chartsDir, { recursive: true })
-  const everyday = output.runs.filter(run => run.mix === DEFAULT_MIX && run.feeRate === MID_FEE_RATE)
+  const everyday = output.runs.filter(run => run.mix === DEFAULT_MIX && run.feeRate === HEADLINE_FEE_RATE)
   const everydaySummaries = output.summaries.filter(
-    summary => summary.mix === DEFAULT_MIX && summary.feeRate === MID_FEE_RATE
+    summary => summary.mix === DEFAULT_MIX && summary.feeRate === HEADLINE_FEE_RATE
   )
   const chartData = {
     utxoCount: everyday.map(run => ({
@@ -162,10 +162,10 @@ function writeResults(output: SimulationOutput, write: WriteTargets): void {
   )
   writeFileSync(join(write.resultsDir, 'transactions.csv'), transactionsToCsv(output.runs))
   writeFileSync(join(write.resultsDir, 'chart-data.json'), json(chartData))
-  writeFileSync(join(write.chartsDir, 'utxo-count-everyday-50.svg'), utxoCountChart(everyday))
-  writeFileSync(join(write.chartsDir, 'ratio-everyday-50.svg'), ratioChart(everydaySummaries))
-  writeFileSync(join(write.chartsDir, 'fees-everyday-50.svg'), feeChart(everydaySummaries))
-  writeFileSync(join(write.chartsDir, 'multi-input-everyday-50.svg'), multiInputChart(everydaySummaries))
+  writeFileSync(join(write.chartsDir, 'utxo-count-everyday-100.svg'), utxoCountChart(everyday))
+  writeFileSync(join(write.chartsDir, 'ratio-everyday-100.svg'), ratioChart(everydaySummaries))
+  writeFileSync(join(write.chartsDir, 'fees-everyday-100.svg'), feeChart(everydaySummaries))
+  writeFileSync(join(write.chartsDir, 'multi-input-everyday-100.svg'), multiInputChart(everydaySummaries))
 }
 
 function json(value: unknown): string {

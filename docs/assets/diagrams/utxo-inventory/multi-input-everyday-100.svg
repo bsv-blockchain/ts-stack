@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="360" viewBox="0 0 760 360" role="img">
-<title>Payments needing more than one input, percent (everyday, 50 sat/kB)</title>
+<title>Payments needing more than one input, percent (everyday, 100 sat/kB)</title>
 <rect width="100%" height="100%" fill="#f7f4ef"/>
-<text x="24" y="32" font-family="Georgia, serif" font-size="18" fill="#1c1915">Payments needing more than one input, percent (everyday, 50 sat/kB)</text>
+<text x="24" y="32" font-family="Georgia, serif" font-size="18" fill="#1c1915">Payments needing more than one input, percent (everyday, 100 sat/kB)</text>
 <text x="80" y="346" font-size="13" font-family="ui-sans-serif, sans-serif" fill="#1c1915">single-change</text>
 <rect x="80" y="300.00" width="36" height="0.00" fill="#1d4e89"/>
 <text x="80" y="294.00" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">0</text>

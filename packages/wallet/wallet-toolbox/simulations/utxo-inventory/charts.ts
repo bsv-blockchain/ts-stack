@@ -45,7 +45,7 @@ export function utxoCountChart(runs: ScenarioRun[]): string {
 <text x="${24 + index * 280}" y="${labelY}" font-family="ui-sans-serif, sans-serif" font-size="13" fill="${colors[index] ?? '#333'}">${escapeXml(run.config)}</text>`
   })
   return svgDocument(
-    'UTXO count over the everyday mix at 50 sat/kB',
+    'UTXO count over the everyday mix at 100 sat/kB',
     `
 <line x1="${left}" y1="${top}" x2="${left}" y2="${top + plotHeight}" stroke="#222"/>
 <line x1="${left}" y1="${top + plotHeight}" x2="${left + plotWidth}" y2="${top + plotHeight}" stroke="#222"/>
@@ -58,7 +58,7 @@ ${lines.join('\n')}
 
 export function ratioChart(summaries: ScenarioSummary[]): string {
   return barChart(
-    'Input consumed / paid, log10 scale (everyday, 50 sat/kB)',
+    'Input consumed / paid, log10 scale (everyday, 100 sat/kB)',
     summaries.map(summary => ({
       label: summary.config,
       values: [
@@ -73,7 +73,7 @@ export function ratioChart(summaries: ScenarioSummary[]): string {
 
 export function feeChart(summaries: ScenarioSummary[]): string {
   return barChart(
-    'Fees, satoshis (everyday, 50 sat/kB)',
+    'Fees, satoshis (everyday, 100 sat/kB)',
     summaries.map(summary => ({
       label: summary.config,
       values: [
@@ -86,7 +86,7 @@ export function feeChart(summaries: ScenarioSummary[]): string {
 
 export function multiInputChart(summaries: ScenarioSummary[]): string {
   return barChart(
-    'Payments needing more than one input, percent (everyday, 50 sat/kB)',
+    'Payments needing more than one input, percent (everyday, 100 sat/kB)',
     summaries.map(summary => ({
       label: summary.config,
       values: [{ name: 'multi-input', value: summary.multiInputPercent, color: '#1d4e89' }]

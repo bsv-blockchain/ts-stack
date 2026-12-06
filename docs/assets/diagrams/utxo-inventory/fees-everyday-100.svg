@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="360" viewBox="0 0 760 360" role="img">
-<title>Fees, satoshis (everyday, 50 sat/kB)</title>
+<title>Fees, satoshis (everyday, 100 sat/kB)</title>
 <rect width="100%" height="100%" fill="#f7f4ef"/>
-<text x="24" y="32" font-family="Georgia, serif" font-size="18" fill="#1c1915">Fees, satoshis (everyday, 50 sat/kB)</text>
+<text x="24" y="32" font-family="Georgia, serif" font-size="18" fill="#1c1915">Fees, satoshis (everyday, 100 sat/kB)</text>
 <text x="80" y="346" font-size="13" font-family="ui-sans-serif, sans-serif" fill="#1c1915">single-change</text>
 <rect x="80" y="300.00" width="36" height="0.00" fill="#9a3412"/>
 <text x="80" y="294.00" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">0</text>
 <text x="80" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#9a3412">create inventory</text>
-<rect x="132" y="89.86" width="36" height="210.14" fill="#1d4e89"/>
-<text x="132" y="83.86" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">1.04k</text>
+<rect x="132" y="91.07" width="36" height="208.93" fill="#1d4e89"/>
+<text x="132" y="85.07" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">2.00k</text>
 <text x="132" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1d4e89">spend</text>
 <text x="380" y="346" font-size="13" font-family="ui-sans-serif, sans-serif" fill="#1c1915">default-inventory</text>
-<rect x="380" y="249.28" width="36" height="50.72" fill="#9a3412"/>
-<text x="380" y="243.28" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">252</text>
+<rect x="380" y="247.48" width="36" height="52.52" fill="#9a3412"/>
+<text x="380" y="241.48" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">503</text>
 <text x="380" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#9a3412">create inventory</text>
 <rect x="432" y="80.00" width="36" height="220.00" fill="#1d4e89"/>
-<text x="432" y="74.00" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">1.09k</text>
+<text x="432" y="74.00" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#222">2.11k</text>
 <text x="432" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1d4e89">spend</text>
 </svg>

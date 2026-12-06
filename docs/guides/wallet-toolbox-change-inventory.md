@@ -78,63 +78,72 @@ Mixes:
 - **everyday** — the default mix below. Salary and rent each month, coffee several times a week, weekly groceries, beer and a small incoming every other week, articles twice a week, one larger purchase on day 45. 87 outgoing payments.
 - **few-large** — salary, rent, and groceries each month, two coffees, two articles, one large purchase. 11 outgoing payments.
 
-Fee rates are 1, 50, and 100 satoshis per kilobyte. **50 is the mid rate** in the charts. 100 is the storage default. Incoming value is a BRC-29 output funded by a mature mock coinbase and internalized with `internalizeAction`. The wallet's own payments go through `createAction`.
+Fee rates are 1, 50, and 100 satoshis per kilobyte. **100 sat/kB is the headline rate**, because `Setup.createStorageKnex` stores that default. 1 and 50 sat/kB stay in the matrix as sensitivity cases. Incoming value is a BRC-29 output funded by a mature mock coinbase and internalized with `internalizeAction`. The wallet's own payments go through `createAction`.
 
 ## Charts
 
-Everyday mix, 50 sat/kB. Case 1 and case 2 are the `single-change` line. Case 3 is `default-inventory`.
+Everyday mix at the storage default, 100 sat/kB. Case 1 and case 2 are the `single-change` line. Case 3 is `default-inventory`.
 
-![Spendable change outputs after each event. The single-change wallet stays near one output per incoming payment. The default inventory climbs through the first month and then levels off around 150.](../assets/diagrams/utxo-inventory/utxo-count-everyday-50.svg)
+![Spendable change outputs after each event. The single-change wallet stays near one output per incoming payment. The default inventory climbs through the first month and then levels off around 150.](../assets/diagrams/utxo-inventory/utxo-count-everyday-100.svg)
 
-![Median, 90th percentile, and maximum of input satoshis divided by satoshis paid. The vertical scale is log10 because the single-change maximum is orders of magnitude above the median.](../assets/diagrams/utxo-inventory/ratio-everyday-50.svg)
+![Median, 90th percentile, and maximum of input satoshis divided by satoshis paid. The vertical scale is log10 because the single-change maximum is orders of magnitude above the median.](../assets/diagrams/utxo-inventory/ratio-everyday-100.svg)
 
-![Wallet fees in satoshis. "create inventory" is the marginal fee of change outputs beyond the first. "spend" is the rest of the fee.](../assets/diagrams/utxo-inventory/fees-everyday-50.svg)
+![Wallet fees in satoshis. "create inventory" is the marginal fee of change outputs beyond the first. "spend" is the rest of the fee.](../assets/diagrams/utxo-inventory/fees-everyday-100.svg)
 
-![Share of outgoing payments that spent more than one input.](../assets/diagrams/utxo-inventory/multi-input-everyday-50.svg)
+![Share of outgoing payments that spent more than one input.](../assets/diagrams/utxo-inventory/multi-input-everyday-100.svg)
 
 The series behind the charts is `results/chart-data.json`.
 
 ## Results
 
-Everyday mix at 50 sat/kB. Cases 1 and 2 share one toolbox run.
+Everyday mix at 100 sat/kB, the storage default. Cases 1 and 2 share one toolbox run.
 
 |                                                   | Case 1 and case 2: one change output | Case 3: default inventory |
 | ------------------------------------------------- | -----------------------------------: | ------------------------: |
 | Outgoing payments                                 |                                   87 |                        87 |
-| Median input / paid                               |                            204.71426 |                  5.104382 |
-| 90th percentile input / paid                      |                        108,096.72973 |                135.864865 |
-| Maximum input / paid                              |                          249,124,997 |              1,669.333333 |
+| Median input / paid                               |                           204.714236 |                  5.371521 |
+| 90th percentile input / paid                      |                       108,094.945946 |                135.216216 |
+| Maximum input / paid                              |                       249,124,994.25 |              1,666.666667 |
 | Payments with more than one input                 |                                   0% |                     8.05% |
 | Change outputs created                            |                                   87 |                       234 |
 | Distinct change keys                              |                                   87 |                       234 |
 | Reused change keys                                |                                    0 |                         0 |
-| Total wallet fees (satoshis)                      |                                1,044 |                     1,345 |
-| Marginal fee of extra change outputs              |                                    0 |                       252 |
-| Remainder of the fee                              |                                1,044 |                     1,093 |
+| Total wallet fees (satoshis)                      |                                2,001 |                     2,610 |
+| Marginal fee of extra change outputs              |                                    0 |                       503 |
+| Remainder of the fee                              |                                2,001 |                     2,107 |
 | Payments that created more than one change output |                                   0% |                    24.14% |
-| Average transaction size (bytes)                  |                               225.51 |                    294.83 |
+| Average transaction size (bytes)                  |                               225.46 |                    294.84 |
 | Spendable change outputs at day 89                |                    10, all confirmed |        150, all confirmed |
 
-The same mid fee for the other mixes:
+The same 100 sat/kB rate for the other mixes:
 
 | Mix                | Configuration     | Median input/paid |            p90 |                Max | Multi-input |  Fees | Extra-output fee | Final UTXOs | Share of payments with extra change |
 | ------------------ | ----------------- | ----------------: | -------------: | -----------------: | ----------: | ----: | ---------------: | ----------: | ----------------------------------: |
-| Micropayment-heavy | one change output |     34,416.137931 |     166,602.25 | 533,333,333.333333 |          0% | 1,164 |                0 |          16 |                                  0% |
-| Micropayment-heavy | default inventory |         86.576271 |     344.928571 | 533,333,333.333333 |      11.34% | 1,481 |              240 |         145 |                              20.62% |
-| Few large payments | one change output |          1.833333 | 909,090.909091 |         22,647,727 |          0% |   132 |                0 |           4 |                                  0% |
-| Few large payments | default inventory |          1.833333 |     454.636364 |       2,462.670455 |      18.18% |   266 |              120 |          72 |                              90.91% |
+| Micropayment-heavy | one change output |      34,404.37931 | 166,590.333333 | 533,333,333.333333 |          0% | 2,231 |                0 |          16 |                                  0% |
+| Micropayment-heavy | default inventory |         82.344828 |        306.625 | 533,333,333.333333 |      12.37% | 2,898 |              485 |         146 |                              21.65% |
+| Few large payments | one change output |          1.833333 | 909,090.909091 |      22,647,726.75 |          0% |   253 |                0 |           4 |                                  0% |
+| Few large payments | default inventory |          1.833333 |      75.613636 |         594.818182 |       9.09% |   498 |              216 |          65 |                              81.82% |
 
-At 1 sat/kB the `ceil(size / 1000 × rate)` rule often does not move when a few hundred extra bytes are added, so the marginal extra-output fee is 0 even while the default wallet is still creating several change outputs. At 100 sat/kB, the everyday totals are 2,001 satoshis with one change output and 2,610 satoshis with the default inventory, of which 503 satoshis are the marginal extra-output fee. Every fee rate is in `results/summary.json`.
+Sensitivity for the everyday mix at the other two fee rates. At 1 sat/kB the `ceil(size / 1000 × rate)` rule often does not move when a few hundred extra bytes are added, so the marginal extra-output fee is 0 even while the default wallet is still creating several change outputs.
 
-Two payments from the everyday mix at 50 sat/kB show the shape behind the medians:
+| Fee rate | Configuration     | Median input/paid |            p90 |            Max | Multi-input |  Fees | Extra-output fee | Final UTXOs | Share of payments with extra change |
+| -------: | ----------------- | ----------------: | -------------: | -------------: | ----------: | ----: | ---------------: | ----------: | ----------------------------------: |
+|        1 | one change output |        204.714284 | 108,098.513514 | 249,124,999.75 |          0% |    87 |                0 |          10 |                                  0% |
+|        1 | default inventory |          3.795963 |     135.135135 |   1,672.333333 |        9.2% |    87 |                0 |         150 |                              25.29% |
+|       50 | one change output |         204.71426 |  108,096.72973 |    249,124,997 |          0% | 1,044 |                0 |          10 |                                  0% |
+|       50 | default inventory |          5.104382 |     135.864865 |   1,669.333333 |       8.05% | 1,345 |              252 |         150 |                              24.14% |
+
+Every fee rate is in `results/summary.json`.
+
+Two payments from the everyday mix at 100 sat/kB show the shape behind the medians:
 
 | Payment                        | One change output                                          | Default inventory                                           |
 | ------------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------- |
-| First rent, 2,000,000,000 sats | 1 input of 4,000,000,000; 1 change output; fee 12; ratio 2 | 1 input of 4,000,000,000; 8 change outputs; fee 24; ratio 2 |
-| First coffee, 7,000,000 sats   | 1 input of 1,999,999,988; ratio 285.714284                 | 1 input of 70,256,124; 8 change outputs; ratio 10.036589    |
-| First 8-sat article            | 1 input of 1,992,999,976; ratio 249,124,997                | 1 input of 8,110; 1 change output; ratio 1,013.75           |
+| First rent, 2,000,000,000 sats | 1 input of 4,000,000,000; 1 change output; fee 23; ratio 2 | 1 input of 4,000,000,000; 8 change outputs; fee 47; ratio 2 |
+| First coffee, 7,000,000 sats   | 1 input of 1,999,999,977; ratio 285.714282                 | 1 input of 15,601,988; 8 change outputs; ratio 2.228855     |
+| First 8-sat article            | 1 input of 1,992,999,954; ratio 249,124,994.25             | 1 input of 5,102; 1 change output; ratio 637.75             |
 
-The one-change wallet keeps a single large output, so a later small payment spends that output. The default wallet has usually split surplus into several outputs by then, and the selector takes a smaller one. A large purchase can go the other way: on day 45 the default inventory spent 1,679,999,964 satoshis to pay 500,000,000 (ratio 3.36), while the one-change wallet spent 710,999,620 (ratio 1.421999). Splitting value does not make every later payment smaller.
+The one-change wallet keeps a single large output, so a later small payment spends that output. The default wallet has usually split surplus into several outputs by then, and the selector takes a smaller one. A large purchase can go the other way: on day 45 the default inventory spent 1,999,999,977 satoshis to pay 500,000,000 (ratio 4), while the one-change wallet spent 710,999,279 (ratio 1.421999). Splitting value does not make every later payment smaller.
 
 ## Rerun
 
@@ -152,16 +161,16 @@ The command runs the full matrix and rewrites:
 - `packages/wallet/wallet-toolbox/simulations/utxo-inventory/results/chart-data.json`
 - `docs/assets/diagrams/utxo-inventory/*.svg`
 
-Running it twice on an unchanged generator produces byte-identical files. These files were produced from commit `e93be969a307934f9ef325fd12985f8fc9f99459`. A commit that only records that identifier does not change the generator. Wallet randomness comes from a fixed `randomVals` stream, one block per action. The ordinary wallet test `utxo-inventory.sim.test.ts` runs the first four everyday events at 50 sat/kB so the harness still executes when the full matrix is not requested.
+Running it twice on an unchanged generator produces byte-identical files. Wallet randomness comes from a fixed `randomVals` stream, one block per action. The ordinary wallet test `utxo-inventory.sim.test.ts` runs the first four everyday events at 100 sat/kB so the harness still executes when the full matrix is not requested.
 
 SHA-256 of the committed measurement files:
 
 | File               | SHA-256                                                            |
 | ------------------ | ------------------------------------------------------------------ |
 | `summary.json`     | `aafb7f799cdc6d632e332130e28a84b484005a03ac9934f7b24995114674cef4` |
-| `manifest.json`    | `b26f9094c9160fef2969fc7c115d3c6c28a7fa0d8fbd1fdb2d213ad6cc773b94` |
+| `manifest.json`    | `72bc9b1c07de64ee76fc07acc707b728d4b0925497c54b11b24ad9fea2683098` |
 | `transactions.csv` | `008ef55052dfe0e12bb60c69dfe8986a76dc2a8bdde87ecefd15cb0da2b25bb5` |
-| `chart-data.json`  | `e5f4f2f981f60bbcf02db9ab0065bb915e53ef85bae0819416ddf167f6bf50bc` |
+| `chart-data.json`  | `9d6fae1b34282fcb0bfbad1fcd1cb5261d5657790374b0ad959a8fb472598751` |
 
 ## Limitations
 

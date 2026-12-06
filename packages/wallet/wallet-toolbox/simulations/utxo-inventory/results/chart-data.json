@@ -749,44 +749,44 @@
         {
           "eventIndex": 26,
           "day": 24,
-          "utxoCount": 117,
-          "confirmedUtxoCount": 117
+          "utxoCount": 116,
+          "confirmedUtxoCount": 116
         },
         {
           "eventIndex": 27,
           "day": 25,
-          "utxoCount": 124,
-          "confirmedUtxoCount": 124
+          "utxoCount": 123,
+          "confirmedUtxoCount": 123
         },
         {
           "eventIndex": 28,
           "day": 27,
-          "utxoCount": 131,
-          "confirmedUtxoCount": 131
+          "utxoCount": 130,
+          "confirmedUtxoCount": 130
         },
         {
           "eventIndex": 29,
           "day": 27,
-          "utxoCount": 131,
-          "confirmedUtxoCount": 131
+          "utxoCount": 130,
+          "confirmedUtxoCount": 130
         },
         {
           "eventIndex": 30,
           "day": 30,
-          "utxoCount": 132,
-          "confirmedUtxoCount": 132
+          "utxoCount": 131,
+          "confirmedUtxoCount": 131
         },
         {
           "eventIndex": 31,
           "day": 30,
-          "utxoCount": 138,
-          "confirmedUtxoCount": 138
+          "utxoCount": 137,
+          "confirmedUtxoCount": 137
         },
         {
           "eventIndex": 32,
           "day": 30,
-          "utxoCount": 138,
-          "confirmedUtxoCount": 138
+          "utxoCount": 137,
+          "confirmedUtxoCount": 137
         },
         {
           "eventIndex": 33,
@@ -1179,12 +1179,12 @@
     {
       "config": "single-change",
       "mix": "everyday",
-      "feeRate": 50,
+      "feeRate": 100,
       "outgoingPayments": 87,
       "ratio": {
-        "median": 204.71426,
-        "p90": 108096.72973,
-        "max": 249124997
+        "median": 204.714236,
+        "p90": 108094.945946,
+        "max": 249124994.25
       },
       "multiInputPayments": 0,
       "multiInputPercent": 0,
@@ -1192,25 +1192,25 @@
       "uniqueChangeKeys": 87,
       "reusedChangeOutputs": 0,
       "keysUsedMoreThanOnce": 0,
-      "totalFees": 1044,
+      "totalFees": 2001,
       "inventoryCreationFees": 0,
-      "inventorySpendFees": 1044,
+      "inventorySpendFees": 2001,
       "marginalInventoryInputFees": 0,
       "shapingTransactions": 0,
       "replenishPercent": 0,
-      "averageTxBytes": 225.51,
+      "averageTxBytes": 225.46,
       "finalUtxoCount": 10,
       "finalConfirmedUtxoCount": 10
     },
     {
       "config": "default-inventory",
       "mix": "everyday",
-      "feeRate": 50,
+      "feeRate": 100,
       "outgoingPayments": 87,
       "ratio": {
-        "median": 5.104382,
-        "p90": 135.864865,
-        "max": 1669.333333
+        "median": 5.371521,
+        "p90": 135.216216,
+        "max": 1666.666667
       },
       "multiInputPayments": 7,
       "multiInputPercent": 8.05,
@@ -1218,13 +1218,13 @@
       "uniqueChangeKeys": 234,
       "reusedChangeOutputs": 0,
       "keysUsedMoreThanOnce": 0,
-      "totalFees": 1345,
-      "inventoryCreationFees": 252,
-      "inventorySpendFees": 1093,
-      "marginalInventoryInputFees": 281,
+      "totalFees": 2610,
+      "inventoryCreationFees": 503,
+      "inventorySpendFees": 2107,
+      "marginalInventoryInputFees": 554,
       "shapingTransactions": 21,
       "replenishPercent": 24.14,
-      "averageTxBytes": 294.83,
+      "averageTxBytes": 294.84,
       "finalUtxoCount": 150,
       "finalConfirmedUtxoCount": 150
     }
