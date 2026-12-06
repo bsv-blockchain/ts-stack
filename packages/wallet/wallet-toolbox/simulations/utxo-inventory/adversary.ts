@@ -171,7 +171,8 @@ export function combinedGuess(outputValues: number[], guesses: Record<HeuristicN
     if (guesses[name].guess != null) return { candidates: [guesses[name].guess], guess: guesses[name].guess }
   }
   const sets = COMBINED_PRIORITY.map(name => guesses[name].candidates).filter(candidates => candidates.length > 0)
-  const smallest = sets.sort((left, right) => left.length - right.length)[0]
+  sets.sort((left, right) => left.length - right.length)
+  const smallest = sets[0]
   return { candidates: smallest ?? indexes(outputValues.length), guess: null }
 }
 
