@@ -1,0 +1,1232 @@
+{
+  "utxoCount": [
+    {
+      "config": "single-change",
+      "points": [
+        {
+          "eventIndex": 0,
+          "day": 0,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 1,
+          "day": 1,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 2,
+          "day": 2,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 3,
+          "day": 2,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 4,
+          "day": 3,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 5,
+          "day": 4,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 6,
+          "day": 4,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 7,
+          "day": 5,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 8,
+          "day": 6,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 9,
+          "day": 6,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 10,
+          "day": 9,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 11,
+          "day": 9,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 12,
+          "day": 10,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 13,
+          "day": 11,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 14,
+          "day": 13,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 15,
+          "day": 13,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 16,
+          "day": 16,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 17,
+          "day": 16,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 18,
+          "day": 17,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 19,
+          "day": 18,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 20,
+          "day": 18,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 21,
+          "day": 19,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 22,
+          "day": 20,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 23,
+          "day": 20,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 24,
+          "day": 23,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 25,
+          "day": 23,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 26,
+          "day": 24,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 27,
+          "day": 25,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 28,
+          "day": 27,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 29,
+          "day": 27,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 30,
+          "day": 30,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 31,
+          "day": 30,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 32,
+          "day": 30,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 33,
+          "day": 31,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 34,
+          "day": 31,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 35,
+          "day": 32,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 36,
+          "day": 32,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 37,
+          "day": 33,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 38,
+          "day": 34,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 39,
+          "day": 34,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 40,
+          "day": 37,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 41,
+          "day": 37,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 42,
+          "day": 38,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 43,
+          "day": 39,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 44,
+          "day": 41,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 45,
+          "day": 41,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 46,
+          "day": 44,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 47,
+          "day": 44,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 48,
+          "day": 45,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 49,
+          "day": 45,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 50,
+          "day": 46,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 51,
+          "day": 46,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 52,
+          "day": 47,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 53,
+          "day": 48,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 54,
+          "day": 48,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 55,
+          "day": 51,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 56,
+          "day": 51,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 57,
+          "day": 52,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 58,
+          "day": 53,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 59,
+          "day": 55,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 60,
+          "day": 55,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 61,
+          "day": 58,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 62,
+          "day": 58,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 63,
+          "day": 59,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 64,
+          "day": 60,
+          "utxoCount": 7,
+          "confirmedUtxoCount": 7
+        },
+        {
+          "eventIndex": 65,
+          "day": 60,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 66,
+          "day": 60,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 67,
+          "day": 61,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 68,
+          "day": 61,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 69,
+          "day": 62,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 70,
+          "day": 62,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 71,
+          "day": 65,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 72,
+          "day": 65,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 73,
+          "day": 66,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 74,
+          "day": 67,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 75,
+          "day": 69,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 76,
+          "day": 69,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 77,
+          "day": 72,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 78,
+          "day": 72,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 79,
+          "day": 73,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 80,
+          "day": 74,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 81,
+          "day": 74,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 82,
+          "day": 75,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 83,
+          "day": 76,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 84,
+          "day": 76,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 85,
+          "day": 79,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 86,
+          "day": 79,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 87,
+          "day": 80,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 88,
+          "day": 81,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 89,
+          "day": 83,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 90,
+          "day": 83,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 91,
+          "day": 86,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 92,
+          "day": 86,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 93,
+          "day": 87,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 94,
+          "day": 88,
+          "utxoCount": 10,
+          "confirmedUtxoCount": 10
+        },
+        {
+          "eventIndex": 95,
+          "day": 88,
+          "utxoCount": 10,
+          "confirmedUtxoCount": 10
+        },
+        {
+          "eventIndex": 96,
+          "day": 89,
+          "utxoCount": 10,
+          "confirmedUtxoCount": 10
+        }
+      ]
+    },
+    {
+      "config": "default-inventory",
+      "points": [
+        {
+          "eventIndex": 0,
+          "day": 0,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 1,
+          "day": 1,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 2,
+          "day": 2,
+          "utxoCount": 15,
+          "confirmedUtxoCount": 15
+        },
+        {
+          "eventIndex": 3,
+          "day": 2,
+          "utxoCount": 15,
+          "confirmedUtxoCount": 15
+        },
+        {
+          "eventIndex": 4,
+          "day": 3,
+          "utxoCount": 22,
+          "confirmedUtxoCount": 22
+        },
+        {
+          "eventIndex": 5,
+          "day": 4,
+          "utxoCount": 23,
+          "confirmedUtxoCount": 23
+        },
+        {
+          "eventIndex": 6,
+          "day": 4,
+          "utxoCount": 30,
+          "confirmedUtxoCount": 30
+        },
+        {
+          "eventIndex": 7,
+          "day": 5,
+          "utxoCount": 37,
+          "confirmedUtxoCount": 37
+        },
+        {
+          "eventIndex": 8,
+          "day": 6,
+          "utxoCount": 44,
+          "confirmedUtxoCount": 44
+        },
+        {
+          "eventIndex": 9,
+          "day": 6,
+          "utxoCount": 44,
+          "confirmedUtxoCount": 44
+        },
+        {
+          "eventIndex": 10,
+          "day": 9,
+          "utxoCount": 50,
+          "confirmedUtxoCount": 50
+        },
+        {
+          "eventIndex": 11,
+          "day": 9,
+          "utxoCount": 50,
+          "confirmedUtxoCount": 50
+        },
+        {
+          "eventIndex": 12,
+          "day": 10,
+          "utxoCount": 56,
+          "confirmedUtxoCount": 56
+        },
+        {
+          "eventIndex": 13,
+          "day": 11,
+          "utxoCount": 63,
+          "confirmedUtxoCount": 63
+        },
+        {
+          "eventIndex": 14,
+          "day": 13,
+          "utxoCount": 70,
+          "confirmedUtxoCount": 70
+        },
+        {
+          "eventIndex": 15,
+          "day": 13,
+          "utxoCount": 70,
+          "confirmedUtxoCount": 70
+        },
+        {
+          "eventIndex": 16,
+          "day": 16,
+          "utxoCount": 76,
+          "confirmedUtxoCount": 76
+        },
+        {
+          "eventIndex": 17,
+          "day": 16,
+          "utxoCount": 76,
+          "confirmedUtxoCount": 76
+        },
+        {
+          "eventIndex": 18,
+          "day": 17,
+          "utxoCount": 82,
+          "confirmedUtxoCount": 82
+        },
+        {
+          "eventIndex": 19,
+          "day": 18,
+          "utxoCount": 83,
+          "confirmedUtxoCount": 83
+        },
+        {
+          "eventIndex": 20,
+          "day": 18,
+          "utxoCount": 90,
+          "confirmedUtxoCount": 90
+        },
+        {
+          "eventIndex": 21,
+          "day": 19,
+          "utxoCount": 97,
+          "confirmedUtxoCount": 97
+        },
+        {
+          "eventIndex": 22,
+          "day": 20,
+          "utxoCount": 104,
+          "confirmedUtxoCount": 104
+        },
+        {
+          "eventIndex": 23,
+          "day": 20,
+          "utxoCount": 104,
+          "confirmedUtxoCount": 104
+        },
+        {
+          "eventIndex": 24,
+          "day": 23,
+          "utxoCount": 110,
+          "confirmedUtxoCount": 110
+        },
+        {
+          "eventIndex": 25,
+          "day": 23,
+          "utxoCount": 110,
+          "confirmedUtxoCount": 110
+        },
+        {
+          "eventIndex": 26,
+          "day": 24,
+          "utxoCount": 117,
+          "confirmedUtxoCount": 117
+        },
+        {
+          "eventIndex": 27,
+          "day": 25,
+          "utxoCount": 124,
+          "confirmedUtxoCount": 124
+        },
+        {
+          "eventIndex": 28,
+          "day": 27,
+          "utxoCount": 131,
+          "confirmedUtxoCount": 131
+        },
+        {
+          "eventIndex": 29,
+          "day": 27,
+          "utxoCount": 131,
+          "confirmedUtxoCount": 131
+        },
+        {
+          "eventIndex": 30,
+          "day": 30,
+          "utxoCount": 132,
+          "confirmedUtxoCount": 132
+        },
+        {
+          "eventIndex": 31,
+          "day": 30,
+          "utxoCount": 138,
+          "confirmedUtxoCount": 138
+        },
+        {
+          "eventIndex": 32,
+          "day": 30,
+          "utxoCount": 138,
+          "confirmedUtxoCount": 138
+        },
+        {
+          "eventIndex": 33,
+          "day": 31,
+          "utxoCount": 144,
+          "confirmedUtxoCount": 144
+        },
+        {
+          "eventIndex": 34,
+          "day": 31,
+          "utxoCount": 144,
+          "confirmedUtxoCount": 144
+        },
+        {
+          "eventIndex": 35,
+          "day": 32,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 36,
+          "day": 32,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 37,
+          "day": 33,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 38,
+          "day": 34,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 39,
+          "day": 34,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 40,
+          "day": 37,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 41,
+          "day": 37,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 42,
+          "day": 38,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 43,
+          "day": 39,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 44,
+          "day": 41,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 45,
+          "day": 41,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 46,
+          "day": 44,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 47,
+          "day": 44,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 48,
+          "day": 45,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 49,
+          "day": 45,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 50,
+          "day": 46,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 51,
+          "day": 46,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 52,
+          "day": 47,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 53,
+          "day": 48,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 54,
+          "day": 48,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 55,
+          "day": 51,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 56,
+          "day": 51,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 57,
+          "day": 52,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 58,
+          "day": 53,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 59,
+          "day": 55,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 60,
+          "day": 55,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 61,
+          "day": 58,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 62,
+          "day": 58,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 63,
+          "day": 59,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 64,
+          "day": 60,
+          "utxoCount": 147,
+          "confirmedUtxoCount": 147
+        },
+        {
+          "eventIndex": 65,
+          "day": 60,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 66,
+          "day": 60,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 67,
+          "day": 61,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 68,
+          "day": 61,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 69,
+          "day": 62,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 70,
+          "day": 62,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 71,
+          "day": 65,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 72,
+          "day": 65,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 73,
+          "day": 66,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 74,
+          "day": 67,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 75,
+          "day": 69,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 76,
+          "day": 69,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 77,
+          "day": 72,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 78,
+          "day": 72,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 79,
+          "day": 73,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 80,
+          "day": 74,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 81,
+          "day": 74,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 82,
+          "day": 75,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 83,
+          "day": 76,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 84,
+          "day": 76,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 85,
+          "day": 79,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 86,
+          "day": 79,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 87,
+          "day": 80,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 88,
+          "day": 81,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 89,
+          "day": 83,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 90,
+          "day": 83,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 91,
+          "day": 86,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 92,
+          "day": 86,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 93,
+          "day": 87,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 94,
+          "day": 88,
+          "utxoCount": 150,
+          "confirmedUtxoCount": 150
+        },
+        {
+          "eventIndex": 95,
+          "day": 88,
+          "utxoCount": 150,
+          "confirmedUtxoCount": 150
+        },
+        {
+          "eventIndex": 96,
+          "day": 89,
+          "utxoCount": 150,
+          "confirmedUtxoCount": 150
+        }
+      ]
+    }
+  ],
+  "summaries": [
+    {
+      "config": "single-change",
+      "mix": "everyday",
+      "feeRate": 50,
+      "outgoingPayments": 87,
+      "ratio": {
+        "median": 204.71426,
+        "p90": 108096.72973,
+        "max": 249124997
+      },
+      "multiInputPayments": 0,
+      "multiInputPercent": 0,
+      "changeOutputs": 87,
+      "uniqueChangeKeys": 87,
+      "reusedChangeOutputs": 0,
+      "keysUsedMoreThanOnce": 0,
+      "totalFees": 1044,
+      "inventoryCreationFees": 0,
+      "inventorySpendFees": 1044,
+      "marginalInventoryInputFees": 0,
+      "shapingTransactions": 0,
+      "replenishPercent": 0,
+      "averageTxBytes": 225.51,
+      "finalUtxoCount": 10,
+      "finalConfirmedUtxoCount": 10
+    },
+    {
+      "config": "default-inventory",
+      "mix": "everyday",
+      "feeRate": 50,
+      "outgoingPayments": 87,
+      "ratio": {
+        "median": 5.104382,
+        "p90": 135.864865,
+        "max": 1669.333333
+      },
+      "multiInputPayments": 7,
+      "multiInputPercent": 8.05,
+      "changeOutputs": 234,
+      "uniqueChangeKeys": 234,
+      "reusedChangeOutputs": 0,
+      "keysUsedMoreThanOnce": 0,
+      "totalFees": 1345,
+      "inventoryCreationFees": 252,
+      "inventorySpendFees": 1093,
+      "marginalInventoryInputFees": 281,
+      "shapingTransactions": 21,
+      "replenishPercent": 24.14,
+      "averageTxBytes": 294.83,
+      "finalUtxoCount": 150,
+      "finalConfirmedUtxoCount": 150
+    }
+  ]
+}

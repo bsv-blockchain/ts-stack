@@ -168,7 +168,8 @@ export const NAV: NavSection[] = [
       { label: 'Build a wallet-aware app', href: '/guides/wallet-aware-app/' },
       { label: 'Run an overlay node', href: '/guides/run-overlay-node/' },
       { label: 'Peer-to-peer messaging', href: '/guides/peer-to-peer-messaging/' },
-      { label: 'HTTP 402 payments', href: '/guides/http-402-payments/' }
+      { label: 'HTTP 402 payments', href: '/guides/http-402-payments/' },
+      { label: 'Change-output inventory', href: '/guides/wallet-toolbox-change-inventory/' }
     ]
   },
   {
