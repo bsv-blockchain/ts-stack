@@ -38,6 +38,12 @@ interface GraphTransaction {
   inputs: Set<string>
 }
 
+/** An input of an unproven graph node that this host already stores for the topic. */
+interface KnownInput {
+  transaction: Transaction
+  spent: boolean
+}
+
 export class OverlayGASPStorage implements GASPStorage {
   readonly temporaryGraphNodeRefs: Record<string, GraphNode> = Object.create(null) as Record<
     string,
@@ -474,8 +480,12 @@ export class OverlayGASPStorage implements GASPStorage {
         throw new Error(`Graph node with ID ${graphID} not found`)
       }
 
+      // Inputs this host already stores were dropped from the request by
+      // stripAlreadyKnownInputs, so they are not graph nodes; read them from storage.
+      const known = await this.loadKnownInputs(rootNode)
+
       // Check that the root node is Bitcoin-valid.
-      const beef = this.getBEEFForNode(rootNode)
+      const beef = this.getBEEFForNode(rootNode, known)
       const spvTx = Transaction.fromBEEF(beef)
       const isBitcoinValid = await spvTx.verify(
         this.engine.chainTracker,
@@ -488,10 +498,14 @@ export class OverlayGASPStorage implements GASPStorage {
       }
 
       // Then, ensure the node is Overlay-valid.
-      const beefs = this.computeOrderedBEEFsForGraph(graphID)
+      const beefs = this.computeOrderedBEEFsForGraph(graphID, known)
 
       // coins: a Set of all historical coins to retain (no need to remove them), used to emulate topical admittance of previous inputs over time.
+      // As in Engine.submit, an unspent output already stored for this topic is a previous coin.
       const coins = new Set<string>()
+      for (const [outpoint, input] of known) {
+        if (!input.spent) coins.add(outpoint.toLowerCase())
+      }
       const spentOutpoints = new Set<string>()
 
       // Submit all historical BEEFs in order through the topic manager, tracking what would be retained until we submit the root node last.
@@ -535,7 +549,12 @@ export class OverlayGASPStorage implements GASPStorage {
   async finalizeGraph(graphID: string): Promise<void> {
     await OverlayGASPStorage.acquireFinalizationSlot()
     try {
-      const beefs = this.computeOrderedBEEFsForGraph(graphID)
+      const rootNode = this.graphNode(graphID, graphID)
+      const known =
+        rootNode === undefined
+          ? new Map<string, KnownInput>()
+          : await this.loadKnownInputs(rootNode)
+      const beefs = this.computeOrderedBEEFsForGraph(graphID, known)
 
       // Submit all historical BEEFs in order, finalizing the graph for the current UTXO.
       // We skip SPV verification here because validateGraphAnchor has already done it.
@@ -583,7 +602,10 @@ export class OverlayGASPStorage implements GASPStorage {
   }
 
   /** Emits each transaction once, after its inputs that are present in this graph. */
-  private computeOrderedBEEFsForGraph(graphID: string): number[][] {
+  private computeOrderedBEEFsForGraph(
+    graphID: string,
+    known: Map<string, KnownInput> = new Map()
+  ): number[][] {
     const beefs: number[][] = []
     const foundRoot = this.graphNode(graphID, graphID)
     if (foundRoot == null) {
@@ -600,7 +622,7 @@ export class OverlayGASPStorage implements GASPStorage {
       const txid = current.tx.node.txid
       if (current.expanded) {
         visiting.delete(txid)
-        beefs.push(this.getBEEFForNode(current.tx.node))
+        beefs.push(this.getBEEFForNode(current.tx.node, known))
         complete.add(txid)
         continue
       }
@@ -617,11 +639,62 @@ export class OverlayGASPStorage implements GASPStorage {
   }
 
   /**
+   * Reads from storage every input of an unproven graph node that is neither a node of the graph nor
+   * proven. stripAlreadyKnownInputs drops such inputs from the request sent to the peer, so they never
+   * become graph nodes; without them, an unproven output whose parent this host already stores (for
+   * example because the parent transaction's other outputs were synced first) cannot be serialized.
+   * A stored BEEF is used only if it contains the named transaction.
+   * @param root The root node of the graph.
+   * @returns Stored inputs, with their ancestry and proofs, keyed by `txid.outputIndex`.
+   */
+  private async loadKnownInputs(root: GraphNode): Promise<Map<string, KnownInput>> {
+    const known = new Map<string, KnownInput>()
+    const seen = new Set<GraphNode>()
+    const pending = [root]
+    while (pending.length > 0) {
+      const node = pending.pop()!
+      if (seen.has(node)) continue
+      seen.add(node)
+      for (const child of node.children) pending.push(child)
+      if (node.proof != null && node.proof !== '') continue
+      let inputs: Transaction['inputs']
+      try {
+        inputs = Transaction.fromHex(node.rawTx).inputs
+      } catch {
+        continue // getBEEFForNode reports a malformed node
+      }
+      for (const input of inputs) {
+        const txid = input.sourceTXID ?? ''
+        const key = `${txid}.${input.sourceOutputIndex}`
+        if (known.has(key) || this.graphNode(node.graphID, key) !== undefined) continue
+        const output = await this.engine.storage.findOutput(
+          txid,
+          input.sourceOutputIndex,
+          this.topic,
+          undefined,
+          true
+        )
+        if (output?.beef === undefined) continue
+        let transaction: Transaction
+        try {
+          // fromBEEF returns exactly the transaction named by txid, or throws.
+          transaction = Transaction.fromBEEF(output.beef, txid)
+        } catch {
+          continue // a stored BEEF without the named transaction is not a known input
+        }
+        known.set(key, { transaction, spent: output.spent !== false })
+      }
+    }
+    return known
+  }
+
+  /**
    * Computes a full BEEF for a given graph node, based on the temporary graph store.
    * @param node Graph node for which BEEF is needed.
+   * @param known Inputs read from storage by loadKnownInputs, used where an input is not a graph node.
    * @returns BEEF array, including all proofs on inputs.
    */
-  private getBEEFForNode(node: GraphNode): number[] {
+  private getBEEFForNode(node: GraphNode, known: Map<string, KnownInput> = new Map()): number[] {
     // Given a node, hydrate its merkle proof or all inputs, returning a reference to the hydrated node's Transaction object
     const hydrator = (node: GraphNode): Transaction => {
       const tx = Transaction.fromHex(node.rawTx)
@@ -636,6 +709,11 @@ export class OverlayGASPStorage implements GASPStorage {
           `${input.sourceTXID ?? ''}.${input.sourceOutputIndex}`
         )
         if (foundNode == null) {
+          const stored = known.get(`${input.sourceTXID ?? ''}.${input.sourceOutputIndex}`)
+          if (stored !== undefined) {
+            tx.inputs[inputIndex].sourceTransaction = stored.transaction
+            continue
+          }
           throw new Error(
             'Required input node for unproven parent not found in temporary graph store. Ensure, for every parent of any given already-proven node (kept for Overlay-specific historical reasons), that a proof is also provided on those inputs. While implicitly they are valid by virtue of their descendents being proven in the blockchain, BEEF serialization will still fail when winding forward the topical UTXO set histories during sync.'
           )
