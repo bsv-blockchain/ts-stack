@@ -30,7 +30,7 @@ function coverage(hits) {
   }
 }
 
-test('the full merged map must pass every original global metric, including uncovered counts', () => {
+void test('the full merged map must pass every original global metric, including uncovered counts', () => {
   const thresholds = { global: { branches: 80, functions: 80, lines: 85, statements: 85 } }
   assert.throws(() => enforceGlobalCoverage(createCoverageMap(coverage([1, 0])), thresholds))
   const map = mergeCoverage([{ coverage: coverage([1, 0]) }, { coverage: coverage([0, 1]) }])
@@ -52,7 +52,7 @@ test('the full merged map must pass every original global metric, including unco
   assert.throws(() => mergeCoverage([{ coverage: {} }, { coverage: {} }]))
   assert.throws(() => mergeCoverage([{ coverage: coverage([1, 0]) }, { coverage: {} }]))
 })
-test('fresh-process batches retain all instrumented files and their uncovered counters', () => {
+void test('fresh-process batches retain all instrumented files and their uncovered counters', () => {
   const first = coverage([2, 0]),
     second = coverage([0, 3])
   const map = mergeCoverage([{ coverage: first }, { coverage: second }])
@@ -68,7 +68,7 @@ test('fresh-process batches retain all instrumented files and their uncovered co
   )
 })
 
-test('artifact comparison preserves every serialized field across Istanbul class instances', () => {
+void test('artifact comparison preserves every serialized field across Istanbul class instances', () => {
   const sourceMap = {
     version: 3,
     sources: ['fixture.ts'],
@@ -117,7 +117,7 @@ test('artifact comparison preserves every serialized field across Istanbul class
   }
 })
 
-test('rejected coverage produces a bounded error without dumping report contents', () => {
+void test('rejected coverage produces a bounded error without dumping report contents', () => {
   const expected = coverage([1, 1]),
     changed = coverage([0, 1])
   changed['/fixture.ts'].inputSourceMap = { sourcesContent: ['private-source-marker'.repeat(5000)] }
