@@ -61,6 +61,29 @@
           "brotli": 59200
         }
       }
+    },
+    {
+      "entry": "./PostQuantumWallet.ts",
+      "requiredExports": [
+        "PostQuantumWallet",
+        "WOTS_PLUS_SIGNATURE_LENGTH",
+        "wotsPlusPublicKey",
+        "wotsPlusSign",
+        "wotsPlusVerify"
+      ],
+      "prohibitedExports": [],
+      "maximumBytes": {
+        "vite": {
+          "raw": 196000,
+          "gzip": 58000,
+          "brotli": 49000
+        },
+        "esbuild": {
+          "raw": 157000,
+          "gzip": 55000,
+          "brotli": 47000
+        }
+      }
     }
   ]
 }

@@ -475,7 +475,8 @@ function validateProvenanceEvidence(root, registry, materials, errors) {
     'legacy-fund-wallet',
     'legacy-message-box-server',
     'legacy-ts-p2p',
-    'runar-r1k1-wallet-artifact'
+    'runar-r1k1-wallet-artifact',
+    'runar-post-quantum-wallet-artifact'
   ]) {
     if (!materials.has(id)) continue
     const record = records.get(id)

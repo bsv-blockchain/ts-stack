@@ -36,7 +36,7 @@
     {
       "id": "license-provenance",
       "path": "governance/license-evidence/provenance.json",
-      "sha256": "800ea84aac403614c42dc8664999d65b0540a31721903206eda7d6e639e21e5c"
+      "sha256": "0781dc0cbbfc2083cc2bc937f33fadd08e3290870532ef92d8e4106ec0dba934"
     },
     {
       "id": "preuniformization-root-policy",
@@ -617,6 +617,17 @@
       "paths": ["packages/helpers/ts-templates/src/R1K1Wallet.artifact.ts"]
     },
     {
+      "id": "runar-post-quantum-wallet-artifact",
+      "name": "Runar PostQuantumWallet contract artifact",
+      "version": "dbcc4269f8e0895c4738cf86948b05b7d62a2010",
+      "licenseExpression": "MIT",
+      "licenseText": "runar-MIT",
+      "copyright": ["Copyright (c) 2025 Rúnar Contributors"],
+      "source": "https://github.com/icellan/runar/blob/dbcc4269f8e0895c4738cf86948b05b7d62a2010/examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts",
+      "incorporation": "compiled locking script artifact, base64-encoded",
+      "paths": ["packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts"]
+    },
+    {
       "id": "legacy-message-box-server",
       "name": "pre-monorepo message-box-server source",
       "version": "2ca683e28e1eb0fddfbecc0e7f5b9943e6625075",
@@ -874,7 +885,11 @@
     {
       "path": "packages/helpers/ts-templates",
       "packageName": "@bsv/templates",
-      "materials": ["preuniform-open-bsv4-standard", "runar-r1k1-wallet-artifact"]
+      "materials": [
+        "preuniform-open-bsv4-standard",
+        "runar-r1k1-wallet-artifact",
+        "runar-post-quantum-wallet-artifact"
+      ]
     },
     {
       "path": "packages/messaging/authsocket",

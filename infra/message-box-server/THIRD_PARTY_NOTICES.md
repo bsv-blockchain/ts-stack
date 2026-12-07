@@ -468,6 +468,17 @@ BSV Association
 
 Copyright (c) 2013-2016 Pavol Rusnak
 
+## Runar PostQuantumWallet contract artifact (dbcc4269f8e0895c4738cf86948b05b7d62a2010)
+
+- License: `MIT`
+- Use in this stack: compiled locking script artifact, base64-encoded
+- Upstream: https://github.com/icellan/runar/blob/dbcc4269f8e0895c4738cf86948b05b7d62a2010/examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
 ## Runar R1K1Wallet contract artifact (c4ed1ab6c593e0d0a5f57c0db1267c16e362d9cf)
 
 - License: `MIT`

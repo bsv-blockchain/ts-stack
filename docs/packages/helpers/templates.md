@@ -5,8 +5,8 @@ kind: package
 domain: helpers
 version: '2.3.0'
 source_repo: 'bsv-blockchain/ts-stack'
-last_updated: '2026-11-19'
-last_verified: '2026-11-19'
+last_updated: '2026-12-07'
+last_verified: '2026-12-07'
 review_cadence_days: 30
 npm: 'https://www.npmjs.com/package/@bsv/templates'
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/helpers/ts-templates'
@@ -22,7 +22,9 @@ before adopting it.
 
 > Low-level BSV script templates library — provides reusable locking/unlocking script implementations (OpReturn, MultiPushDrop, P2MSKH) for common and advanced Bitcoin SV patterns without abstracting away control.
 
-The 2.3.0 source candidate is additive and needs no migration. It adds the subpath `@bsv/templates/R1Comb.ts`, the R1C vault lock of the BSV Wallet (see below); the root entry is unchanged.
+The next minor source candidate is additive and needs no migration. It adds the subpath `@bsv/templates/PostQuantumWallet.ts`, a precompiled hybrid ECDSA + WOTS+ lock from the Runar `PostQuantumWallet` contract (see below); the root entry is unchanged.
+
+2.3.0 (published) is additive and needs no migration. It adds the subpath `@bsv/templates/R1Comb.ts`, the R1C vault lock of the BSV Wallet (see below); the root entry is unchanged.
 
 2.2.0 (published) is additive and needs no migration. It adds the BRC-162 1Color attribute reader (`readOneColorAttributes`, `reqMatchesDeploy`, `isProfileId`, `needsEmptyPayloadMarker`), `OneColor.lockRemainder`, which writes an explicit `OP_0 OP_DROP` when a remainder starts with `<push> OP_DROP` and no payload is given, and the preferred 36-byte-aware id helpers `oneColorTokenIdFromString`/`oneColorTokenIdToString`. `tokenIdFromString`/`tokenIdToString` stay 32-byte only, and `Bsv21Binary`, `Bsv21Token` and every existing export are unchanged.
 
@@ -64,6 +66,7 @@ root and subpath entries and build the same script bytes.
 - **Bsv21Binary** — BRC-162 (BSV-21 binary) token outputs with one canonical encoding per value, `bigint` amounts, and a strict CBOR payload codec (`encodeStrictCbor`, `decodeStrictCbor`, `tryDecodeStrictCbor`)
 - **R1K1Wallet** — Salted P-256 hardware signing with independent secp256k1 recovery
 - **R1Comb** (subpath `@bsv/templates/R1Comb.ts`) — 1-of-N (N = 1..5) P-256 vault lock, byte-identical to the BSV Wallet Vault; about 45 KB per lock
+- **PostQuantumWallet** (subpath `@bsv/templates/PostQuantumWallet.ts`) — ECDSA spend authorized by a one-time WOTS+ signature over the ECDSA signature; 19,636-byte lock, no compiler at use time
 - **Script utilities** — Type detection, parsing, serialization helpers
 - **Wallet integration** — Templates accept WalletInterface for BRC-29/BRC-42 derivation
 
@@ -243,6 +246,38 @@ R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlo
 Any one committed key opens the output alone. No key appears on the chain
 until it spends. Every refusal throws `R1CombError`.
 
+### Lock to an ECDSA key and a one-time WOTS+ key
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import {
+  PostQuantumWallet,
+  wotsPlusPublicKey,
+  wotsPlusSign
+} from '@bsv/templates/PostQuantumWallet.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const seed: number[] // 32 secret bytes, one value per output
+declare const pubSeed: number[] // 32 public bytes
+declare const tx: Transaction // input 0 spends the locked output
+
+const wotsPublicKey = wotsPlusPublicKey(seed, pubSeed)
+const template = new PostQuantumWallet()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  PostQuantumWallet.wotsPublicKeyHash(wotsPublicKey)
+)
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey,
+  wotsPublicKey,
+  signWots: message => wotsPlusSign(message, seed, pubSeed)
+})
+```
+
+ECDSA binds the spend to one transaction. The WOTS+ signature, which is
+hash-based, authorizes those exact ECDSA signature bytes. A WOTS+ key signs
+one message only: use one key per output and rebroadcast instead of re-signing.
+
 ## Key concepts
 
 - **ScriptTemplate Interface** — Implements `lock()` to create locking script and `unlock()` to sign/spend
@@ -263,6 +298,7 @@ until it spends. Every refusal throws `R1CombError`.
 - Implementing multi-owner token systems with PushDrop
 - Building hardware-backed outputs with an intentionally inconvenient K1 recovery path
 - Locking funds to any one of up to five P-256 hardware keys (R1Comb)
+- Adding a hash-based, quantum-resistant authorization to an ECDSA spend (PostQuantumWallet)
 - Learning Bitcoin Script patterns
 
 ## When NOT to use this
@@ -289,6 +325,7 @@ until it spends. Every refusal throws `R1CombError`.
 - **R1 salt backup** — Losing an output's private salt makes its R1 path unusable; retain the K1 recovery key and salt metadata separately
 - **Miner policy** — R1K1Wallet's synthesized P-256 script exceeds common 500 KB policy limits
 - **R1C transaction version** — An R1Comb spend must be a version-1 transaction; `buildUnlock` refuses any other preimage. Losing the output's salt makes it unspendable
+- **WOTS+ key reuse** — A second PostQuantumWallet signature from one WOTS+ key, even after a fee bump with a new ECDSA nonce, lets others forge signatures for that key. One key per output; record the signed bytes before broadcast
 - **OP_RETURN encoding** — Data is UTF-8 by default; encode as hex first and specify `enc: 'hex'` for binary
 
 ## Related packages

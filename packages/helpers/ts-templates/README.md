@@ -45,16 +45,17 @@ policy and lifecycle-script restrictions stay unchanged.
 
 ## Current Templates
 
-| Name                                    | Description                                           |
-| --------------------------------------- | ----------------------------------------------------- |
-| [Bsv21Binary](./src/Bsv21Binary.ts)     | Lock and decode BRC-162 (BSV-21 binary) token outputs |
-| [OneColor](./src/OneColor.ts)           | Lock, decode and read BRC-162 1Color token outputs    |
-| [OpReturn](./src/OpReturn.ts)           | Tag data in a non-spendable script                    |
-| [Metant](./src/Metanet.ts)              | Create transactions that follow the Metanet protocol  |
-| [MultiPushDrop](./src/MultiPushDrop.ts) | Create data tokens with multiple trusted owners       |
-| [P2MSKH](./src/P2MSKH.ts)               | Spend with an M-of-N public-key threshold             |
-| [R1K1Wallet](./src/R1K1Wallet.ts)       | Use P-256 hardware normally and a K1 recovery key     |
-| [R1Comb](./src/R1Comb.ts)               | Let any one of 1..5 P-256 hardware keys open a vault  |
+| Name                                            | Description                                           |
+| ----------------------------------------------- | ----------------------------------------------------- |
+| [Bsv21Binary](./src/Bsv21Binary.ts)             | Lock and decode BRC-162 (BSV-21 binary) token outputs |
+| [OneColor](./src/OneColor.ts)                   | Lock, decode and read BRC-162 1Color token outputs    |
+| [OpReturn](./src/OpReturn.ts)                   | Tag data in a non-spendable script                    |
+| [Metant](./src/Metanet.ts)                      | Create transactions that follow the Metanet protocol  |
+| [MultiPushDrop](./src/MultiPushDrop.ts)         | Create data tokens with multiple trusted owners       |
+| [P2MSKH](./src/P2MSKH.ts)                       | Spend with an M-of-N public-key threshold             |
+| [R1K1Wallet](./src/R1K1Wallet.ts)               | Use P-256 hardware normally and a K1 recovery key     |
+| [R1Comb](./src/R1Comb.ts)                       | Let any one of 1..5 P-256 hardware keys open a vault  |
+| [PostQuantumWallet](./src/PostQuantumWallet.ts) | Spend with ECDSA plus a one-time WOTS+ signature      |
 
 ### Signing trust boundary
 
@@ -321,6 +322,61 @@ R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlo
   on every input before broadcast.
 - The locks and unlocks are byte-identical to the Vault's. See
   `test/vectors/r1comb/README.md`.
+
+### Hybrid ECDSA + WOTS+: `PostQuantumWallet`
+
+`PostQuantumWallet` (subpath `@bsv/templates/PostQuantumWallet.ts`, not in the
+root entry) is the Runar `PostQuantumWallet` contract, stored precompiled. The
+lock commits to HASH160 of a compressed secp256k1 public key and HASH160 of a
+64-byte WOTS+ public key. A spend gives an ECDSA signature over the transaction
+and a WOTS+ signature over those exact signature bytes. ECDSA binds the spend to
+one transaction. WOTS+ (hash-based, so Shor's algorithm does not apply)
+authorizes that one ECDSA signature. A quantum attacker who recovers the ECDSA
+key can make a new ECDSA signature, but not a WOTS+ signature over it.
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import {
+  PostQuantumWallet,
+  wotsPlusPublicKey,
+  wotsPlusSign
+} from '@bsv/templates/PostQuantumWallet.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const seed: number[] // 32 secret bytes, one value per output
+declare const pubSeed: number[] // 32 public bytes
+declare const tx: Transaction // input 0 spends the locked output
+
+const wotsPublicKey = wotsPlusPublicKey(seed, pubSeed)
+const template = new PostQuantumWallet()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  PostQuantumWallet.wotsPublicKeyHash(wotsPublicKey)
+)
+
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey, // or ecdsaPublicKey + signEcdsaDigest(digest)
+  wotsPublicKey,
+  signWots: message => wotsPlusSign(message, seed, pubSeed)
+})
+```
+
+- A lock is 19,636 bytes. An unlock is at most 2,320 bytes
+  (`PostQuantumWallet.maxUnlockingScriptLength`).
+- The signature scope is `SIGHASH_ALL | FORKID`. The subscript is the whole
+  locking script.
+- A WOTS+ key is safe for one message only. Use one key per output, never reuse
+  an address, and record the signed ECDSA signature before broadcast. To bump a
+  fee, rebroadcast the same transaction: a new ECDSA signature, even with only a
+  new nonce, is a second WOTS+ message.
+- `unlock` verifies the ECDSA signature before `signWots` runs, and one unlocker
+  signs one transaction digest only. That guard lasts for the life of the
+  unlocker, so persist the binding in the wallet as well.
+- To sign inputs one at a time, use `PostQuantumWallet.sighashPreimage`, sign
+  HASH256 of it, pass the DER signature to `ecdsaChecksigSignature`, give the
+  result to the WOTS+ signer, and call `PostQuantumWallet.unlockingScript`.
+- The locking scripts are byte-identical to Runar compiler output at the commit
+  named in `src/PostQuantumWallet.artifact.ts`.
 
 ## Contribution Guidelines
 

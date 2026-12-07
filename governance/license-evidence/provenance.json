@@ -86,6 +86,26 @@
       "basis": "The artifact identifies the exact Runar commit and pull request. The pinned source and license blobs establish the MIT grant and notice, while the stored decompressed length and digest make future payload substitution detectable."
     },
     {
+      "id": "runar-post-quantum-wallet-artifact",
+      "conclusion": "cleared",
+      "license": "MIT",
+      "notice": "Copyright (c) 2025 Rúnar Contributors",
+      "upstreamRepository": "https://github.com/icellan/runar",
+      "exactSourceCommit": "dbcc4269f8e0895c4738cf86948b05b7d62a2010",
+      "sourcePath": "examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts",
+      "sourceGitBlobSha1": "154c548ada1c474621803639650596c1166c64d7",
+      "sourceSha256": "71f2c203d84a6476c28951dcd527ebd9a223e1881dd1cf9f7889101ace6f92fd",
+      "licenseGitBlobSha1": "2669e7fb6037fcbb57d065312d0fb57a14af64fb",
+      "licenseSha256": "d476b8293f1cf84c2f6c5333a28c80a19907efeb7372e69f4cabf16f2094debd",
+      "incorporation": {
+        "currentPath": "packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts",
+        "decodedByteLength": 19596,
+        "decodedSha256": "505acef2e6a5ce04552c0f9e666f11185149288dec85f1c24ac151333197621d",
+        "relationship": "Runar-compiled locking script (runar-compiler 1.0.0-rc.1) with constructor slots left as OP_0, base64-encoded without semantic source modification"
+      },
+      "basis": "The artifact names the exact Runar commit, which is on the upstream main branch. The pinned source and license blobs establish the MIT grant and notice, and the stored decoded length and digest make future payload substitution detectable."
+    },
+    {
       "id": "legacy-chaintracks-server",
       "conclusion": "cleared",
       "license": "MIT",
