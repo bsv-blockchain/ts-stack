@@ -3584,39 +3584,71 @@ export class WalletPermissionsManager implements WalletInterface {
     token: PermissionToken,
     excludeAction?: { reference?: string; txid?: string }
   ): Promise<number> {
-    const exclusion = this.spendingExclusionForQuery(excludeAction)
-    const excludeLabel = exclusion?.reference == null ? undefined : makeBrc153ReferenceLabel(exclusion.reference)
-    const excludeTxid = exclusion?.reference == null ? exclusion?.txid : undefined
+    const match = this.spendingExclusionMatch(this.spendingExclusionForQuery(excludeAction))
     const labelOrigins = this.buildOriginatorLookupValues(token.rawOriginator, token.originator)
     let total = 0
-
     for (const labelOrigin of labelOrigins) {
-      let offset = 0
-      let totalActions = 0
-      do {
-        const result = await this.underlying.listActions(
-          {
-            labels: [`admin originator ${labelOrigin}`, `admin month ${this.getCurrentMonthYearUTC()}`],
-            labelQueryMode: 'all',
-            ...(excludeLabel == null ? {} : { includeLabels: true }),
-            limit: 10000,
-            offset
-          },
-          this.adminOriginator
-        )
-        for (const action of result.actions) {
-          if (this.spendingActionIsExcluded(action, excludeLabel, excludeTxid)) continue
-          total -= action.satoshis
-        }
-        offset += result.actions.length
-        totalActions = result.totalActions
-
-        // A provider that reports more results but returns an empty page must
-        // not trap the wallet in an infinite accounting loop.
-        if (result.actions.length === 0) break
-      } while (offset < totalActions)
+      total += await this.sumOriginatorMonthSatoshis(labelOrigin, match)
     }
+    return total
+  }
 
+  /** Reference label or txid used to omit one stored action from a monthly sum. */
+  private spendingExclusionMatch(exclusion: SpendingActionIdentity | undefined): {
+    excludeLabel: string | undefined
+    excludeTxid: string | undefined
+  } {
+    if (exclusion?.reference != null) {
+      return { excludeLabel: makeBrc153ReferenceLabel(exclusion.reference), excludeTxid: undefined }
+    }
+    return { excludeLabel: undefined, excludeTxid: exclusion?.txid }
+  }
+
+  /** Pages one originator's current-month actions and returns their net satoshis. */
+  private async sumOriginatorMonthSatoshis(
+    labelOrigin: string,
+    match: { excludeLabel: string | undefined; excludeTxid: string | undefined }
+  ): Promise<number> {
+    let total = 0
+    let offset = 0
+    let totalActions = 0
+    do {
+      const page = await this.listMonthlyActions(labelOrigin, offset, match.excludeLabel != null)
+      total += this.netListedSatoshis(page.actions, match)
+      offset += page.actions.length
+      totalActions = page.totalActions
+      // A provider that reports more results but returns an empty page must
+      // not trap the wallet in an infinite accounting loop.
+      if (page.actions.length === 0) break
+    } while (offset < totalActions)
+    return total
+  }
+
+  private listMonthlyActions(
+    labelOrigin: string,
+    offset: number,
+    includeLabels: boolean
+  ): ReturnType<WalletInterface['listActions']> {
+    const args: ListActionsArgs = {
+      labels: [`admin originator ${labelOrigin}`, `admin month ${this.getCurrentMonthYearUTC()}`],
+      labelQueryMode: 'all',
+      limit: 10000,
+      offset
+    }
+    if (includeLabels) args.includeLabels = true
+    return this.underlying.listActions(args, this.adminOriginator)
+  }
+
+  /** Net of `-satoshis`, skipping the single action this authorization is adding. */
+  private netListedSatoshis(
+    actions: ListActionsResult['actions'],
+    match: { excludeLabel: string | undefined; excludeTxid: string | undefined }
+  ): number {
+    let total = 0
+    for (const action of actions) {
+      if (this.spendingActionIsExcluded(action, match.excludeLabel, match.excludeTxid)) continue
+      total -= action.satoshis
+    }
     return total
   }
 
