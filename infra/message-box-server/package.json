@@ -4,6 +4,9 @@
   "version": "1.1.63",
   "overrides": {
     "brace-expansion": "5.0.12",
+    "engine.io-client": {
+      "ws": "8.23.1"
+    },
     "gaxios": "7.3.0",
     "uuid": "11.1.1"
   },

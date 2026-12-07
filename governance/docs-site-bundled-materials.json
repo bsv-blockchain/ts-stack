@@ -553,7 +553,7 @@
     },
     {
       "name": "dompurify",
-      "version": "3.4.17",
+      "version": "3.5.1",
       "kind": "vite",
       "packageLicense": "(MPL-2.0 OR Apache-2.0)",
       "licenseExpression": "Apache-2.0",
@@ -753,7 +753,7 @@
     },
     {
       "name": "react-router",
-      "version": "8.4.0",
+      "version": "8.5.3",
       "kind": "vite",
       "packageLicense": "MIT",
       "licenseExpression": "MIT",

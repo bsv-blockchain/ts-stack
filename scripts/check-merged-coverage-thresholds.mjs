@@ -69,7 +69,11 @@ async function main(arguments_) {
   const thresholds = globalThresholds(config)
   const files = readdirSync(options['coverage-directory'])
     .filter(file => file.endsWith('.json'))
-    .sort()
+    .sort((left, right) => {
+      if (left < right) return -1
+      if (left > right) return 1
+      return 0
+    })
   if (files.length === 0) throw new Error('No shard coverage JSON was found')
 
   const { createCoverageMap } = istanbulCoverage(packageDirectory)
