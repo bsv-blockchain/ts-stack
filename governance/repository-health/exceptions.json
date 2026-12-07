@@ -431,22 +431,6 @@
       "removeWhen": "Remove after full implementation and qualification. Independently of advisory review dates, scoped authorization expires at 2026-11-19T23:59:59Z and enforcement returns to the original strict policy. Any extension requires new explicit maintainer approval."
     },
     {
-      "id": "pr569-reviewed-analysis-operations-20261019",
-      "category": "quality-rule",
-      "target": "PR569 only: CodeQL alert353 and two exact Sonar S2612 public artifact permission findings; source identities in governance/pr569-reviewed-analysis-exceptions.json",
-      "owner": "ts-stack-maintainers",
-      "reason": "Operator-delegated review confirms intentional private JSON evidence storage and required public artifact read/execute permissions. Rewriting these operations solely to alter heuristic matches would risk evidence and artifact compatibility contracts. Only exact alert identities and audited source hashes qualify; all findings remain visible and every other gate stays strict. Maintainer ty-everett explicitly renewed the unchanged bounded scope on November 11.",
-      "evidence": [
-        "governance/pr569-reviewed-analysis-exceptions.json",
-        "scripts/pr569-reviewed-analysis.mjs",
-        "scripts/sonar-policy-gate.test.mjs",
-        "https://github.com/bsv-blockchain/ts-stack/pull/569"
-      ],
-      "created": "2026-10-19",
-      "reviewBy": "2026-11-19",
-      "removeWhen": "Remove when analysis recognizes these constrained operations. Authorization expires 2026-11-19T23:59:59Z; changed source, different alerts or scope restore strict enforcement and require new review."
-    },
-    {
       "id": "sonarjs-lone-surrogate-taint-gap",
       "category": "security",
       "target": "SonarQube Cloud CI analysis: SonarJS 14.6 taint analysis of files whose string literal holds a lone surrogate escape (SonarSource JS-2753)",

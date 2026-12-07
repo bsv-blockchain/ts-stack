@@ -417,13 +417,23 @@ The raw token requires a nonempty, even number of hex digits.
 ### Script verification
 
 `Spend` accepts explicit `verifyFlags` for applications that know the spending
-block's flags and the source output's era. When `verifyFlags` is omitted, every
-signature must set `SIGHASH_FORKID`, the same requirement the node enforces
-before it will accept a spend. An explicit flag set stays authoritative: omit
-`SIGHASH_FORKID` to keep the previous opt-out. The default interpreter still
-does not know block height, so its version-based behavior is not a full
-substitute for node consensus validation. `Transaction.verify()` uses that
-default when no optional verification backend is selected.
+block's flags and the source output's creation era. Supply them to the
+constructor, or pass them in the verification context for `validate` or
+`validateWith`. Context flags take precedence, including when the optional
+backend declines and the SDK uses TypeScript.
+
+Derive `CHRONICLE` from the spending block and `UTXO_AFTER_CHRONICLE` from
+the source output's creation height on the selected network. A pre-Chronicle
+output treats the splice and numeric-shift opcodes as upgradeable NOPs,
+subject to the corresponding policy flag. The spending transaction's version
+cannot establish the output's era.
+
+Without explicit flags, the TypeScript compatibility path executes Chronicle
+opcodes at all transaction versions and uses the transaction version for
+some other rules. It requires `SIGHASH_FORKID`. `Transaction.verify()` uses
+that compatibility path for unmined spends when no optional verifier is
+selected. For historical or height-specific input verification, pass the
+applicable flags instead of relying on compatibility defaults.
 
 `OP_NUM2BIN` sizes above the node's signed 32-bit limit are invalid. There is
 no default local allocation cap. Callers evaluating untrusted scripts can pass

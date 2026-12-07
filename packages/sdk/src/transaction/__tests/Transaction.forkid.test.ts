@@ -71,7 +71,7 @@ describe('Transaction.verify SIGHASH_FORKID', () => {
     const optedOut = spendFromIssue(tx, ['DERSIG', 'STRICTENC'])
     expect(optedOut.validateJavaScript()).toBe(true)
 
-    const enforced = spendFromIssue(tx, ['DERSIG', 'STRICTENC', 'SIGHASH_FORKID'])
+    const enforced = spendFromIssue(tx, ['DERSIG', 'SIGHASH_FORKID'])
     expect(() => enforced.validateJavaScript()).toThrow('The signature must use SIGHASH_FORKID.')
   })
 })
