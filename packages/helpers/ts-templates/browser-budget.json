@@ -61,6 +61,36 @@
           "brotli": 59200
         }
       }
+    },
+    {
+      "entry": "./P384Comb.ts",
+      "requiredExports": [
+        "P384CombError",
+        "P384C_LOCK_LEN",
+        "P384C_VERIFY_FLAGS",
+        "bakedCommitments",
+        "buildLock",
+        "buildUnlock",
+        "commitment",
+        "compressPubkey",
+        "fullR",
+        "sighashPreimage",
+        "signerDigest",
+        "verifyVaultInput"
+      ],
+      "prohibitedExports": [],
+      "maximumBytes": {
+        "vite": {
+          "raw": 259000,
+          "gzip": 76500,
+          "brotli": 63900
+        },
+        "esbuild": {
+          "raw": 198500,
+          "gzip": 71400,
+          "brotli": 60200
+        }
+      }
     }
   ]
 }

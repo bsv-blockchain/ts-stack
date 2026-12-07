@@ -69,6 +69,15 @@ describe('R1Comb: byte-identical to the BSV Wallet Vault', () => {
     ])
   })
 
+  it('pushTxScript is the end of the shared suffix and is returned as a copy', () => {
+    const part = R1Comb.pushTxScript()
+    const suffix = R1Comb.sharedSuffix()
+    expect(Utils.toHex(suffix.slice(suffix.length - part.length))).toBe(Utils.toHex(part))
+    expect(part.at(-1)).toBe(0xac)
+    part[0] ^= 0xff
+    expect(R1Comb.pushTxScript()[0]).toBe(part[0] ^ 0xff)
+  })
+
   it('shared suffix, mixed-add script and G table', () => {
     const suffix = R1Comb.sharedSuffix()
     expect({ length: suffix.length, sha256: sha(suffix) }).toEqual(V.sharedSuffix)

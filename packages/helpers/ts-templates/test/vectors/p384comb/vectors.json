@@ -1,0 +1,4240 @@
+{
+  "description": "P384Comb vectors: 5 golden spends (N = 1..5), 21 edge spends that hit exceptional curve cases, 3 keys with Go-oracle tables, 18 negative unlocks of golden[0]. Hex is lowercase. See README.md.",
+  "design": {
+    "rows": 6,
+    "cols": 64,
+    "tableForm": "blob",
+    "firstColumn": "skip",
+    "verifyFlags": [
+      "MINIMALDATA",
+      "UTXO_AFTER_CHRONICLE",
+      "SIGHASH_FORKID",
+      "STRICTENC",
+      "CLEANSTACK",
+      "SIGPUSHONLY",
+      "LOW_S"
+    ],
+    "lockLengthN1To5": [
+      24738,
+      24776,
+      24813,
+      24850,
+      24887
+    ],
+    "unlockMaxLength": 3481
+  },
+  "fieldStatus": {
+    "independentOfTheModule": [
+      "oracle[*].privateKey, publicKeyUncompressed and publicKeyCompressed (Go crypto/elliptic scalar multiplication of G)",
+      "oracle[*].digest48 (sha384 of a label), signature r and s (Go crypto/ecdsa sign, checked by Go crypto/ecdsa verify)",
+      "oracle[*].tableHex and tableSha256: every point T_j * Q computed with Go crypto/elliptic, then serialised as T",
+      "oracle[*].commitmentOfOracleTable: hash256(salt || oracle table), computed from the oracle table only",
+      "edge[*].preimage, signerDigest48 and the signatures (derOriginal, derLowS, fullX, events): signed values checked with Go crypto/ecdsa",
+      "every verdict (golden and edge accept, negatives reject) was confirmed in two interpreters: @bsv/sdk Spend and the go-sdk interpreter"
+    ],
+    "regressionPins": [
+      "golden[*].expected.*: lock length and sha256, unlock bytes and hashes, commitments, preimages, transaction ids, segment lengths. Made by a JavaScript reference generator that is not in this repository: they prove byte identity with it, not correctness of the script",
+      "edge[*].expected.commitment, lockLength, lockSha256, unlockSha256",
+      "negatives[*].unlockSha256 and the mutated bytes (mutations of the unlock of golden[0])"
+    ],
+    "notes": [
+      "golden[*] keys and signatures are test values; every signature was verified with Go crypto/ecdsa.",
+      "u1 = n - 1 cannot occur for a low-S signature: u1 = e / s = n - 1 would need e = n - s >= (n + 1) / 2 > 2^256 > e. The edge vectors therefore use u1 in {1, 2, n - 2} and u2 in {1, 2, n - 2, n - 1}.",
+      "edge events recorded over the 21 vectors: {\"DOUBLE:infinity\":137,\"Q:infinity\":137,\"G:same\":4,\"G:opposite\":116,\"Q:opposite\":60,\"G:infinity\":60,\"Q:same\":3}"
+    ]
+  },
+  "golden": [
+    {
+      "N": 1,
+      "signerIndex": 0,
+      "publicKeysCompressed": [
+        "02ed1395d92602e122b20077ad28ff080cca0c1d90ae33f20386f2f354b75fa32ffbe455791abf0c7705abf57a463b37a6"
+      ],
+      "saltHex64": "04a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b85",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derSigner": "306402306db50588c324e80afb3fe8650043eddbe28c7f37b1b8b5297082758b07460b45ccebaa8afb848bcd2d6df877745b382002307cc85798092172a04a2a7608bee7df570e56773b021c5903fecb679ef2b6c03ddd2d07638198f998417a135d115f40ab",
+      "signerSIsHighS": false,
+      "expected": {
+        "commitments": [
+          "236a7f7161a1b9b1851dfbe599df0cb2b81ff808d16f46aaef89789603498087"
+        ],
+        "lockLength": 24738,
+        "lockSha256": "d9fb9cf638d8071733b9ad79016523adea87423800959f4207b24399f1e5e2ea",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "signerDigest32": "5f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3480,
+        "unlockHex": "3020385b7477f86d2dcd8b84fb8aaaebcc450b46078b75827029b5b8b1377f8ce2dbed430065e83ffb0ae824c38805b56d4d400c60bcf41ca559c3c4dd5c64edb5c2f689c31a45cc3d4bde17817c933197f3614da4fba2f3b6b08e2a65732a92afe5126600adc63155225eb08a5807a77e727edd48021bf6dfccf878daafb73d6e86f1fba895b8c0454540ffc20e4e76e2621cd3850063200fbd42d0f115f3f919ae046f9e6558613a3b7a31f9f2283ba319a586c79137436524e298493ad29342ca9ddc5aae00fbe748802dfc38174d10b4dacc2c10f3ecfbd5bc35853b02aea2badf19019ddb4997ca22b2203d4d189d5120b37282e300e36caf3b47777ce295c21f52b2bf7393ba0fbe503e7c18b52559408540b4303334997e27d91d8c5166b8170661f6d79a004e393ebbd8c2bfc8b28c1b69587b9f920abea3ae5cb08bf068d20c9c9de68b33d7545932cee6b885e09bb90a981dca6b00a5847466cc3a7a8c8b7e936ec658a2024f14a486dff3b458a5c9bac4ef0caecbb50fc533424fc622794446e8274a1a750056e7fa65ed2cb5ebcaeaba4d265d39ed5b9ad98c2e9009fdc3da759690595a2fe319369f086ea6be6f9ea220ad05783500efb4dac596565d6f6009078a8638676b9f29615ae947f6fd312605be886e1e6da3ea03ed4b7ca4c9cfece225b693ace5009e05028ad7080cfb0f52d050247ebfaf84defe416552523a63beab85791691ad3a07e3a9082bb671d63c442dc74dce3f001ab578d6755009e543f11b8a1572e0f86233f147d51e083f6ce746a3e815ab58fc35bc54be5213a8a53c044b9689e5800018604befbc4b7e46f648e157fb6f7015602748c2a8cd7b1e48b678cc87488f92e9008b6e4b92cc4af6f460ac4ed7c3fb009c26485f2ab0ba0ccfe73f0522b45bda8564d1aef79034bcf6df178f621d2682dad982ad884b6bc6732aafe47c0e1d5300fbea6c7e2a7b7738ab3da60914bc56b61ac29218203d983c86918b1d1e49dc44b7f274a1c57b22a9bd87dfa70cd638bf00a511f1b16aa216266351eb5f6484aca56e09296d7a05e9de13b058afc9033b4f19f2d0fcda015c7afba3a8c9b2019b9e003b46886ce86657e377df7b1c02cfa313ed7f55dcb25d26ec44c6bbc3160fdf9059ebe81a7c4677ae8ce17cf12104f563008e18832364dd147ea7d7b8672cef2211baa57c899bd0bf56ec731b28737ea99976607fb0f5e66dedd552307f866ead4400de1a868e33d8a4a43e0f677528256d195b75b031807ad873d05674c96482656f89e005ca4efbb20e04bc4e3fbb9b9f930021eb1b1c05534370a82ec4254292efd061ae1ff942132fda097b05864e2421471446ec3d0a8fbe05d79ac3106ae440bd002ab10359e3c6850278863971b934ebf6e0316753d81c9d3eb49820e578ca5d8c4647490a57e8942ecc965be8ebe965e80052d7df098eab9685d15cdb172169944fde4e631648e6ca319fe3099be2b12021c58bee3b9c63bce10140a2640c342905003a15d10da54b7fd18bbb7ec04362f9d86e870a40e50d00f1ba5da35366ff425ee3f16209d76d41f0cebdd4fac842d76d004450551b97de099439711aca7e2bed57ca7235f83fa5f82ff70fa60e1a6ea7637deae7b018ba5efe78ec57213c168dda000dbcaa56e4f77fe6931fadf31db1ec4edbfa3a2870c9449418a83092b4b4e761f3889038d8ac38e403e128d4f3211d8e00066dc62bb11bafee2a3fa06923a21a09c572c547a8e7ba0e91095ef35a031eadcd651c7c08a575cd6036fbdbff44206000499fe2ac4f4897abc7868a7d8ea32dd3442748272cbd3d4e671d88fd177e87c5cffc42571481f7f5ceaf5a28c47915dc00ffafdef0c3d9423612334da56685aa399a4822a12f0af838eab0521545f683ee62be842ef0e5acf890089e6f86c4443000f2be2d36153cf5b4a2b1ec6eb4309cc37cc127cc753a8616c56f923e9cf3ec7cd91843a91d98b55dff06f4b5159659f8001905eae32abfcda6aca019fdef85c82e14df79a203c0e62e9fc590c128e651a8dac45aee8e67387cd24cbabd2c866c6a0063c32d69693e102bfa644f67b0308bb5d8b8c6013d3e9f837a630ae82297a8afa9693f5f9528fb44f2b42aeac0b3687d005fb1f01706ba644166db662b39eebe5e58f64b421637dbb02a337987cb0d3dd9c7301ec8cab84ee7c00c2b118ff6220f001798bbc515839fa01fbe5af5364705062c44eb0291b314a4ad0f2c548c6b1876263a25ded0e9d0e99201833cd72cf91d0056bc81dc9068d5d0c38e9cb17f95cb2dc65c79901a73734e738031f6ca85dee7708bb66a7102a0a323c6beed3323f20e0072362d51b1f0b3c45c5679ded06495dd9a49dce76995b82e4444f39660515c2ffea3b54d661ac4c45e9c9b77c244681c00d923923ac99b9847a7144e4265a4d0926b64e4eb3c1e81ec3be0812c651449073d95ba25f176ae2764734f22a5d13ad200dd043cd8040fc0df1d2c8cf8e9dc2d2328c3c739c99797102a5a9a8395102445a474b74d44bbee6afd3ac1a58f7f0ff000e9b7b89e0e8bc60a0c5b23cfa3013716868794fc0986ad9371773c66722647af306a948e369d5fe7887ebdb9f89d85bd00c208e8ce7c60f7e2d5ab65ddcc4e5e2cbd3c5e88bc8ba00cf1f4cc2233b543ab27d934984faf5f138ef4a77d7bdb645b0011b14d7f8976d93c97ffde53d7d4648ff943e42f757a1c3e2b36baa9190b84404e38a4db0312ef1755ad04fce384baab007352c5c8471e00ae348395afd63b790c4437d5c13577cce8580968239d93379cca2912561634db4d5bb4d009adc5bd78004a5a129a4e1c48a06fa84f379a2492fdb02716ac90c5e58ba5fc55729b5f8b9bce06dd436c0909ab542947c4738d638500e8cc4da02214426ee2b1fe8882ec96e59ee857697f029bf51f28fecccd89f3f467cd85f9231780ecbc26974e7a1f81bb007fb8512b91471079c07d27d51c94cd86ddd8d2b3f4581d21037c754f7c24791e140bc0a1c73cd7792ef052f3be9687a6003171c99ed3abcea1c7656216b9e8d6b6aa13d96050af4671eec955faff184688339c1bc13890ac54c32b906c21eccf4d00ceffa4fcf814711b4b83c586ecb02fba10fd445557a00231814b4c8ab7cf00ce2db98fbe7881a40b62849ea470a87a7700b92a4f621e714e1d23d1bd125b957ef8e7165feeed584e15df611a3803c6008afeefd6b0ad5170015319d61097f54cc5002b6514c0c183f10d891f9eb48fa1605becdca290dfb589747f66119fcdc9efe67b9828c7e07517884ce5fd7455b328d7007a940ebfbf16be7eb9fee379a5f0d98938b4b857ee815102a2be54c8f4e1e4b3eab06759e24796738e43002e99dc9f69003e62f745bbea561828bc42f3db291c059fe697f827e366182e6a7bc388046e2dd2efd04c4aac99577ccc1af1dfa4cbcf007eedd0db1dd9307210844ada242c0617d84e76ae1990e515362710d1626f1bc33f2470de180df0388cd444aabde85eba000be2db8b3a1174fde96c40187aef13eaa13f0c89598b70d40d1c21e004292a43c5cdaf920fa402f5b1c915c5298e7e5d0044d9521970f4b91be849234e1bf39ebe80d19e756f8c81e988b0b1762d32dfd90a08ab537eed945b07839863cf31119b0092a2f8fa110f23894bbe65e8409374371742e28e185af6bec7a81f50985edc9854cf0ff7f6fc95bdbd1f2f8e736ee1d6004efadfa27cf1ba936b53b3b2b39f90b4afce0c8e1481718bd7ec30505628832e5287606b83134530664e12a1b6c35e18003d5124c93d1f0278b2c0d0c858233ccc312d753c7b469fde2bae185cf6446c9638233a7103675ddd0fe49cf27939cbf7001e88aa10f8f81d530d7af85e16c4a023d48e16c8651d36a6ef1e838c974d59522324ce243932b4705a5fbf2f029b07c40002cb26d573ae202aa475a962ebb82fc1aa24c94a46687f4f43da70da79b8936022932e3866ead019ad058044191e62eb00fc05163fe1f8e90fdd6678779e765194d12f68bfc0ac310f9b9f1444ee2d0f1e8b6568b0012027dd7bb7e136463cab0a00ae4446031225f0e1b39580f38667043a2eec3ea1a6f93af8d898a0eb31dde41ff0a2c4f6e0339f121d4425ee23563f280091179ec799871eb93952c5235f20bc900517e43522bf0394dce87157e85f582e31a8ecf0246e047eff88aa954950f04c00a5ba7374098257e968fa23d3179925b33e234bd6cc0a2f3ad61a8bcc02ce5bfe8aedd84db22b2de1079e0588f4a5530e007220a1a2116f680fecc838a6a237f164e1284ab26c4f453e29d55574043d6e5c825b93758690bcad10f938b486734cbb006280e00b65beb3c3c890b0af7a8e17531411e747fa6151ee2817013ef353f3affdb038d87131c2a3c8e85ca3066ae9d000738dec6265a75d3b29e39bf5f4d86b758181182f719ddd1b88e4cdc8b5560f535617c85c62fa83cd248662616cc309900030ab405f115d137a4198f9988163072ddd3dc0b6f29e67cbfe03591c023b77560e57dfe7be08762a4aa07221099857c87c317e1df95407978c26c915b37200811e4e612c357573ef0cdba47671d519d5e9ab6f1480709949539c01f5f3624468a4cc004c9e0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c61700000000410000002004a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b85",
+        "unlockSha256": "655137b1b2e954ce71bee59e0b56f1e90ce17327510d79823382f9d3f08397bb",
+        "txid": "6c8a6d0711a4b7ee4a4b83057da4274121fa23c6f694b92033303073cf5d16a0",
+        "tableBytesSha256": "bd78614b20d3c53a4a8ef3b5cadc9b37cf295f2d57de8050a7cf97c2b71fabf0",
+        "witnessFullR": "6db50588c324e80afb3fe8650043eddbe28c7f37b1b8b5297082758b07460b45ccebaa8afb848bcd2d6df877745b3820",
+        "witnessSInv": "cca4684462f3f5019c5349997080146fabe9d519d57176a4db0cef7375352c614e1e810072b315c9268c970754f91d7e",
+        "segments": {
+          "header": 365,
+          "tableHashing": 9,
+          "commitmentCheck": 34,
+          "split": 190,
+          "gTable": 3165,
+          "preloop": 223,
+          "combLoop": 20190,
+          "tail": 562,
+          "lock": 24738
+        }
+      }
+    },
+    {
+      "N": 2,
+      "signerIndex": 1,
+      "publicKeysCompressed": [
+        "03aae856433f484928e327ace555cb76d216189ed3775bc61dca199c777091c39e356dcf2ad38b3d81103d028524ed9e13",
+        "026577f5719ffba4620fd989707efd858aca5c23883feddd159a107d79332b6fb541f7fdc3c74a84689cf4d10346f79944"
+      ],
+      "saltHex64": "04a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b85",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 250000,
+        "sequence": 4294967294,
+        "lockTime": 1700000000,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derSigner": "3065023039d82df5f637c1f9ffc03ae623a70cf0a1bdec4d08fa3470316efd76b7d1b488360db9b93d4c11cda88cbc50f2406334023100ead18a7002b019a8932d50b4f6edd11ebe8329d4c9dbfa1e7e95c690d3c077f5a43fa5f690c17bdf7820457de0029559",
+      "signerSIsHighS": true,
+      "expected": {
+        "commitments": [
+          "33f610a660abfac5d7fc29aa908f7deb10a070f1bfce8cad87b9360e1b54167c",
+          "84fc44ab1b2d721dc248b2249641ade3a350a428cde2dcf2fb3657d92b55afeb"
+        ],
+        "lockLength": 24776,
+        "lockSha256": "35da01ddf8d3c0e2df3c18d30cc952be4eefc32107b01c6fe88b2365dc0d891f",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b27118606b350cd8bf565266bc352f0caddcf01e8fa789dd8a15386327cf8cabe19811111111111111111111111111111111111111111111111111111111111111110000000001ac90d0030000000000feffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c61700f1536541000000",
+        "signerDigest48": "00000000000000000000000000000000c70c42b80493d5801755dcada429a8f6a2d7dc279399817e7f60854db4a01cdc",
+        "signerDigest32": "c70c42b80493d5801755dcada429a8f6a2d7dc279399817e7f60854db4a01cdc",
+        "unlockLength": 3480,
+        "unlockSha256": "d472320a1d243e351e300d665b34441a81c2c0b2fd0b05191073b6cf3419a565",
+        "txid": "735a3d1d463ebc7759c74a05dace5e99e86a22e54b568a6d6c6f7cbf06aae3bb",
+        "tableBytesSha256": "060bbc0641eb3c0b6cf6213e9d1b04332543b2766e3766517b806f66bfa69f0d",
+        "witnessFullR": "39d82df5f637c1f9ffc03ae623a70cf0a1bdec4d08fa3470316efd76b7d1b488360db9b93d4c11cda88cbc50f2406334",
+        "witnessSInv": "c9fe1074d78e1d1ddd42948c7cdb750b47a307810910108d048919b88de5bd5dc92bb3d813b5dd7cae25229f2c3a8c13",
+        "segments": {
+          "header": 365,
+          "tableHashing": 9,
+          "commitmentCheck": 72,
+          "split": 190,
+          "gTable": 3165,
+          "preloop": 223,
+          "combLoop": 20190,
+          "tail": 562,
+          "lock": 24776
+        }
+      }
+    },
+    {
+      "N": 3,
+      "signerIndex": 1,
+      "publicKeysCompressed": [
+        "0251bb743ff208ab2611d3dac478f0beee0f57a2c3c2ac62c20fea27b4b6f12d94cc659047be99eb816e2726f6038900a0",
+        "02d04e5238ac618b0ae4535c91bd27e4872523e7e9252a86905178f14df7129860a09019ee693bf1e69eb863ee527b6584",
+        "0231527e8b824a47347230b4b4bd2926a60cb5cdee0e0358a53f62971e1acd449bffae720191a342373c5055fd5c2a4a93"
+      ],
+      "saltHex64": "04a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b85",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 7777,
+        "sequence": 12345,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derSigner": "3064023012c2a90dd0bd532941774d9c4e83efb59b5d9b490481cb51ed3ba984d6fa04f49e58b9cb4537e75915a5f84e5a17ae8d02303f72102d52a1c1d6b4fde8294bb690e1d984312d646fba6bae6c5500e34c5b3671ee3e5ba19cefb9aca2e057fff26f16",
+      "signerSIsHighS": false,
+      "expected": {
+        "commitments": [
+          "7cd0ed04f3cf68231e7757c20295a758d540d767bd3b9de1e7e5233cbe081e9e",
+          "3b2ea801afea7607db78e02a5d66e05f97ff3f0753e338248b9abb7f898d0e85",
+          "86fe7f805f9b12de78bff8189366252c0ce117b038a63959259fdb0997e1276d"
+        ],
+        "lockLength": 24813,
+        "lockSha256": "45bc56d7d0cf6a0a1093b88402cc44ff99b9d27e028dfb8c8f23eb667998142e",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2717cd34f355391e92fd53c74c183dcc32bd8b8033c7a3a1da38e8521f69344998111111111111111111111111111111111111111111111111111111111111111110000000001ac611e0000000000003930000069f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "0000000000000000000000000000000038a556ae730826a9ff3df3eec389bbdafecc1edfc9249ce1846e7d882c777cdb",
+        "signerDigest32": "38a556ae730826a9ff3df3eec389bbdafecc1edfc9249ce1846e7d882c777cdb",
+        "unlockLength": 3480,
+        "unlockSha256": "685d034761980d984a5bc4560015cc3230483578316ff002c07bc815ebfc1641",
+        "txid": "1c01617aa9486b7d806d970f454edd7a79ddc6b1ebea13bed260427d9ab04b44",
+        "tableBytesSha256": "626716f0e8f890644358846bb661dbd075c25253b74e493f7f181eecfe00dd3c",
+        "witnessFullR": "12c2a90dd0bd532941774d9c4e83efb59b5d9b490481cb51ed3ba984d6fa04f49e58b9cb4537e75915a5f84e5a17ae8d",
+        "witnessSInv": "a52574f1cea76881c70c45f2bf6dcc84992e8833ed45eda1f22a5b345c68821f29ec57c3303c6bf43e5932400479b26e",
+        "segments": {
+          "header": 365,
+          "tableHashing": 9,
+          "commitmentCheck": 109,
+          "split": 190,
+          "gTable": 3165,
+          "preloop": 223,
+          "combLoop": 20190,
+          "tail": 562,
+          "lock": 24813
+        }
+      }
+    },
+    {
+      "N": 4,
+      "signerIndex": 3,
+      "publicKeysCompressed": [
+        "02aab4b3b6cecda49744de09f1f306411831304d1b6e26f28ac67aee2df1e79c7ff1d51a87551cfd0077ed278810971d4e",
+        "0300b3d97eaa6367dd60042b32966c36a4edaef1bf1fdbf4cd03e64e10f2ef04695343174f4d5c433afb44901770fe31f1",
+        "027bc7352976c7ca39245775be75f8afa1b2c3c0b7393813266779f070879842a736fc4bce0a08287e67be5fffaa0505e6",
+        "034c34a88b900cb0b45cb00b21e86f69d09dfd3f18de5db898c51b23eeb076d9e36ada6d29b4bbc537a12d44e2b50c8ab9"
+      ],
+      "saltHex64": "04a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b85",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 1000000,
+        "sequence": 0,
+        "lockTime": 500000,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derSigner": "306502303b32a26eeb9274bc8580e838cb9ba3118d382da9568f8192bf70769b7f551669d5a4e0e14079a1a7375194bf5750f0800231008f0aecea70006e9368d733150aa1f1f6c933326ce7cbca7e6ff78abf4919b9d3f3ec4a26ab630baaefa15ac29d70b6fa",
+      "signerSIsHighS": true,
+      "expected": {
+        "commitments": [
+          "afdcb1b27efdc32df311dc418033c4aa6c9965c9fde07b12c114215b6585c302",
+          "88ecab1ff2cd37c0ba4c6c16b68607bcb0fd727822a7ea387870491e6fd19ba6",
+          "550280742c20fac0c1ce0af00b4674af4f9ec033589d0dbc3869b55cc67027b8",
+          "e76f079b869c655bb574a0f9743bf613f541880b5a4556b834e17458ed6952e6"
+        ],
+        "lockLength": 24850,
+        "lockSha256": "8259140924fee840fe389da2d3090d37f7453f111417e5fb4ac11f9761593c2e",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2718cb9012517c817fead650287d61bdd9c68803b6bf9c64133dcab3e65b5a50cb911111111111111111111111111111111111111111111111111111111111111110000000001ac40420f00000000000000000069f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c61720a1070041000000",
+        "signerDigest48": "00000000000000000000000000000000211b7fbb9bdf02f1171c9b47f156acb2d272432b21ac8c3122b5da7f5f737338",
+        "signerDigest32": "211b7fbb9bdf02f1171c9b47f156acb2d272432b21ac8c3122b5da7f5f737338",
+        "unlockLength": 3479,
+        "unlockSha256": "ded97231f335d72d873f57f046fd6da574c49036a1311cf046e31a0055685b3e",
+        "txid": "4e6276804bdfca7d77d334f3ab2055aa7e884324166c37b4ae51ec203f4ae04c",
+        "tableBytesSha256": "84d8342f667959d6dbc0cb69090d1a63cefe0d84612e7ff4d15cf0303d1bb404",
+        "witnessFullR": "3b32a26eeb9274bc8580e838cb9ba3118d382da9568f8192bf70769b7f551669d5a4e0e14079a1a7375194bf5750f080",
+        "witnessSInv": "6fe97827c3597c13b58de2280da6215f181453e8de41e4e05096896cdffff5e0619785c4ae7b23beb0b7c276a9244afe",
+        "segments": {
+          "header": 365,
+          "tableHashing": 9,
+          "commitmentCheck": 146,
+          "split": 190,
+          "gTable": 3165,
+          "preloop": 223,
+          "combLoop": 20190,
+          "tail": 562,
+          "lock": 24850
+        }
+      }
+    },
+    {
+      "N": 5,
+      "signerIndex": 2,
+      "publicKeysCompressed": [
+        "0260bb24cc92f73e340af8c8392b5349a26e1c1630f86c67b8fa3ada188e62a47334297337325280cb5d8aae801423ce1d",
+        "023afbd0b05ef7f13e07667a572ccebcc5cbe6c3b42530ec8e82c95ae5c151db4b4005a034df27fe1e2707d018e93e8d54",
+        "03fcaa89ad302f716ed570db1a44975c7bb7fe4fd9b22af8038568729a3db0a020fa6f537cf6220f98982bf4ba5b72af7f",
+        "03db305acb90525e1727fb2758c76407c2588c67ee33702cbd38a56c628cd1c3afc95989a4b46c10235628e323c3ee6c2a",
+        "03932eaa26482603cfa83c7a2292241c4da3f918ab21de85fba3f49fb2b5083c7d2485bf0b730a91c9fd153ef877c6a6e7"
+      ],
+      "saltHex64": "04a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b85",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 4600,
+        "sequence": 4294967295,
+        "lockTime": 42,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derSigner": "3064023008922d4fe4b5395f1c564d78a717de9510ad6f3ee2cf8572d0adfb045c4465ebf240be77eb80736bebfce8997f604eb30230541f0c9c9fde51ff8f57a6c25a7bfa190b4fa072a726c7c74415e868ae51917abc75aa95705f57a0402dfcc36ff2d0bb",
+      "signerSIsHighS": false,
+      "expected": {
+        "commitments": [
+          "f6bdd07ef81de5e477c49fd08b2e30b24622a047a210bcd8a59a608db4c0e3a7",
+          "9754b1083cdf6c3420ee42999fa0079e8093796705e0057cbf40eb21780480dd",
+          "43ba2f056343d4d78b0be21936a3c5bebd8a9cf17ca28ca563cc0f82ca4149d8",
+          "8a7241b2088b2ed9cf79491fc53cf57b59d01e4943186bd8f0f2f03d864fd1c8",
+          "8d910f1510dd8328e6ce385355c21f0dce555d77dcf12e16105896936de932c6"
+        ],
+        "lockLength": 24887,
+        "lockSha256": "00f1ddb08c265aea0f4a0dbf61ee5196d245508e71c7f02ab7824c6f98f947a6",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001acf811000000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6172a00000041000000",
+        "signerDigest48": "00000000000000000000000000000000a9aecb198a0649b663d728af4b1fb102a0a40916bc8242317ec2bb767e32ddea",
+        "signerDigest32": "a9aecb198a0649b663d728af4b1fb102a0a40916bc8242317ec2bb767e32ddea",
+        "unlockLength": 3480,
+        "unlockSha256": "ae2675ad28115d6ca29abff0dc0023ae3570143364e6b847085a357232d22c34",
+        "txid": "e2f3330a77c1a83344a8fa0c9bc0d48af83706d9f906876b5b232254bc75f27c",
+        "tableBytesSha256": "463bc2ae3b7b5e4038364b790ab0bb5bed17a03cd2ebe683bd4fa9306009d2de",
+        "witnessFullR": "08922d4fe4b5395f1c564d78a717de9510ad6f3ee2cf8572d0adfb045c4465ebf240be77eb80736bebfce8997f604eb3",
+        "witnessSInv": "cdf963f69cd79fca6df1cfa5590a86cd5ccd95f37bc47b23dd520b5295eadfa915a16b2a523b5ee785856d07b7e5dd53",
+        "segments": {
+          "header": 365,
+          "tableHashing": 9,
+          "commitmentCheck": 183,
+          "split": 190,
+          "gTable": 3165,
+          "preloop": 223,
+          "combLoop": 20190,
+          "tail": 562,
+          "lock": 24887
+        }
+      }
+    }
+  ],
+  "edge": [
+    {
+      "id": "A1-same-col0-0",
+      "group": "A",
+      "description": "Q = G: column 0 G addition hits the SAME case (accumulator = digit point of the G table)",
+      "publicKeyUncompressed": "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+      "publicKeyCompressed": "03aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 58,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3065023100b8d21f331ce5454ce7d6c3e2cdba9e12bddcc0cd88c3c6e0a820900ac166f254ecf0e4080118213c18e792c4c6a96e45023066ffc88c80c97e5c004e69e571182078660467b6659dd97b3a8a6a6de589e39cde0d9d962355c8b44c96fdec6ce27442",
+      "derLowS": "3065023100b8d21f331ce5454ce7d6c3e2cdba9e12bddcc0cd88c3c6e0a820900ac166f254ecf0e4080118213c18e792c4c6a96e45023066ffc88c80c97e5c004e69e571182078660467b6659dd97b3a8a6a6de589e39cde0d9d962355c8b44c96fdec6ce27442",
+      "fullX": "b8d21f331ce5454ce7d6c3e2cdba9e12bddcc0cd88c3c6e0a820900ac166f254ecf0e4080118213c18e792c4c6a96e45",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "G",
+          "case": "same"
+        }
+      ],
+      "targets": [
+        {
+          "column": 0,
+          "op": "G",
+          "case": "same"
+        }
+      ],
+      "expected": {
+        "commitment": "b7c78b4427f8cd2515cab477ffc6a4d81749ba01c644653c740ac4fd3b5c4ae4",
+        "lockLength": 24738,
+        "lockSha256": "eb9be356ca36c5c0f60884467e51d4868bd5f4f29a8e48c2a1bef0515155f683",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6173a00000041000000",
+        "signerDigest48": "00000000000000000000000000000000c9ad6981ceda34607629f663a2f554b631f578f46f203b3b9b9a13ff60450378",
+        "unlockLength": 3480,
+        "unlockSha256": "746c8fa4e3eb4d32cb070cd6bb1d9b0888af99e03dbb1426472862330dcb30ed",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "A2-opposite-col0-0",
+      "group": "A",
+      "description": "Q = G: column 0 G addition hits the OPPOSITE case; the accumulator becomes infinity after column 0, so column 1 DOUBLEs infinity and adds to infinity",
+      "publicKeyUncompressed": "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+      "publicKeyCompressed": "03aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 573,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "30640230495fe8394ab156accc58f9f540ad315ee06ceab38621a82c749764d770d04b5c77b49d5c14500f4281c7b16dad923d4102306ca7c8355ec0310efc9962a2b939be068fa051ee493a7b0652c4e8e7e20a566fcde23d7789d7de108cda8796f48de2ca",
+      "derLowS": "30640230495fe8394ab156accc58f9f540ad315ee06ceab38621a82c749764d770d04b5c77b49d5c14500f4281c7b16dad923d4102306ca7c8355ec0310efc9962a2b939be068fa051ee493a7b0652c4e8e7e20a566fcde23d7789d7de108cda8796f48de2ca",
+      "fullX": "495fe8394ab156accc58f9f540ad315ee06ceab38621a82c749764d770d04b5c77b49d5c14500f4281c7b16dad923d41",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [
+        {
+          "column": 0,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "expected": {
+        "commitment": "b7c78b4427f8cd2515cab477ffc6a4d81749ba01c644653c740ac4fd3b5c4ae4",
+        "lockLength": 24738,
+        "lockSha256": "eb9be356ca36c5c0f60884467e51d4868bd5f4f29a8e48c2a1bef0515155f683",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6173d02000041000000",
+        "signerDigest48": "000000000000000000000000000000005440c750022acc29c1663854d15577a2d46089c341be67f88dabc4fa5941d7dc",
+        "unlockLength": 3480,
+        "unlockSha256": "98a10e4cd89acfa35f67252d54746f314816e6ba354086cca5e96e0ef169f0df",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "A3-chain-long-d1",
+      "group": "A",
+      "description": "Q = G: accumulator stays at infinity over at least 40 consecutive columns (G:opposite every column, DOUBLE on infinity from column 1)",
+      "publicKeyUncompressed": "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+      "publicKeyCompressed": "03aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 16629,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "30650231008f8f939753efa5ffe0d5f48dac26d0e8c9b0943a0df58a510044a79d4a75f2bd97b60355caef9d9470f47616f81734c4023020869ae4f5890b883965aec036d4e26010c2533215af7d9016a4884e18056f7a0658ef1489ed0279395f8ad87789deb8",
+      "derLowS": "30650231008f8f939753efa5ffe0d5f48dac26d0e8c9b0943a0df58a510044a79d4a75f2bd97b60355caef9d9470f47616f81734c4023020869ae4f5890b883965aec036d4e26010c2533215af7d9016a4884e18056f7a0658ef1489ed0279395f8ad87789deb8",
+      "fullX": "8f8f939753efa5ffe0d5f48dac26d0e8c9b0943a0df58a510044a79d4a75f2bd97b60355caef9d9470f47616f81734c4",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 2,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 3,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 3,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 3,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 4,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 4,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 4,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 5,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 5,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 5,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 6,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 6,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 6,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 7,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 7,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 7,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 8,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 8,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 8,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 9,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 9,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 9,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 10,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 10,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 10,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 11,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 11,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 11,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 12,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 12,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 12,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 13,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 13,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 13,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 14,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 14,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 14,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 15,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 15,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 15,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 16,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 16,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 16,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 17,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 17,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 17,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 18,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 18,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 18,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 19,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 19,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 19,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 20,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 20,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 20,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 21,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 21,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 21,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 22,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 22,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 22,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 23,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 23,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 23,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 24,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 24,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 24,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 25,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 25,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 25,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 26,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 26,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 26,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 27,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 27,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 27,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 28,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 28,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 28,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 29,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 29,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 29,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 30,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 30,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 30,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 31,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 31,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 31,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 32,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 32,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 32,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 33,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 33,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 33,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 34,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 34,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 34,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 35,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 35,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 35,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 36,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 36,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 36,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 37,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 37,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 37,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 38,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 38,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 38,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 39,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 39,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 39,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 40,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 40,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [
+        {
+          "column": 0,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 2,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 3,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 4,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 5,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 6,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 7,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 8,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 9,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 10,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 11,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 12,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 13,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 14,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 15,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 16,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 17,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 18,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 19,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 20,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 21,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 22,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 23,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 24,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 25,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 26,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 27,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 28,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 29,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 30,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 31,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 32,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 33,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 34,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 35,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 36,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 37,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 38,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 39,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 39,
+          "op": "DOUBLE",
+          "case": "infinity"
+        }
+      ],
+      "expected": {
+        "commitment": "b7c78b4427f8cd2515cab477ffc6a4d81749ba01c644653c740ac4fd3b5c4ae4",
+        "lockLength": 24738,
+        "lockSha256": "eb9be356ca36c5c0f60884467e51d4868bd5f4f29a8e48c2a1bef0515155f683",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c617f540000041000000",
+        "signerDigest48": "00000000000000000000000000000000783167731d9a338052fc1d9dd4f01a0e71fa97805c77d9654cc3bb06cc1b9aba",
+        "unlockLength": 3481,
+        "unlockSha256": "bf82a289de4ae1b79f1b73d627216e43bd612e69e1d9f774e4143efc604c8ceb",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "A4-chain-then-same-col12-d1",
+      "group": "A",
+      "description": "Q = G: infinity persists over columns 0..11, then the G addition of column 12 hits the SAME case (accumulator = operand)",
+      "publicKeyUncompressed": "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+      "publicKeyCompressed": "03aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 12,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3064023015a1cc0841d50a06f9e610259c74206a8ce831430fa94b68554372dcd3d8db2ccd4f03b8c6707849e1c85c16dd3076ad02301900a26d2ce70a9a1dcacda87d11cb7b315732118b9c2643e9544d7447353f51f90844d84fad0e3eafe567b699a7272a",
+      "derLowS": "3064023015a1cc0841d50a06f9e610259c74206a8ce831430fa94b68554372dcd3d8db2ccd4f03b8c6707849e1c85c16dd3076ad02301900a26d2ce70a9a1dcacda87d11cb7b315732118b9c2643e9544d7447353f51f90844d84fad0e3eafe567b699a7272a",
+      "fullX": "15a1cc0841d50a06f9e610259c74206a8ce831430fa94b68554372dcd3d8db2ccd4f03b8c6707849e1c85c16dd3076ad",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 2,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 3,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 3,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 3,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 4,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 4,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 4,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 5,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 5,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 5,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 6,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 6,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 6,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 7,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 7,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 7,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 8,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 8,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 8,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 9,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 9,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 9,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 10,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 10,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 10,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 11,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 11,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 11,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 12,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 12,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 12,
+          "op": "G",
+          "case": "same"
+        }
+      ],
+      "targets": [
+        {
+          "column": 11,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 12,
+          "op": "G",
+          "case": "same"
+        },
+        {
+          "column": 12,
+          "op": "DOUBLE",
+          "case": "infinity"
+        }
+      ],
+      "expected": {
+        "commitment": "b7c78b4427f8cd2515cab477ffc6a4d81749ba01c644653c740ac4fd3b5c4ae4",
+        "lockLength": 24738,
+        "lockSha256": "eb9be356ca36c5c0f60884467e51d4868bd5f4f29a8e48c2a1bef0515155f683",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170c00000041000000",
+        "signerDigest48": "00000000000000000000000000000000cf179a0b631cf1fe7dc9249316527104b4a0a0efe68f5c89ca702ec65c99a504",
+        "unlockLength": 3480,
+        "unlockSha256": "67255e8801688bbf745c3ad57b8fbf7238496a81ce48386684dd44ffb8d2fe4c",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "B1-Qsame-col2-d2",
+      "group": "B",
+      "description": "Q = 2G (d = 2): the Q addition of column 2 hits the SAME case; the accumulator was Q:opposite -> infinity and G addition at infinity in columns 1..1",
+      "publicKeyUncompressed": "0408d999057ba3d2d969260045c55b97f089025959a6f434d651d207d19fb96e9e4fe0e86ebe0e64f85b96a9c75295df618e80f1fa5b1b3cedb7bfe8dffd6dba74b275d875bc6cc43e904e505f256ab4255ffd43e94d39e22d61501e700a940e80",
+      "publicKeyCompressed": "0208d999057ba3d2d969260045c55b97f089025959a6f434d651d207d19fb96e9e4fe0e86ebe0e64f85b96a9c75295df61",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 644,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3065023100c978f5bc2de259d53c40c2ecb411426522a7bc0ce1d79a943b49c230c6c22ac345ccd1331d3ca48f3fdb9f2fdbadf784023030433509bc1938dece00245e0fce525d77a893f9c005ed2e6b3c71786bd492d3cf9999dae69efea83cb22ef8178475b2",
+      "derLowS": "3065023100c978f5bc2de259d53c40c2ecb411426522a7bc0ce1d79a943b49c230c6c22ac345ccd1331d3ca48f3fdb9f2fdbadf784023030433509bc1938dece00245e0fce525d77a893f9c005ed2e6b3c71786bd492d3cf9999dae69efea83cb22ef8178475b2",
+      "fullX": "c978f5bc2de259d53c40c2ecb411426522a7bc0ce1d79a943b49c230c6c22ac345ccd1331d3ca48f3fdb9f2fdbadf784",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "Q",
+          "case": "same"
+        }
+      ],
+      "targets": [
+        {
+          "column": 2,
+          "op": "Q",
+          "case": "same"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "infinity"
+        }
+      ],
+      "expected": {
+        "commitment": "11abce3ab4ae2dcdc0563ab7022c0bab742a01263bdf74b44869ba66a6a464a6",
+        "lockLength": 24738,
+        "lockSha256": "04303c5337d56204f19a8e6a53336b9f8d0337494044f192f9e9b17cc8022aa2",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6178402000041000000",
+        "signerDigest48": "00000000000000000000000000000000bee465cdedce28a71999d6a62204a4c8171031638828c185de81ddf970714cbe",
+        "unlockLength": 3481,
+        "unlockSha256": "048bd3ff764aab24bb9847b9c3621b8cbbc4572f40833e89cc56a51971467a94",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "B1-Qsame-col60-d2",
+      "group": "B",
+      "description": "Q = 2G (d = 2): the Q addition of column 60 hits the SAME case; the accumulator was Q:opposite -> infinity and G addition at infinity in columns 1..59",
+      "publicKeyUncompressed": "0408d999057ba3d2d969260045c55b97f089025959a6f434d651d207d19fb96e9e4fe0e86ebe0e64f85b96a9c75295df618e80f1fa5b1b3cedb7bfe8dffd6dba74b275d875bc6cc43e904e505f256ab4255ffd43e94d39e22d61501e700a940e80",
+      "publicKeyCompressed": "0208d999057ba3d2d969260045c55b97f089025959a6f434d651d207d19fb96e9e4fe0e86ebe0e64f85b96a9c75295df61",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 1648,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "30660231009ae1a2e3fd0dc3bfe0315509516e0c915dd11cb8c320b97943f720d8e69dfd1a680776b5d1b1f23a9982c27c1e3b462f023100f744e09d2caa17f781eac5d16930de552efae230f27c4729d0ec5f032acd7596a1f9065a49b3ec7e31622ef4128d8445",
+      "derLowS": "30650231009ae1a2e3fd0dc3bfe0315509516e0c915dd11cb8c320b97943f720d8e69dfd1a680776b5d1b1f23a9982c27c1e3b462f023008bb1f62d355e8087e153a2e96cf21aad1051dcf0d83b8d5f676ee7ec969b848b6210757fefcbafcbb89ea76ba37a52e",
+      "fullX": "9ae1a2e3fd0dc3bfe0315509516e0c915dd11cb8c320b97943f720d8e69dfd1a680776b5d1b1f23a9982c27c1e3b462f",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 2,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 3,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 3,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 4,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 4,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 5,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 5,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 6,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 6,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 7,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 7,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 8,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 8,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 9,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 9,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 10,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 10,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 11,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 11,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 12,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 12,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 13,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 13,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 14,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 14,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 15,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 15,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 16,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 16,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 17,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 17,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 18,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 18,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 19,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 19,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 20,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 20,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 21,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 21,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 22,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 22,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 23,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 23,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 24,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 24,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 25,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 25,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 26,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 26,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 27,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 27,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 28,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 28,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 29,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 29,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 30,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 30,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 31,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 31,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 32,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 32,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 33,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 33,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 34,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 34,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 35,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 35,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 36,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 36,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 37,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 37,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 38,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 38,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 39,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 39,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 40,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 40,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 41,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 41,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 42,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 42,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 43,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 43,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 44,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 44,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 45,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 45,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 46,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 46,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 47,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 47,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 48,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 48,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 49,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 49,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 50,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 50,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 51,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 51,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 52,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 52,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 53,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 53,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 54,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 54,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 55,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 55,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 56,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 56,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 57,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 57,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 58,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 58,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 59,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 59,
+          "op": "G",
+          "case": "infinity"
+        },
+        {
+          "column": 60,
+          "op": "Q",
+          "case": "same"
+        }
+      ],
+      "targets": [
+        {
+          "column": 60,
+          "op": "Q",
+          "case": "same"
+        },
+        {
+          "column": 59,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "infinity"
+        }
+      ],
+      "expected": {
+        "commitment": "11abce3ab4ae2dcdc0563ab7022c0bab742a01263bdf74b44869ba66a6a464a6",
+        "lockLength": 24738,
+        "lockSha256": "04303c5337d56204f19a8e6a53336b9f8d0337494044f192f9e9b17cc8022aa2",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6177006000041000000",
+        "signerDigest48": "00000000000000000000000000000000a7df5bb356eeac39419502c55d88beac2d222ea20fb9be6e67150a0dbea84bda",
+        "unlockLength": 3480,
+        "unlockSha256": "00b2330504a0793ab512cf7c62bd6e69e7bcf89eeb70f2c293d6412ce86df79b",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "B2-Gsame-col62-dminus1",
+      "group": "B",
+      "description": "Q = -G (d = n-1): G addition of column 62 hits the SAME case after the accumulator was infinity in every earlier column (DOUBLE on infinity in columns 1..62)",
+      "publicKeyUncompressed": "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7c9e821b569d9d390a26167406d6d23d6070be242d765eb831625ceec4a0f473ef59f4e30e2817e6285bce2846f15f1a0",
+      "publicKeyCompressed": "02aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 10,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "306402307594ac388ce20dbd1ec50c60b8f90007a8d09dc551b91702d68bbbbd7a3a61bf0ac63efd056c30ad0c14f536d1bb8ffe02304bf413587a228285e15900c1d07a44b45312d53e7fc3165fd71d6728bbfd6718ae37f03bb6feb06786ca2a0b2ca36722",
+      "derLowS": "306402307594ac388ce20dbd1ec50c60b8f90007a8d09dc551b91702d68bbbbd7a3a61bf0ac63efd056c30ad0c14f536d1bb8ffe02304bf413587a228285e15900c1d07a44b45312d53e7fc3165fd71d6728bbfd6718ae37f03bb6feb06786ca2a0b2ca36722",
+      "fullX": "7594ac388ce20dbd1ec50c60b8f90007a8d09dc551b91702d68bbbbd7a3a61bf0ac63efd056c30ad0c14f536d1bb8ffe",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 1,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 2,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 3,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 3,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 3,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 4,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 4,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 4,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 5,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 5,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 5,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 6,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 6,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 6,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 7,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 7,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 7,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 8,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 8,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 8,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 9,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 9,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 9,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 10,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 10,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 10,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 11,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 11,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 11,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 12,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 12,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 12,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 13,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 13,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 13,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 14,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 14,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 14,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 15,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 15,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 15,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 16,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 16,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 16,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 17,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 17,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 17,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 18,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 18,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 18,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 19,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 19,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 19,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 20,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 20,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 20,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 21,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 21,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 21,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 22,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 22,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 22,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 23,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 23,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 23,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 24,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 24,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 24,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 25,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 25,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 25,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 26,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 26,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 26,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 27,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 27,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 27,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 28,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 28,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 28,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 29,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 29,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 29,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 30,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 30,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 30,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 31,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 31,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 31,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 32,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 32,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 32,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 33,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 33,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 33,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 34,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 34,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 34,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 35,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 35,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 35,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 36,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 36,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 36,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 37,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 37,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 37,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 38,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 38,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 38,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 39,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 39,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 39,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 40,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 40,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 40,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 41,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 41,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 41,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 42,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 42,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 42,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 43,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 43,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 43,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 44,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 44,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 44,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 45,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 45,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 45,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 46,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 46,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 46,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 47,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 47,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 47,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 48,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 48,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 48,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 49,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 49,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 49,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 50,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 50,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 50,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 51,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 51,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 51,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 52,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 52,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 52,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 53,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 53,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 53,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 54,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 54,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 54,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 55,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 55,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 55,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 56,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 56,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 56,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 57,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 57,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 57,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 58,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 58,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 58,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 59,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 59,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 59,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 60,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 60,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 60,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 61,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 61,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 61,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 62,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 62,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 62,
+          "op": "G",
+          "case": "same"
+        }
+      ],
+      "targets": [
+        {
+          "column": 62,
+          "op": "G",
+          "case": "same"
+        },
+        {
+          "column": 62,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 62,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 61,
+          "op": "G",
+          "case": "opposite"
+        }
+      ],
+      "expected": {
+        "commitment": "060f9adb0f5b894f7eb9e8f8b5bc90ec8f383be61158e7c58233f19ae3bb5cfc",
+        "lockLength": 24738,
+        "lockSha256": "52135804fc56f5e0902c3008c598b8c1233caf7cc502d1b974642fe6f9544a7a",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170a00000041000000",
+        "signerDigest48": "00000000000000000000000000000000ba32f81ef499f4fdf27dd2db5e4d7350b6554b05a3eef645c94ee26a844e3371",
+        "unlockLength": 3480,
+        "unlockSha256": "32efdca1d0076dcbd3fea6805b22f2a72e65b656897e2f253ba382b776bd5ab3",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "B4-Qsame-col1-generic-d",
+      "group": "B",
+      "description": "generic key d (solved from the collision relation): Q addition of column 1 hits the SAME case",
+      "publicKeyUncompressed": "04a20d7077e43459f08755741e31bd9e9a5c939e68006bae69375b1ff65918d252e7c26636c13fb053daf93505f58fac05f29b7b6560c6db18dd794f1c91caf642f6747f7f6ccfec2630eeab78312f2ecc1bb715a86048ffee508acec5ea9c0c23",
+      "publicKeyCompressed": "03a20d7077e43459f08755741e31bd9e9a5c939e68006bae69375b1ff65918d252e7c26636c13fb053daf93505f58fac05",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 446837,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3066023100fd71c0ae3c16421994350d1b0d7372397181666d95f4e4de246c6920f07f5d6fee10836d00b2225d0b9d4a2d42479fef023100e76208f8c8bec9db8b623c4faa028e3810e052ef433f3fdfae6d42d52ac870f868ba6da4da9846e644e8cdb8e89d3e94",
+      "derLowS": "3065023100fd71c0ae3c16421994350d1b0d7372397181666d95f4e4de246c6920f07f5d6fee10836d00b2225d0b9d4a2d42479fef0230189df70737413624749dc3b055fd71c7ef1fad10bcc0c02018f60aacc96ebce6ef5fa00d6e186094a8034bb1e427eadf",
+      "fullX": "fd71c0ae3c16421994350d1b0d7372397181666d95f4e4de246c6920f07f5d6fee10836d00b2225d0b9d4a2d42479fef",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "same"
+        }
+      ],
+      "targets": [
+        {
+          "column": 1,
+          "op": "Q",
+          "case": "same"
+        }
+      ],
+      "expected": {
+        "commitment": "97ae3b5d8143172437b03fc9eb1ab6ecc87e5de9bedf80d083af069c4c423356",
+        "lockLength": 24738,
+        "lockSha256": "14b8d4c12e70c18e32289313e4c641af923f1f0c0f20093bb1a21bee72860376",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c61775d1060041000000",
+        "signerDigest48": "000000000000000000000000000000001176a232d3e5b8b8a91f9fe777b55cdced44647acb2ca602a5b646dc1c5522ab",
+        "unlockLength": 3481,
+        "unlockSha256": "9a52a799b7e422f58bbf44460a3fc052e0de8cbe60b0b6939cbcb8801b320adb",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "B6-Gsame-col1-d3",
+      "group": "B",
+      "description": "Q = 3G: the G addition of column 1 hits the SAME case with a normal (non-infinity) accumulator",
+      "publicKeyUncompressed": "04077a41d4606ffa1464793c7e5fdc7d98cb9d3910202dcd06bea4f240d3566da6b408bbae5026580d02d7e5c70500c831c995f7ca0b0c42837d0bbe9602a9fc998520b41c85115aa5f7684c0edc111eacc24abd6be4b5d298b65f28600a2f1df1",
+      "publicKeyCompressed": "03077a41d4606ffa1464793c7e5fdc7d98cb9d3910202dcd06bea4f240d3566da6b408bbae5026580d02d7e5c70500c831",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 291274,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3065023041eb0bf1f6e678196b47c5f44353d4e57c35080b9d12dd22507eadd5054e5836419b3baf6d51c4cb5335cf44cd0be083023100e4f41ea9f8ef0c51fa94543743c60b59c9d17d80b0c9054fe516fc07b91bff11bce469db98a2445dad5a3fc7eafc671c",
+      "derLowS": "3064023041eb0bf1f6e678196b47c5f44353d4e57c35080b9d12dd22507eadd5054e5836419b3baf6d51c4cb5335cf44cd0be08302301b0be1560710f3ae056babc8bc39f4a6362e827f4f36faafe24c517a3b1b2ecd9b35a3d6b00e631d3f91d9a2e1c8c257",
+      "fullX": "41eb0bf1f6e678196b47c5f44353d4e57c35080b9d12dd22507eadd5054e5836419b3baf6d51c4cb5335cf44cd0be083",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "same"
+        }
+      ],
+      "targets": [
+        {
+          "column": 1,
+          "op": "G",
+          "case": "same"
+        }
+      ],
+      "expected": {
+        "commitment": "7fe627efc30e8d3c3836c5996e3f77f9d9011b839b0c06c7ca5b14a15b03298b",
+        "lockLength": 24738,
+        "lockSha256": "3391b2a14b0f4d76d615bb1862a6766c6568637260bdfa3f1547c1458e9fa43a",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c617ca71040041000000",
+        "signerDigest48": "00000000000000000000000000000000eccd6151b2ae1d218e523f04ebf8c4fb4cad05fac44775a541a9af32f21b864d",
+        "unlockLength": 3479,
+        "unlockSha256": "50b56cbb7eb343ecb9dfbb780c56d86f3e529de145564a11ab5307ae9de037c6",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "B7-Gopposite-col1-generic-d",
+      "group": "B",
+      "description": "generic key d (solved from the collision relation): G addition of column 1 hits the OPPOSITE case with a normal accumulator",
+      "publicKeyUncompressed": "046968cced4ffa24fb2cf7d6a36e1b739786fdf69a05b66e114c46915730b1f362fd28203f951ac9d587a3129b8e1fce86ae287142b5ac46dc7dc4beddb6bd0c492bd1db610a485b50578733a6924448fd63013e1bcb4a45ff52284f43adc6a640",
+      "publicKeyCompressed": "026968cced4ffa24fb2cf7d6a36e1b739786fdf69a05b66e114c46915730b1f362fd28203f951ac9d587a3129b8e1fce86",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 8435135,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "306402300bea99cfcaeb9aa0fbf9e152a4501be487e2ec49335e8fa1950eaace1f26defd9ee7d781196fda47846bd8dddaa5d54f02305cc251f2930ee3d01f46a2ed1254aca2480acb8f0350e7f865b071217a9a71593165a0c972d906085ba6a66b1c6c286f",
+      "derLowS": "306402300bea99cfcaeb9aa0fbf9e152a4501be487e2ec49335e8fa1950eaace1f26defd9ee7d781196fda47846bd8dddaa5d54f02305cc251f2930ee3d01f46a2ed1254aca2480acb8f0350e7f865b071217a9a71593165a0c972d906085ba6a66b1c6c286f",
+      "fullX": "0bea99cfcaeb9aa0fbf9e152a4501be487e2ec49335e8fa1950eaace1f26defd9ee7d781196fda47846bd8dddaa5d54f",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        },
+        {
+          "column": 1,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 2,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 2,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [
+        {
+          "column": 1,
+          "op": "G",
+          "case": "opposite"
+        },
+        {
+          "column": 2,
+          "op": "DOUBLE",
+          "case": "infinity"
+        }
+      ],
+      "expected": {
+        "commitment": "8f7374c46cdfb04fe01cecc242345e11bb46665afc18ab9f53ab7ebfece96f5e",
+        "lockLength": 24738,
+        "lockSha256": "1357beed71a1e44e0706e7cabb944a28108fb84c50805e2b48a0fbe066444082",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c617bfb5800041000000",
+        "signerDigest48": "0000000000000000000000000000000098d1830da794512b8c852bfd15100f55b0358b009520244484be323084096f91",
+        "unlockLength": 3480,
+        "unlockSha256": "6f2d6e9629ca53587184688fe1298c72e67d48151322362604a0c8863c0acd70",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "C1-u1-eq-1",
+      "group": "C",
+      "description": "u1 = 1 (digit of u1 is the same in every column T0)",
+      "publicKeyUncompressed": "0489f42945c921fdecb94a7d260779817cb2d5ad764fef9c1fd2da760a07b175f46bc765455865f14cf51776c4ca28363da84019d7de48d5e75ae10f8dbeef8609ba2085c2425a53ed95b5fdeab3da8ef0beda5aabbb159510a3e5188bcdc9f37c",
+      "publicKeyCompressed": "0289f42945c921fdecb94a7d260779817cb2d5ad764fef9c1fd2da760a07b175f46bc765455865f14cf51776c4ca28363d",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3055023100ad4b2d826a97cecd5adf9628511d31ae80b78c2cd550514db10a45eb8a5f9620009262eb0dcdc799ba5aa51d90afbfbf02205f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+      "derLowS": "3055023100ad4b2d826a97cecd5adf9628511d31ae80b78c2cd550514db10a45eb8a5f9620009262eb0dcdc799ba5aa51d90afbfbf02205f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+      "fullX": "ad4b2d826a97cecd5adf9628511d31ae80b78c2cd550514db10a45eb8a5f9620009262eb0dcdc799ba5aa51d90afbfbf",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "530c0b1dd0298bf1b5f031e24ac11008c123ccb7dfb08bd34fa64fab03553d0b",
+        "lockLength": 24738,
+        "lockSha256": "a9cc90d5e1d7a3d99f7d1f5c3404d8c759ea60d74f161e32bf7eb128eef293f4",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3464,
+        "unlockSha256": "1ded691860318923558f3845f6d09fd707c302eff918f61111a500d6892f6697",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "C2-u1-eq-2",
+      "group": "C",
+      "description": "u1 = 2 (digit of u1 is the same in every column )",
+      "publicKeyUncompressed": "04cb04b6da4a115c3a1f73e9f16f2da04b348f5ef07eca367d72db792446394b30627b8e3b2ace65809dfbdd2fbf12208c99c58cd2c7e158375eaaf7192653f1273962e27f67c5a65c7d51cfb63f2ac1763f0ec25de70d0254e44fe9af6805274c",
+      "publicKeyCompressed": "02cb04b6da4a115c3a1f73e9f16f2da04b348f5ef07eca367d72db792446394b30627b8e3b2ace65809dfbdd2fbf12208c",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 3,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3055023100a62f7f24ead04978544494ebdb758d1c418d93124f0433717659baf78f3c8b4e11d71e82d2a76a1b85b657d472e95ce5022065b1ed385c6cad55e835b742d75a015d067ce99f39784591840fcd045a99bc7a",
+      "derLowS": "3055023100a62f7f24ead04978544494ebdb758d1c418d93124f0433717659baf78f3c8b4e11d71e82d2a76a1b85b657d472e95ce5022065b1ed385c6cad55e835b742d75a015d067ce99f39784591840fcd045a99bc7a",
+      "fullX": "a62f7f24ead04978544494ebdb758d1c418d93124f0433717659baf78f3c8b4e11d71e82d2a76a1b85b657d472e95ce5",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "39155e0dd300705ec706c45adf61cd678b51c80bc56db27fe05094e847e440ac",
+        "lockLength": 24738,
+        "lockSha256": "50baa996ac12d4e5b147e9910187e8598a26e80bb1ec9ca05775ed7730423b5f",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170300000041000000",
+        "signerDigest48": "00000000000000000000000000000000cb63da70b8d95aabd06b6e85aeb402ba0cf9d33e72f08b23081f9a08b53378f4",
+        "unlockLength": 3464,
+        "unlockSha256": "25feb6ff663cae7afed44c0d53f6f2ad066243f44166ef0aa41667d801bc2b51",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "C3-u1-eq-nminus2",
+      "group": "C",
+      "description": "u1 = n-2 (digit of u1 is the same in every column )",
+      "publicKeyUncompressed": "0419543f77281d3031b0c90b58e9028e6b171857d8583a79b7b474f9025ada87c69c32859c2c9fcd011e402d2119521a649efef3f3569073d98ef4c4e5ec5e51b89a8ab1a50d4718ee5643481ac640a7a7a565e41c7b2fbb3b79b4e53fb0217264",
+      "publicKeyCompressed": "0219543f77281d3031b0c90b58e9028e6b171857d8583a79b7b474f9025ada87c69c32859c2c9fcd011e402d2119521a64",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3065023100b175a19955c228d2bfeb6774d02967a883033bc926cacf6b05a86f95c85c6eb70686888d7762d8f433ba6f22e0ddebe402307fffffffffffffffffffffffffffffffd049b05553ce4100abce0b7185456838e2cdcc2fb15bee2ca8e412d14dc8e31c",
+      "derLowS": "3065023100b175a19955c228d2bfeb6774d02967a883033bc926cacf6b05a86f95c85c6eb70686888d7762d8f433ba6f22e0ddebe402307fffffffffffffffffffffffffffffffd049b05553ce4100abce0b7185456838e2cdcc2fb15bee2ca8e412d14dc8e31c",
+      "fullX": "b175a19955c228d2bfeb6774d02967a883033bc926cacf6b05a86f95c85c6eb70686888d7762d8f433ba6f22e0ddebe4",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "7ee5781f869be262fa86238d135523619cd18843467fcfc8d04195ead35287db",
+        "lockLength": 24738,
+        "lockSha256": "5a498dd9a8c48aed046d4c3221efa2107d7297ce8f822f453ecde71f3a5d94cb",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3481,
+        "unlockSha256": "c22a6b2280f7a42829d07f4b9a5a940c4248704250ea8af292c6f160397216b8",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "C4-u2-eq-1",
+      "group": "C",
+      "description": "u2 = 1",
+      "publicKeyUncompressed": "041c457719e01b1f6dbdd22f04358895d2b30ebb08025038eb95cf0cb0b13b4d0a2ec4ecc23700c31196d182a1a7ad73ac349a7abb5490dac0fcc9c879ed1f69ec4948f2444339eb23374bdb9190f26f45f7bed08b1095423b354811d37fb79044",
+      "publicKeyCompressed": "021c457719e01b1f6dbdd22f04358895d2b30ebb08025038eb95cf0cb0b13b4d0a2ec4ecc23700c31196d182a1a7ad73ac",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3064023017a2fd4685e0908373b0f354bbc7594347c4d9c9511a910a4c06e7ac0960e2c9e1cdf791423d5d802a6042da9803d4d7023017a2fd4685e0908373b0f354bbc7594347c4d9c9511a910a4c06e7ac0960e2c9e1cdf791423d5d802a6042da9803d4d7",
+      "derLowS": "3064023017a2fd4685e0908373b0f354bbc7594347c4d9c9511a910a4c06e7ac0960e2c9e1cdf791423d5d802a6042da9803d4d7023017a2fd4685e0908373b0f354bbc7594347c4d9c9511a910a4c06e7ac0960e2c9e1cdf791423d5d802a6042da9803d4d7",
+      "fullX": "17a2fd4685e0908373b0f354bbc7594347c4d9c9511a910a4c06e7ac0960e2c9e1cdf791423d5d802a6042da9803d4d7",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "d18266d96bc32148d1f89031102d86f2f582d8b7846a445da3061347abaa0283",
+        "lockLength": 24738,
+        "lockSha256": "cf71ce97bb28aeb8d9daf006100b4a3157d1b71bfa28c44a8ebb7dbd61a24faa",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3480,
+        "unlockSha256": "f82c6f026fe37819215251c6c0c6a98c916806af99d41bd5a9be82cb510b48c3",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "C5-u2-eq-2",
+      "group": "C",
+      "description": "u2 = 2",
+      "publicKeyUncompressed": "04e44bf63799b5ac86b90719c046ecc4f58d42f7ba71a4e2313be5733f58a2b3728a8e5d13717b58d45d6180d3c7217ece1cb57141ba378214df872a8e0bb51280b1aa3a8ff4220878b40f3d954f4245e6a16c63376fdfbef1164bb5f01750c099",
+      "publicKeyCompressed": "03e44bf63799b5ac86b90719c046ecc4f58d42f7ba71a4e2313be5733f58a2b3728a8e5d13717b58d45d6180d3c7217ece",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "306402305397725f646d3538b87b1e602e27046582f91d3f054bd6789724f9f8fb375c153a8b3b6c0c7b193cb6e18a4945e30d24023029cbb92fb2369a9c5c3d8f3017138232c17c8e9f82a5eb3c4b927cfc7d9bae0a9d459db6063d8c9e5b70c524a2f18692",
+      "derLowS": "306402305397725f646d3538b87b1e602e27046582f91d3f054bd6789724f9f8fb375c153a8b3b6c0c7b193cb6e18a4945e30d24023029cbb92fb2369a9c5c3d8f3017138232c17c8e9f82a5eb3c4b927cfc7d9bae0a9d459db6063d8c9e5b70c524a2f18692",
+      "fullX": "5397725f646d3538b87b1e602e27046582f91d3f054bd6789724f9f8fb375c153a8b3b6c0c7b193cb6e18a4945e30d24",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "2f58de8b263745820f1df61ec78784658ef31caf93ed2bc30c31187a9a36d232",
+        "lockLength": 24738,
+        "lockSha256": "8ac56d680f69b36208a103951a8fe77dc5b749264153f8d6167330f261124772",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3479,
+        "unlockSha256": "26930e30c3a738abea4d9a8cd7a219fa97c587d089f40d9d2d5b3a53a75914e7",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "C6-u2-eq-nminus2",
+      "group": "C",
+      "description": "u2 = n-2",
+      "publicKeyUncompressed": "045e7de4470e16a873f61801fc87d95fe091de53a4917d9e64934aaa289f7499edbafc7c60e7c81370ff478180bcdef0b1a0182816e57df48fa5d8aa754b8280cc52d7a30b3731a5a799196f6a20979a1a1c273856ba77267041ed540b04b1a296",
+      "publicKeyCompressed": "025e7de4470e16a873f61801fc87d95fe091de53a4917d9e64934aaa289f7499edbafc7c60e7c81370ff478180bcdef0b1",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3065023100e6edddfc67527884d2379d051d617f7a4a0ea47ef5b023a1b3f515bd3eb7ed9d526d2413b7bd8d706554dc2ebb26b4f702300c891101cc56c3bd96e4317d714f4042daf8adc08527ee2f09b71be25abfa02102d674cf48798d0543cb9e9e08cf3a3e",
+      "derLowS": "3065023100e6edddfc67527884d2379d051d617f7a4a0ea47ef5b023a1b3f515bd3eb7ed9d526d2413b7bd8d706554dc2ebb26b4f702300c891101cc56c3bd96e4317d714f4042daf8adc08527ee2f09b71be25abfa02102d674cf48798d0543cb9e9e08cf3a3e",
+      "fullX": "e6edddfc67527884d2379d051d617f7a4a0ea47ef5b023a1b3f515bd3eb7ed9d526d2413b7bd8d706554dc2ebb26b4f7",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "38bb8965db6041ff429073018919edc1f05828ce0609b6d696dd29f86d494943",
+        "lockLength": 24738,
+        "lockSha256": "58d812b7fafa64c027eadbc933d1a1d88ce0544cb3d17e3d8746a444fae5fae3",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3480,
+        "unlockSha256": "464924cf09a9c28933181da8cdd5c853a0f1b57b4027afe032415b105bff8f52",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "C7-u2-eq-nminus1",
+      "group": "C",
+      "description": "u2 = n-1",
+      "publicKeyUncompressed": "04e4c48929c5c3b40c7a5cff1f8e0f286c8ed8c0cf731266125747fd830477874da93471b545a53fb15f715bedd058379a977ea02bf67a75a5782aca89b28f5345079d624e6859e8b1b5cd9296333f849a71c8f125d00d95081dbbd56d88787c8e",
+      "publicKeyCompressed": "02e4c48929c5c3b40c7a5cff1f8e0f286c8ed8c0cf731266125747fd830477874da93471b545a53fb15f715bedd058379a",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3065023100ca8f0e64a20cfcaa10e3d348fb28f4a791d2e96c8d6c11f7c36a45a87f0ac18ca12372d2a3a0fa203c54135012d0524c02303570f19b5df30355ef1c2cb704d70b586e2d16937293ee0803f907d9752c6c52b6f69adfa50fad5ab098061ab9f4d727",
+      "derLowS": "3065023100ca8f0e64a20cfcaa10e3d348fb28f4a791d2e96c8d6c11f7c36a45a87f0ac18ca12372d2a3a0fa203c54135012d0524c02303570f19b5df30355ef1c2cb704d70b586e2d16937293ee0803f907d9752c6c52b6f69adfa50fad5ab098061ab9f4d727",
+      "fullX": "ca8f0e64a20cfcaa10e3d348fb28f4a791d2e96c8d6c11f7c36a45a87f0ac18ca12372d2a3a0fa203c54135012d0524c",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "c62b4276f5046adcece062fd47a3929633b5c3c45e64ed47610ea4d14129f634",
+        "lockLength": 24738,
+        "lockSha256": "8a0c4dda7d4a2f74eb14a0cb1d6e954b625fd8a92a15fe1d15cf4bb4d6aacab7",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3481,
+        "unlockSha256": "b59db094534c10eff2354387471d30bb24aefa202ad6e737cfb1dd8125c79f8a",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "D1-xR-ge-n-0",
+      "group": "D",
+      "description": "x(R) in [n, p): the signature r = x(R) - n is short; the unlocker must push the FULL x(R). Key by public-key recovery (private key unknown)",
+      "publicKeyUncompressed": "04edc43665237d853afd0a513d93ac61fa4e4ecbfd43bbd6aef32570aa7070c3f901c051c5bd160e322dcd58168ce33e98058b1827e3de42375ac2ab2ca09ce299caf96466547f5695c7609c935f6c1b1430d96bacf105747a1c115ad180a253f7",
+      "publicKeyCompressed": "03edc43665237d853afd0a513d93ac61fa4e4ecbfd43bbd6aef32570aa7070c3f901c051c5bd160e322dcd58168ce33e98",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "304c021809df239da391820c52dca01c67361feafa80473a9fd9f76f0230739da39dc486ba63870e548abb35d662bc410cac50c1b46b070dc370bceea82eee30e52baa61ef88894a9096fb226433",
+      "derLowS": "304c021809df239da391820c52dca01c67361feafa80473a9fd9f76f0230739da39dc486ba63870e548abb35d662bc410cac50c1b46b070dc370bceea82eee30e52baa61ef88894a9096fb226433",
+      "fullX": "ffffffffffffffffffffffffffffffffffffffffffffffffd142711f97c8afebaaf6adceafe6c765e76c60a56c9f20e2",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "8bdda8b027a012f88c1ea0b1fc19cbce90c7fd9ab257740656055a7a703b1500",
+        "lockLength": 24738,
+        "lockSha256": "ee17eb053c2aa520788071bbbc27ab31a23caccd2e308378ad23ef5693e1aa46",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3481,
+        "unlockSha256": "3717dacea7a6bfaa435a3562c03eca7db271346898a32c721209ad9f20416d39",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "E2-r-topbit-highS-original",
+      "group": "E",
+      "description": "r has bit 383 set (49-byte DER INTEGER) and the signer produced a HIGH-S s (49-byte DER INTEGER too); the vector records the original and its low-S normalisation (n - s, 48 bytes)",
+      "publicKeyUncompressed": "044ac4270cfabf1734f085f30dce7ee61510dbfdb746ecfa3d4f56e31579bb7a2d955461fbef510579ae85a5cf14c33f42ab2d92a6423a43215d79975b62037fc597da93f3bad5dfc70e058a6abf627453c999ee2559846edeb2ae86f9ab809fc3",
+      "publicKeyCompressed": "034ac4270cfabf1734f085f30dce7ee61510dbfdb746ecfa3d4f56e31579bb7a2d955461fbef510579ae85a5cf14c33f42",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3066023100afc9f8c46fc0c26681baae858c7a39047d6c0092964259c9b0671fc5034d71258cf90e092f727b8995d0292ccffb5e49023100f680607806f9e44fd2b2eec2adeaab9cd640e9a85cf8851d374a8063b4f8a9230d601ba7044d26b3c3c03a8db3bd28ef",
+      "derLowS": "3065023100afc9f8c46fc0c26681baae858c7a39047d6c0092964259c9b0671fc5034d71258cf90e092f727b8995d0292ccffb5e490230097f9f87f9061bb02d4d113d5215546329bf1657a3077ae29018cd1e3f3e84bc4ab9f20b446380c7292bdedd19080084",
+      "fullX": "afc9f8c46fc0c26681baae858c7a39047d6c0092964259c9b0671fc5034d71258cf90e092f727b8995d0292ccffb5e49",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "bdf69c237a15ee80d4716c81e9d9a09c8357abc3ab0ddc83e956a29bdbefe6c0",
+        "lockLength": 24738,
+        "lockSha256": "d769a4c1a029202b24912dd85d863c7f2f5ec8b7c458fb5ddd8e3470147edaa6",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3480,
+        "unlockSha256": "353c8ad5f96d60dd9e99bf683c5a2e418260cee9a596552e7aca4ff88eba4271",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "E4-highS-original",
+      "group": "E",
+      "description": "high-S original with a 48-byte r; low-S normalisation recorded",
+      "publicKeyUncompressed": "04634a13e08845b8488e796ff8f83c5db2bf356d660cac4b252c324a136394eaac12d96cd3ff18444deacc910926cc9e0171180c6a9b9c800cbd482de3f68b7a4f126aef4202c7db4356d208df75cf8ec54b4d3d422c14ab07f34ad04733a57803",
+      "publicKeyCompressed": "03634a13e08845b8488e796ff8f83c5db2bf356d660cac4b252c324a136394eaac12d96cd3ff18444deacc910926cc9e01",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "3065023031e9a2b7835b7972e9b274b619e5f953132bb23a196c74b5b8d7267d587078af97bd0fe4bca76465d724e93d15e293fc023100ba164346e6e5d44e8ee26095e53410b315daf32385509711f79dc07f3d52d62942af0ae12e35c8f5e11480facd16e9fb",
+      "derLowS": "3064023031e9a2b7835b7972e9b274b619e5f953132bb23a196c74b5b8d7267d587078af97bd0fe4bca76465d724e93d15e293fc023045e9bcb9191a2bb1711d9f6a1acbef4cea250cdc7aaf68edcfc58d02b6e457b6156b02d11a7ade850bd7986fffae3f78",
+      "fullX": "31e9a2b7835b7972e9b274b619e5f953132bb23a196c74b5b8d7267d587078af97bd0fe4bca76465d724e93d15e293fc",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "21f20698b8c879055a4eb54ab9222b97217f019358f775533922cf59014a2f06",
+        "lockLength": 24738,
+        "lockSha256": "f8401b94aa6e13891464dc60ac0434e66ac582298463118df9e03e8e1fda425a",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3479,
+        "unlockSha256": "ec0cefaada9eb51ac419f0037d0e97a7ac2ff82edae1aedd510714bf3db6bf12",
+        "verdict": "accept"
+      }
+    },
+    {
+      "id": "F-control-00",
+      "group": "F",
+      "description": "ordinary random signature (random key and nonce, lockTime 0): no exceptional event expected",
+      "publicKeyUncompressed": "042ab1a76ef810ba7b646afb79ae719d9b1d36a3fdc47b5d0626c806e19dda1ad939767f23f9fa6275ac77f17b88ddebdb8364f089bad53bc3f32534982218d15704f4fc98d70c8ead16670d9205f3ab411984ac24f73f66b210272bd88f38e15b",
+      "publicKeyCompressed": "032ab1a76ef810ba7b646afb79ae719d9b1d36a3fdc47b5d0626c806e19dda1ad939767f23f9fa6275ac77f17b88ddebdb",
+      "saltHex64": "1211351a768f9b9faa791a2ff2c489afcbdb3d17d68852d57295c3ca032da84b",
+      "transaction": {
+        "version": 1,
+        "sourceTXID": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceOutputIndex": 0,
+        "sourceSatoshis": 100000,
+        "sequence": 4294967295,
+        "lockTime": 0,
+        "outputSatoshis": 90000,
+        "outputScriptHex": "76a914222222222222222222222222222222222222222288ac",
+        "scriptCodeHex": "ac",
+        "sighashScope": 65
+      },
+      "derOriginal": "30640230761f491dafd3ea93ab7c58f66f384875b8efa5cea1628df1ef49f03a2056dfdc89ff69f3ebcba76576b53ca89a23223a02301c54e56f14ad2d39b01a79b1478345f4f22bde44c4561aaf11b203e007c5aca8f3336fafef32d2321c9bbc827614f1bb",
+      "derLowS": "30640230761f491dafd3ea93ab7c58f66f384875b8efa5cea1628df1ef49f03a2056dfdc89ff69f3ebcba76576b53ca89a23223a02301c54e56f14ad2d39b01a79b1478345f4f22bde44c4561aaf11b203e007c5aca8f3336fafef32d2321c9bbc827614f1bb",
+      "fullX": "761f491dafd3ea93ab7c58f66f384875b8efa5cea1628df1ef49f03a2056dfdc89ff69f3ebcba76576b53ca89a23223a",
+      "events": [
+        {
+          "column": 0,
+          "op": "DOUBLE",
+          "case": "infinity"
+        },
+        {
+          "column": 0,
+          "op": "Q",
+          "case": "infinity"
+        }
+      ],
+      "targets": [],
+      "expected": {
+        "commitment": "0015284a6d568455d698f29ba37efc66aac5507b1db64d7dea38d4cbbbb12b56",
+        "lockLength": 24738,
+        "lockSha256": "6467b17618d6da931acc4886d7d9241454d19a06ac9669083c288f0b0517f685",
+        "preimage": "0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c6170000000041000000",
+        "signerDigest48": "000000000000000000000000000000005f6c9f5558637dfe6fc7369ee9ac5d6d927e7552e5f8cb219b23f3c83133633b",
+        "unlockLength": 3480,
+        "unlockSha256": "c521549e83a532bf7c9206a19a2d99c8dd68373c9347d286e5eecedf0a7acee6",
+        "verdict": "accept"
+      }
+    }
+  ],
+  "oracle": [
+    {
+      "label": "one",
+      "privateKey": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+      "publicKeyUncompressed": "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+      "publicKeyCompressed": "03aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+      "digest48": "69460fd4b1327c365b5ba65abdaea33241a7f99aeca82cd926450ec5f8fca289cced1ab02ed2b9dfe89b8ccb5298343b",
+      "digest48Source": "sha384(\"p384comb-oracle-digest-one\")",
+      "signature": {
+        "r": "542aa0ad5776b70136cd5752f55db6f486521a30b41195e0c8b78c279855f0a8a354cc719c06b22d70a31bf96ac0c202",
+        "s": "5d507fc414e36052c9e4e35ac35d97e6a8d1ce9a264f47f98f2e47eeb32733c489e5da178b053e7fdd02182f59a2751f",
+        "oracleVerify": true
+      },
+      "tableLength": 3136,
+      "tableSha256": "aaa7071c63abac057072fd95d07fa385af21a7edcc22d35ea9b2244fcbd5389e",
+      "tableHex": "198a775d2bab01284e85d0d549834d6081c691303b00af7a3aae6107e1b6e2c9954341fe9bb6f0a5b497aead89889e410086c43f2ce75f9903f02bb7b6ad5a56ff0400a448c8e8babfe8a1b5135acd999cb095adfce27ee7fe966bd1349953630b00d4b4a527a77ed582969b973070c9280982f224462b742d0381c974938f485040a7a1f79649719b8054deed7bc30e9edc00c3306183ec6696d47c19ec7afd541fb61ce23e8304d9029e14970b8bfc35470f51a197df2fd6b2e8a8235b72a377f89c00e5533297b1b29b46f932176c1e25293c0d874c33d806a3e9594c01cae8192ca4e9b2c41ea07b0f464ab2fb043392039700b6cfd076d77ed80b78bd7b3bd2dc2ea738303290558e2b8735d45d271fa9a04e76a05ad7137e0df095de866b63cc5d1e0005dc8d48777481e7f2555fb1f89e1500a64f0e8fc0376cf3e09a93759580ba240b734dc61cd961e23794990e9b8e453d0045344e671985606e9e724844105aea41e042b5439945a202f1de64b4690caed6ec812ba6b1a0ad45440b8c6cb75319ce0034adc9e927e2a775548acbbc4b93a48be1878fcc659f49397e87a6e879a4605e497686983d8bbf76bd2f61b782ef9e4200ab3ab1d8754bba3a04465483d04fce8688d2b036785d7ec98d4b460432ecd7beef386de035e3d5774ad4612a933206dc00aa2c5e95684bc902126da7cd8bbc87b370abafaa7f1aeb87f541d4f38b5349ff4512d5369f2cdb067fbe6eb405882f7e004d106f65f4bf21393e7d0b9372f0b67e7c46ea5ee5260bd54709d26a8ef7c4a6597057f8834e5eac9d927776a2735cb5006443a08cd8cbc5352a5cae35d0be09f451948c4d70b7bd91ca723d65e51c1198f9941b0241676b6a0d407c28ef72e94000f0b3fd96f2bb1790b20c0d39fe5177b3be4f37bad36d1df2d8a13f5a750c3e4cd4e20bf6957ebabb0fab381297b5df2c00c142de2ce3905dabdec66667beb2bbf94a3b5adcec842755750f3f7b328847a060ef3afd7dc2a42873662a156fcd4706002918beb113536e567d8a1f5a59cf147329178cd11eb7ce42fd266b3a875b30cd3a50d69a2ef61f77a2f342396bcbd40d004eb9f04a57059b69429d843065575d2c2c618ebf5907359f1333053ac89a89424cbe742c528fa101fde17c1eea8b013200b220e8f91bc939363f6d2e7ccb7478d8eaece643420bb39e7b1439882bf9e6c51ad0c1b299182e266faef885dbf3a4b3009dafb0a2e3083a4467f3736c16059598b6d5f88839bcf249f6e33139f3bc46137b14d951983994b5fd43113c749a37b1007f511f723d4d519a3520491b24d76582ff81d785de818651f2dcc5f5a11be61515509407d8b6a7a0426e9f6e7ee8b57b0041938d35455e0f8e606f029c0c7f35c58c8b327a76c411f9cfb64b602368f4824eaadd650a770991bd1893746cb216550058284f3dcbefe93e6b028986549c1d9b14cf69850bba7385aa767e66b03fe9821da8ed6e3db5841f6050f6701d1331470073a512a8d5002fe42df73ff1c074d213a800639efd2919c4c03a39e106cfadd287ce4dbd5411f7420544adad987c244300d34d7fac2e87a1115b3c3412166f6c26385ae85d2c44de74de82a8717c2f276658e9012a96db7d9d8b5fcff0b7a67dd100baa9346c171fda043e2f3a4a0476043fe986c87c5c7250426519f0bab46a054b149483fed77887a55b8714866b78798f00dead5efc7305a90cbebc0a2e1a66cb7e810c6afeafcbc7fe5628731c6075c2c7abca94a9217b8adf26c175b5353639e4009aceb1e080512db692f92241b198b21214ba74963930ad30eafe88a5d0aeb8f901d08a4dbbf1c507af661b361e6ecbc200658943ec6ca5b33a2919b36d4db2660e561485975d10655137cccdf5426f1c52a8f53496951b50ba4ab05da35f02888a0027af30188b07d5305f186130dc9ceda2be052a35c015085379dfe8112fb8cfe84ab98b1083b0bfad91005eb1e52bd46d00e6c0747e7bf2937914210b6dc6d72e78de8d875ac77553082830cda36ac319a49d71cbb66c0539803c63221f0ad8114f00727a7905050cae8a21f3c9a11051b24e7794d732f8fa599430ca382862c8338d99497f5c47b666f747c3a517005ef293000f9dcaaf7ae66774469b9771018099b6b0396e30e3f47e7bc5f1f54bc0cc7260f0000d742b11e7949325f7e634c491eb0083312d9c822e0d42b5f34597734e85434eb28a23f49d096294865d1a8a256fec594cf34ba4d7274434caad88eabc953300971d9b92ab84d3628104a204e1e8f03a5d47d56d765a1e9669042ec616691625be7034bdb6937cb1cd309609f34d8d8c004defee2a8947fcd7b93f2a2d8bb3f5357042c61ce212eb49ddc4c82db0f7508294b091ac689b3643a46e83a28fa43b9b008faa97e69a0036c7822972f7fde9fdf17f6c4dbfc08cc23b38e21cdd9720067444df560b83a835f70e24bff2c19abae60000d68a5a69f5104e1ae6d18cc4ce2c1f9ededb843c01e7c598738dda21b36b7c650581faf9e88201d3fbb0203674501a009366378dede637c3e1dc504634cc50944178b1bdf27ffe4db01543ec435591c8eb3d881024984e53ab605005205c458b0092b12c28b5a11c7739959e9a57a1f33d511b2ad6cb32cc54a61e5a9857038dd9e7afc0a1451d066f2ad0f177a195b24f005d424b2a0c1fff4ba3e39ab0e7faf952581b30a7ecdf70692bd8c2e32fde604878db8b56c009cea77f36d1e33a4affcd0057beb7da460d926f9b8f18090525c094a6d7f82b252528cd0f198641a8ee7610bb357400adbf437ef3dd9677cca80087004b4c1106e0ea98418e70ed1e6040145b46ab562b46e3f22a91cf322b9d87211054a2231a7cf14928243b46d94bc12839009e534e48c9e2b2b56f8e8124f907e1c143a7382e23e9557375a69873065cf45bb99a2734181c21b8f0f279803ccb610e006f74000681ae451a9c5f31b9050ceb51153757778dc8e61409fe4130508e28f0e2135c255913fdb7967174b151d9b045007e976fe429e059736f7a78853dd44a5383a1b3eef98bda8d8c1956d41f089452bfd82c66c1cbc6ea36e3af9ed298e93a00f33321f3695cf37d7e49db036e8d28431310364d754a47514d5cc32ab7a9220feecc1737cff3a6f66276b236fc432f19002e8a2cb11a33538c499fd2eb421d59eccb423ee1ae90d15fb002e175c3ae4dd4c8de3aab41beb1cc7d351619799221bf00944bed63ae57b3e2e60d7f95621e90217782f04aca0ab04cdd34c13195376347af90d2f505e3ff691559ca12e775141d00d4303052b266fdc8d247daee89d438214e92ce301fbcb2a61f61e7b23cfa355fb5f87e7e953bf81728b300882e65aaa500c4bbadd2860ddcc85c14497d2b4fdf7fdcce7b9ebd606ab6450f96d06122e8f35aefa23b5fced30853ecc5f1d9d37d4a0024879b687c86ab1b6aad955f909071ec0c1dc147becec22b3aeb82722b7a383b05b7982441c4acf3d5593d57d50515940056b7e8b6eda6126ffb543df467341507e8ed3cef8e4a7a383c1f37aee3aae12bc0dfc4ec7d955d0e391ec31ed50867a900bd943b5aa7136218c8e07284cb1759aa333026433601b85facf98b14fd7e7d1d396e9464754968d603a802416626a63c00a5b3934ae2ccc6a2771b8af4999292c3fc8a59bfbae38aa06877c8597b27524717930c1ff3031e57244deef48c30b92d0069e57b243b05d8ce7a2324a45a8e85a0e85257821c3fb7880484f6cf9b721418909222ac13a084e5d4f4ff8f6af740a0002ae041ba159a34dd022a11549c4e36a9e67de90e137822566faa4d6c3a90fffe44a662c7982975316ae7de6c5f84e91300c0afae1c0f5ecbe9ebdd217ddb4107695bfec42b7fbe13a55033d151d03827f00f750b286bd3f0d0281eb3c1af1fb8ae004541d3546929acdc422666496c137f11b04d8ff0bcf89895ccc2ffc4ae78a6194d00d4d01736fb359f91406fa5555d2b00c5608e4d5ea32f4a702388758ed72e63130a72b339da603e193297aaa6933a7ad750b67df1c99bc2e176d78d676b16e70040397efad9f8dfa1c2180794fca3b1932527cdf1c34ade64a7d642015543f8b27305cd6103cbaa66f121b404756c5f1f00e6916a9b313bdeb2a014d46a9341deb5ec37159c04a9bfbcb9af4ad7df77322981c66210fba855b08b6ced97426356da0009cc65f41d4aa50f15ae7169ee1bf4d77a70346798201a20fc8f438a39e21b86d0589b2413ce21648c6b112babd552570002828316dfb8ad3b389db9163b027f85c4b073fb5de6feaf9a96d31af82045d605d4016724b936b494652e6d63830346009679174803716d738810a765777d98ad5cf9da187de0bbd3c8ecbdf50311e967be7de26109dd7b6d7f616ea23fee231500",
+      "saltHex64": "55bd2e9e1bada3aeee2f6324e735de753c348beddb8354cdeab58163ca456728",
+      "commitmentOfOracleTable": "bffbe9e22a39fbac6819fe3d624d95ccf76ef2f0885c876de9d65d53847d2332"
+    },
+    {
+      "label": "n-minus-1",
+      "privateKey": "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52972",
+      "publicKeyUncompressed": "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7c9e821b569d9d390a26167406d6d23d6070be242d765eb831625ceec4a0f473ef59f4e30e2817e6285bce2846f15f1a0",
+      "publicKeyCompressed": "02aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+      "digest48": "4dd5ff693a493fcbfe218972c2a9d84be6eab6aad702d15b285f626e4151ebd5ee39b9cc430225f816841c754210f01d",
+      "digest48Source": "sha384(\"p384comb-oracle-digest-n-minus-1\")",
+      "signature": {
+        "r": "f04c003f50c86e3bf1e3fcc3eb79420b92938468a7439d1b60d3885011502ea0607c39c1fd7925b03402f05eb7e27bc8",
+        "s": "5bc920cc72fa6fddc2dac12b40bb92ebff908958771d4f8db60dac3a03d6da8dba183fc022d8252ed5cab5e26f984158",
+        "oracleVerify": true
+      },
+      "tableLength": 3136,
+      "tableSha256": "f6fbf33e7163ff845f293eaf619a0e9665365afe7e1f304a797ae9d8f0f0d857",
+      "tableHex": "e67588a2d554fed7b17a2f2ab57cb29f7d396ecfc4ff5085c5519ef81e491d366abcbe0164490f5a4b685152767761be0086c43f2ce75f9903f02bb7b6ad5a56ff0400a448c8e8babfe8a1b5135acd999cb095adfce27ee7fe966bd1349953630b002b4b5ad859812a7d696468cf8e36d7f67c0ddbb9d48bd2fc7e368b6c70b7afbf585e0869b68e647fab2112843cf1612300c3306183ec6696d47c19ec7afd541fb61ce23e8304d9029e14970b8bfc35470f51a197df2fd6b2e8a8235b72a377f89c001aaccd684f4d64b906cde893e0dad6c3f178b3cc27f95c16a6b3fe3517e6d35b164d3be15f84f0b9b54d04fbcc6dfc6800b6cfd076d77ed80b78bd7b3bd2dc2ea738303290558e2b8735d45d271fa9a04e76a05ad7137e0df095de866b63cc5d1e00fa2372b7898b7e180daaa04e0661eaff58b0f1703fc8930c1f656c8a6a7f45dbf48cb239e3269e1dc86b66f16471bac20045344e671985606e9e724844105aea41e042b5439945a202f1de64b4690caed6ec812ba6b1a0ad45440b8c6cb75319ce00cb523616d91d588aab753443b36c5b741d7870339a60b6c681785917865b9fa1b6897967c274408942d09e487d1061bd00ab3ab1d8754bba3a04465483d04fce8688d2b036785d7ec98d4b460432ecd7beef386de035e3d5774ad4612a933206dc0055d3a16a98b436fded9258327343784c8e54505580e514780abe2b0c74acb600baed2ac960d324f98041914bfa77d081004d106f65f4bf21393e7d0b9372f0b67e7c46ea5ee5260bd54709d26a8ef7c4a6597057f8834e5eac9d927776a2735cb5009bbc5f7328343acad5a351ca2e41f60bad6b73b28f48426e358dc29a1ae3ee67066be4fdbe989495f2bf83d7108d16bf00f0b3fd96f2bb1790b20c0d39fe5177b3be4f37bad36d1df2d8a13f5a750c3e4cd4e20bf6957ebabb0fab381297b5df2c003ebd21d31d6fa25421399998404d4406b4c4a523137bd8aa8af0c084cd77b85f9f10c502823d5bd78c99d5ea9032b8f9002918beb113536e567d8a1f5a59cf147329178cd11eb7ce42fd266b3a875b30cd3a50d69a2ef61f77a2f342396bcbd40d00b1460fb5a9fa6496bd627bcf99a8a2d3d29e7140a6f8ca60ecccfac5376576bdb3418bd3ad705efe021e83e11574fecd00b220e8f91bc939363f6d2e7ccb7478d8eaece643420bb39e7b1439882bf9e6c51ad0c1b299182e266faef885dbf3a4b30062504f5d1df7c5bb980c8c93e8fa6a67482a0777c6430db6091ccec60c43b9ec84eb26ae67c66b4a02bceec38b65c84e007f511f723d4d519a3520491b24d76582ff81d785de818651f2dcc5f5a11be61515509407d8b6a7a0426e9f6e7ee8b57b00be6c72cabba1f0719f90fd63f280ca3a7274cd85893bee063049b49fdc970b7db155229af588f66e42e76c8b934de9aa0058284f3dcbefe93e6b028986549c1d9b14cf69850bba7385aa767e66b03fe9821da8ed6e3db5841f6050f6701d133147008c5aed572bffd01bd208c00e3e8b2dec56ff9c6102d6e63b3fc5c61ef930522d7831b242abee08bdfabb52526783dbbc00d34d7fac2e87a1115b3c3412166f6c26385ae85d2c44de74de82a8717c2f276658e9012a96db7d9d8b5fcff0b7a67dd1004556cb93e9e025fbc1d0c5b5fa89fbc015793783a38dafbd9ae60f454b95fab4eb6b7c012887785aa478eb799487867000dead5efc7305a90cbebc0a2e1a66cb7e810c6afeafcbc7fe5628731c6075c2c7abca94a9217b8adf26c175b5353639e40065314e1f80aed2496d06ddbe4d674dedea458b69c6cf52cf1501775a2f514706fe2f75b2440e3af85099e4c9e191343d00658943ec6ca5b33a2919b36d4db2660e561485975d10655137cccdf5426f1c52a8f53496951b50ba4ab05da35f02888a00d850cfe775f82acfa0e79ecf2263125d40fad5ca3feaf7ac862017eed0473017b54674ef7c4f40526effa14e1ad42b9200e6c0747e7bf2937914210b6dc6d72e78de8d875ac77553082830cda36ac319a49d71cbb66c0539803c63221f0ad8114f008d8586fafbf35175de0c365eeeae4db1876b28cd0705a66bcf35c7d79d37cc7266b680a3b8499908b83c5ae8ffa10d6c000f9dcaaf7ae66774469b9771018099b6b0396e30e3f47e7bc5f1f54bc0cc7260f0000d742b11e7949325f7e634c491eb007cced2637ed1f2bd4a0cba688bb17abcb04d75dc0b62f69d6b79a2e575da9013a6b30cb45b28d8bbcb35527715436acc00971d9b92ab84d3628104a204e1e8f03a5d47d56d765a1e9669042ec616691625be7034bdb6937cb1cd309609f34d8d8c00b21011d577b8032846c0d5d2734c0aca8ebd39e31ded14b6223b37d24f08af7d6b4f6e539764c9bc5b917c5d705bc464008faa97e69a0036c7822972f7fde9fdf17f6c4dbfc08cc23b38e21cdd9720067444df560b83a835f70e24bff2c19abae600ff2975a5970aefb1e5192e733a31d3e06021247bc3fe183a678c7225de4c94839afa7e0506177dfe2c044fdfc98bafe5009366378dede637c3e1dc504634cc50944178b1bdf27ffe4db01543ec435591c8eb3d881024984e53ab605005205c458b006d4ed3d74b5ee388c66a6165a75e0cc2ade4d52934cd33ab59e1a567a8fc722618503f5ebae2f990d52f0e885e6a4db0005d424b2a0c1fff4ba3e39ab0e7faf952581b30a7ecdf70692bd8c2e32fde604878db8b56c009cea77f36d1e33a4affcd00a8414825baf26d906470e7f6f9da3f6b582807d4dadad732f0e679be571189ef44ca8bff5240bc810c2269883357ff78004b4c1106e0ea98418e70ed1e6040145b46ab562b46e3f22a91cf322b9d87211054a2231a7cf14928243b46d94bc128390061acb1b7371d4d4a90717edb05f81e3ebb58c7d1dc16aa8c8a59678cf9a30ba44665d8cbe7e3de470f0d867fc3349ef1006f74000681ae451a9c5f31b9050ceb51153757778dc8e61409fe4130508e28f0e2135c255913fdb7967174b151d9b045008168901bd71fa68c9085877ac12bb5ac7b5e4c110674257273e6a92be0f76bad4027d3993e343915c91c50612d6716c500f33321f3695cf37d7e49db036e8d28431310364d754a47514d5cc32ab7a9220feecc1737cff3a6f66276b236fc432f1900d175d34ee6ccac73b6602d14bce2a61333bdc11e516f2ea04ffd1e8a3c51b22b3721c554be414e3382cae9e6866dde4000944bed63ae57b3e2e60d7f95621e90217782f04aca0ab04cdd34c13195376347af90d2f505e3ff691559ca12e775141d002bcfcfad4e9902372db82511752bc7deb06d31cfe0434d59e09e184dc305caa04a0781816ac407e8d74cff77d19a555a00c4bbadd2860ddcc85c14497d2b4fdf7fdcce7b9ebd606ab6450f96d06122e8f35aefa23b5fced30853ecc5f1d9d37d4a00db786497847954e495526aa06e6f8e13f2e23eb841313dd4c5147d8dd485c7c4fa4867dbbe3b530c2aa6c2a82afaea6b0056b7e8b6eda6126ffb543df467341507e8ed3cef8e4a7a383c1f37aee3aae12bc0dfc4ec7d955d0e391ec31ed50867a900426bc4a559ec9de7371f8d7b33e8a655cbcfd9bcc9fe47a0530674eb028182e2c6916b9b8ab69729fc57fdbe99d959c300a5b3934ae2ccc6a2771b8af4999292c3fc8a59bfbae38aa06877c8597b27524717930c1ff3031e57244deef48c30b92d00961a84dbc5fa273185dcdb5ba4717a5f16ada87de3c04877fb7b0930648debe76f6ddd53ec5f7b1a2b0b00709508bf5f002ae041ba159a34dd022a11549c4e36a9e67de90e137822566faa4d6c3a90fffe44a662c7982975316ae7de6c5f84e913003f5051e3f1a134161422de8223bef896a3013bd48041ec5aafcc2eae2fc7d80ff08af4d7942c0f2fd7e14c3e50e04751004541d3546929acdc422666496c137f11b04d8ff0bcf89895ccc2ffc4ae78a6194d00d4d01736fb359f91406fa5555d2b003a9f71b2a25cd0b58fdc778a7028d19cebf58d4cc6259fc1e6cd6855596cc58528af49820e36643d1e8928729894e9180040397efad9f8dfa1c2180794fca3b1932527cdf1c34ade64a7d642015543f8b27305cd6103cbaa66f121b404756c5f1f00196e9564cfc4214d5feb2b956bbe214a12c8ea63fb5640434650b5282088cdd67e399def0457aa4f74931268bd9ca9250009cc65f41d4aa50f15ae7169ee1bf4d77a70346798201a20fc8f438a39e21b86d0589b2413ce21648c6b112babd5525700fd7d7ce9214752c4c76246e9c3fd807a3a4f8c04a219015065692ce507dfba29fa2bfe98db46c94b6b9ad1929c7cfcb9009679174803716d738810a765777d98ad5cf9da187de0bbd3c8ecbdf50311e967be7de26109dd7b6d7f616ea23fee231500",
+      "saltHex64": "55bd2e9e1bada3aeee2f6324e735de753c348beddb8354cdeab58163ca456728",
+      "commitmentOfOracleTable": "be72b910b42a255abfd94a59cdada21c2d058ea81ee804f156ab44ab5773cc5a"
+    },
+    {
+      "label": "sha-derived",
+      "privateKey": "6a0d67361477f81311b51f71c0fc77efeace2c98ceb8d5150b75822eb2218a101a6675aa26b7c9000724bc1807a95010",
+      "publicKeyUncompressed": "04ce85c0cfc1e22340184fcc25eed34cae17c3b6e5f8cd707b7f3889ff93180fe1c6630b7e554acd178cf21f3d072701d907c8c7c61fa79d08c64bc26a8f2a8a5e766adabd28678f8e271002225a6f613b9342d44350974986ccc922f6cfb66641",
+      "publicKeyCompressed": "03ce85c0cfc1e22340184fcc25eed34cae17c3b6e5f8cd707b7f3889ff93180fe1c6630b7e554acd178cf21f3d072701d9",
+      "digest48": "f350f4777705520f82a2754ec9d977155d3188a2b415045d6cc343fc9873579c86283002271c4dc8ab4ce5be9d45b777",
+      "digest48Source": "sha384(\"p384comb-oracle-digest-sha-derived\")",
+      "signature": {
+        "r": "f258befc91923e392a6ec50dfedb5abcaead994b0cf3d6c0bcdbab21f3b5a0d6f4aa3c84ad1dc70a90c0ee5d9dde8e2e",
+        "s": "2a3ff60932b964920b6d009a4959a13df9a81c7e587c3d34a7a9f2293a09e544ebc687481d412b08df73b7321b15cf47",
+        "oracleVerify": true
+      },
+      "tableLength": 3136,
+      "tableSha256": "5e622fc57f6014c316871d3acfebad3819490bd5fb478af0dbe820d2aad2da0d",
+      "tableHex": "fcb215a89d61ca689da6f2b9e5e4513b27303439ad5c042fc8a1eecb1af231d5f1937c322e69bf9d475b77c2bb7786b500ded3d0836e15b256d049e5bd3a07b6d71dfeb6b9b90d8b4d7335a6e1f95240f63961a032b75fc6eabd27ac991a5c24e60088aed3341d27b2027e8c58425b597e2a8e28948e95c4452940c9cf7d49d2ba2d2a41e44a02c966a3e23e4686c3f6c79c009b92261648bb4736e2a82b4ead4f5872b30ea40ea7ed702b94ffb17b0c10c7208d59655f8b84703676ae6a853cd369e200c03feee457788130f6c5a95115dab8c000a84e52dd81cf418d4314a85b123ec36654122884b93067c775ecef02622bc000eb396949531e3e9a5a17f29160e2551385c06c2f54bdc7e7736e71fb7f0a435ae94e2f7ca71c01271c2e616b7a8898db00e5d6a62f18495b86a7b6f746006226348611f770a6279ed0b2aa2ed043ca859273506e34ab91f02d2d21a0db5adb525100a3989d9051028c7b0b2f44f2c7b9996b1f90c809bc10f3180800dba817f6b3484466c19c8760b1eb1fad5764eb32f4f000033d27c80d00978100882c4b706f97b62643bd4e2755aa1caf3c793840dfee1972ba9037dfb712d99a5af1289ee72c100047560a13185aa0161e4e50c2df4eb7f8533958a143a1bcf3710bbb5b3248b50719557b34cd3e84a0a5be30ddad1a6ac000c2effbe9d5558d4009747a656fff135f79cd109866e857af385b73f9d2aa8e0d6949145de8d0581a9addd2245334f47b0062867a02c889e682e98f1b178a6b0707aead44f379c42b130e2cb2587ba8d5f49e996fd7de6f2f003f72d27de0077afb00632ace136237504fec979ce8e1ac3f23ade6cec07f57e059f171a9a4f0c5d4cd3e9cc6f10087331de30b19d4615ec6b80009a3a3f223d9e156a7ab02dc8398c8304510dfbf19efed37a84aa7f8223d6edaf87229cd6e00f31f5e972333f75a8ad900098964d30738b91f8eb976bce29fd403e56ef733b2011567ae3675fdee39764f362a08d3f95ed2cbaaf91f28e4ddd32000afcb3a3a2161263c3f1c0b8994e086269847e863d0467948e9193d4635af88c046a2d6d5f86ac464045d4eb5dfcfda1200e52a3d2c1ccda344a912fd3ba2f691896fe60f2e93e4db9838813faca837b3a33c60cc15c0be4c482d0d6d3d6feac0cb00f8caf3686fb5fd589c4c60a11859d8b505dac4a53e87d3dbfbd87c91c9183fcfb50ced7f285213b5d93ddf306efbe95d0026b01f6b4e3772979a8e4432256ca0de9074e0369da57e2eb388cb7b3098ff6fe2b64417bf74b3cd45985e961b16a1b00088d381d54d0a61f2e1c08ee1455cc2de4478825c95138882b117aeecb4814475654fe0fafce683b9539c9b85afdcb0e000902ed7316a38b629e205e01639efab4775cdc93ba69afd9502148c4f7a5c19eaa9e7af5880dd28a6b31d600e9d4e910a00956c9fec18bc5507d75c173011aea107d770ef5dff3be338d53c342a5d1d95e54b77e04bc5765c113bc667b9c4acffcf0007c94891f7a540753b3b59e67973bf695d3ecf4d4aebbd99beec8fdddaff5d3b212a9ab4b023215986232302adae853500c5a184b8a248cc5c3647d12228c8ed3e1bef868d1498047274b12a716c2886be77f6b4be6388bcdb42c4a16cb40afec2003c31c6c3ed59c619ab1c59968be866e32cb6102f2f6b7e3d94f4ed4e577c8cafe6506e5aa248d4de565a2323fc979e73004fe8e2aeb41abea228d0d9bcda9febb96e82a49743a54cc0fa4bebcb636e2ae750f0359d4037fbd6efecdace44b6440400a6d8097bcc2a5cd701f354b60f377fafa26a62bde796cca18e92aee87b2793c177b4ff91824cce73823043092f0836280062dd5b0220a9479b3ef1c44e67828fc1aca29c1d388105c7a4a757d2d691e99f394e7df252f31ee553666d0c491e8cb0003b34bce414bc412dc07351628e39a10815a1b90a9e449ae6e70de18f56d871dce06fec3288712ae36c5b781b522d05cc001c1bd322a9ece6aa0b285cdfdab2dde031d287de0e93aa4ced8f1f26401017c5739bb822496d7963e29f383bab5c72e1004baacdb83e40a76f6ee3cc1700a395836f80119b23ff5fbfb4d3e4eefec57154875827b167edf6bdf75522dba5f7e70d00ea11c1843101f2355ef23410aa8e7d743b9a51e4d3abcd4cd3c8f1cac9e2e2de5de6679b42376d87d0cad78512614ce600c1d6efd0510f33af88d16d552e0efa273d92f54646d0e2833518472545155e187bf5943133d00199eff7e9b8ac8d9bf600edc67967f36a5d86298bc589e0608b537b672dc740873d09280c2bc899d786345101b13cd453e7a40749e4912de8f87500edce4b45b2d6c5bbdf2327c34485bb81726827fab28966fc7e493d8099aa3145edfb59d8f89efa27063674877bc46194008904f8a9d05ff0003c5c8e669ebedc9cb4d727cf064222f78c87ea2519ef87e1a595df8e33ba5a46390f4bb41e27c1d5005462b56e5d0925e22b3a79e4877e80ba5b370c32de5091869c962e3411f565cf1769b719503d3971270bfdb43fe2b49b001494e57ba15b863a654b938c8c2d27be9bed03438f1fe60e090ff838336666fac0a254b083b9b689783dbf3063def1a000de86e4cd99500f4abe383e77349e5b681b239222ef3b7bda6422fd68dceef73d47ca273047dbfaa04e7a7302fba78460008d597c636f7c3874439cb222253b2641fabe820ab5012e25f766cb6095d5dfbb6df245d92da7bad6f902948b794b2ff300256b9a4ae8276ccd8af07bf9efc4cb54dbe75beec0bd34a195fbca9c321ac1e986862ea997a5dafd5859e32c82ccfa0400c918188a3fd593f56fb2c15ef4569d32711f0a64905ef3e0b31ce6d246edc684f7a3523ff07476f961d8c0fb22386c1f003dbed3ded833bfbbb8c636b4380ad607faa7750d1c0f2111560d2b623cca2fa88e808e290f2808466217dce74e2b8061006860113c008d484674010dcc41c7e577c2b650164e9ae5bcdfeeff7151bc72f42f3512916228d9d0ff251cf3561e982b00b3f40024e2d22e63d909bd8104dcf2d0ba7ef7f580c30a83220ecb684a1f1aaa35a69e48b8ba094b1a236a0829b8b39400b147dfbf06d272231b3bbee06288ca5cfdc880835e3080d3a8f7246707b3920384311a528b84b87a7a1b1c35303abc3100dc2205190ef1ce754ad383bf2d2c0a4353f30743706d478ce9e01a390f33f915956d4edbfff4a9b94235086d4dea3531007d6bad5b1548d16c310c2e98a8c49f45f34abceced35e0a141e2b53491561b77ec81edc6727a1cf5506c5b51f38a5ef100c2ab993e75d8836a4716c7cd0c6c06a6bcd3712c2799754e8dc744212da99a1bf8ceca7f5f0af4cc6c119ebeaaf13c2f00e9a4d8b8561e7590f593130b91174b4c6f95c10acb4bd088c36e2b3653e33c0c1399da7a19aef1af9d2b272ee6de8692008549fa824a42efa19c8ecee6795fa6a574b381f468c3a318504c3f5f49017de1e6c144da1693d0835dc4e4fd51061cd5005f9a313e8a6c92bc2be607c67a50205a880d5c22048be3ecacc174d183b6df499f5553e8b5178a32b4437f33dc1b2b0f0085a0f89b64bb0bfb7b9ec5cd98d699cee57e1f725acb642623d8f6d2990a44c382049860e6829cf52c0eb6c03f20048400e46af404ea2544882657a35abaaf6f071b070cfe0b88140ea3fb9c5eecc00e22bc09dae6cacb2113ceb764dd9f463aa100b40a4e05c89809dff886f329310f715c177fb4a8821bd53d5acb7d15ce7f0576999a9d88d19c24bf79695851bda4538c004afaa3dc6293276aa3e64e35d149997ace3616142a0c2062f087ab04397ddfdd344cfcda144d8b330473db0fd04974c5005c99f20d665777e58132cae5673295e3e7e8c28079a4ebceae823168e08f0e66642f24ca8dd984baf68ffbbd8bf85b3500ca20ae3943e4f9caac3f60813777dc5fbcc445be48a4764b759d52add639d83f5b5dceead7cfad7fb86b0458df4d76c9003e3ba523cc2ff06af748e4b0892538a35cb8f3655b7dd78f8560c545ba7ff1fab895bb87340e9f1f734bf754e4185a5000b1635b3f31078dd889bb0c80dc122ecfc0282b73e727f5437c758e3fddd4ed32680370a82e82da93ccc73932a3dc606d0033ea93731211d236f336f6ea430d6f1ac062d84b6b01a25b7a8a399eb1206baeee353d62de9dd65d55fb688024b4c0be0030035b5c6d1f146d27143de497f0462ff9aea5294765c2428e071a6e2e16e4938e92d9b98e6915cd952e6f6483f3b0cd0037507394aa085815746c31db077d234e80b4560dcdf2e4ee39ccde964121f2e1dc81e51ca5245932e579c1c6c30516e3007f164233e28fbdb8961a282dc27d9dbae0629092cc775b69742fee4daa6abc9b84c663cdd036b1dc70044f32a432c52b00",
+      "saltHex64": "55bd2e9e1bada3aeee2f6324e735de753c348beddb8354cdeab58163ca456728",
+      "commitmentOfOracleTable": "b4d6a17d4c33ec704d4fc8ba6a53d51a02c1aad0dced09d71defe4f78c5b18e2"
+    }
+  ],
+  "negatives": {
+    "lockOf": "golden[0] (N = 1)",
+    "lockSha256": "d9fb9cf638d8071733b9ad79016523adea87423800959f4207b24399f1e5e2ea",
+    "transactionOf": "golden[0].transaction; the unlocking script of each case is built from the control unlock",
+    "sourceSatoshis": 100000,
+    "control": {
+      "unlockSha256": "655137b1b2e954ce71bee59e0b56f1e90ce17327510d79823382f9d3f08397bb",
+      "verdict": "accept"
+    },
+    "cases": [
+      {
+        "id": "wrong-salt",
+        "description": "salt replaced by 32 other bytes",
+        "verdict": "reject",
+        "expectedRejectedAt": "H5 commitment",
+        "prefixLen": 3448,
+        "suffixLen": 0,
+        "middleHex": "555668cc3e147e0a2ddcdf3d1c19ab7ecedbf39d8042290c6e1729fc3519a2cb",
+        "unlockSha256": "b92e35cc21b2355c527a34b1320c45c56cca87eb14a39ee591befa873290e8ac"
+      },
+      {
+        "id": "salt-31",
+        "description": "salt of 31 bytes (first 31 bytes of the right salt)",
+        "verdict": "reject",
+        "expectedRejectedAt": "H4 size check",
+        "prefixLen": 3447,
+        "suffixLen": 0,
+        "middleHex": "1f04a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b",
+        "unlockSha256": "7caf5c0ed4595bb8db9e552314955b1bf88e403bcfb38ada355229a4d5dfd577"
+      },
+      {
+        "id": "salt-33",
+        "description": "salt of 33 bytes (salt || 0x00)",
+        "verdict": "reject",
+        "expectedRejectedAt": "H4 size check",
+        "prefixLen": 3447,
+        "suffixLen": 0,
+        "middleHex": "2104a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b8500",
+        "unlockSha256": "c678d945213f24e16b0eb1eb16a3f4e5c79dd88443d455a68e4b1ca64e695ec2"
+      },
+      {
+        "id": "boundary-shift-1",
+        "description": "salt' = salt || T[0], T' = T without its first byte (salt || T unchanged)",
+        "verdict": "reject",
+        "expectedRejectedAt": "H4 size check",
+        "prefixLen": 50,
+        "suffixLen": 0,
+        "middleHex": "3f0cbcf41ca559c3c4dd5c64edb5c2f689c31a45cc3d4bde17817c933197f3614da4fba2f3b6b08e2a65732a92afe5126600adc63155225eb08a5807a77e727edd48021bf6dfccf878daafb73d6e86f1fba895b8c0454540ffc20e4e76e2621cd3850063200fbd42d0f115f3f919ae046f9e6558613a3b7a31f9f2283ba319a586c79137436524e298493ad29342ca9ddc5aae00fbe748802dfc38174d10b4dacc2c10f3ecfbd5bc35853b02aea2badf19019ddb4997ca22b2203d4d189d5120b37282e300e36caf3b47777ce295c21f52b2bf7393ba0fbe503e7c18b52559408540b4303334997e27d91d8c5166b8170661f6d79a004e393ebbd8c2bfc8b28c1b69587b9f920abea3ae5cb08bf068d20c9c9de68b33d7545932cee6b885e09bb90a981dca6b00a5847466cc3a7a8c8b7e936ec658a2024f14a486dff3b458a5c9bac4ef0caecbb50fc533424fc622794446e8274a1a750056e7fa65ed2cb5ebcaeaba4d265d39ed5b9ad98c2e9009fdc3da759690595a2fe319369f086ea6be6f9ea220ad05783500efb4dac596565d6f6009078a8638676b9f29615ae947f6fd312605be886e1e6da3ea03ed4b7ca4c9cfece225b693ace5009e05028ad7080cfb0f52d050247ebfaf84defe416552523a63beab85791691ad3a07e3a9082bb671d63c442dc74dce3f001ab578d6755009e543f11b8a1572e0f86233f147d51e083f6ce746a3e815ab58fc35bc54be5213a8a53c044b9689e5800018604befbc4b7e46f648e157fb6f7015602748c2a8cd7b1e48b678cc87488f92e9008b6e4b92cc4af6f460ac4ed7c3fb009c26485f2ab0ba0ccfe73f0522b45bda8564d1aef79034bcf6df178f621d2682dad982ad884b6bc6732aafe47c0e1d5300fbea6c7e2a7b7738ab3da60914bc56b61ac29218203d983c86918b1d1e49dc44b7f274a1c57b22a9bd87dfa70cd638bf00a511f1b16aa216266351eb5f6484aca56e09296d7a05e9de13b058afc9033b4f19f2d0fcda015c7afba3a8c9b2019b9e003b46886ce86657e377df7b1c02cfa313ed7f55dcb25d26ec44c6bbc3160fdf9059ebe81a7c4677ae8ce17cf12104f563008e18832364dd147ea7d7b8672cef2211baa57c899bd0bf56ec731b28737ea99976607fb0f5e66dedd552307f866ead4400de1a868e33d8a4a43e0f677528256d195b75b031807ad873d05674c96482656f89e005ca4efbb20e04bc4e3fbb9b9f930021eb1b1c05534370a82ec4254292efd061ae1ff942132fda097b05864e2421471446ec3d0a8fbe05d79ac3106ae440bd002ab10359e3c6850278863971b934ebf6e0316753d81c9d3eb49820e578ca5d8c4647490a57e8942ecc965be8ebe965e80052d7df098eab9685d15cdb172169944fde4e631648e6ca319fe3099be2b12021c58bee3b9c63bce10140a2640c342905003a15d10da54b7fd18bbb7ec04362f9d86e870a40e50d00f1ba5da35366ff425ee3f16209d76d41f0cebdd4fac842d76d004450551b97de099439711aca7e2bed57ca7235f83fa5f82ff70fa60e1a6ea7637deae7b018ba5efe78ec57213c168dda000dbcaa56e4f77fe6931fadf31db1ec4edbfa3a2870c9449418a83092b4b4e761f3889038d8ac38e403e128d4f3211d8e00066dc62bb11bafee2a3fa06923a21a09c572c547a8e7ba0e91095ef35a031eadcd651c7c08a575cd6036fbdbff44206000499fe2ac4f4897abc7868a7d8ea32dd3442748272cbd3d4e671d88fd177e87c5cffc42571481f7f5ceaf5a28c47915dc00ffafdef0c3d9423612334da56685aa399a4822a12f0af838eab0521545f683ee62be842ef0e5acf890089e6f86c4443000f2be2d36153cf5b4a2b1ec6eb4309cc37cc127cc753a8616c56f923e9cf3ec7cd91843a91d98b55dff06f4b5159659f8001905eae32abfcda6aca019fdef85c82e14df79a203c0e62e9fc590c128e651a8dac45aee8e67387cd24cbabd2c866c6a0063c32d69693e102bfa644f67b0308bb5d8b8c6013d3e9f837a630ae82297a8afa9693f5f9528fb44f2b42aeac0b3687d005fb1f01706ba644166db662b39eebe5e58f64b421637dbb02a337987cb0d3dd9c7301ec8cab84ee7c00c2b118ff6220f001798bbc515839fa01fbe5af5364705062c44eb0291b314a4ad0f2c548c6b1876263a25ded0e9d0e99201833cd72cf91d0056bc81dc9068d5d0c38e9cb17f95cb2dc65c79901a73734e738031f6ca85dee7708bb66a7102a0a323c6beed3323f20e0072362d51b1f0b3c45c5679ded06495dd9a49dce76995b82e4444f39660515c2ffea3b54d661ac4c45e9c9b77c244681c00d923923ac99b9847a7144e4265a4d0926b64e4eb3c1e81ec3be0812c651449073d95ba25f176ae2764734f22a5d13ad200dd043cd8040fc0df1d2c8cf8e9dc2d2328c3c739c99797102a5a9a8395102445a474b74d44bbee6afd3ac1a58f7f0ff000e9b7b89e0e8bc60a0c5b23cfa3013716868794fc0986ad9371773c66722647af306a948e369d5fe7887ebdb9f89d85bd00c208e8ce7c60f7e2d5ab65ddcc4e5e2cbd3c5e88bc8ba00cf1f4cc2233b543ab27d934984faf5f138ef4a77d7bdb645b0011b14d7f8976d93c97ffde53d7d4648ff943e42f757a1c3e2b36baa9190b84404e38a4db0312ef1755ad04fce384baab007352c5c8471e00ae348395afd63b790c4437d5c13577cce8580968239d93379cca2912561634db4d5bb4d009adc5bd78004a5a129a4e1c48a06fa84f379a2492fdb02716ac90c5e58ba5fc55729b5f8b9bce06dd436c0909ab542947c4738d638500e8cc4da02214426ee2b1fe8882ec96e59ee857697f029bf51f28fecccd89f3f467cd85f9231780ecbc26974e7a1f81bb007fb8512b91471079c07d27d51c94cd86ddd8d2b3f4581d21037c754f7c24791e140bc0a1c73cd7792ef052f3be9687a6003171c99ed3abcea1c7656216b9e8d6b6aa13d96050af4671eec955faff184688339c1bc13890ac54c32b906c21eccf4d00ceffa4fcf814711b4b83c586ecb02fba10fd445557a00231814b4c8ab7cf00ce2db98fbe7881a40b62849ea470a87a7700b92a4f621e714e1d23d1bd125b957ef8e7165feeed584e15df611a3803c6008afeefd6b0ad5170015319d61097f54cc5002b6514c0c183f10d891f9eb48fa1605becdca290dfb589747f66119fcdc9efe67b9828c7e07517884ce5fd7455b328d7007a940ebfbf16be7eb9fee379a5f0d98938b4b857ee815102a2be54c8f4e1e4b3eab06759e24796738e43002e99dc9f69003e62f745bbea561828bc42f3db291c059fe697f827e366182e6a7bc388046e2dd2efd04c4aac99577ccc1af1dfa4cbcf007eedd0db1dd9307210844ada242c0617d84e76ae1990e515362710d1626f1bc33f2470de180df0388cd444aabde85eba000be2db8b3a1174fde96c40187aef13eaa13f0c89598b70d40d1c21e004292a43c5cdaf920fa402f5b1c915c5298e7e5d0044d9521970f4b91be849234e1bf39ebe80d19e756f8c81e988b0b1762d32dfd90a08ab537eed945b07839863cf31119b0092a2f8fa110f23894bbe65e8409374371742e28e185af6bec7a81f50985edc9854cf0ff7f6fc95bdbd1f2f8e736ee1d6004efadfa27cf1ba936b53b3b2b39f90b4afce0c8e1481718bd7ec30505628832e5287606b83134530664e12a1b6c35e18003d5124c93d1f0278b2c0d0c858233ccc312d753c7b469fde2bae185cf6446c9638233a7103675ddd0fe49cf27939cbf7001e88aa10f8f81d530d7af85e16c4a023d48e16c8651d36a6ef1e838c974d59522324ce243932b4705a5fbf2f029b07c40002cb26d573ae202aa475a962ebb82fc1aa24c94a46687f4f43da70da79b8936022932e3866ead019ad058044191e62eb00fc05163fe1f8e90fdd6678779e765194d12f68bfc0ac310f9b9f1444ee2d0f1e8b6568b0012027dd7bb7e136463cab0a00ae4446031225f0e1b39580f38667043a2eec3ea1a6f93af8d898a0eb31dde41ff0a2c4f6e0339f121d4425ee23563f280091179ec799871eb93952c5235f20bc900517e43522bf0394dce87157e85f582e31a8ecf0246e047eff88aa954950f04c00a5ba7374098257e968fa23d3179925b33e234bd6cc0a2f3ad61a8bcc02ce5bfe8aedd84db22b2de1079e0588f4a5530e007220a1a2116f680fecc838a6a237f164e1284ab26c4f453e29d55574043d6e5c825b93758690bcad10f938b486734cbb006280e00b65beb3c3c890b0af7a8e17531411e747fa6151ee2817013ef353f3affdb038d87131c2a3c8e85ca3066ae9d000738dec6265a75d3b29e39bf5f4d86b758181182f719ddd1b88e4cdc8b5560f535617c85c62fa83cd248662616cc309900030ab405f115d137a4198f9988163072ddd3dc0b6f29e67cbfe03591c023b77560e57dfe7be08762a4aa07221099857c87c317e1df95407978c26c915b37200811e4e612c357573ef0cdba47671d519d5e9ab6f1480709949539c01f5f3624468a4cc004c9e0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c61700000000410000002104a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b8560",
+        "unlockSha256": "44e951c5f09fc71e4c38a7b52ad039672b72b3ccc32c75589965dd5318dfb877"
+      },
+      {
+        "id": "boundary-shift-2",
+        "description": "salt' = salt without its last byte, T' = last salt byte || T (salt || T unchanged)",
+        "verdict": "reject",
+        "expectedRejectedAt": "H4 size check",
+        "prefixLen": 50,
+        "suffixLen": 0,
+        "middleHex": "410c8560bcf41ca559c3c4dd5c64edb5c2f689c31a45cc3d4bde17817c933197f3614da4fba2f3b6b08e2a65732a92afe5126600adc63155225eb08a5807a77e727edd48021bf6dfccf878daafb73d6e86f1fba895b8c0454540ffc20e4e76e2621cd3850063200fbd42d0f115f3f919ae046f9e6558613a3b7a31f9f2283ba319a586c79137436524e298493ad29342ca9ddc5aae00fbe748802dfc38174d10b4dacc2c10f3ecfbd5bc35853b02aea2badf19019ddb4997ca22b2203d4d189d5120b37282e300e36caf3b47777ce295c21f52b2bf7393ba0fbe503e7c18b52559408540b4303334997e27d91d8c5166b8170661f6d79a004e393ebbd8c2bfc8b28c1b69587b9f920abea3ae5cb08bf068d20c9c9de68b33d7545932cee6b885e09bb90a981dca6b00a5847466cc3a7a8c8b7e936ec658a2024f14a486dff3b458a5c9bac4ef0caecbb50fc533424fc622794446e8274a1a750056e7fa65ed2cb5ebcaeaba4d265d39ed5b9ad98c2e9009fdc3da759690595a2fe319369f086ea6be6f9ea220ad05783500efb4dac596565d6f6009078a8638676b9f29615ae947f6fd312605be886e1e6da3ea03ed4b7ca4c9cfece225b693ace5009e05028ad7080cfb0f52d050247ebfaf84defe416552523a63beab85791691ad3a07e3a9082bb671d63c442dc74dce3f001ab578d6755009e543f11b8a1572e0f86233f147d51e083f6ce746a3e815ab58fc35bc54be5213a8a53c044b9689e5800018604befbc4b7e46f648e157fb6f7015602748c2a8cd7b1e48b678cc87488f92e9008b6e4b92cc4af6f460ac4ed7c3fb009c26485f2ab0ba0ccfe73f0522b45bda8564d1aef79034bcf6df178f621d2682dad982ad884b6bc6732aafe47c0e1d5300fbea6c7e2a7b7738ab3da60914bc56b61ac29218203d983c86918b1d1e49dc44b7f274a1c57b22a9bd87dfa70cd638bf00a511f1b16aa216266351eb5f6484aca56e09296d7a05e9de13b058afc9033b4f19f2d0fcda015c7afba3a8c9b2019b9e003b46886ce86657e377df7b1c02cfa313ed7f55dcb25d26ec44c6bbc3160fdf9059ebe81a7c4677ae8ce17cf12104f563008e18832364dd147ea7d7b8672cef2211baa57c899bd0bf56ec731b28737ea99976607fb0f5e66dedd552307f866ead4400de1a868e33d8a4a43e0f677528256d195b75b031807ad873d05674c96482656f89e005ca4efbb20e04bc4e3fbb9b9f930021eb1b1c05534370a82ec4254292efd061ae1ff942132fda097b05864e2421471446ec3d0a8fbe05d79ac3106ae440bd002ab10359e3c6850278863971b934ebf6e0316753d81c9d3eb49820e578ca5d8c4647490a57e8942ecc965be8ebe965e80052d7df098eab9685d15cdb172169944fde4e631648e6ca319fe3099be2b12021c58bee3b9c63bce10140a2640c342905003a15d10da54b7fd18bbb7ec04362f9d86e870a40e50d00f1ba5da35366ff425ee3f16209d76d41f0cebdd4fac842d76d004450551b97de099439711aca7e2bed57ca7235f83fa5f82ff70fa60e1a6ea7637deae7b018ba5efe78ec57213c168dda000dbcaa56e4f77fe6931fadf31db1ec4edbfa3a2870c9449418a83092b4b4e761f3889038d8ac38e403e128d4f3211d8e00066dc62bb11bafee2a3fa06923a21a09c572c547a8e7ba0e91095ef35a031eadcd651c7c08a575cd6036fbdbff44206000499fe2ac4f4897abc7868a7d8ea32dd3442748272cbd3d4e671d88fd177e87c5cffc42571481f7f5ceaf5a28c47915dc00ffafdef0c3d9423612334da56685aa399a4822a12f0af838eab0521545f683ee62be842ef0e5acf890089e6f86c4443000f2be2d36153cf5b4a2b1ec6eb4309cc37cc127cc753a8616c56f923e9cf3ec7cd91843a91d98b55dff06f4b5159659f8001905eae32abfcda6aca019fdef85c82e14df79a203c0e62e9fc590c128e651a8dac45aee8e67387cd24cbabd2c866c6a0063c32d69693e102bfa644f67b0308bb5d8b8c6013d3e9f837a630ae82297a8afa9693f5f9528fb44f2b42aeac0b3687d005fb1f01706ba644166db662b39eebe5e58f64b421637dbb02a337987cb0d3dd9c7301ec8cab84ee7c00c2b118ff6220f001798bbc515839fa01fbe5af5364705062c44eb0291b314a4ad0f2c548c6b1876263a25ded0e9d0e99201833cd72cf91d0056bc81dc9068d5d0c38e9cb17f95cb2dc65c79901a73734e738031f6ca85dee7708bb66a7102a0a323c6beed3323f20e0072362d51b1f0b3c45c5679ded06495dd9a49dce76995b82e4444f39660515c2ffea3b54d661ac4c45e9c9b77c244681c00d923923ac99b9847a7144e4265a4d0926b64e4eb3c1e81ec3be0812c651449073d95ba25f176ae2764734f22a5d13ad200dd043cd8040fc0df1d2c8cf8e9dc2d2328c3c739c99797102a5a9a8395102445a474b74d44bbee6afd3ac1a58f7f0ff000e9b7b89e0e8bc60a0c5b23cfa3013716868794fc0986ad9371773c66722647af306a948e369d5fe7887ebdb9f89d85bd00c208e8ce7c60f7e2d5ab65ddcc4e5e2cbd3c5e88bc8ba00cf1f4cc2233b543ab27d934984faf5f138ef4a77d7bdb645b0011b14d7f8976d93c97ffde53d7d4648ff943e42f757a1c3e2b36baa9190b84404e38a4db0312ef1755ad04fce384baab007352c5c8471e00ae348395afd63b790c4437d5c13577cce8580968239d93379cca2912561634db4d5bb4d009adc5bd78004a5a129a4e1c48a06fa84f379a2492fdb02716ac90c5e58ba5fc55729b5f8b9bce06dd436c0909ab542947c4738d638500e8cc4da02214426ee2b1fe8882ec96e59ee857697f029bf51f28fecccd89f3f467cd85f9231780ecbc26974e7a1f81bb007fb8512b91471079c07d27d51c94cd86ddd8d2b3f4581d21037c754f7c24791e140bc0a1c73cd7792ef052f3be9687a6003171c99ed3abcea1c7656216b9e8d6b6aa13d96050af4671eec955faff184688339c1bc13890ac54c32b906c21eccf4d00ceffa4fcf814711b4b83c586ecb02fba10fd445557a00231814b4c8ab7cf00ce2db98fbe7881a40b62849ea470a87a7700b92a4f621e714e1d23d1bd125b957ef8e7165feeed584e15df611a3803c6008afeefd6b0ad5170015319d61097f54cc5002b6514c0c183f10d891f9eb48fa1605becdca290dfb589747f66119fcdc9efe67b9828c7e07517884ce5fd7455b328d7007a940ebfbf16be7eb9fee379a5f0d98938b4b857ee815102a2be54c8f4e1e4b3eab06759e24796738e43002e99dc9f69003e62f745bbea561828bc42f3db291c059fe697f827e366182e6a7bc388046e2dd2efd04c4aac99577ccc1af1dfa4cbcf007eedd0db1dd9307210844ada242c0617d84e76ae1990e515362710d1626f1bc33f2470de180df0388cd444aabde85eba000be2db8b3a1174fde96c40187aef13eaa13f0c89598b70d40d1c21e004292a43c5cdaf920fa402f5b1c915c5298e7e5d0044d9521970f4b91be849234e1bf39ebe80d19e756f8c81e988b0b1762d32dfd90a08ab537eed945b07839863cf31119b0092a2f8fa110f23894bbe65e8409374371742e28e185af6bec7a81f50985edc9854cf0ff7f6fc95bdbd1f2f8e736ee1d6004efadfa27cf1ba936b53b3b2b39f90b4afce0c8e1481718bd7ec30505628832e5287606b83134530664e12a1b6c35e18003d5124c93d1f0278b2c0d0c858233ccc312d753c7b469fde2bae185cf6446c9638233a7103675ddd0fe49cf27939cbf7001e88aa10f8f81d530d7af85e16c4a023d48e16c8651d36a6ef1e838c974d59522324ce243932b4705a5fbf2f029b07c40002cb26d573ae202aa475a962ebb82fc1aa24c94a46687f4f43da70da79b8936022932e3866ead019ad058044191e62eb00fc05163fe1f8e90fdd6678779e765194d12f68bfc0ac310f9b9f1444ee2d0f1e8b6568b0012027dd7bb7e136463cab0a00ae4446031225f0e1b39580f38667043a2eec3ea1a6f93af8d898a0eb31dde41ff0a2c4f6e0339f121d4425ee23563f280091179ec799871eb93952c5235f20bc900517e43522bf0394dce87157e85f582e31a8ecf0246e047eff88aa954950f04c00a5ba7374098257e968fa23d3179925b33e234bd6cc0a2f3ad61a8bcc02ce5bfe8aedd84db22b2de1079e0588f4a5530e007220a1a2116f680fecc838a6a237f164e1284ab26c4f453e29d55574043d6e5c825b93758690bcad10f938b486734cbb006280e00b65beb3c3c890b0af7a8e17531411e747fa6151ee2817013ef353f3affdb038d87131c2a3c8e85ca3066ae9d000738dec6265a75d3b29e39bf5f4d86b758181182f719ddd1b88e4cdc8b5560f535617c85c62fa83cd248662616cc309900030ab405f115d137a4198f9988163072ddd3dc0b6f29e67cbfe03591c023b77560e57dfe7be08762a4aa07221099857c87c317e1df95407978c26c915b37200811e4e612c357573ef0cdba47671d519d5e9ab6f1480709949539c01f5f3624468a4cc004c9e0100000055e107cafb9fb7b336f385783df483239dabc2fceb8d5843986bc75c6877b2713bb13029ce7b1f559ef5e747fcac439f1455a2ec7c5f09b72290795e7066504411111111111111111111111111111111111111111111111111111111111111110000000001aca086010000000000ffffffff69f226af2c173de4f8a2a418ff966f25578e3b0896376299c4a4ec641295c61700000000410000001f04a8ad1ded5bc245234815737c39c9134cfcf551aa0ba52f0726a3f408ea8b",
+        "unlockSha256": "edc24be62570856abc8e66abfbd8377dcbc842b253dba79ef64ec16d6b1df3bf"
+      },
+      {
+        "id": "t-swapped-pair",
+        "description": "T with the 49-byte fields 0 and 1 swapped (y31 and x31)",
+        "verdict": "reject",
+        "expectedRejectedAt": "H5 commitment",
+        "prefixLen": 52,
+        "suffixLen": 3331,
+        "middleHex": "adc63155225eb08a5807a77e727edd48021bf6dfccf878daafb73d6e86f1fba895b8c0454540ffc20e4e76e2621cd3850060bcf41ca559c3c4dd5c64edb5c2f689c31a45cc3d4bde17817c933197f3614da4fba2f3b6b08e2a65732a92afe51266",
+        "unlockSha256": "640980643eef33bf2aba6bfe9e0c52da7ff26f4d052dbed7a6a76c6b0e66fe29"
+      },
+      {
+        "id": "t-byte-flip",
+        "description": "T with one bit flipped in byte 100",
+        "verdict": "reject",
+        "expectedRejectedAt": "H5 commitment",
+        "prefixLen": 152,
+        "suffixLen": 3327,
+        "middleHex": "0e",
+        "unlockSha256": "4e7c7a028e62b8d0bd0de44b46a8dec5b49cd18e6747a71c3ff357e0bb277bda"
+      },
+      {
+        "id": "t-plus-one-byte",
+        "description": "T with one byte appended (3,137 bytes)",
+        "verdict": "reject",
+        "expectedRejectedAt": "H5 commitment",
+        "prefixLen": 50,
+        "suffixLen": 293,
+        "middleHex": "410c60bcf41ca559c3c4dd5c64edb5c2f689c31a45cc3d4bde17817c933197f3614da4fba2f3b6b08e2a65732a92afe5126600adc63155225eb08a5807a77e727edd48021bf6dfccf878daafb73d6e86f1fba895b8c0454540ffc20e4e76e2621cd3850063200fbd42d0f115f3f919ae046f9e6558613a3b7a31f9f2283ba319a586c79137436524e298493ad29342ca9ddc5aae00fbe748802dfc38174d10b4dacc2c10f3ecfbd5bc35853b02aea2badf19019ddb4997ca22b2203d4d189d5120b37282e300e36caf3b47777ce295c21f52b2bf7393ba0fbe503e7c18b52559408540b4303334997e27d91d8c5166b8170661f6d79a004e393ebbd8c2bfc8b28c1b69587b9f920abea3ae5cb08bf068d20c9c9de68b33d7545932cee6b885e09bb90a981dca6b00a5847466cc3a7a8c8b7e936ec658a2024f14a486dff3b458a5c9bac4ef0caecbb50fc533424fc622794446e8274a1a750056e7fa65ed2cb5ebcaeaba4d265d39ed5b9ad98c2e9009fdc3da759690595a2fe319369f086ea6be6f9ea220ad05783500efb4dac596565d6f6009078a8638676b9f29615ae947f6fd312605be886e1e6da3ea03ed4b7ca4c9cfece225b693ace5009e05028ad7080cfb0f52d050247ebfaf84defe416552523a63beab85791691ad3a07e3a9082bb671d63c442dc74dce3f001ab578d6755009e543f11b8a1572e0f86233f147d51e083f6ce746a3e815ab58fc35bc54be5213a8a53c044b9689e5800018604befbc4b7e46f648e157fb6f7015602748c2a8cd7b1e48b678cc87488f92e9008b6e4b92cc4af6f460ac4ed7c3fb009c26485f2ab0ba0ccfe73f0522b45bda8564d1aef79034bcf6df178f621d2682dad982ad884b6bc6732aafe47c0e1d5300fbea6c7e2a7b7738ab3da60914bc56b61ac29218203d983c86918b1d1e49dc44b7f274a1c57b22a9bd87dfa70cd638bf00a511f1b16aa216266351eb5f6484aca56e09296d7a05e9de13b058afc9033b4f19f2d0fcda015c7afba3a8c9b2019b9e003b46886ce86657e377df7b1c02cfa313ed7f55dcb25d26ec44c6bbc3160fdf9059ebe81a7c4677ae8ce17cf12104f563008e18832364dd147ea7d7b8672cef2211baa57c899bd0bf56ec731b28737ea99976607fb0f5e66dedd552307f866ead4400de1a868e33d8a4a43e0f677528256d195b75b031807ad873d05674c96482656f89e005ca4efbb20e04bc4e3fbb9b9f930021eb1b1c05534370a82ec4254292efd061ae1ff942132fda097b05864e2421471446ec3d0a8fbe05d79ac3106ae440bd002ab10359e3c6850278863971b934ebf6e0316753d81c9d3eb49820e578ca5d8c4647490a57e8942ecc965be8ebe965e80052d7df098eab9685d15cdb172169944fde4e631648e6ca319fe3099be2b12021c58bee3b9c63bce10140a2640c342905003a15d10da54b7fd18bbb7ec04362f9d86e870a40e50d00f1ba5da35366ff425ee3f16209d76d41f0cebdd4fac842d76d004450551b97de099439711aca7e2bed57ca7235f83fa5f82ff70fa60e1a6ea7637deae7b018ba5efe78ec57213c168dda000dbcaa56e4f77fe6931fadf31db1ec4edbfa3a2870c9449418a83092b4b4e761f3889038d8ac38e403e128d4f3211d8e00066dc62bb11bafee2a3fa06923a21a09c572c547a8e7ba0e91095ef35a031eadcd651c7c08a575cd6036fbdbff44206000499fe2ac4f4897abc7868a7d8ea32dd3442748272cbd3d4e671d88fd177e87c5cffc42571481f7f5ceaf5a28c47915dc00ffafdef0c3d9423612334da56685aa399a4822a12f0af838eab0521545f683ee62be842ef0e5acf890089e6f86c4443000f2be2d36153cf5b4a2b1ec6eb4309cc37cc127cc753a8616c56f923e9cf3ec7cd91843a91d98b55dff06f4b5159659f8001905eae32abfcda6aca019fdef85c82e14df79a203c0e62e9fc590c128e651a8dac45aee8e67387cd24cbabd2c866c6a0063c32d69693e102bfa644f67b0308bb5d8b8c6013d3e9f837a630ae82297a8afa9693f5f9528fb44f2b42aeac0b3687d005fb1f01706ba644166db662b39eebe5e58f64b421637dbb02a337987cb0d3dd9c7301ec8cab84ee7c00c2b118ff6220f001798bbc515839fa01fbe5af5364705062c44eb0291b314a4ad0f2c548c6b1876263a25ded0e9d0e99201833cd72cf91d0056bc81dc9068d5d0c38e9cb17f95cb2dc65c79901a73734e738031f6ca85dee7708bb66a7102a0a323c6beed3323f20e0072362d51b1f0b3c45c5679ded06495dd9a49dce76995b82e4444f39660515c2ffea3b54d661ac4c45e9c9b77c244681c00d923923ac99b9847a7144e4265a4d0926b64e4eb3c1e81ec3be0812c651449073d95ba25f176ae2764734f22a5d13ad200dd043cd8040fc0df1d2c8cf8e9dc2d2328c3c739c99797102a5a9a8395102445a474b74d44bbee6afd3ac1a58f7f0ff000e9b7b89e0e8bc60a0c5b23cfa3013716868794fc0986ad9371773c66722647af306a948e369d5fe7887ebdb9f89d85bd00c208e8ce7c60f7e2d5ab65ddcc4e5e2cbd3c5e88bc8ba00cf1f4cc2233b543ab27d934984faf5f138ef4a77d7bdb645b0011b14d7f8976d93c97ffde53d7d4648ff943e42f757a1c3e2b36baa9190b84404e38a4db0312ef1755ad04fce384baab007352c5c8471e00ae348395afd63b790c4437d5c13577cce8580968239d93379cca2912561634db4d5bb4d009adc5bd78004a5a129a4e1c48a06fa84f379a2492fdb02716ac90c5e58ba5fc55729b5f8b9bce06dd436c0909ab542947c4738d638500e8cc4da02214426ee2b1fe8882ec96e59ee857697f029bf51f28fecccd89f3f467cd85f9231780ecbc26974e7a1f81bb007fb8512b91471079c07d27d51c94cd86ddd8d2b3f4581d21037c754f7c24791e140bc0a1c73cd7792ef052f3be9687a6003171c99ed3abcea1c7656216b9e8d6b6aa13d96050af4671eec955faff184688339c1bc13890ac54c32b906c21eccf4d00ceffa4fcf814711b4b83c586ecb02fba10fd445557a00231814b4c8ab7cf00ce2db98fbe7881a40b62849ea470a87a7700b92a4f621e714e1d23d1bd125b957ef8e7165feeed584e15df611a3803c6008afeefd6b0ad5170015319d61097f54cc5002b6514c0c183f10d891f9eb48fa1605becdca290dfb589747f66119fcdc9efe67b9828c7e07517884ce5fd7455b328d7007a940ebfbf16be7eb9fee379a5f0d98938b4b857ee815102a2be54c8f4e1e4b3eab06759e24796738e43002e99dc9f69003e62f745bbea561828bc42f3db291c059fe697f827e366182e6a7bc388046e2dd2efd04c4aac99577ccc1af1dfa4cbcf007eedd0db1dd9307210844ada242c0617d84e76ae1990e515362710d1626f1bc33f2470de180df0388cd444aabde85eba000be2db8b3a1174fde96c40187aef13eaa13f0c89598b70d40d1c21e004292a43c5cdaf920fa402f5b1c915c5298e7e5d0044d9521970f4b91be849234e1bf39ebe80d19e756f8c81e988b0b1762d32dfd90a08ab537eed945b07839863cf31119b0092a2f8fa110f23894bbe65e8409374371742e28e185af6bec7a81f50985edc9854cf0ff7f6fc95bdbd1f2f8e736ee1d6004efadfa27cf1ba936b53b3b2b39f90b4afce0c8e1481718bd7ec30505628832e5287606b83134530664e12a1b6c35e18003d5124c93d1f0278b2c0d0c858233ccc312d753c7b469fde2bae185cf6446c9638233a7103675ddd0fe49cf27939cbf7001e88aa10f8f81d530d7af85e16c4a023d48e16c8651d36a6ef1e838c974d59522324ce243932b4705a5fbf2f029b07c40002cb26d573ae202aa475a962ebb82fc1aa24c94a46687f4f43da70da79b8936022932e3866ead019ad058044191e62eb00fc05163fe1f8e90fdd6678779e765194d12f68bfc0ac310f9b9f1444ee2d0f1e8b6568b0012027dd7bb7e136463cab0a00ae4446031225f0e1b39580f38667043a2eec3ea1a6f93af8d898a0eb31dde41ff0a2c4f6e0339f121d4425ee23563f280091179ec799871eb93952c5235f20bc900517e43522bf0394dce87157e85f582e31a8ecf0246e047eff88aa954950f04c00a5ba7374098257e968fa23d3179925b33e234bd6cc0a2f3ad61a8bcc02ce5bfe8aedd84db22b2de1079e0588f4a5530e007220a1a2116f680fecc838a6a237f164e1284ab26c4f453e29d55574043d6e5c825b93758690bcad10f938b486734cbb006280e00b65beb3c3c890b0af7a8e17531411e747fa6151ee2817013ef353f3affdb038d87131c2a3c8e85ca3066ae9d000738dec6265a75d3b29e39bf5f4d86b758181182f719ddd1b88e4cdc8b5560f535617c85c62fa83cd248662616cc3099000",
+        "unlockSha256": "5a1e00614f0062dba1021328f5cdd73a76cff2e6b8cc9d2d0f4776322c894a45"
+      },
+      {
+        "id": "t-minus-one-byte",
+        "description": "T with the last byte removed (3,135 bytes)",
+        "verdict": "reject",
+        "expectedRejectedAt": "H5 commitment",
+        "prefixLen": 50,
+        "suffixLen": 292,
+        "middleHex": "3f0c60bcf41ca559c3c4dd5c64edb5c2f689c31a45cc3d4bde17817c933197f3614da4fba2f3b6b08e2a65732a92afe5126600adc63155225eb08a5807a77e727edd48021bf6dfccf878daafb73d6e86f1fba895b8c0454540ffc20e4e76e2621cd3850063200fbd42d0f115f3f919ae046f9e6558613a3b7a31f9f2283ba319a586c79137436524e298493ad29342ca9ddc5aae00fbe748802dfc38174d10b4dacc2c10f3ecfbd5bc35853b02aea2badf19019ddb4997ca22b2203d4d189d5120b37282e300e36caf3b47777ce295c21f52b2bf7393ba0fbe503e7c18b52559408540b4303334997e27d91d8c5166b8170661f6d79a004e393ebbd8c2bfc8b28c1b69587b9f920abea3ae5cb08bf068d20c9c9de68b33d7545932cee6b885e09bb90a981dca6b00a5847466cc3a7a8c8b7e936ec658a2024f14a486dff3b458a5c9bac4ef0caecbb50fc533424fc622794446e8274a1a750056e7fa65ed2cb5ebcaeaba4d265d39ed5b9ad98c2e9009fdc3da759690595a2fe319369f086ea6be6f9ea220ad05783500efb4dac596565d6f6009078a8638676b9f29615ae947f6fd312605be886e1e6da3ea03ed4b7ca4c9cfece225b693ace5009e05028ad7080cfb0f52d050247ebfaf84defe416552523a63beab85791691ad3a07e3a9082bb671d63c442dc74dce3f001ab578d6755009e543f11b8a1572e0f86233f147d51e083f6ce746a3e815ab58fc35bc54be5213a8a53c044b9689e5800018604befbc4b7e46f648e157fb6f7015602748c2a8cd7b1e48b678cc87488f92e9008b6e4b92cc4af6f460ac4ed7c3fb009c26485f2ab0ba0ccfe73f0522b45bda8564d1aef79034bcf6df178f621d2682dad982ad884b6bc6732aafe47c0e1d5300fbea6c7e2a7b7738ab3da60914bc56b61ac29218203d983c86918b1d1e49dc44b7f274a1c57b22a9bd87dfa70cd638bf00a511f1b16aa216266351eb5f6484aca56e09296d7a05e9de13b058afc9033b4f19f2d0fcda015c7afba3a8c9b2019b9e003b46886ce86657e377df7b1c02cfa313ed7f55dcb25d26ec44c6bbc3160fdf9059ebe81a7c4677ae8ce17cf12104f563008e18832364dd147ea7d7b8672cef2211baa57c899bd0bf56ec731b28737ea99976607fb0f5e66dedd552307f866ead4400de1a868e33d8a4a43e0f677528256d195b75b031807ad873d05674c96482656f89e005ca4efbb20e04bc4e3fbb9b9f930021eb1b1c05534370a82ec4254292efd061ae1ff942132fda097b05864e2421471446ec3d0a8fbe05d79ac3106ae440bd002ab10359e3c6850278863971b934ebf6e0316753d81c9d3eb49820e578ca5d8c4647490a57e8942ecc965be8ebe965e80052d7df098eab9685d15cdb172169944fde4e631648e6ca319fe3099be2b12021c58bee3b9c63bce10140a2640c342905003a15d10da54b7fd18bbb7ec04362f9d86e870a40e50d00f1ba5da35366ff425ee3f16209d76d41f0cebdd4fac842d76d004450551b97de099439711aca7e2bed57ca7235f83fa5f82ff70fa60e1a6ea7637deae7b018ba5efe78ec57213c168dda000dbcaa56e4f77fe6931fadf31db1ec4edbfa3a2870c9449418a83092b4b4e761f3889038d8ac38e403e128d4f3211d8e00066dc62bb11bafee2a3fa06923a21a09c572c547a8e7ba0e91095ef35a031eadcd651c7c08a575cd6036fbdbff44206000499fe2ac4f4897abc7868a7d8ea32dd3442748272cbd3d4e671d88fd177e87c5cffc42571481f7f5ceaf5a28c47915dc00ffafdef0c3d9423612334da56685aa399a4822a12f0af838eab0521545f683ee62be842ef0e5acf890089e6f86c4443000f2be2d36153cf5b4a2b1ec6eb4309cc37cc127cc753a8616c56f923e9cf3ec7cd91843a91d98b55dff06f4b5159659f8001905eae32abfcda6aca019fdef85c82e14df79a203c0e62e9fc590c128e651a8dac45aee8e67387cd24cbabd2c866c6a0063c32d69693e102bfa644f67b0308bb5d8b8c6013d3e9f837a630ae82297a8afa9693f5f9528fb44f2b42aeac0b3687d005fb1f01706ba644166db662b39eebe5e58f64b421637dbb02a337987cb0d3dd9c7301ec8cab84ee7c00c2b118ff6220f001798bbc515839fa01fbe5af5364705062c44eb0291b314a4ad0f2c548c6b1876263a25ded0e9d0e99201833cd72cf91d0056bc81dc9068d5d0c38e9cb17f95cb2dc65c79901a73734e738031f6ca85dee7708bb66a7102a0a323c6beed3323f20e0072362d51b1f0b3c45c5679ded06495dd9a49dce76995b82e4444f39660515c2ffea3b54d661ac4c45e9c9b77c244681c00d923923ac99b9847a7144e4265a4d0926b64e4eb3c1e81ec3be0812c651449073d95ba25f176ae2764734f22a5d13ad200dd043cd8040fc0df1d2c8cf8e9dc2d2328c3c739c99797102a5a9a8395102445a474b74d44bbee6afd3ac1a58f7f0ff000e9b7b89e0e8bc60a0c5b23cfa3013716868794fc0986ad9371773c66722647af306a948e369d5fe7887ebdb9f89d85bd00c208e8ce7c60f7e2d5ab65ddcc4e5e2cbd3c5e88bc8ba00cf1f4cc2233b543ab27d934984faf5f138ef4a77d7bdb645b0011b14d7f8976d93c97ffde53d7d4648ff943e42f757a1c3e2b36baa9190b84404e38a4db0312ef1755ad04fce384baab007352c5c8471e00ae348395afd63b790c4437d5c13577cce8580968239d93379cca2912561634db4d5bb4d009adc5bd78004a5a129a4e1c48a06fa84f379a2492fdb02716ac90c5e58ba5fc55729b5f8b9bce06dd436c0909ab542947c4738d638500e8cc4da02214426ee2b1fe8882ec96e59ee857697f029bf51f28fecccd89f3f467cd85f9231780ecbc26974e7a1f81bb007fb8512b91471079c07d27d51c94cd86ddd8d2b3f4581d21037c754f7c24791e140bc0a1c73cd7792ef052f3be9687a6003171c99ed3abcea1c7656216b9e8d6b6aa13d96050af4671eec955faff184688339c1bc13890ac54c32b906c21eccf4d00ceffa4fcf814711b4b83c586ecb02fba10fd445557a00231814b4c8ab7cf00ce2db98fbe7881a40b62849ea470a87a7700b92a4f621e714e1d23d1bd125b957ef8e7165feeed584e15df611a3803c6008afeefd6b0ad5170015319d61097f54cc5002b6514c0c183f10d891f9eb48fa1605becdca290dfb589747f66119fcdc9efe67b9828c7e07517884ce5fd7455b328d7007a940ebfbf16be7eb9fee379a5f0d98938b4b857ee815102a2be54c8f4e1e4b3eab06759e24796738e43002e99dc9f69003e62f745bbea561828bc42f3db291c059fe697f827e366182e6a7bc388046e2dd2efd04c4aac99577ccc1af1dfa4cbcf007eedd0db1dd9307210844ada242c0617d84e76ae1990e515362710d1626f1bc33f2470de180df0388cd444aabde85eba000be2db8b3a1174fde96c40187aef13eaa13f0c89598b70d40d1c21e004292a43c5cdaf920fa402f5b1c915c5298e7e5d0044d9521970f4b91be849234e1bf39ebe80d19e756f8c81e988b0b1762d32dfd90a08ab537eed945b07839863cf31119b0092a2f8fa110f23894bbe65e8409374371742e28e185af6bec7a81f50985edc9854cf0ff7f6fc95bdbd1f2f8e736ee1d6004efadfa27cf1ba936b53b3b2b39f90b4afce0c8e1481718bd7ec30505628832e5287606b83134530664e12a1b6c35e18003d5124c93d1f0278b2c0d0c858233ccc312d753c7b469fde2bae185cf6446c9638233a7103675ddd0fe49cf27939cbf7001e88aa10f8f81d530d7af85e16c4a023d48e16c8651d36a6ef1e838c974d59522324ce243932b4705a5fbf2f029b07c40002cb26d573ae202aa475a962ebb82fc1aa24c94a46687f4f43da70da79b8936022932e3866ead019ad058044191e62eb00fc05163fe1f8e90fdd6678779e765194d12f68bfc0ac310f9b9f1444ee2d0f1e8b6568b0012027dd7bb7e136463cab0a00ae4446031225f0e1b39580f38667043a2eec3ea1a6f93af8d898a0eb31dde41ff0a2c4f6e0339f121d4425ee23563f280091179ec799871eb93952c5235f20bc900517e43522bf0394dce87157e85f582e31a8ecf0246e047eff88aa954950f04c00a5ba7374098257e968fa23d3179925b33e234bd6cc0a2f3ad61a8bcc02ce5bfe8aedd84db22b2de1079e0588f4a5530e007220a1a2116f680fecc838a6a237f164e1284ab26c4f453e29d55574043d6e5c825b93758690bcad10f938b486734cbb006280e00b65beb3c3c890b0af7a8e17531411e747fa6151ee2817013ef353f3affdb038d87131c2a3c8e85ca3066ae9d000738dec6265a75d3b29e39bf5f4d86b758181182f719ddd1b88e4cdc8b5560f535617c85c62fa83cd248662616cc30990",
+        "unlockSha256": "99e76a0d27e0a6e791a435d11a04519ed3a35fe578568833ae73a8faa8e526a9"
+      },
+      {
+        "id": "t-coordinate-plus-p",
+        "description": "x of entry 0 replaced by x + p in T, original commitment",
+        "verdict": "reject",
+        "expectedRejectedAt": "H5 commitment",
+        "prefixLen": 3139,
+        "suffixLen": 292,
+        "middleHex": "728dec6266a75d3b29e39bf5f3d86b758081182f719ddd1b88e4cdc8b5560f535617c85c62fa83cd248662616cc3099001",
+        "unlockSha256": "9b496cf81e67b15ee6b85919672c1d798eb4fdd0879dfd4a9fb469f1590029ce"
+      },
+      {
+        "id": "t-pushdata4",
+        "description": "T pushed with PUSHDATA4 instead of PUSHDATA2 (non-minimal push)",
+        "verdict": "reject",
+        "expectedRejectedAt": "MINIMALDATA (push form)",
+        "prefixLen": 49,
+        "suffixLen": 3428,
+        "middleHex": "4e400c0000",
+        "unlockSha256": "2b35860556d36be11a96bd63fe8d8a3f4da1b3eb6d9c048afd0a26986da695be"
+      },
+      {
+        "id": "s-plus-one",
+        "description": "s + 1 with the consistent sInv (reaches the final check)",
+        "verdict": "reject",
+        "expectedRejectedAt": "tail check",
+        "prefixLen": 3189,
+        "suffixLen": 194,
+        "middleHex": "ac405f115d137a4198f9988163072ddd3dc0b6f29e67cbfe03591c023b77560e57dfe7be08762a4aa07221099857c87c3164bb6f5219b2be6157284b17b7ea12127755d5470a37361b8523029768cf35e63d56a39d33b4a741d57d7d69fb890cb9",
+        "unlockSha256": "0aafebb1cba2712140dd24dd8b2c1768a00d4a1a44bcc73b9b0999fcf1013db5"
+      },
+      {
+        "id": "s-high",
+        "description": "high-S: s -> n - s with the consistent sInv",
+        "verdict": "reject",
+        "expectedRejectedAt": "H1 low-S check",
+        "prefixLen": 3188,
+        "suffixLen": 193,
+        "middleHex": "31c8e865bb0d0672abe2ad17c74e06ed7aa16d8001e3e597c8fba6e3fdc488a9f1a8201841f789d5b55f8ddef667a837830030f50bcc7763825fc6b191fdd5b18cfb097e01027f0e5e56ec5a898e2ae62a165490eb7f8f66b6ac63fe0a0c9dbb975b33",
+        "unlockSha256": "7acf4e5249726e7d544f451d9c874f576bac9d5b483c8c52ca18402d326b3057"
+      },
+      {
+        "id": "r-nonminimal",
+        "description": "r pushed with an extra 0x00 byte (non-minimal number)",
+        "verdict": "reject",
+        "expectedRejectedAt": "MINIMALDATA (number, at its first arithmetic use in the header)",
+        "prefixLen": 0,
+        "suffixLen": 3431,
+        "middleHex": "3120385b7477f86d2dcd8b84fb8aaaebcc450b46078b75827029b5b8b1377f8ce2dbed430065e83ffb0ae824c38805b56d00",
+        "unlockSha256": "a2947d1043933e6675dfbecd060a51c8de829a7cf8f82dd8da548cbe7810a01d"
+      },
+      {
+        "id": "r-plus-one",
+        "description": "r + 1",
+        "verdict": "reject",
+        "expectedRejectedAt": "tail check",
+        "prefixLen": 1,
+        "suffixLen": 3478,
+        "middleHex": "21",
+        "unlockSha256": "89709150af8b7863dc46f9ef90e18edf0fdc531ffe7e7693bb80354a3fcaad72"
+      },
+      {
+        "id": "sinv-plus-n",
+        "description": "sInv + n",
+        "verdict": "reject",
+        "expectedRejectedAt": "H1 range check",
+        "prefixLen": 3238,
+        "suffixLen": 193,
+        "middleHex": "f146be2172b0781344bd63bbb28e38a6405a6c69f53c70a2a47671d519d5e9ab6f1480709949539c01f5f3624468a4cc01",
+        "unlockSha256": "1a813d9022dfbb4bfe5e40681329b262be6980a2caee03f2d65e4fa97f225ae4"
+      },
+      {
+        "id": "extra-item-bottom",
+        "description": "extra item pushed under r",
+        "verdict": "reject",
+        "expectedRejectedAt": "H0 depth check",
+        "prefixLen": 0,
+        "suffixLen": 3480,
+        "middleHex": "57",
+        "unlockSha256": "4456e717d769726de113f58f9001a7e3dcaca0c09ef8edb683c1bf77f195f0ee"
+      },
+      {
+        "id": "missing-salt",
+        "description": "the salt push removed",
+        "verdict": "reject",
+        "expectedRejectedAt": "H0 depth check",
+        "prefixLen": 3447,
+        "suffixLen": 0,
+        "middleHex": "",
+        "unlockSha256": "3370a0382fae46ce8bb91dd5fcae5694f0be284dfe6dda46b52189e0d8578acf"
+      }
+    ]
+  }
+}

@@ -55,6 +55,7 @@ policy and lifecycle-script restrictions stay unchanged.
 | [P2MSKH](./src/P2MSKH.ts)               | Spend with an M-of-N public-key threshold             |
 | [R1K1Wallet](./src/R1K1Wallet.ts)       | Use P-256 hardware normally and a K1 recovery key     |
 | [R1Comb](./src/R1Comb.ts)               | Let any one of 1..5 P-256 hardware keys open a vault  |
+| [P384Comb](./src/P384Comb.ts)           | Let any one of 1..5 P-384 hardware keys open a vault  |
 
 ### Signing trust boundary
 
@@ -321,6 +322,61 @@ R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlo
   on every input before broadcast.
 - The locks and unlocks are byte-identical to the Vault's. See
   `test/vectors/r1comb/README.md`.
+
+### P384C vault: `P384Comb`
+
+`P384Comb` (subpath `@bsv/templates/P384Comb.ts`, not in the root entry) is a
+1-of-N lock (N = 1..5) that any one committed P-384 (secp384r1) key opens
+alone. It has the same purpose and the same API shape as `R1Comb`, for keys
+that sign P-384, such as a YubiKey PIV slot with an ECC P-384 key. No key
+appears on the chain until it spends: the lock holds
+`HASH256(salt || combTable(key))` for each key, and the unlock reveals one comb
+table, the salt and a P-384 signature that the script checks in full over an
+OP_PUSH_TX sighash preimage.
+
+```ts
+import type { Transaction } from '@bsv/sdk'
+import * as P384Comb from '@bsv/templates/P384Comb.ts'
+
+declare const p384PublicKeysHex: string[] // 1..5 keys, 49- or 97-byte SEC1
+declare const saltHex64: string // 32 random bytes per output; keep it with the wallet
+declare const signWithP384Key: (digestHex: string) => Promise<number[]> // DER ECDSA
+declare const tx: Transaction // version 1; input 0 spends the locked output
+declare const sourceSatoshis: number
+
+const keys = p384PublicKeysHex.map(k => P384Comb.compressPubkey(k))
+const lockingScript = P384Comb.buildLock({
+  commitments: keys.map(k => P384Comb.commitment(k, saltHex64)),
+  saltHex64
+})
+
+const preimage = P384Comb.sighashPreimage(tx, 0, sourceSatoshis)
+// Sign this 48-byte digest unchanged. Either DER S form is accepted.
+const derSig = await signWithP384Key(P384Comb.signerDigest(preimage))
+const unlockingScript = P384Comb.buildUnlock({ preimage, derSig, pubkeyHex49: keys[0], saltHex64 })
+P384Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlockingScript })
+```
+
+- A lock is 24,738 bytes for one key and 24,702 + 37·N bytes for N = 2..5
+  (`P384C_LOCK_LEN`). An unlock is at most 3,481 bytes (`P384C_UNLOCK_LEN`).
+- The signer signs a 48-byte digest: 16 zero bytes, then the byte-reversed
+  double SHA-256 of the sighash preimage. Give the signer all 48 bytes.
+- The spending transaction must be version 1, and the signature scope is
+  `SIGHASH_ALL | FORKID`. `buildUnlock` refuses anything else.
+- Make every commitment with `commitment`, from a public key that you checked.
+  The lock cannot tell whether a committed table belongs to a key, so do not
+  take a ready commitment from another party.
+- Losing the salt makes the output unspendable: every key's commitment
+  includes it.
+- `verifyVaultInput` runs the SDK interpreter with `P384C_VERIFY_FLAGS`. Run it
+  on every input before broadcast.
+- P-384 raises the margin of the curve only. The sighash is double SHA-256,
+  which the transaction format fixes. The commitments are double SHA-256 too:
+  Script has no stronger hash.
+- Status: new script. The test suite runs every vector of
+  `test/vectors/p384comb/` in the SDK interpreter. No spend of this lock is
+  mined yet, and no independent audit exists. Get both before you lock funds
+  of value.
 
 ## Contribution Guidelines
 

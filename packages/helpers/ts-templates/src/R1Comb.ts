@@ -612,10 +612,20 @@ function emitTail(): number[] {
     ...Array.from({ length: Math.floor(leftover / 2) }, () => OP.OP_2DROP),
     ...(leftover % 2 === 1 ? [OP.OP_DROP] : [])
   ]
+  return [...rCheck, ...clear, ...pushTxScript()]
+}
+
+let pushTxCache: number[] | null = null
+/**
+ * The OP_PUSH_TX part of the tail: the bytes that build the covenant signature
+ * on secp256k1 from the preimage on the alt stack and end with OP_CHECKSIG.
+ * Returns a copy.
+ */
+export function pushTxScript(): number[] {
   // e_k1 = BE(hash256(preimage)); normally s = lowS((e_k1 + C1) mod n_k1).
   // If that is zero, use C2 and its public key, for which s is exactly 1.
   const rev31 = Array.from({ length: 31 }, () => 'OP_SWAP OP_CAT').join(' ')
-  const pushTx = asm(
+  pushTxCache ??= asm(
     `
     OP_FROMALTSTACK {SIGHASH} OP_TOALTSTACK OP_HASH256
     ${Array.from({ length: 31 }, () => '1 OP_SPLIT').join(' ')}
@@ -645,7 +655,7 @@ function emitTail(): number[] {
       PUBKEY2: pushTxPubKey(PUSH_TX_C2)
     }
   )
-  return [...rCheck, ...clear, ...pushTx]
+  return pushTxCache.slice()
 }
 
 let sharedSuffixCache: number[] | null = null
