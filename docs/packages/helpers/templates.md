@@ -274,9 +274,22 @@ tx.inputs[0].unlockingScriptTemplate = template.unlock({
 })
 ```
 
-ECDSA binds the spend to one transaction. The WOTS+ signature, which is
-hash-based, authorizes those exact ECDSA signature bytes. A WOTS+ key signs
-one message only: use one key per output and rebroadcast instead of re-signing.
+`unlock()` and `ecdsaChecksigSignature()` use `SIGHASH_ALL | FORKID`, committing
+to all outputs and input outpoints. The contract also accepts other valid sighash
+scopes when callers deliberately supply matching signatures; fields outside
+the chosen scope remain changeable. WOTS+ authenticates the exact ECDSA
+signature bytes, including the scope byte.
+
+The lock uses 20-byte HASH160 commitments to both public keys. Matching a
+fixed commitment takes about 2^160 generic classical trials or 2^80 generic
+quantum work with Grover's algorithm. The SHA-256 WOTS+ chains do not raise
+that quantum preimage margin to 128 bits.
+
+A WOTS+ key signs one exact ECDSA signature only. Use one key per output. A
+higher-level wallet must atomically persist the key-to-signature binding before
+calling its WOTS+ signer, reject different bytes across restarts or concurrent
+signers, and retain the completed transaction for rebroadcast. The template's
+guard lasts only for one unlocker instance.
 
 ## Key concepts
 
@@ -325,7 +338,7 @@ one message only: use one key per output and rebroadcast instead of re-signing.
 - **R1 salt backup** — Losing an output's private salt makes its R1 path unusable; retain the K1 recovery key and salt metadata separately
 - **Miner policy** — R1K1Wallet's synthesized P-256 script exceeds common 500 KB policy limits
 - **R1C transaction version** — An R1Comb spend must be a version-1 transaction; `buildUnlock` refuses any other preimage. Losing the output's salt makes it unspendable
-- **WOTS+ key reuse** — A second PostQuantumWallet signature from one WOTS+ key, even after a fee bump with a new ECDSA nonce, lets others forge signatures for that key. One key per output; record the signed bytes before broadcast
+- **WOTS+ key reuse** — A second PostQuantumWallet signature from one WOTS+ key, even after a fee bump with a new ECDSA nonce, can enable forgery. One key per output; persist the exact signed ECDSA bytes before WOTS+ signing and rebroadcast the completed transaction
 - **OP_RETURN encoding** — Data is UTF-8 by default; encode as hex first and specify `enc: 'hex'` for binary
 
 ## Related packages
