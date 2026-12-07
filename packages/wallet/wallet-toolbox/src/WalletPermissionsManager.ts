@@ -39,6 +39,7 @@ import {
 import { toArray, toBase64, toUTF8, toUTF8Strict } from '@bsv/sdk/primitives/utils'
 
 import { parseBrc114ActionTimeLabels } from './utility/brc114ActionTimeLabels'
+import { makeBrc153ReferenceLabel } from './utility/brc153ReferenceLabels'
 import { parseBrc177NoSendExpiryLabels } from './utility/brc177NoSendExpiry'
 import {
   exactActionSpendSymbol,
@@ -815,6 +816,17 @@ function canonicalizeInternalizeActionModuleNames(args: InternalizeActionArgs): 
   }
 }
 
+/**
+ * One stored action that monthly spending accounting may omit.
+ * A reference is the action created before authorization. A txid is used only
+ * when the caller has no reference. An empty txid is not an identity: unsigned
+ * actions share it, and omitting every empty txid would drop other spends.
+ */
+type SpendingActionIdentity = {
+  reference?: string
+  txid?: string
+}
+
 export class WalletPermissionsManager implements WalletInterface {
   /** A reference to the BRC-100 wallet instance. */
   private readonly underlying: WalletInterface
@@ -907,6 +919,15 @@ export class WalletPermissionsManager implements WalletInterface {
    * happen to match.
    */
   private spendingRequestSequence = 0
+
+  /**
+   * Actions already stored and currently inside spending authorization.
+   * `querySpentSince(previousToken)` from the renewal callback omits the
+   * action when this holds exactly one identity. Overlapping authorizations
+   * are not inferred, because omitting every in-flight action would let each
+   * spend ignore the others.
+   */
+  private readonly spendingActionsBeingAuthorized = new Set<SpendingActionIdentity>()
 
   private readonly manifestCache: Map<
     string,
@@ -1953,7 +1974,8 @@ export class WalletPermissionsManager implements WalletInterface {
     satoshis,
     lineItems,
     reason,
-    seekPermission = true
+    seekPermission = true,
+    excludeAction
   }: {
     originator: string
     satoshis: number
@@ -1969,6 +1991,15 @@ export class WalletPermissionsManager implements WalletInterface {
      * cached or reused, regardless of this value.
      */
     allowRecentGrant?: boolean
+    /**
+     * Stored action this check is authorizing. createAction persists it before
+     * the monthly sum, so it is omitted and `satoshis` is added once. Every
+     * other action, including other unsigned actions, still counts.
+     */
+    excludeAction?: {
+      reference?: string
+      txid?: string
+    }
   }): Promise<boolean> {
     const { normalized: normalizedOriginator, lookupValues } = this.prepareOriginator(originator)
     originator = normalizedOriginator
@@ -1977,40 +2008,47 @@ export class WalletPermissionsManager implements WalletInterface {
       // We skip spending permission entirely
       return true
     }
-    const token = await this.findSpendingToken(originator, lookupValues)
-    if (token?.authorizedAmount) {
-      // Check how much has been spent so far
-      const spentSoFar = await this.querySpentSince(token)
-      if (spentSoFar + satoshis <= token.authorizedAmount) {
-        return true
+    const exclusion = this.spendingActionIdentity(excludeAction)
+    if (exclusion != null) this.spendingActionsBeingAuthorized.add(exclusion)
+    try {
+      const token = await this.findSpendingToken(originator, lookupValues)
+      if (token?.authorizedAmount) {
+        // The stored action is already in the labeled history. Omit that one
+        // action, then add this request's amount once.
+        const spentSoFar = await this.querySpentSince(token, exclusion)
+        if (spentSoFar + satoshis <= token.authorizedAmount) {
+          return true
+        } else {
+          // Renew if possible
+          if (!seekPermission) {
+            throw new Error(
+              `Spending authorization insufficient for ${satoshis}, no user consent (seekPermission=false).`
+            )
+          }
+          return await this.requestPermissionFlow({
+            type: 'spending',
+            originator,
+            spending: { satoshis, lineItems },
+            reason,
+            renewal: true,
+            previousToken: token
+          })
+        }
       } else {
-        // Renew if possible
+        // no token
         if (!seekPermission) {
-          throw new Error(
-            `Spending authorization insufficient for ${satoshis}, no user consent (seekPermission=false).`
-          )
+          throw new Error('No spending authorization found, (seekPermission=false).')
         }
         return await this.requestPermissionFlow({
           type: 'spending',
           originator,
           spending: { satoshis, lineItems },
           reason,
-          renewal: true,
-          previousToken: token
+          renewal: false
         })
       }
-    } else {
-      // no token
-      if (!seekPermission) {
-        throw new Error('No spending authorization found, (seekPermission=false).')
-      }
-      return await this.requestPermissionFlow({
-        type: 'spending',
-        originator,
-        spending: { satoshis, lineItems },
-        reason,
-        renewal: false
-      })
+    } finally {
+      if (exclusion != null) this.spendingActionsBeingAuthorized.delete(exclusion)
     }
   }
 
@@ -3532,8 +3570,23 @@ export class WalletPermissionsManager implements WalletInterface {
 
   /**
    * Returns spending for an originator in the current calendar month.
+   *
+   * `excludeAction` omits one already-stored action. createAction writes the
+   * action, with the admin originator and month labels, before authorization,
+   * and the default action status filter includes `unsigned`. Without this
+   * omission the check is `spentSoFar + satoshis` where `spentSoFar` already
+   * contains that action. Other labeled actions still count. When this is
+   * called with no identity while exactly one authorization is in progress
+   * (the renewal callback's `querySpentSince(previousToken)`), that same
+   * action is omitted. Overlapping authorizations are not guessed.
    */
-  public async querySpentSince(token: PermissionToken): Promise<number> {
+  public async querySpentSince(
+    token: PermissionToken,
+    excludeAction?: { reference?: string; txid?: string }
+  ): Promise<number> {
+    const exclusion = this.spendingExclusionForQuery(excludeAction)
+    const excludeLabel = exclusion?.reference == null ? undefined : makeBrc153ReferenceLabel(exclusion.reference)
+    const excludeTxid = exclusion?.reference == null ? exclusion?.txid : undefined
     const labelOrigins = this.buildOriginatorLookupValues(token.rawOriginator, token.originator)
     let total = 0
 
@@ -3545,12 +3598,16 @@ export class WalletPermissionsManager implements WalletInterface {
           {
             labels: [`admin originator ${labelOrigin}`, `admin month ${this.getCurrentMonthYearUTC()}`],
             labelQueryMode: 'all',
+            ...(excludeLabel == null ? {} : { includeLabels: true }),
             limit: 10000,
             offset
           },
           this.adminOriginator
         )
-        total += result.actions.reduce((a, e) => a - e.satoshis, 0)
+        for (const action of result.actions) {
+          if (this.spendingActionIsExcluded(action, excludeLabel, excludeTxid)) continue
+          total -= action.satoshis
+        }
         offset += result.actions.length
         totalActions = result.totalActions
 
@@ -3561,6 +3618,42 @@ export class WalletPermissionsManager implements WalletInterface {
     }
 
     return total
+  }
+
+  /**
+   * A reference identifies the stored action. A txid is used only when no
+   * reference was given. Unsigned actions share an empty txid, so that value
+   * never selects an action.
+   */
+  private spendingActionIdentity(action: SpendingActionIdentity | undefined): SpendingActionIdentity | undefined {
+    const reference = typeof action?.reference === 'string' && action.reference !== '' ? action.reference : undefined
+    if (reference != null) return { reference }
+    const txid = typeof action?.txid === 'string' && action.txid !== '' ? action.txid : undefined
+    if (txid == null) return undefined
+    return { txid }
+  }
+
+  /**
+   * An explicit identity wins. Otherwise a bare query omits the single action
+   * currently being authorized, which is what the renewal callback observes.
+   * More than one in-flight authorization is not reduced: dropping all of them
+   * would let each spend ignore the other.
+   */
+  private spendingExclusionForQuery(explicit: SpendingActionIdentity | undefined): SpendingActionIdentity | undefined {
+    const requested = this.spendingActionIdentity(explicit)
+    if (requested != null) return requested
+    if (this.spendingActionsBeingAuthorized.size !== 1) return undefined
+    return this.spendingActionsBeingAuthorized.values().next().value ?? undefined
+  }
+
+  /** True when this listed action is the one spending authorization is already adding. */
+  private spendingActionIsExcluded(
+    action: { txid?: string; labels?: readonly string[] },
+    excludeLabel: string | undefined,
+    excludeTxid: string | undefined
+  ): boolean {
+    if (excludeLabel != null && action.labels?.includes(excludeLabel) === true) return true
+    return excludeTxid != null && action.txid === excludeTxid
   }
 
   /* ---------------------------------------------------------------------
@@ -4631,7 +4724,10 @@ export class WalletPermissionsManager implements WalletInterface {
           satoshis: netSpent,
           lineItems,
           reason: originalDescription,
-          allowRecentGrant: parseBrc177NoSendExpiryLabels(args.labels) == null
+          allowRecentGrant: parseBrc177NoSendExpiryLabels(args.labels) == null,
+          // The action was stored above, with these admin labels, before this
+          // check. Omit that one reference so netSpent is not added twice.
+          excludeAction: { reference }
         })
       }
       this.pendingActionTemplates.set(reference, tx)

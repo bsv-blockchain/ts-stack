@@ -22034,7 +22034,8 @@ export class WalletPermissionsManager implements WalletInterface {
     satoshis,
     lineItems,
     reason,
-    seekPermission = true
+    seekPermission = true,
+    excludeAction
   }: {
     originator: string
     satoshis: number
@@ -22046,6 +22047,10 @@ export class WalletPermissionsManager implements WalletInterface {
     reason?: string
     seekPermission?: boolean
     allowRecentGrant?: boolean
+    excludeAction?: {
+      reference?: string
+      txid?: string
+    }
   }): Promise<boolean>
   public async ensureLabelAccess({
     originator,
@@ -22060,7 +22065,10 @@ export class WalletPermissionsManager implements WalletInterface {
     seekPermission?: boolean
     usageType: 'apply' | 'list'
   }): Promise<boolean>
-  public async querySpentSince(token: PermissionToken): Promise<number>
+  public async querySpentSince(
+    token: PermissionToken,
+    excludeAction?: { reference?: string; txid?: string }
+  ): Promise<number>
   public async listProtocolPermissions({
     originator,
     privileged,
@@ -22314,7 +22322,7 @@ Ensures the originator has spending authorization (DSAP) for a certain satoshi a
 If the existing token limit is insufficient, attempts to renew. If no token, attempts to create one.
 
 ```ts
-public async ensureSpendingAuthorization({ originator, satoshis, lineItems, reason, seekPermission = true }: {
+public async ensureSpendingAuthorization({ originator, satoshis, lineItems, reason, seekPermission = true, excludeAction }: {
     originator: string;
     satoshis: number;
     lineItems?: Array<{
@@ -22325,6 +22333,10 @@ public async ensureSpendingAuthorization({ originator, satoshis, lineItems, reas
     reason?: string;
     seekPermission?: boolean;
     allowRecentGrant?: boolean;
+    excludeAction?: {
+        reference?: string;
+        txid?: string;
+    };
 }): Promise<boolean>
 ```
 
@@ -22531,8 +22543,13 @@ See also: [PermissionToken](./client.md#interface-permissiontoken)
 
 Returns spending for an originator in the current calendar month.
 
+`excludeAction` omits one already-stored action. createAction writes that action before authorization, so the monthly check would otherwise count it twice. Every other labeled action still counts, including other unsigned actions. A call made while exactly one authorization is in progress, including `querySpentSince(previousToken)` from the renewal callback, omits that same action when `excludeAction` is omitted. Overlapping authorizations are not guessed.
+
 ```ts
-public async querySpentSince(token: PermissionToken): Promise<number>
+public async querySpentSince(token: PermissionToken, excludeAction?: {
+    reference?: string;
+    txid?: string;
+}): Promise<number>
 ```
 
 See also: [PermissionToken](./client.md#interface-permissiontoken)
