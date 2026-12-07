@@ -8,6 +8,18 @@ BSV BLOCKCHAIN | Software Development Kit for JavaScript and TypeScript
 
 Welcome to the BSV Blockchain Libraries Project, the comprehensive TypeScript SDK designed to provide an updated and unified layer for developing scalable applications on the BSV Blockchain. This SDK addresses the limitations of previous tools by offering a fresh, peer-to-peer approach, adhering to SPV, and ensuring privacy and scalability.
 
+## Plain HTTP 400 wallet errors
+
+`HTTPWalletJSON` keeps the typed `isError` path for integer wallet-error codes,
+including `WERR_REVIEW_ACTIONS`. When a wallet answers HTTP 400 with a JSON
+object that has no `isError` property and a string `message` of at most 4096
+UTF-8 bytes, the thrown `Error` includes that message and `HTTP status 400`.
+A string `name` and `code` of at most 128 characters are copied onto the
+error, so `error.name === 'WERR_INSUFFICIENT_FUNDS'`
+matches the BSV Desktop body. Blank, non-string, or oversized messages stay on
+the generic status error. Other HTTP statuses do not copy the response body.
+No BRC-100 call or storage-schema migration is required.
+
 ## createAction unlockingScriptLength
 
 `createAction` inputs type `unlockingScriptLength` as a positive integer.
@@ -390,10 +402,23 @@ The raw token requires a nonempty, even number of hex digits.
 ### Script verification
 
 `Spend` accepts explicit `verifyFlags` for applications that know the spending
-block's flags and the source output's era. The default JavaScript interpreter
-does not know either height, so its version-based behavior is not a substitute
-for node consensus validation. `Transaction.verify()` uses that default when no
-optional verification backend is selected.
+block's flags and the source output's creation era. Supply them to the
+constructor, or pass them in the verification context for `validate` or
+`validateWith`. Context flags take precedence, including when the optional
+backend declines and the SDK uses TypeScript.
+
+Derive `CHRONICLE` from the spending block and `UTXO_AFTER_CHRONICLE` from
+the source output's creation height on the selected network. A pre-Chronicle
+output treats the splice and numeric-shift opcodes as upgradeable NOPs,
+subject to the corresponding policy flag. The spending transaction's version
+cannot establish the output's era.
+
+Without explicit flags, the TypeScript compatibility path executes Chronicle
+opcodes at all transaction versions and uses the transaction version for
+some other rules. It requires `SIGHASH_FORKID`. `Transaction.verify()` uses
+that compatibility path for unmined spends when no optional verifier is
+selected. For historical or height-specific input verification, pass the
+applicable flags instead of relying on compatibility defaults.
 
 `OP_NUM2BIN` sizes above the node's signed 32-bit limit are invalid. There is
 no default local allocation cap. Callers evaluating untrusted scripts can pass

@@ -1,4 +1,4 @@
-import { P2PKH, PrivateKey, Script, Spend, Transaction } from '../../../mod'
+import { LockingScript, P2PKH, PrivateKey, Script, Spend, Transaction } from '../../../mod'
 import {
   registerScriptVerificationBackend,
   unregisterScriptVerificationBackend
@@ -176,6 +176,38 @@ describe('Spend verifier integration', () => {
     expect(shouldVerifySpend).toHaveBeenCalledTimes(1)
     expect(shouldVerifySpend.mock.calls[0][0]).not.toBe(spend)
     expect(verifySpend).not.toHaveBeenCalled()
+  })
+
+  it('uses a historical coin era from explicit flags on both JavaScript fallback paths', async () => {
+    const { spend } = await buildSpend()
+    spend.unlockingScript = Script.fromASM('')
+    spend.lockingScript = LockingScript.fromASM('OP_1 OP_1 OP_LEFT OP_DEPTH OP_2 OP_EQUAL')
+    spend.verifyFlags = new Set(['CHRONICLE', 'UTXO_AFTER_CHRONICLE'])
+    const originalFlags = spend.verifyFlags
+    const context = { consensus: true, verifyFlags: ['CHRONICLE', 'UTXO_AFTER_GENESIS'] }
+
+    expect(spend.validate(context)).toBe(true)
+    const shouldVerifySpend = (snapshot: Spend) => {
+      snapshot.lockingScript = LockingScript.fromASM('OP_FALSE')
+      context.verifyFlags[1] = 'UTXO_AFTER_CHRONICLE'
+      return false
+    }
+    await expect(
+      spend.validateWith({ shouldVerifySpend, verifySpend: async () => false }, context)
+    ).resolves.toBe(true)
+    expect(spend.verifyFlags).toBe(originalFlags)
+    expect(() => spend.validate(context)).toThrow()
+    expect(spend.verifyFlags).toBe(originalFlags)
+  })
+
+  it('leaves script literals unchanged across numeric conversion and repeated verification', async () => {
+    const { spend } = await buildSpend()
+    spend.unlockingScript = Script.fromASM('')
+    spend.lockingScript = LockingScript.fromASM('89 OP_2 OP_NUM2BIN 0980 OP_EQUAL')
+    const original = spend.lockingScript.toHex()
+    expect(spend.validateJavaScript()).toBe(true)
+    expect(new LockingScript(spend.lockingScript.chunks).toHex()).toBe(original)
+    expect(spend.validateJavaScript()).toBe(true)
   })
 
   it('keeps a selected adaptive backend authoritative', async () => {

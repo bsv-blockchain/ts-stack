@@ -96,22 +96,6 @@
       "removeWhen": "Remove after the supported Jest and Stryker dependency graphs natively resolve brace-expansion 5.0.12 or newer across every coverage and reporting path, and the standalone service locks no longer need their own pin."
     },
     {
-      "id": "engine-io-socket-advisory-override",
-      "category": "override",
-      "target": "pnpm-workspace.yaml override for engine.io releases below 6.6.10",
-      "owner": "ts-stack-maintainers",
-      "reason": "socket.io in @bsv/authsocket still admits engine.io releases below 6.6.10. Those releases are affected by GHSA-2gc4-cqfq-p2gv, a protocol-revision mismatch that can crash the Node process during a transport upgrade. Selecting 6.6.10 is the first patched release and keeps the public Engine.IO API that authsocket consumes.",
-      "evidence": [
-        "pnpm-workspace.yaml#overrides",
-        "pnpm-lock.yaml#overrides",
-        "governance/dependency-release-policy.json#overrideRegistry",
-        "https://github.com/advisories/GHSA-2gc4-cqfq-p2gv"
-      ],
-      "created": "2026-10-01",
-      "reviewBy": "2026-10-31",
-      "removeWhen": "Remove when the supported socket.io release natively resolves engine.io 6.6.10 or newer and the authsocket tests plus the frozen high-severity audit remain green without the substitution."
-    },
-    {
       "id": "standalone-gaxios-advisory-override",
       "category": "override",
       "target": "All seven standalone service manifests and the cloud-bucket notifier override transitive gaxios 6.x/7.1.3 with 7.3.0",
@@ -447,20 +431,41 @@
       "removeWhen": "Remove after full implementation and qualification. Independently of advisory review dates, scoped authorization expires at 2026-11-19T23:59:59Z and enforcement returns to the original strict policy. Any extension requires new explicit maintainer approval."
     },
     {
-      "id": "pr569-reviewed-analysis-operations-20261019",
-      "category": "quality-rule",
-      "target": "PR569 only: CodeQL alert353 and two exact Sonar S2612 public artifact permission findings; source identities in governance/pr569-reviewed-analysis-exceptions.json",
+      "id": "sonarjs-lone-surrogate-taint-gap",
+      "category": "security",
+      "target": "SonarQube Cloud CI analysis: SonarJS 14.6 taint analysis of files whose string literal holds a lone surrogate escape (SonarSource JS-2753)",
       "owner": "ts-stack-maintainers",
-      "reason": "Operator-delegated review confirms intentional private JSON evidence storage and required public artifact read/execute permissions. Rewriting these operations solely to alter heuristic matches would risk evidence and artifact compatibility contracts. Only exact alert identities and audited source hashes qualify; all findings remain visible and every other gate stays strict. Maintainer ty-everett explicitly renewed the unchanged bounded scope on November 11.",
+      "reason": "SonarJS 14.6 logs 'Failed to deserialize Protobuf message: Protocol message had invalid UTF-8' for a file whose string literal holds a lone surrogate escape. SonarSource states that the usual rules still run and that taint analysis can miss results for such a file. No fixed analyzer version exists. The scanner treats five files with the pattern as main code: one @bsv/sdk production module (packages/sdk/src/overlay-tools/OutputProtocolJSON.ts) and four wallet-toolbox test-case modules (*.case.ts). All other occurrences are in files that the scanner classifies as test code, which taint analysis does not cover. Maintainer sirdeggen accepted this bounded limit on December 2 so that the zero-findings gate has an analysis at all. A repository test keeps the set of affected main-code files closed.",
       "evidence": [
-        "governance/pr569-reviewed-analysis-exceptions.json",
-        "scripts/pr569-reviewed-analysis.mjs",
-        "scripts/sonar-policy-gate.test.mjs",
-        "https://github.com/bsv-blockchain/ts-stack/pull/569"
+        "https://community.sonarsource.com/t/sonarjs-14-3-invalid-utf-8-protobuf-errors-pr-analysis-times-out-before-upload/190532/3",
+        "https://sonarsource.atlassian.net/browse/JS-2753",
+        "scripts/sonar-config.test.mjs",
+        "packages/sdk/src/overlay-tools/OutputProtocolJSON.ts",
+        "packages/wallet/wallet-toolbox/src/storage/portable/Brc38PrivateDerivedTextVersionNode.case.ts",
+        "packages/wallet/wallet-toolbox/src/storage/portable/Brc39OwnedBrowserEnvelope.browser.case.ts",
+        "packages/wallet/wallet-toolbox/src/storage/snapshot/IdbSnapshotSyncProvenTxReqs.browser.case.ts",
+        "packages/wallet/wallet-toolbox/src/storage/snapshot/PackedIdbSyncFieldSource.browser.case.ts",
+        "docs/reference/merge-queue.md"
       ],
-      "created": "2026-10-19",
-      "reviewBy": "2026-11-19",
-      "removeWhen": "Remove when analysis recognizes these constrained operations. Authorization expires 2026-11-19T23:59:59Z; changed source, different alerts or scope restore strict enforcement and require new review."
+      "created": "2026-12-02",
+      "reviewBy": "2027-01-02",
+      "removeWhen": "Remove when a SonarJS release with the JS-2753 fix is deployed on SonarQube Cloud and a CI scan of the full scope logs no Protobuf deserialization error."
+    },
+    {
+      "id": "engine-io-client-ws-advisory-override",
+      "category": "override",
+      "target": "pnpm-workspace.yaml and the Message Box manifest override the ws release selected under engine.io-client",
+      "owner": "ts-stack-maintainers",
+      "reason": "engine.io-client 6.6.8, its newest release, constrains ws to ~8.21.0. Every 8.21.x release is affected by GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong replies), which ws 8.23.0 fixes. The selector is scoped to engine.io-client and selects ws 8.23.1, the release engine.io 6.6.13 already resolves; the ws 8 client API that engine.io-client uses is unchanged. It reaches @bsv/authsocket through socket.io-client in the workspace and Message Box.",
+      "evidence": [
+        "pnpm-workspace.yaml#overrides",
+        "infra/message-box-server/package.json#overrides",
+        "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+        "https://github.com/socketio/socket.io/tree/main/packages/engine.io-client"
+      ],
+      "created": "2026-12-02",
+      "reviewBy": "2027-01-02",
+      "removeWhen": "Remove from each source when engine.io-client declares a ws range that admits 8.23.0 or newer and the frozen audit, AuthSocket tests and Message Box image checks remain green without the selector."
     }
   ]
 }

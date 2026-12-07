@@ -75,7 +75,6 @@ async function copyWalletNativeArtifacts(packageRoot = path.resolve(__dirname, '
     for (let index = 0; index < assets.length; index++) {
       const input = assets[index],
         copied = await copyNativeSourceInput(path.join(source, input), path.join(stage, 'asset-' + index), 131072)
-      await fs.chmod(path.join(stage, 'asset-' + index), 0o644)
       records.push(Object.freeze({ path: input, bytes: copied.bytes, sha256: copied.sha256 }))
     }
     const receipt = Object.freeze({
