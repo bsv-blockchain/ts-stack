@@ -155,7 +155,7 @@ packages at `1.37.0-r32`; `busybox-binsh` requires that exact `busybox`
 version. The images do not run the BusyBox HTTP daemon, but the scan gate
 rejects every fixed high finding.
 
-Wallet Infrastructure and the frontend images use `nginx=1.30.8-r1`
+Wallet Infrastructure and the frontend images use `nginx=1.30.8-r2`
 from Alpine v3.24 main. That build includes the HTTP/2 fixes for
 CVE-2026-123633 and CVE-2026-123007. Wallet Infrastructure explicitly disables
 h2c. The frontend serves HTTP on port 8080. Keep the pins current when Alpine
@@ -166,6 +166,14 @@ exact-version install of the earlier build then failed. Aports commit
 [`df82b790b98cfd0c510137ddc8e0440225ff55b0`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/df82b790b98cfd0c510137ddc8e0440225ff55b0)
 removes an unsafe file-migration loop from the package upgrade scripts. The
 nginx version, its modules and its configuration contract do not change.
+
+Alpine replaced `1.30.8-r1` with `1.30.8-r2` on December 6, 2026, with the same
+result. Aports commit
+[`271f7eddc5fad3460a88a955855155bba278430a`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/271f7eddc5fad3460a88a955855155bba278430a)
+changes only the OpenRC init script, which now gives `/var/lib/nginx`,
+`/var/log/nginx` and the PID directory to root when the master process runs as
+root, and an upgrade notice. The images do not run OpenRC, so the nginx binary,
+its modules and its configuration contract do not change.
 
 The frontend build uses the frozen workspace `pnpm-lock.yaml` and builds its
 workspace dependencies from the same checkout. Its `rev-<source-commit>` tag
