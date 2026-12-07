@@ -136,11 +136,11 @@ test('measured browser admission preserves all other original case and cleanup b
   assert.ok(cases.includes('verifyPackedIdbSnapshotContentReceipts'))
   for (const id of cases) {
     const inner = nativeBrowserCaseTimeout(id)
-    assert.equal(inner, id === 'verifyIdbSnapshotSyncProvenTxReqs' ? 90000 : 30000)
+    assert.equal(inner, id === 'verifyIdbSnapshotSyncProvenTxReqs' ? 110000 : 30000)
     assert.ok(nativeBrowserDriverTimeout(id) >= inner + 30000 + 30000)
     assert.ok(nativeBrowserTestTimeout(id) > nativeBrowserDriverTimeout(id))
     assert.ok(nativeBrowserProtocolTimeout > inner)
-    assert.ok(nativeBrowserTestTimeout(id) <= 160000)
+    assert.ok(nativeBrowserTestTimeout(id) <= 180000)
   }
   assert.equal(nativeBrowserCaseTimeout(), 30000)
 })

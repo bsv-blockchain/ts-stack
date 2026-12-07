@@ -543,8 +543,22 @@ function requireOneFingerprint(sdp: string, which: 'offer' | 'answer' | 'local d
   }
 }
 
+function iceTransportNotReady(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause)
+  return message.includes('without ICE transport')
+}
+
 function applyRemote(pc: RTCPeerConnection, type: 'offer' | 'answer', sdp: string): Promise<void> {
-  return fromStack(pc, `apply the peer ${type}`, () => pc.setRemoteDescription({ type, sdp }))
+  return fromStack(pc, `apply the peer ${type}`, async () => {
+    try {
+      await pc.setRemoteDescription({ type, sdp })
+    } catch (cause) {
+      // libdatachannel can parse an answer candidate before its ICE transport exists.
+      if (!iceTransportNotReady(cause) || pc.signalingState === 'closed') throw cause
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await pc.setRemoteDescription({ type, sdp })
+    }
+  })
 }
 
 /**

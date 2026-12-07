@@ -726,6 +726,56 @@ describe('PeerLink with a fake peer connection', () => {
     expect((await closed)?.code).toBe('protocol')
   })
 
+  it('retries the answer once when the stack has no ICE transport yet', async () => {
+    let calls = 0
+    class NotReadyOnce extends FakePeerConnection {
+      override async setRemoteDescription(d: RTCSessionDescriptionInit): Promise<void> {
+        calls++
+        if (calls === 1) throw new Error('Remote candidate set without ICE transport')
+        await super.setRemoteDescription(d)
+      }
+    }
+    const { link } = await PeerLink.createOffer({
+      RTCPeerConnection: NotReadyOnce as unknown as typeof RTCPeerConnection
+    })
+    const pc = FakePeerConnection.last!
+    await link.acceptAnswer(FAKE_OFFER)
+    expect(calls).toBe(2)
+    expect(pc.remote).toEqual([{ type: 'answer', sdp: FAKE_OFFER }])
+    link.close()
+  })
+
+  it('does not retry the answer for another stack error or a closed connection', async () => {
+    let calls = 0
+    class Refuses extends FakePeerConnection {
+      override async setRemoteDescription(): Promise<void> {
+        calls++
+        throw new Error('bad description')
+      }
+    }
+    const refused = await PeerLink.createOffer({
+      RTCPeerConnection: Refuses as unknown as typeof RTCPeerConnection
+    })
+    await expect(refused.link.acceptAnswer(FAKE_OFFER)).rejects.toMatchObject({ code: 'protocol' })
+    expect(calls).toBe(1)
+    refused.link.close()
+
+    calls = 0
+    class ClosesFirst extends FakePeerConnection {
+      override async setRemoteDescription(): Promise<void> {
+        calls++
+        this.signalingState = 'closed'
+        throw new Error('Remote candidate set without ICE transport')
+      }
+    }
+    const closed = await PeerLink.createOffer({
+      RTCPeerConnection: ClosesFirst as unknown as typeof RTCPeerConnection
+    })
+    await expect(closed.link.acceptAnswer(FAKE_OFFER)).rejects.toMatchObject({ code: 'closed' })
+    expect(calls).toBe(1)
+    closed.link.close()
+  })
+
   it('rejects acceptAnswer on an answerer', async () => {
     const { link } = await fakeAnswerer()
     await expect(link.acceptAnswer(FAKE_OFFER)).rejects.toMatchObject({ code: 'protocol' })
