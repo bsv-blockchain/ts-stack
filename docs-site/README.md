@@ -26,7 +26,7 @@ Package versions, runtime support, conformance facts, and release instructions
 should come from repository-owned manifests and generated data rather than
 being duplicated manually in this application.
 
-The locked Mermaid 12 client uses DOMPurify 3.5.0, which includes the template
+The locked Mermaid 12 client uses DOMPurify 3.5.1, which includes the template
 sanitization fix for GHSA-hrxw-jjj6-2g2j. Its existing compatible diagram
 children and their license hashes are verified against the actual built bundle.
 Frontmatter compilation uses remark-mdx-frontmatter 6 with smol-toml instead of
