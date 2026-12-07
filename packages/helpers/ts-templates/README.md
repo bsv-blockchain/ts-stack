@@ -328,11 +328,20 @@ R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlo
 `PostQuantumWallet` (subpath `@bsv/templates/PostQuantumWallet.ts`, not in the
 root entry) is the Runar `PostQuantumWallet` contract, stored precompiled. The
 lock commits to HASH160 of a compressed secp256k1 public key and HASH160 of a
-64-byte WOTS+ public key. A spend gives an ECDSA signature over the transaction
-and a WOTS+ signature over those exact signature bytes. ECDSA binds the spend to
-one transaction. WOTS+ (hash-based, so Shor's algorithm does not apply)
-authorizes that one ECDSA signature. A quantum attacker who recovers the ECDSA
-key can make a new ECDSA signature, but not a WOTS+ signature over it.
+64-byte WOTS+ public key. A spend gives an ECDSA signature and a WOTS+
+signature over those exact ECDSA bytes, including the sighash flag. The default
+signing helpers use `SIGHASH_ALL | FORKID`, which commits to all outputs and
+input outpoints. The contract also accepts other valid sighash scopes when a
+caller deliberately supplies matching signatures; transaction fields outside
+the chosen scope remain changeable. WOTS+ is hash-based, so Shor's algorithm
+does not apply to it. With one-time WOTS+ key use and an intact key commitment,
+recovering the ECDSA key alone does not authorize a new ECDSA signature.
+
+Both public-key commitments are 20-byte HASH160 values. Finding another key
+that matches a fixed commitment takes about 2^160 generic classical trials or
+2^80 generic quantum work with Grover's algorithm. The SHA-256 WOTS+ chains
+do not raise the commitments' quantum preimage margin to 128 bits. A design
+requiring that margin needs a different lock with 32-byte commitments.
 
 ```ts
 import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
@@ -363,15 +372,19 @@ tx.inputs[0].unlockingScriptTemplate = template.unlock({
 
 - A lock is 19,636 bytes. An unlock is at most 2,320 bytes
   (`PostQuantumWallet.maxUnlockingScriptLength`).
-- The signature scope is `SIGHASH_ALL | FORKID`. The subscript is the whole
-  locking script.
+- `unlock()` and `sighashPreimage()` use `SIGHASH_ALL | FORKID` with the whole
+  locking script as the subscript; `ecdsaChecksigSignature()` requires that
+  scope in its supplied preimage. The lock itself permits other valid scopes;
+  WOTS+ authenticates the ECDSA signature's scope byte too.
 - A WOTS+ key is safe for one message only. Use one key per output, never reuse
-  an address, and record the signed ECDSA signature before broadcast. To bump a
-  fee, rebroadcast the same transaction: a new ECDSA signature, even with only a
-  new nonce, is a second WOTS+ message.
+  an address, and retain the signed transaction for rebroadcast. A new ECDSA
+  signature, even with only a new nonce, is a second WOTS+ message.
 - `unlock` verifies the ECDSA signature before `signWots` runs, and one unlocker
   signs one transaction digest only. That guard lasts for the life of the
-  unlocker, so persist the binding in the wallet as well.
+  unlocker. A higher-level wallet must atomically persist each WOTS+ key's
+  binding to the exact ECDSA signature bytes before it calls `signWots`, and
+  refuse different bytes across restarts or concurrent signers. The wallet
+  must keep the completed transaction so it can rebroadcast without re-signing.
 - To sign inputs one at a time, use `PostQuantumWallet.sighashPreimage`, sign
   HASH256 of it, pass the DER signature to `ecdsaChecksigSignature`, give the
   result to the WOTS+ signer, and call `PostQuantumWallet.unlockingScript`.
