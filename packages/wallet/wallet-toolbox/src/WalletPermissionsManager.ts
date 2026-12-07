@@ -3586,11 +3586,13 @@ export class WalletPermissionsManager implements WalletInterface {
   ): Promise<number> {
     const match = this.spendingExclusionMatch(this.spendingExclusionForQuery(excludeAction))
     const labelOrigins = this.buildOriginatorLookupValues(token.rawOriginator, token.originator)
-    let total = 0
-    for (const labelOrigin of labelOrigins) {
-      total += await this.sumOriginatorMonthSatoshis(labelOrigin, match)
-    }
-    return total
+    // Originator variants are separate histories. Each query starts only after
+    // the previous total is known, so one failure does not start the next.
+    return await labelOrigins.reduce(
+      async (pendingTotal, labelOrigin) =>
+        (await pendingTotal) + (await this.sumOriginatorMonthSatoshis(labelOrigin, match)),
+      Promise.resolve(0)
+    )
   }
 
   /** Reference label or txid used to omit one stored action from a monthly sum. */
