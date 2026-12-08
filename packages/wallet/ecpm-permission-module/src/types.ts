@@ -35,8 +35,10 @@ export interface EcpmPermissionModuleOptions {
   keyDeriver: EcpmKeyDeriver
   /** Retrieves a privileged deriver only after the supplied reason is authorized. */
   privilegedKeyDeriver?: EcpmPrivilegedKeyDeriver
-  /** Required for security levels 1/2 and every privileged request. */
+  /** Required for security levels 1/2 and every privileged request. May prompt. */
   authorize?: EcpmAuthorizationHandler
+  /** Explicit no-prompt grant lookup for authorizationTTL: 0. Must never prompt. */
+  checkAuthorized?: EcpmAuthorizationHandler
   /** Duration of a successful protocol grant. Defaults to five minutes. Set 0 to delegate every check to the trusted host. */
   authorizationTTL?: number
 }

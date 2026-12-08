@@ -27,19 +27,19 @@ multi-platform digest before merge.
 The infrastructure images are deployable artifacts, so their build inputs,
 review gates, provenance, and rollback identity are part of the public release
 contract. The controls here do not create another service. They make the
-existing eight images auditable and ensure the artifact reviewed by CI is the
+eight service images and four frontend images auditable and ensure the artifact reviewed by CI is the
 artifact that reaches a registry.
 
 ## Sources of truth
 
 `governance/container-images.json` is the complete release inventory. It owns:
 
-- the eight Docker build contexts and their `linux/amd64` platform;
+- the service Docker build contexts, the four frontend workspaces served by a shared Dockerfile, and their `linux/amd64` platform;
 - the exact digest-pinned Node base and its human-readable expected version;
 - the reviewed runtime-package pins needed to remediate vulnerabilities still
   present in that immutable base;
 - OCI title, description, the scoped first-party
-  `LicenseRef-Open-BSV-License-6`, documentation metadata, and the stable
+  `Apache-2.0` license, documentation metadata, and the stable
   incorporated-material notice path; and
 - the GHCR or GHCR-plus-Marketplace release route for each component.
 
@@ -128,12 +128,55 @@ candidate; this record does not claim a publication or deployment. A deployed
 rollback uses a previously verified complete image digest; it must not restore
 the vulnerable base libraries by removing the pins.
 
+The December 2, 2026 source refresh advances `libcrypto3` and `libssl3` to
+`3.5.10-r0` in every governed service and frontend image. The governed base
+already contains `3.5.9-r0`, so the earlier pin installed nothing, and Alpine
+no longer serves the `3.5.9` builds. Alpine `3.5.9-r1` and `3.5.9-r2`
+backported the fixes for CVE-2026-88822, CVE-2026-88823, CVE-2026-95691,
+CVE-2026-95692, CVE-2026-107496, CVE-2026-107493 and CVE-2026-124709 (aports
+commit
+[`451182c954b0df3bb2cfa3072612dddd3563dbe1`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/451182c954b0df3bb2cfa3072612dddd3563dbe1)).
+The [OpenSSL 3.5.10 release](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10)
+contains those fixes and adds the fixes for CVE-2026-84785, CVE-2026-84786,
+CVE-2026-107494, CVE-2026-120666 and CVE-2026-121482 (aports commit
+[`cfb6d6707229d0229667025f983ba271d3c02bec`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/cfb6d6707229d0229667025f983ba271d3c02bec)).
+The Alpine v3.24 x86_64 package index retrieved at review names both packages
+at `3.5.10-r0`; `libssl3` requires that exact `libcrypto3` version. The
+`.so.3` ABI does not change. This patch changes neither the
+immutable Node base nor service APIs, configuration or persistence, and it
+does not claim a publication or deployment.
+
+The same refresh pins `busybox`, `busybox-binsh` and `ssl_client` to
+`1.37.0-r32` in every governed service and frontend image. The governed base
+contains `1.37.0-r31`, which the image scan reports for CVE-2026-140044
+(information disclosure through the BusyBox HTTP daemon document root). The
+Alpine v3.24 x86_64 package index retrieved at review names all three
+packages at `1.37.0-r32`; `busybox-binsh` requires that exact `busybox`
+version. The images do not run the BusyBox HTTP daemon, but the scan gate
+rejects every fixed high finding.
+
+Wallet Infrastructure and the frontend images use `nginx=1.30.8-r1`
+from Alpine v3.24 main. That build includes the HTTP/2 fixes for
+CVE-2026-123633 and CVE-2026-123007. Wallet Infrastructure explicitly disables
+h2c. The frontend serves HTTP on port 8080. Keep the pins current when Alpine
+replaces a build or the governed base moves to another Alpine branch.
+
+Alpine replaced `1.30.8-r0` with `1.30.8-r1` on December 1, 2026, and the
+exact-version install of the earlier build then failed. Aports commit
+[`df82b790b98cfd0c510137ddc8e0440225ff55b0`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/df82b790b98cfd0c510137ddc8e0440225ff55b0)
+removes an unsafe file-migration loop from the package upgrade scripts. The
+nginx version, its modules and its configuration contract do not change.
+
+The frontend build uses the frozen workspace `pnpm-lock.yaml` and builds its
+workspace dependencies from the same checkout. Its `rev-<source-commit>` tag
+advances with the source even when its private package version is unchanged.
+
 Package locks under `infra/**/package-lock.json` are committed release inputs.
 Release workflows never rewrite them. A stale or inconsistent lock therefore
 fails `npm ci` before publication instead of silently producing a different
 dependency graph.
 
-Every final image contains `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, and the
+Every final image contains `LICENSE`, `THIRD_PARTY_NOTICES.md`, and the
 complete incorporated-material archive at `/usr/share/licenses/ts-stack`.
 `org.bsvblockchain.license.notice` identifies the notice path without
 misrepresenting the first-party OCI license label as the only terms in the

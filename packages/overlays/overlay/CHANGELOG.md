@@ -20,6 +20,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- Prepare `2.8.0`: Adds an optional script verifier backend for transaction and GASP SPV checks while keeping the JavaScript verifier as the default. Existing constructors keep the default verifier. Operators may pass a preloaded BdkVerifier as the final optional Engine argument.
+
+
+- Add an optional `scriptVerifier` (last `Engine` constructor argument) used for SPV verification in `submit` and GASP graph anchoring, for example a preloaded `BdkVerifier` from `@bsv/verifast` (about 11x less CPU per input script than the default interpreter). Omitted, scripts are verified by the SDK interpreter exactly as before. Additive; no migration.
+
 - Prepare `2.7.0` with an SDK4 peer floor of `^4.0.1`; preserve all existing SDK2/3 alternatives and lower bounds. No wire or data migration.
 
 - Add an explicit Mongo retained-admission history option and trusted scoped reader. Preserve default receipt bytes, existing public receipt shape, legacy retry behavior and database validators; old receipts without provenance remain unresolved. Bound the complete opt-in record before effects.
@@ -106,6 +111,26 @@ All notable changes to this project will be documented in this file. The format 
   selecting a GASP synchronization endpoint.
 
 ---
+
+## [2.8.2] - 2026-12-01
+
+- GASP replays each transaction once when a graph contains several of its outputs. Validation and finalisation process each funding transaction before its spenders.
+
+  Migration: No consumer migration is required.
+
+## [2.8.1] - 2026-11-26
+
+- Proof ingest now records a Merkle proof for a transaction a topic applied without storing any of its outputs (for example a spend accepted only for the coin it consumed), so its applied rows become proven and enter BRC-136 anchors instead of handleNewMerkleProof throwing and /arc-ingest answering 400.
+
+  Migration: No consumer migration is required.
+
+- Stores an ancestor's Merkle proof when a descendant output's stored BEEF already ends at a proven transaction that spends the ancestor or a bound descendant of it, skipping that descendant instead of throwing and leaving the ancestor's proof unstored; a BEEF that carries the ancestor is updated as before and other incomplete BEEFs still fail without writing.
+
+  Migration: No consumer migration is required.
+
+- Knex storage widens outputs.satoshis to a 64-bit integer on MySQL and Postgres, so an admitted output above 2,147,483,647 satoshis is stored exactly instead of being clamped (MySQL) or failing to insert after broadcast (Postgres).
+
+  Migration: Run the new satoshis-width migration from KnexStorageMigrations (overlay-express runs them at start). MySQL and Postgres rewrite the outputs table to change the column type, and Postgres blocks reads and writes on it meanwhile. Outputs MySQL already clamped to 2,147,483,647 satoshis are not corrected. No API or wire change.
 
 ## [2.1.1] - 2026-06-27
 

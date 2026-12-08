@@ -3,10 +3,10 @@ id: bsv-sdk
 title: '@bsv/sdk'
 kind: package
 domain: sdk
-version: '4.0.1'
+version: '4.2.2'
 npm: '@bsv/sdk'
-last_updated: '2026-10-23'
-last_verified: '2026-10-23'
+last_updated: '2026-11-22'
+last_verified: '2026-11-22'
 review_cadence_days: 30
 status: stable
 tags: ['sdk', 'crypto', 'transactions']
@@ -14,6 +14,113 @@ repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/sdk'
 ---
 
 # @bsv/sdk
+
+## Plain HTTP 400 wallet errors
+
+`HTTPWalletJSON` keeps typed `isError` envelopes, including `WERR_REVIEW_ACTIONS`.
+An HTTP 400 JSON object without `isError` and with a string `message` of at most
+4096 UTF-8 bytes throws an `Error` that includes that message and `HTTP status 400`.
+A string `name` and `code` of at most 128 characters are copied onto the
+error. Blank, non-string, or oversized messages, and every
+non-400 status, keep the generic status error. No call or wire migration is
+required.
+
+## Opt-in whole-BEEF overlay lookups
+
+An unreleased source change after 4.1.2 adds `LookupQueryOptions.wholeBeef`
+(default `false`), forwarded to facilitators as
+`LookupRequestOptions.wholeBeef`. When `true`, `HTTPSOverlayLookupFacilitator`
+omits `X-Aggregation: yes` and reads the host's per-output JSON answer, so each
+output's BEEF is returned as the lookup service produced it, including history
+beyond the first proven transaction that the aggregated answer drops. A binary
+answer to such a request counts as a rejection (`rejectedHosts`) with no
+reputation penalty. Raise `limits.maxResponseBytes`, `limits.maxTotalBytes` and
+`evidenceLimits` for long histories. Default lookups, SLAP discovery and
+outpoint deduplication are unchanged; no API, wire or data migration is
+required.
+
+## Zero-field initial certificate proofs
+
+An unreleased source change after 4.1.2 lets a `Peer` that initiates a
+handshake accept an initial response proving a certificate with zero revealed
+fields, when its retained request lists that certifier and type with an empty
+field list. The signed core is checked, the keyring must be empty, null or
+omitted, and nothing is decrypted. `validateCertificates` takes an optional
+`allowZeroFields` argument, default `false`, so existing callers keep the
+nonempty path. Responder sessions and standalone responses keep the nonempty
+path. No wire or stored-data change. Source is not publication.
+
+Only the initiator can use zero-field requests. A server behind
+`auth-express-middleware` is the responder: a request such as
+`types: { T: [] }` still receives the client's answer as a standalone
+certificate response, which stays refused for an empty keyring. Certificates
+accepted on the zero-field path reach `onCertificatesReceived` listeners with
+encrypted `fields` and no keyring, so do not call `decryptFields` on them.
+
+## Teranode and ARC broadcast status
+
+`Teranode.broadcast` reads an ARC-style JSON body that carries a string
+`txStatus`, with the rules `ARC` uses. A 2xx body reporting `REJECTED`,
+`DOUBLE_SPEND_ATTEMPTED`, `INVALID`, `MALFORMED`, `MINED_IN_STALE_BLOCK`, a
+`txStatus` naming an orphan (free-text `extraInfo` is not matched) or another
+well-formed txid is now a failure, and a well-formed `competingTxs` list is
+carried as `ARC` carries it. A malformed `extraInfo`, `competingTxs` or echoed
+txid on a 2xx is dropped rather than refused. A non-2xx keeps its HTTP `code` and
+`description` and adds the body's `status`, `txStatus` and `detail` under `more`.
+`BroadcastResponse` gains optional `txStatus` and `arcStatus`, set by `Teranode`
+and `ARC` and kept by `validateBroadcastResult`. `RECEIVED` stays a success but
+means received, not yet validated; callers that need certainty check `txStatus`
+or poll the service. A bare 2xx, `OK` or any other body is unchanged. `ARC`
+reads `competingTxs: null`, which ARC sends when no transaction competes, as no
+competing transactions; it used to refuse that response with
+`ERR_INVALID_RESPONSE`. No code migration is required.
+
+## createAction unlockingScriptLength
+
+The next SDK patch release refuses a `createAction` input that omits
+`unlockingScript` and sets `unlockingScriptLength` to 0. BRC-100 and
+`CreateActionInput` type that field as `PositiveInteger` (minimum 1). An empty
+`unlockingScript` is still refused as a hexadecimal string, before the length
+check. Callers that already pass a script or a length of at least 1 are
+unchanged.
+
+## Script ASM for data outputs
+
+The 4.1.2 source candidate prints the top-level `OP_RETURN` when a script read
+from bytes is converted to ASM. Plain hex tokens still encode data pushes.
+If ordinary instruction tokens would change suffix bytes, the printer places
+one final `0x<hex>` token immediately after the top-level `OP_RETURN`.
+The raw token supplies the whole suffix verbatim and requires nonempty,
+even-length hex. For example, `OP_0 OP_RETURN 02ab` encodes as `006a0202ab`,
+and `OP_0 OP_RETURN 0x02ab` encodes as `006a02ab`.
+
+## LocalKVStore removal patch
+
+The SDK makes `LocalKVStore.remove` reject a wallet response
+with a positive `totalOutputs` and an empty page instead of repeatedly querying
+offset zero. The error identifies the key and reported total; rejection releases
+the per-key operation lock. An absent key still returns `[]`, and ordinary
+removal, `set` and `get` are unchanged. No API, wire or stored-data migration is
+required.
+
+## GlobalKVStore tag-count compatibility patch
+
+The source candidate restores tag sets larger than 32 entries. Client creation,
+tag-filter queries, token decoding, overlay admission and history preserve all
+tags. Upgrade both client and overlay SDKs to 4.1.1 and deploy Overlay Topics
+2.0.4 for the lookup-query fix. Existing token bytes and stored records require
+no migration. Each tag still must be unique, non-empty and at most 256 UTF-8
+bytes; token payload, request and cryptographic checks remain unchanged. Wallet
+output tags, action labels and other overlay protocols' count policies are unchanged.
+A non-array tag container raises `TypeError` (still an `Error` subclass) with the
+existing diagnostic; valid arrays and other validation errors are unchanged.
+
+The 4.1.0 release adds bounded BRC-118 payment transport to `AuthFetch` and retains recipient-side BRC-29 derivation. See the [BRC-118 integration and migration guide](../../guides/brc118-payments.md) for preparation, negotiation, exact-byte authentication and uncertain-payment recovery. Existing nonempty non-multipart signing preimages and the 8 KiB header selection default are preserved.
+
+Ordinary HTTP fallback retains native text, URLSearchParams, typed Blob and
+FormData serialization and inferred Content-Type, including cached peers.
+Mutable inputs are copied before asynchronous work; explicit headers prevail.
+Authenticated payment retries retain their owned-byte snapshots.
 
 The 4.0.1 source candidate types `ListOutputsResult.totalOutputs` as a number
 again, `PositiveInteger64OrZero` (a finite nonnegative integer summary; below 2^64 on the binary wire). A BRC-112 balance query (`balance <basket>` or
@@ -25,11 +132,13 @@ explicitly selected and acknowledged spendability extension from #674 remains
 available. No separate profile for the defective 4.0.0 layout is introduced.
 This candidate is not publication.
 
-The isolated SDK3 retirement candidate removes the obsolete serial-DID token
+The integrated SDK4 candidate removes the obsolete serial-DID token
 validation module. Native identity, certificate and authentication APIs remain.
 Use the [identity/DID/VC guide](../../guides/identity-did-vc.md) and
 [migration map](../../guides/identity-did-vc-migration.md). SDK3 consumer peer
 qualification remains a draft prerequisite; existing SDK2 floors are preserved.
+
+Retained versioned candidate notes below are historical source records; publication is a separate action.
 
 The SDK3.3 source candidate adds explicitly selected BRC-192–194 output observation,
 lookup, proposal put/get/finalize and signed capability representations, bounded protocol JSON and packet
@@ -254,13 +363,13 @@ clients share the same regression coverage and a portable conformance vector.
 No API, wire or account-data migration is required; only clients already bundling
 the affected hardened SDK need a dependency update for this defect.
 
-The 2.8.3 candidate repairs HTTP wallet discovery with an explicit BRC100
+The included 2.8.3 compatibility fixes repair HTTP wallet discovery with an explicit BRC100
 originator and binds the default JSON transport fetch receiver for browsers.
 It restores signed `listActions` net amounts with the historical wire encoding,
 matching JSON validation; count, length and individual output bounds stay intact.
 Apps affected by these client defects can update the SDK without changing calls.
 Wallets retain the existing BRC100 contract; an ecosystem-wide application
-migration is not required. The candidate is not published until the protected
+migration is not required. The 3.0.0 candidate remains unpublished until its protected
 release workflow completes.
 
 The action-history compatibility regression affects signed `listActions` values
@@ -561,7 +670,7 @@ const output = { lockingScript: lockingScript.toHex(), satoshis: 1 }
 - **BRC-62** — BEEF (transaction envelope format)
 - **BRC-100** — Wallet interface standard
 - **SPV** — Full merkle proof verification support
-- **Bitcoin Script** — Full consensus-rule-compliant interpreter
+- **Bitcoin Script** — Script construction and configurable evaluation
 
 ## Common pitfalls
 
@@ -639,6 +748,18 @@ nonce and its optional fourth argument is the peer nonce, allowing adapters to
 bind application approval to the exact validated exchange; existing two-argument
 callbacks remain compatible. Apply the requested certificate policy and
 explicit application authorization before performing protected work.
+
+When a peer's `initialResponse` requests certificates, `Peer` answers after it
+has validated the peer's certificates and run these listeners, so a listener
+that throws prevents that disclosure. Until the answer has been sent or has
+ended without one, `toPeer` on that session waits, at most 30 seconds. While
+the session's certificates-received listeners run, its sends are not held, as
+before, so a listener can send without waiting for the answer that follows it;
+such a message precedes the answer. When the wallet holds
+no requested certificate, nothing is sent unless the `Peer` options or the
+`AuthFetch` options set `sendEmptyCertificateResponses: true`. Enable it only
+for servers that accept an empty answer: `@bsv/auth-express-middleware` replies
+400 `ERR_CERTIFICATES_REQUIRED`.
 
 Custom `AsyncSessionManager` implementations must retain the complete
 `PeerSession`, including the optional local `certificatePolicy` and
