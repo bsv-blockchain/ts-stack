@@ -5,6 +5,7 @@ import { convertWocToBlockHeaderHex, WhatsOnChain, WocChainInfo, WocHeader } fro
 import { ChaintracksFetchApi } from '../Api/ChaintracksFetchApi'
 import { ChaintracksFetch } from '../util/ChaintracksFetch'
 import { HeightRange } from '../util/HeightRange'
+import { wait } from '../../../../utility/utilityHelpers'
 import { waitForWhatsOnChainPublicRate } from '../../../providers/whatsOnChainPublicRate'
 import { containsControlCharacter } from '../util/safeDiagnostic'
 
@@ -181,6 +182,8 @@ export class WhatsOnChainServices {
   static readonly chainInfoTime: Array<Date | undefined> = []
   static readonly chainInfoMsecs: number[] = []
   static readonly chainInfoPromise: Partial<Record<Chain, Promise<WocChainInfo>>> = {}
+  private static requestTail: Promise<void> = Promise.resolve()
+  private static nextRequestMsecs = 0
 
   chain: Chain
   woc: WhatsOnChain
@@ -236,7 +239,7 @@ export class WhatsOnChainServices {
       timeout: this.options.timeout,
       userAgent: this.options.userAgent,
       enableCache: this.options.enableCache,
-      requestGate: () => awaitFromSync(() => this.waitForRateLimit())
+      requestGate: () => awaitFromSync(() => this.waitForRateLimit(this.isKeyless()))
     }
     this.chain = this.options.chain
     const chainInfoMsecs = WhatsOnChainServices.chainInfoMsecs as unknown as Record<Chain, number>
@@ -296,7 +299,8 @@ export class WhatsOnChainServices {
    */
   async getHeaders(fetch?: ChaintracksFetchApi): Promise<WocGetHeadersHeader[]> {
     fetch ||= new ChaintracksFetch()
-    await this.waitForRateLimit()
+    // Direct fetches carry no API key, so they always use the keyless allowance.
+    await this.waitForRateLimit(true)
     const headers = await fetch.fetchJson<unknown>(`https://api.whatsonchain.com/v1/bsv/${this.chain}/block/headers`)
     if (
       !Array.isArray(headers) ||
@@ -316,7 +320,7 @@ export class WhatsOnChainServices {
     requireInteger(neededRange.minHeight, 'neededRange.minHeight', MAX_BLOCK_HEIGHT)
     requireInteger(neededRange.maxHeight, 'neededRange.maxHeight', MAX_BLOCK_HEIGHT)
     fetch ||= new ChaintracksFetch()
-    await this.waitForRateLimit()
+    await this.waitForRateLimit(true)
     const files = await fetch.fetchJson<unknown>(
       `https://api.whatsonchain.com/v1/bsv/${this.chain}/block/headers/resources`
     )
@@ -360,8 +364,32 @@ export class WhatsOnChainServices {
     return r
   }
 
-  private async waitForRateLimit(): Promise<void> {
-    await waitForWhatsOnChainPublicRate(this.options.minRequestIntervalMsecs)
+  private isKeyless(): boolean {
+    return (this.options.apiKey ?? '').trim() === ''
+  }
+
+  /**
+   * ChainTracks keeps its own configured spacing (`minRequestIntervalMsecs`)
+   * between its request starts. A keyless request also waits on the
+   * process-wide public-rate scheduler, which it shares with wallet `Services`;
+   * this interval cannot shorten that scheduler's floor. Keyed requests use the
+   * key's own allowance and do not queue behind keyless traffic.
+   */
+  private async waitForRateLimit(keyless: boolean): Promise<void> {
+    let release!: () => void
+    const previous = WhatsOnChainServices.requestTail
+    WhatsOnChainServices.requestTail = new Promise<void>(resolve => {
+      release = resolve
+    })
+    await previous
+    try {
+      const delay = Math.max(0, WhatsOnChainServices.nextRequestMsecs - Date.now())
+      if (delay > 0) await wait(delay)
+      WhatsOnChainServices.nextRequestMsecs = Date.now() + this.options.minRequestIntervalMsecs!
+    } finally {
+      release()
+    }
+    if (keyless) await waitForWhatsOnChainPublicRate()
   }
 }
 

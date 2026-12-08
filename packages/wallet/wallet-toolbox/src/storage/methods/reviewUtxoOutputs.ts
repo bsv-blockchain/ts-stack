@@ -148,17 +148,16 @@ async function classifyWithDeadline(
   output: TableOutput
 ): Promise<OutputUtxoClassification> {
   let timeout: ReturnType<typeof setTimeout> | undefined
-  const providerCall = classifyOutputUtxo(services, output)
+  // The deadline also cancels the lookup, so an abandoned lookup starts no
+  // further requests, retries or public-rate waits behind the review.
+  const cancel = new AbortController()
+  const providerCall = classifyOutputUtxo(services, output, cancel.signal)
   const timedClassification = new Promise<OutputUtxoClassification>(resolve => {
-    timeout = setTimeout(
-      () =>
-        resolve({
-          verdict: 'unknown',
-          provider: '<review-timeout>',
-          error: new Error(`UTXO classification exceeded ${UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}ms`)
-        }),
-      UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
-    )
+    timeout = setTimeout(() => {
+      const error = new Error(`UTXO classification exceeded ${UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}ms`)
+      resolve({ verdict: 'unknown', provider: '<review-timeout>', error })
+      cancel.abort(error)
+    }, UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
   })
   try {
     return await Promise.race([providerCall, timedClassification])
@@ -176,7 +175,8 @@ async function classifyWithDeadline(
  * first pass has drained, under the same deadline and concurrency. The second
  * pass covers only the first pass's unknowns, so the whole review takes at most
  * twice the single-pass bound. A retry can only replace an unknown verdict with
- * a provider's conclusive answer; it never manufactures spent evidence.
+ * a provider's conclusive answer; it never manufactures spent evidence. When
+ * the retry is still unknown, the first pass's status and error remain.
  */
 async function classifyCandidates(
   storage: StorageProvider,
@@ -204,7 +204,10 @@ async function classifyCandidates(
   )
   await mapWithConcurrency(retryIndexes, UTXO_PROVIDER_MAX_CONCURRENCY, async index => {
     const { output } = classifications[index]
-    classifications[index] = { output, status: await classifyWithDeadline(services, output) }
+    const status = await classifyWithDeadline(services, output)
+    // Keep the first pass's cause (for example, a provider's rate-limit error)
+    // unless the retry gives a conclusive answer.
+    if (status.verdict !== 'unknown') classifications[index] = { output, status }
   })
   return classifications
 }

@@ -11,7 +11,7 @@ import { Writer, toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { ServiceCollection, ServiceToCall } from './ServiceCollection'
 import { createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
 import { WalletToolboxWhatsOnChainConfig, WhatsOnChain } from './providers/WhatsOnChain'
-import { waitForWhatsOnChainPublicRate } from './providers/whatsOnChainPublicRate'
+import { waitForWhatsOnChainPublicRate, waitOrAbort } from './providers/whatsOnChainPublicRate'
 import { updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
 import { ARC } from './providers/ARC'
 import { Arcade } from './providers/Arcade'
@@ -44,7 +44,7 @@ import { Chain } from '../sdk/types'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
 import { ChaintracksChainTracker } from './chaintracker/ChaintracksChainTracker'
 import { WalletError } from '../sdk/WalletError'
-import { doubleSha256BE, sha256Hash, wait } from '../utility/utilityHelpers'
+import { doubleSha256BE, sha256Hash } from '../utility/utilityHelpers'
 import { TableOutput } from '../storage/schema/tables/TableOutput'
 import { asArray, asString } from '../utility/utilityHelpers.noBuffer'
 import { classifyOutputUtxo, requireConclusiveUtxo } from './classifyOutputUtxo'
@@ -142,7 +142,7 @@ export class Services implements WalletServices {
   private whatsOnChainConfig(): WalletToolboxWhatsOnChainConfig {
     const apiKey = this.options.whatsOnChainApiKey
     if (typeof apiKey === 'string' && apiKey.trim() !== '') return { apiKey }
-    return { apiKey, requestGate: () => waitForWhatsOnChainPublicRate() }
+    return { apiKey, requestGate: async signal => await waitForWhatsOnChainPublicRate(signal) }
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {
@@ -480,12 +480,17 @@ export class Services implements WalletServices {
     return requireConclusiveUtxo(await classifyOutputUtxo(this, output))
   }
 
+  /**
+   * @param signal optional cancellation. After it aborts, no further provider,
+   * retry round or retry wait starts, and the last result (an error) returns.
+   */
   async getUtxoStatus(
     output: string,
     outputFormat?: GetUtxoStatusOutputFormat,
     outpoint?: string,
     useNext?: boolean,
-    logger?: WalletLoggerInterface
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
   ): Promise<GetUtxoStatusResult> {
     validateScriptHash(output, outputFormat)
     const normalizedOutput = output.toLowerCase()
@@ -501,11 +506,22 @@ export class Services implements WalletServices {
     }
 
     logger?.group('services getUtxoStatus')
-    for (let retry = 0; retry < 2; retry++) {
+    for (let retry = 0; retry < 2 && signal?.aborted !== true; retry++) {
       r0 =
-        (await this.tryUtxoStatusProviders(services, normalizedOutput, outputFormat, normalizedOutpoint, logger)) ?? r0
+        (await this.tryUtxoStatusProviders(
+          services,
+          normalizedOutput,
+          outputFormat,
+          normalizedOutpoint,
+          logger,
+          signal
+        )) ?? r0
       if (r0.status === 'success') break
-      await wait(2000)
+      try {
+        await waitOrAbort(2000, signal)
+      } catch {
+        break
+      }
     }
     logger?.groupEnd()
     return r0
@@ -516,13 +532,16 @@ export class Services implements WalletServices {
     output: string,
     outputFormat: GetUtxoStatusOutputFormat | undefined,
     outpoint: string | undefined,
-    logger?: WalletLoggerInterface
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
   ): Promise<GetUtxoStatusResult | undefined> {
-    for (let tries = 0; tries < services.count; tries++) {
+    for (let tries = 0; tries < services.count && signal?.aborted !== true; tries++) {
       const stc = services.serviceToCall
       try {
         const r = validateUtxoStatusResult(
-          await stc.service(output, outputFormat, outpoint),
+          signal === undefined
+            ? await stc.service(output, outputFormat, outpoint)
+            : await stc.service(output, outputFormat, outpoint, signal),
           outpoint,
           stc.providerName
         )

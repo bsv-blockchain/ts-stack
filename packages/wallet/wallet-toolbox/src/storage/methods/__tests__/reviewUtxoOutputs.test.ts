@@ -1,5 +1,6 @@
 import { HttpClient, HttpClientResponse } from '@bsv/sdk'
 import { WERR_UTXO_REVIEW_INCONCLUSIVE } from '../../../sdk/WERR_errors'
+import { Services } from '../../../services/Services'
 import { WhatsOnChain } from '../../../services/providers/WhatsOnChain'
 import { MAX_UTXO_REVIEW_CANDIDATES, reviewUtxoOutputs, UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS } from '../reviewUtxoOutputs'
 
@@ -147,6 +148,27 @@ describe('reviewUtxoOutputs', () => {
       expect(spentLookups).toBe(2)
       expect(h.current.get(13).spendable).toBe(false)
       expect(h.current.get(14).spendable).toBe(true)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test('keeps the first-pass error when the retry is still unknown', async () => {
+    jest.useFakeTimers()
+    try {
+      const outputs = [output(16)]
+      const firstError = new Error('WoC getUtxoStatus remained rate limited (HTTP 429).')
+      let lookups = 0
+      const h = harness(outputs, () => {
+        lookups++
+        return lookups === 1 ? { name: 'WoC', status: 'error', details: [], error: firstError } : new Promise(() => {})
+      })
+      const pending = reviewUtxoOutputs(h.storage as any, auth, outputs)
+      await jest.advanceTimersByTimeAsync(UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+
+      const review = await pending
+      expect(lookups).toBe(2)
+      expect(review.classifications[0].status).toMatchObject({ verdict: 'unknown', provider: 'WoC', error: firstError })
     } finally {
       jest.useRealTimers()
     }
@@ -325,6 +347,31 @@ describe('reviewUtxoOutputs', () => {
       })
       expect(h.storage.updateOutput).not.toHaveBeenCalled()
       expect(h.current.get(25).spendable).toBe(true)
+    })
+
+    test('a lookup past its review deadline stops and sends no more requests', async () => {
+      jest.useFakeTimers()
+      // A real keyless Services: WhatsOnChain retries, Services rounds and the shared public-rate gate.
+      const services = new Services('main')
+      let requests = 0
+      const httpClient: HttpClient = {
+        async request<T>(): Promise<HttpClientResponse<T>> {
+          requests++
+          return rateLimited<T>()
+        }
+      }
+      Object.defineProperty(services.whatsonchain, 'httpClient', { value: httpClient })
+      const outputs = [output(26), output(27)]
+      const h = harness(outputs, () => undefined)
+      h.storage.getServices = () => services as any
+
+      const pending = reviewUtxoOutputs(h.storage as any, auth, outputs)
+      await jest.advanceTimersByTimeAsync(2 * UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+      await expect(pending).resolves.toMatchObject({ diagnostics: { checked: 2, unknown: 2, confirmedSpent: 0 } })
+
+      const requestsAtSettle = requests
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(requests).toBe(requestsAtSettle)
     })
   })
 })

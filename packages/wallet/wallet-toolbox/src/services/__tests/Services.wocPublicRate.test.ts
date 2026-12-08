@@ -1,6 +1,7 @@
 import { HttpClient, HttpClientResponse } from '@bsv/sdk'
 import { Services } from '../Services'
 import * as publicRate from '../providers/whatsOnChainPublicRate'
+import { WhatsOnChainServices } from '../chaintracker/chaintracks/Ingest/WhatsOnChainServices'
 
 const scriptHash = 'aa'.repeat(32)
 const txid = '44'.repeat(32)
@@ -58,6 +59,19 @@ describe('Services WhatsOnChain public-rate pacing', () => {
     expect(gate).not.toHaveBeenCalled()
   })
 
+  test('keyed ChainTracks requests keep their own spacing and skip the shared scheduler', async () => {
+    const shared = jest.spyOn(publicRate, 'waitForWhatsOnChainPublicRate')
+    const options = WhatsOnChainServices.createWhatsOnChainServicesOptions('main')
+    options.apiKey = 'configured-key'
+    options.minRequestIntervalMsecs = 0
+    const chainTracks = new WhatsOnChainServices(options)
+    const gate = (chainTracks.woc as unknown as { requestGate: () => Promise<void> }).requestGate
+
+    await gate()
+    await gate()
+    expect(shared).not.toHaveBeenCalled()
+  })
+
   test('the shared scheduler spaces request starts by the public interval', async () => {
     jest.useFakeTimers()
     const starts: number[] = []
@@ -73,5 +87,61 @@ describe('Services WhatsOnChain public-rate pacing', () => {
     expect(starts).toHaveLength(3)
     expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(publicRate.WOC_PUBLIC_MIN_REQUEST_INTERVAL_MSECS)
     expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(publicRate.WOC_PUBLIC_MIN_REQUEST_INTERVAL_MSECS)
+  })
+
+  test('a cancelled waiter passes its turn on without a request start', async () => {
+    jest.useFakeTimers()
+    const interval = publicRate.WOC_PUBLIC_MIN_REQUEST_INTERVAL_MSECS
+    // Move past any start time that earlier tests left in the shared scheduler.
+    await jest.advanceTimersByTimeAsync(5_000)
+    let firstStart = 0
+    const first = publicRate.waitForWhatsOnChainPublicRate().then(() => {
+      firstStart = Date.now()
+    })
+    await jest.advanceTimersByTimeAsync(0)
+    await first
+
+    const cancel = new AbortController()
+    const cancelled = publicRate.waitForWhatsOnChainPublicRate(cancel.signal).then(
+      () => 'started',
+      (error: unknown) => error
+    )
+    let nextStart = 0
+    const next = publicRate.waitForWhatsOnChainPublicRate().then(() => {
+      nextStart = Date.now()
+    })
+    const reason = new Error('review deadline')
+    cancel.abort(reason)
+    await jest.advanceTimersByTimeAsync(3 * interval)
+    await next
+
+    await expect(cancelled).resolves.toBe(reason)
+    // The next caller starts one interval after the first start, not two.
+    expect(nextStart - firstStart).toBeGreaterThanOrEqual(interval)
+    expect(nextStart - firstStart).toBeLessThan(2 * interval)
+    await expect(publicRate.waitForWhatsOnChainPublicRate(cancel.signal)).rejects.toBe(reason)
+  })
+
+  test('a ChainTracks interval of 0 does not shorten the shared floor', async () => {
+    jest.useFakeTimers()
+    const interval = publicRate.WOC_PUBLIC_MIN_REQUEST_INTERVAL_MSECS
+    await jest.advanceTimersByTimeAsync(5_000)
+    const options = WhatsOnChainServices.createWhatsOnChainServicesOptions('main')
+    options.minRequestIntervalMsecs = 0
+    const chainTracks = new WhatsOnChainServices(options)
+    const gate = (chainTracks.woc as unknown as { requestGate: () => Promise<void> }).requestGate
+
+    const starts: number[] = []
+    const all = Promise.all([
+      gate().then(() => starts.push(Date.now())),
+      publicRate.waitForWhatsOnChainPublicRate().then(() => starts.push(Date.now())),
+      gate().then(() => starts.push(Date.now()))
+    ])
+    await jest.advanceTimersByTimeAsync(4 * interval)
+    await all
+
+    starts.sort((a, b) => a - b)
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(interval)
+    expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(interval)
   })
 })

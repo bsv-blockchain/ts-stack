@@ -34,6 +34,7 @@ import {
   wocRateLimitBackoffMsecs,
   wocRetryAfterMsecs
 } from './whatsOnChainHelpers'
+import { throwIfWocAborted, waitOrAbort } from './whatsOnChainPublicRate'
 import { validateHeaderFormat, validateHeaderProofOfWork } from '../chaintracker/chaintracks/util/blockHeaderUtilities'
 import { normalizeTxid, validateMerklePathResult } from '../validateMerklePathResult'
 import { validateStatusForTxidsResult } from '../validateStatusForTxidsResult'
@@ -141,14 +142,17 @@ export function validateWocChainInfo(value: unknown, expectedChain: Chain): WocC
 }
 
 export interface WalletToolboxWhatsOnChainConfig extends WhatsOnChainConfig {
-  /** Optional request-start gate used by ChainTracks' shared public-rate scheduler. */
-  requestGate?: () => Promise<void>
+  /**
+   * Optional request-start gate, for example the shared keyless public-rate
+   * scheduler. A gate that receives an aborted `signal` rejects without a start.
+   */
+  requestGate?: (signal?: AbortSignal) => Promise<void>
   /** Whole-request deadline applied to every explorer call. Defaults to 30 seconds. */
   requestTimeoutMsecs?: number
 }
 
 export class WhatsOnChainNoServices extends SdkWhatsOnChain {
-  private readonly requestGate?: () => Promise<void>
+  private readonly requestGate?: (signal?: AbortSignal) => Promise<void>
 
   constructor(chain: Chain = 'main', config: WalletToolboxWhatsOnChainConfig = {}) {
     if (chain === 'mock') throw new Error("WhatsOnChain does not support 'mock' chain. Use MockServices directly.")
@@ -487,10 +491,15 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     throw new WERR_INTERNAL()
   }
 
+  /**
+   * @param signal optional cancellation. After it aborts, the lookup starts no
+   * further request, backoff or public-rate wait and returns an error result.
+   */
   async getUtxoStatus(
     output: string,
     outputFormat?: GetUtxoStatusOutputFormat,
-    outpoint?: string
+    outpoint?: string,
+    signal?: AbortSignal
   ): Promise<GetUtxoStatusResult> {
     const r: GetUtxoStatusResult = { name: 'WoC', status: 'error', error: new WERR_INTERNAL(), details: [] }
     const scriptHash = validateScriptHash(output, outputFormat)
@@ -499,11 +508,11 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     for (let retry = 0; retry <= WOC_RATE_LIMIT_RETRIES; retry++) {
       try {
-        await this.waitForPublicRequestStart()
+        await this.waitForPublicRequestStart(signal)
         const response = await this.request<WhatsOnChainUtxoStatus>(url, requestOptions)
         if (isWocRateLimited(response)) {
           if (retry < WOC_RATE_LIMIT_RETRIES) {
-            await wait(wocRateLimitBackoffMsecs(retry, wocRetryAfterMsecs(response)))
+            await waitOrAbort(wocRateLimitBackoffMsecs(retry, wocRetryAfterMsecs(response)), signal)
             continue
           }
           // Throttling says nothing about the output: report an error, never a verdict.
@@ -516,10 +525,19 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
         this.applyUtxoStatusResponse(r, response, scriptHash, outpoint)
         return r
       } catch (error_: unknown) {
+        if (signal?.aborted === true) return this.cancelledUtxoStatus(r)
         const shouldRetry = handleUtxoConnReset(r, error_, url, retry, WOC_RATE_LIMIT_RETRIES)
         if (!shouldRetry) return r
       }
     }
+    return r
+  }
+
+  private cancelledUtxoStatus(r: GetUtxoStatusResult): GetUtxoStatusResult {
+    r.status = 'error'
+    r.details = []
+    r.isUtxo = undefined
+    r.error = new WERR_INVALID_OPERATION('WoC getUtxoStatus was cancelled.')
     return r
   }
 
@@ -528,8 +546,9 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
    * configured, before each request start. A configured API key carries its
    * own allowance, so keyed lookups are not paced here.
    */
-  private async waitForPublicRequestStart(): Promise<void> {
-    if (this.requestGate != null && this.apiKey.trim() === '') await this.requestGate()
+  private async waitForPublicRequestStart(signal?: AbortSignal): Promise<void> {
+    throwIfWocAborted(signal)
+    if (this.requestGate != null && this.apiKey.trim() === '') await this.requestGate(signal)
   }
 
   private applyUtxoStatusResponse(
