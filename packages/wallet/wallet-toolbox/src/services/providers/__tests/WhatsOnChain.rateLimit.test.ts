@@ -130,6 +130,23 @@ describe('WhatsOnChain.getUtxoStatus under rate limiting', () => {
     expect(keyed.requests[0].options.headers).toMatchObject({ Authorization: 'configured-key' })
   })
 
+  test('does not start a request when cancellation occurs inside an injected gate', async () => {
+    const { httpClient, requests } = scripted([ok(unspentBody)])
+    let releaseGate!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve
+    })
+    const controller = new AbortController()
+    const woc = new WhatsOnChain('main', { httpClient, requestGate: async () => await gate }, {} as never)
+
+    const pending = woc.getUtxoStatus(scriptHash, 'hashBE', outpoint, controller.signal)
+    controller.abort()
+    releaseGate()
+
+    await expect(pending).resolves.toMatchObject({ status: 'error', isUtxo: undefined })
+    expect(requests).toHaveLength(0)
+  })
+
   test('a persistent 429 ends as an error, never as spent, even with an empty-result body', async () => {
     jest.useFakeTimers()
     const { httpClient, requests } = scripted([rateLimited()])

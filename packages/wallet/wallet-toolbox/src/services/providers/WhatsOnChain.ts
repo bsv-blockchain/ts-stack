@@ -549,6 +549,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
   private async waitForPublicRequestStart(signal?: AbortSignal): Promise<void> {
     throwIfWocAborted(signal)
     if (this.requestGate != null && this.apiKey.trim() === '') await this.requestGate(signal)
+    throwIfWocAborted(signal)
   }
 
   private applyUtxoStatusResponse(
