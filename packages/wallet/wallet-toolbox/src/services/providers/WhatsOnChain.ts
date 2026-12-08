@@ -27,8 +27,12 @@ import {
   handleScriptHashHistoryCatch,
   handleScriptHashHistoryResponse,
   handleUtxoConnReset,
+  isWocRateLimited,
   makeMerklePathNote,
-  ScriptHashHistoryResponse
+  ScriptHashHistoryResponse,
+  WOC_RATE_LIMIT_RETRIES,
+  wocRateLimitBackoffMsecs,
+  wocRetryAfterMsecs
 } from './whatsOnChainHelpers'
 import { validateHeaderFormat, validateHeaderProofOfWork } from '../chaintracker/chaintracks/util/blockHeaderUtilities'
 import { normalizeTxid, validateMerklePathResult } from '../validateMerklePathResult'
@@ -282,7 +286,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     for (let retry = 0; retry < 2; retry++) {
       const response = await this.request<string>(url, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }
@@ -405,7 +409,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     for (let retry = 0; retry < retryLimit; retry++) {
       try {
         const response = await this.request<string>(url, requestOptions)
-        if (response.statusText === 'Too Many Requests' && retry < 2) {
+        if (isWocRateLimited(response) && retry < 2) {
           r.notes!.push({ ...nn(), what: 'postRawTxRateLimit' })
           await wait(2000)
           continue
@@ -459,7 +463,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
         time: number
         currency: string
       }>(`${this.URL}/exchangerate`, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }
@@ -493,21 +497,39 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     const url = `${this.URL}/script/${scriptHash}/unspent/all`
     const requestOptions = { method: 'GET', headers: this.getHttpHeaders() }
 
-    for (let retry = 0; retry <= 2; retry++) {
+    for (let retry = 0; retry <= WOC_RATE_LIMIT_RETRIES; retry++) {
       try {
+        await this.waitForPublicRequestStart()
         const response = await this.request<WhatsOnChainUtxoStatus>(url, requestOptions)
-        if (response.statusText === 'Too Many Requests' && retry < 2) {
-          await wait(2000)
-          continue
+        if (isWocRateLimited(response)) {
+          if (retry < WOC_RATE_LIMIT_RETRIES) {
+            await wait(wocRateLimitBackoffMsecs(retry, wocRetryAfterMsecs(response)))
+            continue
+          }
+          // Throttling says nothing about the output: report an error, never a verdict.
+          r.status = 'error'
+          r.details = []
+          r.isUtxo = undefined
+          r.error = new WERR_INVALID_OPERATION('WoC getUtxoStatus remained rate limited (HTTP 429).')
+          return r
         }
         this.applyUtxoStatusResponse(r, response, scriptHash, outpoint)
         return r
       } catch (error_: unknown) {
-        const shouldRetry = handleUtxoConnReset(r, error_, url, retry, 2)
+        const shouldRetry = handleUtxoConnReset(r, error_, url, retry, WOC_RATE_LIMIT_RETRIES)
         if (!shouldRetry) return r
       }
     }
     return r
+  }
+
+  /**
+   * Keyless lookups wait on the shared public-rate scheduler, when one is
+   * configured, before each request start. A configured API key carries its
+   * own allowance, so keyed lookups are not paced here.
+   */
+  private async waitForPublicRequestStart(): Promise<void> {
+    if (this.requestGate != null && this.apiKey.trim() === '') await this.requestGate()
   }
 
   private applyUtxoStatusResponse(
@@ -714,7 +736,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     for (let retry = 0; retry < 2; retry++) {
       const response = await this.requestWithAnonymousAuthFallback<WocHeader>(url, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }
@@ -750,7 +772,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     for (let retry = 0; retry < 2; retry++) {
       const response = await this.requestWithAnonymousAuthFallback<WocChainInfo>(url, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }

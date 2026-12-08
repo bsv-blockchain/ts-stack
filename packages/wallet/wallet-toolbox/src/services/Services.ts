@@ -10,7 +10,8 @@ import {
 import { Writer, toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { ServiceCollection, ServiceToCall } from './ServiceCollection'
 import { createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
-import { WhatsOnChain } from './providers/WhatsOnChain'
+import { WalletToolboxWhatsOnChainConfig, WhatsOnChain } from './providers/WhatsOnChain'
+import { waitForWhatsOnChainPublicRate } from './providers/whatsOnChainPublicRate'
 import { updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
 import { ARC } from './providers/ARC'
 import { Arcade } from './providers/Arcade'
@@ -124,13 +125,24 @@ export class Services implements WalletServices {
     this.options = typeof optionsOrChain === 'string' ? Services.createDefaultOptions(this.chain) : optionsOrChain
     this.telemetry = new Telemetry(this.options.telemetry)
 
-    this.whatsonchain = new WhatsOnChain(this.chain, { apiKey: this.options.whatsOnChainApiKey }, this)
+    this.whatsonchain = new WhatsOnChain(this.chain, this.whatsOnChainConfig(), this)
 
     this.arcTaal = new ARC(this.options.arcUrl, this.options.arcConfig, 'arcTaal')
     const { hasBitails, hasWhatsOnChain } = this.configureOptionalProviders()
     this.initializeReadServices(hasBitails, hasWhatsOnChain)
     this.initializePostBeefServices(hasBitails, hasWhatsOnChain)
     this.initializeFiatRateServices()
+  }
+
+  /**
+   * Keyless WhatsOnChain traffic shares the process-wide public-rate scheduler
+   * with ChainTracks, so per-output lookups (UTXO review) stay within the
+   * public allowance. A configured API key is not paced.
+   */
+  private whatsOnChainConfig(): WalletToolboxWhatsOnChainConfig {
+    const apiKey = this.options.whatsOnChainApiKey
+    if (typeof apiKey === 'string' && apiKey.trim() !== '') return { apiKey }
+    return { apiKey, requestGate: () => waitForWhatsOnChainPublicRate() }
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {

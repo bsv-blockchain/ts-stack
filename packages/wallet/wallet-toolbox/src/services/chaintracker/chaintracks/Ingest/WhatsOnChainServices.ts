@@ -5,7 +5,7 @@ import { convertWocToBlockHeaderHex, WhatsOnChain, WocChainInfo, WocHeader } fro
 import { ChaintracksFetchApi } from '../Api/ChaintracksFetchApi'
 import { ChaintracksFetch } from '../util/ChaintracksFetch'
 import { HeightRange } from '../util/HeightRange'
-import { wait } from '../../../../utility/utilityHelpers'
+import { waitForWhatsOnChainPublicRate } from '../../../providers/whatsOnChainPublicRate'
 import { containsControlCharacter } from '../util/safeDiagnostic'
 
 const MAX_BLOCK_HEIGHT = 0x7fffffff
@@ -181,8 +181,6 @@ export class WhatsOnChainServices {
   static readonly chainInfoTime: Array<Date | undefined> = []
   static readonly chainInfoMsecs: number[] = []
   static readonly chainInfoPromise: Partial<Record<Chain, Promise<WocChainInfo>>> = {}
-  private static requestTail: Promise<void> = Promise.resolve()
-  private static nextRequestMsecs = 0
 
   chain: Chain
   woc: WhatsOnChain
@@ -363,19 +361,7 @@ export class WhatsOnChainServices {
   }
 
   private async waitForRateLimit(): Promise<void> {
-    let release!: () => void
-    const previous = WhatsOnChainServices.requestTail
-    WhatsOnChainServices.requestTail = new Promise<void>(resolve => {
-      release = resolve
-    })
-    await previous
-    try {
-      const delay = Math.max(0, WhatsOnChainServices.nextRequestMsecs - Date.now())
-      if (delay > 0) await wait(delay)
-      WhatsOnChainServices.nextRequestMsecs = Date.now() + this.options.minRequestIntervalMsecs!
-    } finally {
-      release()
-    }
+    await waitForWhatsOnChainPublicRate(this.options.minRequestIntervalMsecs)
   }
 }
 

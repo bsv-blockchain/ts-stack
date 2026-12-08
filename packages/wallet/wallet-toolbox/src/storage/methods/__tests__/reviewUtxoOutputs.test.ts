@@ -101,22 +101,66 @@ describe('reviewUtxoOutputs', () => {
     )
   })
 
-  test('bounds a hung provider call and reports timeout as unknown', async () => {
+  test('bounds a hung provider call to one retry and reports timeout as unknown', async () => {
     jest.useFakeTimers()
     try {
       const outputs = [output(8)]
-      const h = harness(outputs, () => new Promise(() => {}))
+      const lookups = jest.fn(() => new Promise(() => {}))
+      const h = harness(outputs, lookups)
       const pending = reviewUtxoOutputs(h.storage as any, auth, outputs)
 
+      // One deadline for the first pass and one for the single retry pass.
+      await jest.advanceTimersByTimeAsync(UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+      expect(lookups).toHaveBeenCalledTimes(2)
       await jest.advanceTimersByTimeAsync(UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
 
       await expect(pending).resolves.toMatchObject({
         diagnostics: { checked: 1, unknown: 1, confirmedSpent: 0 },
         classifications: [{ status: { provider: '<review-timeout>', verdict: 'unknown' } }]
       })
+      expect(lookups).toHaveBeenCalledTimes(2)
     } finally {
       jest.useRealTimers()
     }
+  })
+
+  test('retries a timed-out lookup once and releases on the conclusive second answer', async () => {
+    jest.useFakeTimers()
+    try {
+      const spent = output(13)
+      const unspent = output(14)
+      let spentLookups = 0
+      const h = harness([spent, unspent], candidate => {
+        if (candidate.outputId === 14) return { name: 'mock', status: 'success', details: [], isUtxo: true }
+        spentLookups++
+        return spentLookups === 1
+          ? new Promise(() => {})
+          : { name: 'mock', status: 'success', details: [], isUtxo: false }
+      })
+      const pending = reviewUtxoOutputs(h.storage as any, auth, [spent, unspent], 'atomic')
+
+      await jest.advanceTimersByTimeAsync(UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+
+      await expect(pending).resolves.toMatchObject({
+        diagnostics: { checked: 2, confirmedSpent: 1, confirmedUnspent: 1, unknown: 0, released: 1 }
+      })
+      expect(spentLookups).toBe(2)
+      expect(h.current.get(13).spendable).toBe(false)
+      expect(h.current.get(14).spendable).toBe(true)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test('does not retry unknowns caused by local preconditions', async () => {
+    const candidate = { ...output(15), lockingScript: [] }
+    const lookups = jest.fn()
+    const h = harness([candidate], lookups)
+
+    const review = await reviewUtxoOutputs(h.storage as any, auth, [candidate])
+
+    expect(review.classifications[0].status).toMatchObject({ verdict: 'unknown', provider: '<no-locking-script>' })
+    expect(lookups).not.toHaveBeenCalled()
   })
 
   test('rejects excessive, duplicate, foreign, or impossible candidates before provider work', async () => {
@@ -181,5 +225,106 @@ describe('reviewUtxoOutputs', () => {
     expect(released.diagnostics).toMatchObject({ confirmedSpent: 1, released: 1 })
     expect(h.current.get(11).spendable).toBe(false)
     expect(h.current.get(12).spendable).toBe(true)
+  })
+
+  describe('with a rate-limited WhatsOnChain provider', () => {
+    const scriptHash = 'aa'.repeat(32)
+    const entry = (candidate: any) => ({
+      height: 10,
+      tx_pos: candidate.vout,
+      tx_hash: candidate.txid,
+      value: candidate.satoshis,
+      isSpentInMempoolTx: false,
+      status: 'confirmed'
+    })
+    const rateLimited = <T>(): HttpClientResponse<T> => ({
+      ok: false,
+      status: 429,
+      statusText: '',
+      // An empty UTXO set: as a 200 this body would prove every outpoint spent.
+      data: { script: scriptHash, result: [], error: '' } as T
+    })
+
+    function wocHarness(outputs: any[], respond: (call: number) => 'throttle' | 'answer', unspentIds: number[]) {
+      let calls = 0
+      const httpClient: HttpClient = {
+        async request<T>(): Promise<HttpClientResponse<T>> {
+          calls++
+          if (respond(calls) === 'throttle') return rateLimited<T>()
+          const result = outputs.filter(candidate => unspentIds.includes(candidate.outputId)).map(entry)
+          return { ok: true, status: 200, statusText: 'OK', data: { script: scriptHash, result, error: '' } as T }
+        }
+      }
+      const woc = new WhatsOnChain('main', { httpClient, requestGate: async () => {} }, {} as never)
+      const h = harness(
+        outputs,
+        async candidate => await woc.getUtxoStatus(scriptHash, 'hashBE', `${candidate.txid}.${candidate.vout}`)
+      )
+      return { h, calls: () => calls }
+    }
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    test('a 429 followed by a 200 completes conclusively and releases only the spent output', async () => {
+      jest.useFakeTimers()
+      const spent = output(21)
+      const unspent = output(22)
+      const { h } = wocHarness([spent, unspent], call => (call === 1 ? 'throttle' : 'answer'), [22])
+
+      const pending = reviewUtxoOutputs(h.storage as any, auth, [spent, unspent], 'atomic')
+      await jest.advanceTimersByTimeAsync(UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+
+      await expect(pending).resolves.toMatchObject({
+        diagnostics: { checked: 2, confirmedSpent: 1, confirmedUnspent: 1, unknown: 0, released: 1 }
+      })
+      expect(h.current.get(21).spendable).toBe(false)
+      expect(h.current.get(22).spendable).toBe(true)
+    })
+
+    test('a persistent 429 stays unknown: atomic release refuses and changes nothing', async () => {
+      jest.useFakeTimers()
+      const outputs = [output(23), output(24)]
+      const { h, calls } = wocHarness(outputs, () => 'throttle', [])
+
+      const pending = reviewUtxoOutputs(h.storage as any, auth, outputs, 'atomic')
+      const settled = pending.then(
+        () => undefined,
+        (error: unknown) => error
+      )
+      await jest.advanceTimersByTimeAsync(4 * UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+
+      expect(await settled).toMatchObject({
+        name: 'WERR_UTXO_REVIEW_INCONCLUSIVE',
+        checked: 2,
+        confirmedSpent: 0,
+        unknown: 2
+      })
+      // Three throttled attempts per lookup, one lookup per pass, two passes.
+      expect(calls()).toBe(12)
+      expect(h.storage.transaction).not.toHaveBeenCalled()
+      expect(h.storage.updateOutput).not.toHaveBeenCalled()
+      expect(outputs.every(candidate => h.current.get(candidate.outputId).spendable)).toBe(true)
+      expect(h.storage.insertMonitorEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'InvalidChangeReleaseBlocked' })
+      )
+    })
+
+    test('a persistent 429 is never released in conclusive mode', async () => {
+      jest.useFakeTimers()
+      const outputs = [output(25)]
+      const { h } = wocHarness(outputs, () => 'throttle', [])
+
+      const pending = reviewUtxoOutputs(h.storage as any, auth, outputs, 'conclusive')
+      await jest.advanceTimersByTimeAsync(4 * UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+
+      await expect(pending).resolves.toMatchObject({
+        confirmedSpentOutputs: [],
+        diagnostics: { checked: 1, confirmedSpent: 0, unknown: 1, released: 0 }
+      })
+      expect(h.storage.updateOutput).not.toHaveBeenCalled()
+      expect(h.current.get(25).spendable).toBe(true)
+    })
   })
 })
