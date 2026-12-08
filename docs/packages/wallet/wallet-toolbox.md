@@ -6,7 +6,7 @@ domain: wallet
 npm: '@bsv/wallet-toolbox'
 version: '2.18.2'
 last_updated: '2026-12-07'
-last_verified: '2026-11-21'
+last_verified: '2026-12-07'
 review_cadence_days: 30
 status: stable
 tags: ['wallet', 'brc100']

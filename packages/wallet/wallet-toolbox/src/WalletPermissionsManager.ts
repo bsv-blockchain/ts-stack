@@ -6292,7 +6292,22 @@ export class WalletPermissionsManager implements WalletInterface {
     }
     for (const [key, active] of this.activeRequests) {
       if (origin !== undefined && active.request.originator !== origin) continue
-      if (types !== undefined && 'type' in active.request && !types.has(active.request.type)) continue
+      if (types !== undefined) {
+        if ('type' in active.request) {
+          if (!types.has(active.request.type)) continue
+        } else if ('protocols' in active.request.permissions) {
+          if (!types.has('protocol')) continue
+        } else {
+          const group = active.request.permissions
+          if (!(
+            (types.has('protocol') && (group.protocolPermissions?.length ?? 0) > 0) ||
+            (types.has('basket') && (group.basketAccess?.length ?? 0) > 0) ||
+            (types.has('certificate') && (group.certificateAccess?.length ?? 0) > 0) ||
+            (types.has('spending') && group.spendingAuthorization != null)
+          ))
+            continue
+        }
+      }
       const error = Object.assign(new Error('Permission session ended.'), { code: 'ERR_PERMISSION_DENIED' })
       for (const pending of active.pending) pending.reject(error)
       this.activeRequests.delete(key)
@@ -6445,7 +6460,7 @@ export class WalletPermissionsManager implements WalletInterface {
       case 'basket':
         return `basket:${normalizedOriginator}:${r.basket}`
       case 'certificate':
-        return `cert:${normalizedOriginator}:${!!r.privileged}:${r.certificate?.verifier}:${r.certificate?.certType}:${[...new Set(r.certificate?.fields ?? [])].sort().join('|')}`
+        return `cert:${normalizedOriginator}:${JSON.stringify([!!r.privileged, r.certificate?.verifier, r.certificate?.certType, [...new Set(r.certificate?.fields ?? [])].sort()])}`
       case 'spending':
         return `spend:${normalizedOriginator}:${r.spending?.satoshis}`
     }

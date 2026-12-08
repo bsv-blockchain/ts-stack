@@ -1065,6 +1065,34 @@ describe('external authorization lifecycle', () => {
     expect(authorize).toHaveBeenCalledTimes(1)
   })
 
+  it('asks the host separately for concurrent interactive payloads with a host-owned lifetime', async () => {
+    const answers: Array<(value: boolean) => void> = []
+    const authorize = jest.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          answers.push(resolve)
+        })
+    )
+    const module = new EcpmPermissionModule({
+      keyDeriver: new KeyDeriver(new PrivateKey(17)),
+      authorizationTTL: 0,
+      authorize
+    })
+    const first = module.handleRequest(
+      { ...request, args: { ...request.args, keyID: 'one', seekPermission: true } },
+      async () => ({})
+    )
+    const second = module.handleRequest(
+      { ...request, args: { ...request.args, keyID: 'two', seekPermission: true } },
+      async () => ({})
+    )
+    await Promise.resolve()
+    expect(authorize).toHaveBeenCalledTimes(2)
+    answers[0](true)
+    answers[1](true)
+    await Promise.all([first, second])
+  })
+
   it('does not join a pending consent when a no-prompt probe arrives', async () => {
     let answer!: (value: boolean) => void
     const authorize = jest.fn(

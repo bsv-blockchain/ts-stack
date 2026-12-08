@@ -6,7 +6,7 @@ domain: wallet
 npm: '@bsv/ecpm-permission-module'
 version: '0.2.0'
 last_updated: '2026-12-07'
-last_verified: '2026-11-20'
+last_verified: '2026-12-07'
 review_cadence_days: 30
 status: experimental
 tags: ['permissions', 'brc98', 'ecpm', 'cryptography']

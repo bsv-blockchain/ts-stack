@@ -142,7 +142,7 @@ describe('bounded wallet session permissions', () => {
     expect(individual).not.toHaveBeenCalled()
   })
 
-  it('preserves other apps when one originator is revoked, including cached PACT state', async () => {
+  it('preserves other apps when one originator is revoked', async () => {
     const { manager } = setup()
     const tokenLookup = jest.spyOn(manager as any, 'findProtocolToken')
     manager.bindCallback('onProtocolPermissionRequested', async request => {
@@ -249,6 +249,59 @@ describe('bounded wallet session permissions', () => {
     await expect(manager.ensureCertificateAccess({ ...certificate, seekPermission: false })).resolves.toBe(true)
   })
 
+  it('keeps distinct certificate field sets separate when names contain separators', async () => {
+    const { manager } = setup()
+    jest.spyOn(manager as any, 'findCertificateToken').mockResolvedValue(undefined)
+    manager.bindCallback('onCertificateAccessRequested', async request => {
+      await manager.grantPermission({ requestID: request.requestID, sessionDurationMs: 60_000 })
+    })
+    const certificate = {
+      originator: protocol.originator,
+      privileged: false,
+      verifier: 'verifier',
+      certType: 'poker-license',
+      fields: ['a|b', 'c'],
+      usageType: 'disclosure' as const
+    }
+    await expect(manager.ensureCertificateAccess(certificate)).resolves.toBe(true)
+    await expect(
+      manager.ensureCertificateAccess({ ...certificate, fields: ['a', 'b|c'], seekPermission: false })
+    ).rejects.toThrow()
+  })
+
+  it('keeps an unrelated grouped prompt pending during selective revocation', async () => {
+    const { manager } = setup()
+    jest.spyOn(manager, 'listBasketAccess').mockResolvedValue([])
+    jest.spyOn(manager as any, 'fetchManifestGroupPermissions').mockResolvedValue({
+      protocolPermissions: [{ protocolID: protocol.protocolID, counterparty: 'anyone', description: 'Signing' }]
+    })
+    let requestID = ''
+    let promptReady!: () => void
+    const ready = new Promise<void>(resolve => {
+      promptReady = resolve
+    })
+    manager.bindCallback('onGroupedPermissionRequested', request => {
+      requestID = request.requestID
+      promptReady()
+    })
+    const pending = manager.ensureProtocolPermission(protocol)
+    await ready
+    await manager.revokeAllForOriginator(protocol.originator, {
+      protocol: false,
+      basket: true,
+      certificate: false,
+      spending: false
+    })
+    await manager.grantGroupedPermission({
+      requestID,
+      granted: {
+        protocolPermissions: [{ protocolID: protocol.protocolID, counterparty: 'anyone', description: 'Signing' }]
+      },
+      sessionDurationMs: 60_000
+    })
+    await expect(pending).resolves.toBe(true)
+  })
+
   it('rejects mixed session and token lifetimes for grouped grants', async () => {
     const { manager } = setup()
     jest.spyOn(manager as any, 'fetchManifestGroupPermissions').mockResolvedValue({
@@ -284,5 +337,57 @@ describe('bounded wallet session permissions', () => {
       code: 'ERR_PERMISSION_DENIED'
     })
     expect(manager.listSessionPermissions()).toHaveLength(0)
+  })
+
+  it('invalidates cached peer consent on app revocation', async () => {
+    const { manager } = setup()
+    jest.spyOn(manager as any, 'fetchManifestPermissions').mockResolvedValue({
+      counterpartyPermissions: { protocols: [{ protocolName: 'poker peer' }] }
+    })
+    const hasProtocolPermission = jest.spyOn(manager, 'hasProtocolPermission').mockResolvedValue(true)
+    const hasPactEstablished = (manager as any).hasPactEstablished.bind(manager) as (
+      originator: string,
+      counterparty: string
+    ) => Promise<boolean>
+    await expect(hasPactEstablished('poker.example', 'peer-key')).resolves.toBe(true)
+    await expect(hasPactEstablished('poker.example', 'peer-key')).resolves.toBe(true)
+    expect(hasProtocolPermission).toHaveBeenCalledTimes(1)
+    manager.revokeSessionPermissions('poker.example')
+    await expect(hasPactEstablished('poker.example', 'peer-key')).resolves.toBe(true)
+    expect(hasProtocolPermission).toHaveBeenCalledTimes(2)
+  })
+
+  it('omits ambiguous level-2 declarations from a grouped session', async () => {
+    const { manager } = setup()
+    jest.spyOn(manager as any, 'fetchManifestGroupPermissions').mockResolvedValue({
+      protocolPermissions: [
+        { protocolID: [1, 'poker profile'], description: 'Profile' },
+        { protocolID: [2, 'poker peer'], description: 'Peer' }
+      ]
+    })
+    manager.bindCallback('onGroupedPermissionRequested', async request => {
+      expect(request.permissions.protocolPermissions).toHaveLength(1)
+      await manager.grantGroupedPermission({
+        requestID: request.requestID,
+        granted: request.permissions,
+        sessionDurationMs: 60_000
+      })
+    })
+    await expect(
+      manager.ensureProtocolPermission({
+        ...protocol,
+        protocolID: [1, 'poker profile'],
+        counterparty: 'self'
+      })
+    ).resolves.toBe(true)
+    expect(manager.listSessionPermissions()).toHaveLength(1)
+    await expect(
+      manager.ensureProtocolPermission({
+        ...protocol,
+        protocolID: [2, 'poker peer'],
+        counterparty: 'peer-key',
+        seekPermission: false
+      })
+    ).rejects.toThrow()
   })
 })

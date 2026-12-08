@@ -72,7 +72,7 @@ export class EcpmPermissionModule implements PermissionsModule {
   readonly #checkAuthorized: EcpmPermissionModuleOptions['checkAuthorized']
   readonly #authorizationTTL: number
   readonly #grants = new Map<string, number>()
-  readonly #pendingGrants = new Map<string, Promise<boolean>>()
+  readonly #pendingGrants = new Map<string | symbol, Promise<boolean>>()
   #authorizationEpoch = 0
 
   constructor(options: EcpmPermissionModuleOptions) {
@@ -320,7 +320,11 @@ export class EcpmPermissionModule implements PermissionsModule {
       throw new Error('ECPM: no authorization handler is configured')
     }
 
-    let pending = this.#pendingGrants.get(scope)
+    // Host-owned TTL=0 consent is per interactive request. A unique key keeps
+    // the bounded pending queue while preventing one payload from borrowing
+    // another payload's in-flight host decision.
+    const pendingKey = this.#authorizationTTL === 0 ? Symbol() : scope
+    let pending = this.#pendingGrants.get(pendingKey)
     if (pending == null) {
       if (this.#pendingGrants.size >= MAX_PENDING_GRANTS) {
         throw new Error('ECPM: authorization queue is full')
@@ -332,13 +336,13 @@ export class EcpmPermissionModule implements PermissionsModule {
         void pending.catch(() => {})
         throw new Error('ECPM: request invalidated by dispose')
       }
-      this.#pendingGrants.set(scope, pending)
+      this.#pendingGrants.set(pendingKey, pending)
     }
     let approved: boolean
     try {
       approved = await pending
     } finally {
-      if (this.#pendingGrants.get(scope) === pending) this.#pendingGrants.delete(scope)
+      if (this.#pendingGrants.get(pendingKey) === pending) this.#pendingGrants.delete(pendingKey)
     }
     if (authorizationEpoch !== this.#authorizationEpoch) {
       throw new Error('ECPM: request invalidated by dispose')
