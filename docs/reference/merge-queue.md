@@ -212,8 +212,13 @@ Keep `SONAR_CI_ENABLED=false`.
 
 Limits that an operator must know:
 
-- **Fork and Dependabot pull requests get no scan.** They receive no Actions
-  secrets. Their gate stays red until a maintainer pushes the branch to this
+- **Fork pull requests need a maintainer-dispatched scan.** They receive no
+  Actions secrets, so `ci.yml` cannot scan them and their gate times out. A
+  maintainer runs the `Sonar fork pull request scan` workflow from `main` for
+  the pull request, then reruns the whole CI run of the same head. See
+  [Scan a fork pull request](#scan-a-fork-pull-request).
+- **Dependabot pull requests get no scan.** They receive no Actions secrets.
+  Their gate stays red until a maintainer pushes the branch to this
   repository, or uses an explicitly authorized bypass.
 - **SonarJS 14.6 can miss taint results (SonarSource JS-2753).** The scanner
   logs `Failed to deserialize Protobuf message: Protocol message had invalid
@@ -254,6 +259,45 @@ change merged. Inspect the first queued PR after the merge as an operator.
 To return to Automatic Analysis, set `SONAR_EXACT_SCAN_ENABLED=false` and switch
 Automatic Analysis on. The gate then reads the Automatic Analysis result as it
 did before; no workflow change is necessary.
+
+### Scan a fork pull request
+
+The `Sonar fork pull request scan` workflow
+(`.github/workflows/sonar-fork-scan.yml`) scans the exact head of one open fork
+pull request to `main`. Only a user with write access can dispatch it. Review
+the pull request before you dispatch the scan, and dispatch it again after each
+new head commit:
+
+```bash
+gh workflow run sonar-fork-scan.yml --repo bsv-blockchain/ts-stack --ref main -f pull-request=<number>
+```
+
+When the scan passes, rerun the whole CI run of the same head. Do not rerun
+only the failed jobs, because a partial rerun keeps stale coverage evidence.
+`Quality gate — zero new Sonar findings` then finds the analysis and judges it
+as it judges a same-repository scan.
+
+The job holds the Sonar credential while it reads fork source, so it treats the
+fork tree as data:
+
+- It runs only scripts and scanner configuration from the verified `main`
+  checkout. A fork properties file could change the server address, the
+  Node.js executable or the issue exclusions, so the job deletes every
+  `sonar-project.properties` in the fork tree and copies the `main` file.
+- It installs nothing, builds nothing and runs no command from the fork tree.
+- It removes every symlink and every `node_modules` directory from the fork
+  tree before the scan. The repository tracks no symlinks, and a test keeps it
+  so. A symlink could point the scanner at a file outside the tree, such as
+  the scanner's own environment.
+- It confirms that the checked-out head is the SHA that the GitHub API reported.
+  A push between the two reads fails the job.
+- It passes the pull request key, the `owner:branch` label, the base and the
+  revision on the command line, as the queue scan does. Draft 1820 above
+  proves that a non-`pull_request` scan with these arguments reports on the
+  named pull request.
+
+The workflow runs the copy on `main`, so a pull request that changes it cannot
+prove the change. Qualify a change with a dispatch after it merges.
 
 ## Rollout and rollback
 

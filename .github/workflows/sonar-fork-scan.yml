@@ -1,0 +1,92 @@
+name: Sonar fork pull request scan
+
+# Fork pull requests receive no Actions secrets, so ci.yml cannot scan them and
+# their Sonar gate times out. A maintainer dispatches this workflow from main for
+# one open fork pull request. Only users with write access can dispatch it.
+#
+# The job reads fork source with the Sonar credential, so it never runs fork
+# code: it installs nothing, builds nothing and runs only scripts from the main
+# checkout. The scanner configuration also comes from main, because a scanned
+# properties file could change the server address or the Node.js executable.
+on:
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Number of the open fork pull request to scan
+        required: true
+        type: number
+
+permissions: {}
+
+concurrency:
+  group: sonar-fork-scan-${{ inputs.pull-request }}
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Sonar scan of a fork pull request head
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the main controller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: controller
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Verify the main controller checkout
+        env:
+          EXPECTED_CONTROLLER_SHA: ${{ github.sha }}
+        run: test "$(git -C controller rev-parse HEAD)" = "$EXPECTED_CONTROLLER_SHA"
+
+      - name: Use Node.js 24.x
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.22.1
+
+      - name: Resolve the exact fork pull request head
+        id: target
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ inputs.pull-request }}
+        run: node controller/scripts/sonar-fork-scan.mjs
+
+      # Full history gives the scanner the base branch for new-code detection.
+      - name: Check out the fork pull request head as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ steps.target.outputs.number }}/head
+          path: pull-request
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The repository tracks no symlinks. A fork symlink could point the
+      # scanner at a file outside the tree, such as its own environment.
+      - name: Pin the exact head and apply the main scanner configuration
+        env:
+          EXPECTED_HEAD_SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          test "$(git -C pull-request rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          find pull-request -path pull-request/.git -prune -o -type l -exec rm -f {} +
+          find pull-request -path pull-request/.git -prune -o -name node_modules -prune -exec rm -rf {} +
+          find pull-request -path pull-request/.git -prune -o -name sonar-project.properties -type f -exec rm -f {} +
+          cp controller/sonar-project.properties pull-request/sonar-project.properties
+
+      - name: Scan the fork pull request head
+        uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_SCANNER_JAVA_OPTS: -Xmx4g
+        with:
+          projectBaseDir: pull-request
+          # Command-line values override the properties file. The coverage
+          # exclusion matches the ci.yml pull request scan, which has no report.
+          args: >-
+            ${{ steps.target.outputs.arguments }}
+            -Dsonar.host.url=https://sonarcloud.io
+            -Dsonar.coverage.exclusions=**/*
