@@ -15,21 +15,17 @@ export function parseActionLabelPermission(
   if (!scoped && !legacy) return null
   const label = scoped?.[2] ?? legacy![1]
   const operation = scoped ? (scoped[1] as 'apply' | 'list') : 'both'
-  return {
-    label,
-    operation,
-    title:
-      operation === 'apply'
-        ? 'Add transaction labels'
-        : operation === 'list'
-          ? 'Read labeled history'
-          : 'Label access: apply and read',
-    description:
-      operation === 'apply'
-        ? `Add “${label}” to transactions the app creates.`
-        : operation === 'list'
-          ? `Read wallet transactions labeled “${label}”, including matching activity from other apps.`
-          : `Apply “${label}” to new transactions and read all matching wallet history. This existing grant covers both operations.`,
-    metadataProtocol: `action label ${label}`
+  let title: string
+  let description: string
+  if (operation === 'apply') {
+    title = 'Add transaction labels'
+    description = `Add “${label}” to transactions the app creates.`
+  } else if (operation === 'list') {
+    title = 'Read labeled history'
+    description = `Read wallet transactions labeled “${label}”, including matching activity from other apps.`
+  } else {
+    title = 'Label access: apply and read'
+    description = `Apply “${label}” to new transactions and read all matching wallet history. This existing grant covers both operations.`
   }
+  return { label, operation, title, description, metadataProtocol: `action label ${label}` }
 }

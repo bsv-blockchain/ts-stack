@@ -1472,41 +1472,7 @@ export class WalletPermissionsManager implements WalletInterface {
       this.validateGrantedPermissionsSubset(params.granted, requestedPermissions)
 
       if (params.sessionDurationMs !== undefined) {
-        if (params.expiry !== undefined) throw new Error('Choose one permission lifetime.')
-        this.validateSessionDuration(params.sessionDurationMs)
-        if (params.granted.spendingAuthorization != null)
-          throw new Error('Spending requires an explicit spending grant.')
-        if (
-          params.granted.protocolPermissions?.some(
-            p => p.protocolID[0] === 2 && (p.counterparty == null || p.counterparty === '')
-          )
-        ) {
-          throw new Error('Level-2 session grants require an explicit counterparty.')
-        }
-        const requests: PermissionRequest[] = [
-          ...(params.granted.protocolPermissions ?? []).map(p => ({
-            type: 'protocol' as const,
-            originator,
-            privileged: false,
-            protocolID: p.protocolID,
-            counterparty: p.protocolID[0] === 1 ? '' : (p.counterparty ?? 'self'),
-            reason: p.description
-          })),
-          ...(params.granted.basketAccess ?? []).map(b => ({
-            type: 'basket' as const,
-            originator,
-            basket: b.basket,
-            reason: b.description
-          })),
-          ...(params.granted.certificateAccess ?? []).map(c => ({
-            type: 'certificate' as const,
-            originator,
-            privileged: false,
-            certificate: { verifier: c.verifierPublicKey, certType: c.type, fields: c.fields },
-            reason: c.description
-          }))
-        ]
-        for (const request of requests) this.saveSessionPermission(request, params.sessionDurationMs)
+        this.saveGroupedSessionPermissions(originator, params.granted, params.sessionDurationMs, params.expiry)
         this.settleActiveGrant(params.requestID, matching, 'resolve', true)
         return
       }
@@ -1597,14 +1563,48 @@ export class WalletPermissionsManager implements WalletInterface {
     }
   }
 
-  /**
-   * Denies a previously requested grouped permission.
-   * @param requestID The ID of the request being denied.
-   */
-  /**
-   * Validates that every entry in `granted` was part of the original `requested` set.
-   * Throws an error on the first mismatch.
-   */
+  /** Saves an explicitly selected memory session without minting tokens. */
+  private saveGroupedSessionPermissions(
+    originator: string,
+    granted: Partial<GroupedPermissions>,
+    duration: number,
+    expiry?: number
+  ): void {
+    if (expiry !== undefined) throw new Error('Choose one permission lifetime.')
+    this.validateSessionDuration(duration)
+    if (granted.spendingAuthorization != null) throw new Error('Spending requires an explicit spending grant.')
+    if (
+      granted.protocolPermissions?.some(p => p.protocolID[0] === 2 && (p.counterparty == null || p.counterparty === ''))
+    ) {
+      throw new Error('Level-2 session grants require an explicit counterparty.')
+    }
+    const requests: PermissionRequest[] = [
+      ...(granted.protocolPermissions ?? []).map(p => ({
+        type: 'protocol' as const,
+        originator,
+        privileged: false,
+        protocolID: p.protocolID,
+        counterparty: p.protocolID[0] === 1 ? '' : (p.counterparty ?? 'self'),
+        reason: p.description
+      })),
+      ...(granted.basketAccess ?? []).map(b => ({
+        type: 'basket' as const,
+        originator,
+        basket: b.basket,
+        reason: b.description
+      })),
+      ...(granted.certificateAccess ?? []).map(c => ({
+        type: 'certificate' as const,
+        originator,
+        privileged: false,
+        certificate: { verifier: c.verifierPublicKey, certType: c.type, fields: c.fields },
+        reason: c.description
+      }))
+    ]
+    for (const request of requests) this.saveSessionPermission(request, duration)
+  }
+
+  /** Validates that every granted entry was part of the original request. */
   private validateGrantedPermissionsSubset(granted: Partial<GroupedPermissions>, requested: GroupedPermissions): void {
     if (granted.spendingAuthorization != null && requested.spendingAuthorization == null) {
       throw new Error('Granted spending authorization was not part of the original request.')
@@ -1652,6 +1652,7 @@ export class WalletPermissionsManager implements WalletInterface {
     for (const request of [...created, ...renewed]) this.markRecentGrant(request)
   }
 
+  /** Denies a previously requested grouped permission. */
   public denyGroupedPermission(requestID: string): Promise<void> {
     return promiseFromSync(() => {
       this.denyActiveRequest(requestID)
@@ -1804,7 +1805,7 @@ export class WalletPermissionsManager implements WalletInterface {
     counterparty: string
     reason?: string
     seekPermission?: boolean
-    moduleDetails?: PermissionRequest['moduleDetails']
+    moduleDetails?: NonNullable<PermissionRequest['moduleDetails']>
     usageType: 'signing' | 'encrypting' | 'hmac' | 'publicKey' | 'identityKey' | 'linkageRevelation' | 'generic'
   }): Promise<boolean> {
     const { normalized: normalizedOriginator, lookupValues } = this.prepareOriginator(originator)
@@ -6259,55 +6260,85 @@ export class WalletPermissionsManager implements WalletInterface {
 
   private revokeSessionPermissionsForTypes(originator?: string, types?: ReadonlySet<PermissionRequest['type']>): void {
     const origin = originator === undefined ? undefined : this.normalizeOriginator(originator)
+    this.clearRevokedPermissionCaches(origin, types)
+    this.clearRevokedPactCache(origin, types)
+    this.clearRevokedSessionGrants(origin, types)
+    this.rejectRevokedActiveRequests(origin, types)
+  }
+
+  private matchesRevokedCacheKey(
+    key: string,
+    origin: string | undefined,
+    types: ReadonlySet<PermissionRequest['type']> | undefined
+  ): boolean {
     const keyPrefixes: Array<[PermissionRequest['type'], string]> = [
       ['protocol', 'proto'],
       ['basket', 'basket'],
       ['certificate', 'cert'],
       ['spending', 'spend']
     ]
-    const matchesKey = (key: string): boolean =>
-      keyPrefixes.some(
-        ([type, prefix]) =>
-          (types === undefined || types.has(type)) &&
-          key.startsWith(origin === undefined ? `${prefix}:` : `${prefix}:${origin}:`)
-      )
+    for (const [type, prefix] of keyPrefixes) {
+      if (types !== undefined && !types.has(type)) continue
+      if (key.startsWith(origin === undefined ? `${prefix}:` : `${prefix}:${origin}:`)) return true
+    }
+    return false
+  }
+
+  private clearRevokedPermissionCaches(
+    origin: string | undefined,
+    types: ReadonlySet<PermissionRequest['type']> | undefined
+  ): void {
     for (const key of this.permissionCache.keys()) {
-      if (matchesKey(key)) this.permissionCache.delete(key)
+      if (this.matchesRevokedCacheKey(key, origin, types)) this.permissionCache.delete(key)
     }
     for (const key of this.recentGrants.keys()) {
-      if (matchesKey(key)) this.recentGrants.delete(key)
+      if (this.matchesRevokedCacheKey(key, origin, types)) this.recentGrants.delete(key)
     }
-    if (types === undefined || types.has('protocol')) {
-      for (const key of this.pactEstablishedCache.keys()) {
-        if (origin === undefined || key.startsWith(`${origin}:`)) this.pactEstablishedCache.delete(key)
-      }
+  }
+
+  private clearRevokedPactCache(
+    origin: string | undefined,
+    types: ReadonlySet<PermissionRequest['type']> | undefined
+  ): void {
+    if (types !== undefined && !types.has('protocol')) return
+    for (const key of this.pactEstablishedCache.keys()) {
+      if (origin === undefined || key.startsWith(`${origin}:`)) this.pactEstablishedCache.delete(key)
     }
+  }
+
+  private clearRevokedSessionGrants(
+    origin: string | undefined,
+    types: ReadonlySet<PermissionRequest['type']> | undefined
+  ): void {
     for (const [key, grant] of this.sessionPermissions) {
-      if (
-        (origin === undefined || grant.request.originator === origin) &&
-        (types === undefined || types.has(grant.request.type))
-      ) {
-        this.sessionPermissions.delete(key)
-      }
+      if (origin !== undefined && grant.request.originator !== origin) continue
+      if (types !== undefined && !types.has(grant.request.type)) continue
+      this.sessionPermissions.delete(key)
     }
+  }
+
+  private matchesRevokedActiveType(
+    request: PermissionRequest | { originator: string; permissions: GroupedPermissions | CounterpartyPermissions },
+    types: ReadonlySet<PermissionRequest['type']>
+  ): boolean {
+    if ('type' in request) return types.has(request.type)
+    if ('protocols' in request.permissions) return types.has('protocol')
+    const group = request.permissions
+    return (
+      (types.has('protocol') && (group.protocolPermissions?.length ?? 0) > 0) ||
+      (types.has('basket') && (group.basketAccess?.length ?? 0) > 0) ||
+      (types.has('certificate') && (group.certificateAccess?.length ?? 0) > 0) ||
+      (types.has('spending') && group.spendingAuthorization != null)
+    )
+  }
+
+  private rejectRevokedActiveRequests(
+    origin: string | undefined,
+    types: ReadonlySet<PermissionRequest['type']> | undefined
+  ): void {
     for (const [key, active] of this.activeRequests) {
       if (origin !== undefined && active.request.originator !== origin) continue
-      if (types !== undefined) {
-        if ('type' in active.request) {
-          if (!types.has(active.request.type)) continue
-        } else if ('protocols' in active.request.permissions) {
-          if (!types.has('protocol')) continue
-        } else {
-          const group = active.request.permissions
-          if (!(
-            (types.has('protocol') && (group.protocolPermissions?.length ?? 0) > 0) ||
-            (types.has('basket') && (group.basketAccess?.length ?? 0) > 0) ||
-            (types.has('certificate') && (group.certificateAccess?.length ?? 0) > 0) ||
-            (types.has('spending') && group.spendingAuthorization != null)
-          ))
-            continue
-        }
-      }
+      if (types !== undefined && !this.matchesRevokedActiveType(active.request, types)) continue
       const error = Object.assign(new Error('Permission session ended.'), { code: 'ERR_PERMISSION_DENIED' })
       for (const pending of active.pending) pending.reject(error)
       this.activeRequests.delete(key)
@@ -6460,7 +6491,7 @@ export class WalletPermissionsManager implements WalletInterface {
       case 'basket':
         return `basket:${normalizedOriginator}:${r.basket}`
       case 'certificate':
-        return `cert:${normalizedOriginator}:${JSON.stringify([!!r.privileged, r.certificate?.verifier, r.certificate?.certType, [...new Set(r.certificate?.fields ?? [])].sort()])}`
+        return `cert:${normalizedOriginator}:${JSON.stringify([!!r.privileged, r.certificate?.verifier, r.certificate?.certType, [...new Set(r.certificate?.fields ?? [])].sort((a, b) => a.localeCompare(b))])}`
       case 'spending':
         return `spend:${normalizedOriginator}:${r.spending?.satoshis}`
     }
