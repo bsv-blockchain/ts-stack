@@ -1,15 +1,7 @@
 import { hash160, hash256, sha256 } from '@bsv/sdk/primitives/Hash'
-import {
-  BigNumber,
-  Curve,
-  ECDSA,
-  Point,
-  Signature,
-  TransactionSignature
-} from '@bsv/sdk/primitives'
 import type PrivateKey from '@bsv/sdk/primitives/PrivateKey'
-import { toArray, toHex } from '@bsv/sdk/primitives/utils'
-import { LockingScript, UnlockingScript } from '@bsv/sdk/script'
+import { UnlockingScript } from '@bsv/sdk/script'
+import type { LockingScript } from '@bsv/sdk/script'
 import type Script from '@bsv/sdk/script/Script'
 import type ScriptTemplate from '@bsv/sdk/script/ScriptTemplate'
 import type Transaction from '@bsv/sdk/transaction/Transaction'
@@ -20,6 +12,20 @@ import {
   SPHINCS_WALLET_TEMPLATE_BYTE_LENGTH,
   SPHINCS_WALLET_TEMPLATE_SHA256
 } from './SPHINCSWallet.artifact.js'
+import {
+  HASH_LENGTH,
+  SIGHASH_ALL_FORKID,
+  bakeTwoSlots,
+  canonicalChecksigSignature,
+  compressedPublicKey,
+  equalBytes,
+  readTwoSlots,
+  requireAllForkidPreimage,
+  templateLoader,
+  toBytes,
+  validateTwoSlotScript
+} from './hybrid-ecdsa-lock.js'
+import type { PrecompiledTwoSlotLock } from './hybrid-ecdsa-lock.js'
 import { boundPreimage, resolveBoundSource } from './signing-context.js'
 import { SLH_SHA2_128s, slhKeygen, slhSign, slhVerify } from './SlhDsa.js'
 
@@ -35,9 +41,9 @@ export const SLHDSA_SECRET_KEY_LENGTH = 4 * SLHDSA_N
 export const SLHDSA_SIGNATURE_LENGTH = 7856
 
 /**
- * Derives an SLH-DSA-SHA2-128s key pair from three secret 16-byte seeds:
- * SK.seed, SK.prf and PK.seed (FIPS 205 Algorithm 18). PK.seed is published
- * as the first half of the public key. This computes the top XMSS tree, so it
+ * Derives an SLH-DSA-SHA2-128s key pair from three 16-byte seeds (FIPS 205
+ * Algorithm 18). SK.seed and SK.prf are secret. PK.seed is public: it is the
+ * first half of the public key. This computes the top XMSS tree, so it
  * runs about 290,000 SHA-256 operations.
  */
 export function slhDsaKeyPair(
@@ -132,18 +138,19 @@ export interface SPHINCSWalletUnlockingParts {
   slhDsaPublicKey: SPHINCSWalletBytes
 }
 
-const SIGHASH_ALL_FORKID = TransactionSignature.SIGHASH_ALL | TransactionSignature.SIGHASH_FORKID
-const HASH_LENGTH = 20
 const BAKED_SCRIPT_BYTE_LENGTH = SPHINCS_WALLET_TEMPLATE_BYTE_LENGTH + 2 * HASH_LENGTH
-// The first slot grows by 20 bytes, so the second slot moves by the same amount.
-const BAKED_SLHDSA_SLOT_OFFSET = SPHINCS_WALLET_SLHDSA_SLOT_OFFSET + HASH_LENGTH
 // PUSHDATA2 + 7,856 | push 32 | push <= 73 (72-byte low-S DER + flag) | push 33
 const MAX_UNLOCKING_SCRIPT_LENGTH =
   3 + SLHDSA_SIGNATURE_LENGTH + 1 + SLHDSA_PUBLIC_KEY_LENGTH + 1 + 73 + 1 + 33
-const CURVE_ORDER = new Curve().n
-const HALF_CURVE_ORDER = CURVE_ORDER.ushrn(1)
-
-let templateBytes: Uint8Array | undefined
+const LOCK: PrecompiledTwoSlotLock = {
+  name: 'SPHINCSWallet',
+  base64: SPHINCS_WALLET_TEMPLATE_BASE64,
+  byteLength: SPHINCS_WALLET_TEMPLATE_BYTE_LENGTH,
+  sha256: SPHINCS_WALLET_TEMPLATE_SHA256,
+  firstSlotOffset: SPHINCS_WALLET_ECDSA_SLOT_OFFSET,
+  secondSlotOffset: SPHINCS_WALLET_SLHDSA_SLOT_OFFSET
+}
+const loadTemplateBytes = templateLoader(LOCK)
 
 /**
  * Hybrid ECDSA + SLH-DSA-SHA2-128s output from the Runar SPHINCSWallet contract.
@@ -183,23 +190,7 @@ export class SPHINCSWallet implements ScriptTemplate {
   ): LockingScript {
     const ecdsaHash = toBytes(ecdsaPublicKeyHash, 'ECDSA public key hash', HASH_LENGTH)
     const slhHash = toBytes(slhDsaPublicKeyHash, 'SLH-DSA public key hash', HASH_LENGTH)
-    const template = loadTemplateBytes()
-    const output = new Uint8Array(BAKED_SCRIPT_BYTE_LENGTH)
-    let sourceOffset = 0
-    let outputOffset = 0
-    for (const [slotOffset, value] of [
-      [SPHINCS_WALLET_ECDSA_SLOT_OFFSET, ecdsaHash],
-      [SPHINCS_WALLET_SLHDSA_SLOT_OFFSET, slhHash]
-    ] as const) {
-      output.set(template.subarray(sourceOffset, slotOffset), outputOffset)
-      outputOffset += slotOffset - sourceOffset
-      output[outputOffset++] = HASH_LENGTH
-      output.set(value, outputOffset)
-      outputOffset += HASH_LENGTH
-      sourceOffset = slotOffset + 1
-    }
-    output.set(template.subarray(sourceOffset), outputOffset)
-    return new LockingScript([], output, undefined, false)
+    return bakeTwoSlots(LOCK, loadTemplateBytes(), ecdsaHash, slhHash)
   }
 
   /**
@@ -210,15 +201,11 @@ export class SPHINCSWallet implements ScriptTemplate {
     ecdsaPublicKeyHash: number[]
     slhDsaPublicKeyHash: number[]
   } {
-    const bytes = validateLockingScript(lockingScript)
-    return {
-      ecdsaPublicKeyHash: Array.from(
-        bytes.subarray(SPHINCS_WALLET_ECDSA_SLOT_OFFSET + 1, SPHINCS_WALLET_ECDSA_SLOT_OFFSET + 21)
-      ),
-      slhDsaPublicKeyHash: Array.from(
-        bytes.subarray(BAKED_SLHDSA_SLOT_OFFSET + 1, BAKED_SLHDSA_SLOT_OFFSET + 21)
-      )
-    }
+    const [ecdsaPublicKeyHash, slhDsaPublicKeyHash] = readTwoSlots(
+      LOCK,
+      validateLockingScript(lockingScript)
+    )
+    return { ecdsaPublicKeyHash, slhDsaPublicKeyHash }
   }
 
   /** True if `lockingScript` is this template with any two commitments. */
@@ -290,14 +277,7 @@ export class SPHINCSWallet implements ScriptTemplate {
     ecdsaPublicKey: SPHINCSWalletBytes
   ): number[] {
     const preimageBytes = toBytes(preimage, 'sighash preimage')
-    // The signature carries the SIGHASH_ALL | FORKID byte, so the preimage must
-    // commit to the same scope; its last four bytes are the scope, little-endian.
-    if (
-      preimageBytes.length < 4 ||
-      !equalBytes(preimageBytes.slice(-4), [SIGHASH_ALL_FORKID, 0, 0, 0])
-    ) {
-      throw new Error('Sighash preimage scope must be SIGHASH_ALL | FORKID')
-    }
+    requireAllForkidPreimage(preimageBytes)
     return canonicalChecksigSignature(
       toBytes(derSignature, 'ECDSA signature'),
       hash256(preimageBytes),
@@ -367,101 +347,6 @@ export class SPHINCSWallet implements ScriptTemplate {
   }
 }
 
-/**
- * Parses a DER signature, normalizes it to low-S, verifies it against the
- * digest, and returns the OP_CHECKSIG bytes with SIGHASH_ALL | FORKID.
- */
-function canonicalChecksigSignature(
-  der: number[],
-  digest: number[],
-  publicKey: number[]
-): number[] {
-  let parsed: Signature
-  try {
-    parsed = Signature.fromDER(der)
-  } catch (error) {
-    throw new Error('ECDSA signer must return a DER signature', { cause: error })
-  }
-  const s = parsed.s.cmp(HALF_CURVE_ORDER) > 0 ? CURVE_ORDER.sub(parsed.s) : parsed.s
-  const signature = new TransactionSignature(parsed.r, s, SIGHASH_ALL_FORKID)
-  if (!ECDSA.verify(new BigNumber(digest), signature, Point.fromDER(publicKey))) {
-    throw new Error('ECDSA signature does not verify for the transaction digest')
-  }
-  return signature.toChecksigFormat()
-}
-
-function toBytes(value: SPHINCSWalletBytes, label: string, length?: number): number[] {
-  const bytes = typeof value === 'string' ? toArray(value, 'hex') : Array.from(value)
-  if (bytes.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
-    throw new Error(`${label} must contain only bytes`)
-  }
-  if (length != null && bytes.length !== length) {
-    throw new Error(`${label} must be ${length} bytes`)
-  }
-  return bytes
-}
-
-function compressedPublicKey(value: SPHINCSWalletBytes): number[] {
-  const bytes = toBytes(value, 'ECDSA public key', 33)
-  if (bytes[0] !== 0x02 && bytes[0] !== 0x03) {
-    throw new Error('ECDSA public key must use compressed secp256k1 encoding')
-  }
-  return bytes
-}
-
-function loadTemplateBytes(): Uint8Array {
-  if (templateBytes !== undefined) return templateBytes
-  const bytes = Uint8Array.from(toArray(SPHINCS_WALLET_TEMPLATE_BASE64, 'base64'))
-  if (bytes.length !== SPHINCS_WALLET_TEMPLATE_BYTE_LENGTH) {
-    throw new Error(
-      `SPHINCSWallet artifact length mismatch: expected ${SPHINCS_WALLET_TEMPLATE_BYTE_LENGTH}`
-    )
-  }
-  if (toHex(sha256(bytes)) !== SPHINCS_WALLET_TEMPLATE_SHA256) {
-    throw new Error('SPHINCSWallet artifact checksum mismatch')
-  }
-  if (
-    bytes[SPHINCS_WALLET_ECDSA_SLOT_OFFSET] !== 0 ||
-    bytes[SPHINCS_WALLET_SLHDSA_SLOT_OFFSET] !== 0
-  ) {
-    throw new Error('SPHINCSWallet artifact constructor slots are invalid')
-  }
-  templateBytes = bytes
-  return bytes
-}
-
 function validateLockingScript(lockingScript: Script): Uint8Array {
-  const bytes = lockingScript.toUint8Array()
-  if (bytes.length !== BAKED_SCRIPT_BYTE_LENGTH) {
-    throw new Error(`SPHINCSWallet locking script must be ${BAKED_SCRIPT_BYTE_LENGTH} bytes`)
-  }
-  const template = loadTemplateBytes()
-  if (
-    bytes[SPHINCS_WALLET_ECDSA_SLOT_OFFSET] !== HASH_LENGTH ||
-    bytes[BAKED_SLHDSA_SLOT_OFFSET] !== HASH_LENGTH ||
-    !equalBytes(
-      bytes.subarray(0, SPHINCS_WALLET_ECDSA_SLOT_OFFSET),
-      template.subarray(0, SPHINCS_WALLET_ECDSA_SLOT_OFFSET)
-    ) ||
-    !equalBytes(
-      bytes.subarray(SPHINCS_WALLET_ECDSA_SLOT_OFFSET + 21, BAKED_SLHDSA_SLOT_OFFSET),
-      template.subarray(SPHINCS_WALLET_ECDSA_SLOT_OFFSET + 1, SPHINCS_WALLET_SLHDSA_SLOT_OFFSET)
-    ) ||
-    !equalBytes(
-      bytes.subarray(BAKED_SLHDSA_SLOT_OFFSET + 21),
-      template.subarray(SPHINCS_WALLET_SLHDSA_SLOT_OFFSET + 1)
-    )
-  ) {
-    throw new Error('SPHINCSWallet locking script structure is invalid')
-  }
-  return bytes
-}
-
-function equalBytes(left: ArrayLike<number>, right: ArrayLike<number>): boolean {
-  let difference = Number(left.length !== right.length)
-  const sharedLength = Math.min(left.length, right.length)
-  for (let index = 0; index < sharedLength; index++) {
-    difference |= left[index]! ^ right[index]!
-  }
-  return difference === 0
+  return validateTwoSlotScript(LOCK, loadTemplateBytes(), lockingScript)
 }

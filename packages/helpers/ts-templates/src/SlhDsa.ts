@@ -7,8 +7,9 @@
  * Ported from the MIT-licensed Runar reference implementation
  * (packages/runar-testing/src/crypto/slh-dsa.ts, commit
  * f906b348a244c953f98212ce98e3515813afa278). The only changes are SHA-256 and
- * HMAC-SHA-256 from @bsv/sdk in place of node:crypto, a required key seed, and
- * the removal of a debug helper. Signing uses opt_rand = PK.seed, the
+ * HMAC-SHA-256 from @bsv/sdk in place of node:crypto, a required key seed, only
+ * the SLH-DSA-SHA2-128s parameter set (the other five sets are removed), and the
+ * removal of a debug helper. Signing uses opt_rand = PK.seed, the
  * deterministic variant of FIPS 205.
  */
 

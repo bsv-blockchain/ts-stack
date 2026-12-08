@@ -1,15 +1,8 @@
 import { hash160, hash256, sha256 } from '@bsv/sdk/primitives/Hash'
-import {
-  BigNumber,
-  Curve,
-  ECDSA,
-  Point,
-  Signature,
-  TransactionSignature
-} from '@bsv/sdk/primitives'
 import type PrivateKey from '@bsv/sdk/primitives/PrivateKey'
-import { toArray, toHex } from '@bsv/sdk/primitives/utils'
-import { LockingScript, UnlockingScript } from '@bsv/sdk/script'
+import { toHex } from '@bsv/sdk/primitives/utils'
+import { UnlockingScript } from '@bsv/sdk/script'
+import type { LockingScript } from '@bsv/sdk/script'
 import type Script from '@bsv/sdk/script/Script'
 import type ScriptTemplate from '@bsv/sdk/script/ScriptTemplate'
 import type Transaction from '@bsv/sdk/transaction/Transaction'
@@ -20,6 +13,20 @@ import {
   PQ_WALLET_TEMPLATE_SHA256,
   PQ_WALLET_WOTS_SLOT_OFFSET
 } from './PostQuantumWallet.artifact.js'
+import {
+  HASH_LENGTH,
+  SIGHASH_ALL_FORKID,
+  bakeTwoSlots,
+  canonicalChecksigSignature,
+  compressedPublicKey,
+  equalBytes,
+  readTwoSlots,
+  requireAllForkidPreimage,
+  templateLoader,
+  toBytes,
+  validateTwoSlotScript
+} from './hybrid-ecdsa-lock.js'
+import type { PrecompiledTwoSlotLock } from './hybrid-ecdsa-lock.js'
 import { boundPreimage, resolveBoundSource } from './signing-context.js'
 import {
   WOTS_PLUS_PUBLIC_KEY_LENGTH,
@@ -90,17 +97,18 @@ export interface PostQuantumWalletUnlockingParts {
   wotsPublicKey: PostQuantumWalletBytes
 }
 
-const SIGHASH_ALL_FORKID = TransactionSignature.SIGHASH_ALL | TransactionSignature.SIGHASH_FORKID
-const HASH_LENGTH = 20
 const BAKED_SCRIPT_BYTE_LENGTH = PQ_WALLET_TEMPLATE_BYTE_LENGTH + 2 * HASH_LENGTH
-// The first slot grows by 20 bytes, so the second slot moves by the same amount.
-const BAKED_WOTS_SLOT_OFFSET = PQ_WALLET_WOTS_SLOT_OFFSET + HASH_LENGTH
 // PUSHDATA2 + 2,144 | push 64 | push <= 73 (72-byte low-S DER + flag) | push 33
 const MAX_UNLOCKING_SCRIPT_LENGTH = 3 + WOTS_PLUS_SIGNATURE_LENGTH + 1 + 64 + 1 + 73 + 1 + 33
-const CURVE_ORDER = new Curve().n
-const HALF_CURVE_ORDER = CURVE_ORDER.ushrn(1)
-
-let templateBytes: Uint8Array | undefined
+const LOCK: PrecompiledTwoSlotLock = {
+  name: 'PostQuantumWallet',
+  base64: PQ_WALLET_TEMPLATE_BASE64,
+  byteLength: PQ_WALLET_TEMPLATE_BYTE_LENGTH,
+  sha256: PQ_WALLET_TEMPLATE_SHA256,
+  firstSlotOffset: PQ_WALLET_ECDSA_SLOT_OFFSET,
+  secondSlotOffset: PQ_WALLET_WOTS_SLOT_OFFSET
+}
+const loadTemplateBytes = templateLoader(LOCK)
 
 /**
  * Hybrid ECDSA + WOTS+ output from the Runar PostQuantumWallet contract.
@@ -136,23 +144,7 @@ export class PostQuantumWallet implements ScriptTemplate {
   ): LockingScript {
     const ecdsaHash = toBytes(ecdsaPublicKeyHash, 'ECDSA public key hash', HASH_LENGTH)
     const wotsHash = toBytes(wotsPublicKeyHash, 'WOTS+ public key hash', HASH_LENGTH)
-    const template = loadTemplateBytes()
-    const output = new Uint8Array(BAKED_SCRIPT_BYTE_LENGTH)
-    let sourceOffset = 0
-    let outputOffset = 0
-    for (const [slotOffset, value] of [
-      [PQ_WALLET_ECDSA_SLOT_OFFSET, ecdsaHash],
-      [PQ_WALLET_WOTS_SLOT_OFFSET, wotsHash]
-    ] as const) {
-      output.set(template.subarray(sourceOffset, slotOffset), outputOffset)
-      outputOffset += slotOffset - sourceOffset
-      output[outputOffset++] = HASH_LENGTH
-      output.set(value, outputOffset)
-      outputOffset += HASH_LENGTH
-      sourceOffset = slotOffset + 1
-    }
-    output.set(template.subarray(sourceOffset), outputOffset)
-    return new LockingScript([], output, undefined, false)
+    return bakeTwoSlots(LOCK, loadTemplateBytes(), ecdsaHash, wotsHash)
   }
 
   /**
@@ -163,15 +155,11 @@ export class PostQuantumWallet implements ScriptTemplate {
     ecdsaPublicKeyHash: number[]
     wotsPublicKeyHash: number[]
   } {
-    const bytes = validateLockingScript(lockingScript)
-    return {
-      ecdsaPublicKeyHash: Array.from(
-        bytes.subarray(PQ_WALLET_ECDSA_SLOT_OFFSET + 1, PQ_WALLET_ECDSA_SLOT_OFFSET + 21)
-      ),
-      wotsPublicKeyHash: Array.from(
-        bytes.subarray(BAKED_WOTS_SLOT_OFFSET + 1, BAKED_WOTS_SLOT_OFFSET + 21)
-      )
-    }
+    const [ecdsaPublicKeyHash, wotsPublicKeyHash] = readTwoSlots(
+      LOCK,
+      validateLockingScript(lockingScript)
+    )
+    return { ecdsaPublicKeyHash, wotsPublicKeyHash }
   }
 
   /** True if `lockingScript` is this template with any two commitments. */
@@ -243,14 +231,7 @@ export class PostQuantumWallet implements ScriptTemplate {
     ecdsaPublicKey: PostQuantumWalletBytes
   ): number[] {
     const preimageBytes = toBytes(preimage, 'sighash preimage')
-    // The signature carries the SIGHASH_ALL | FORKID byte, so the preimage must
-    // commit to the same scope; its last four bytes are the scope, little-endian.
-    if (
-      preimageBytes.length < 4 ||
-      !equalBytes(preimageBytes.slice(-4), [SIGHASH_ALL_FORKID, 0, 0, 0])
-    ) {
-      throw new Error('Sighash preimage scope must be SIGHASH_ALL | FORKID')
-    }
+    requireAllForkidPreimage(preimageBytes)
     return canonicalChecksigSignature(
       toBytes(derSignature, 'ECDSA signature'),
       hash256(preimageBytes),
@@ -370,98 +351,6 @@ export class PostQuantumWallet implements ScriptTemplate {
   }
 }
 
-/**
- * Parses a DER signature, normalizes it to low-S, verifies it against the
- * digest, and returns the OP_CHECKSIG bytes with SIGHASH_ALL | FORKID.
- */
-function canonicalChecksigSignature(
-  der: number[],
-  digest: number[],
-  publicKey: number[]
-): number[] {
-  let parsed: Signature
-  try {
-    parsed = Signature.fromDER(der)
-  } catch (error) {
-    throw new Error('ECDSA signer must return a DER signature', { cause: error })
-  }
-  const s = parsed.s.cmp(HALF_CURVE_ORDER) > 0 ? CURVE_ORDER.sub(parsed.s) : parsed.s
-  const signature = new TransactionSignature(parsed.r, s, SIGHASH_ALL_FORKID)
-  if (!ECDSA.verify(new BigNumber(digest), signature, Point.fromDER(publicKey))) {
-    throw new Error('ECDSA signature does not verify for the transaction digest')
-  }
-  return signature.toChecksigFormat()
-}
-
-function toBytes(value: PostQuantumWalletBytes, label: string, length?: number): number[] {
-  const bytes = typeof value === 'string' ? toArray(value, 'hex') : Array.from(value)
-  if (bytes.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
-    throw new Error(`${label} must contain only bytes`)
-  }
-  if (length != null && bytes.length !== length) {
-    throw new Error(`${label} must be ${length} bytes`)
-  }
-  return bytes
-}
-
-function compressedPublicKey(value: PostQuantumWalletBytes): number[] {
-  const bytes = toBytes(value, 'ECDSA public key', 33)
-  if (bytes[0] !== 0x02 && bytes[0] !== 0x03) {
-    throw new Error('ECDSA public key must use compressed secp256k1 encoding')
-  }
-  return bytes
-}
-
-function loadTemplateBytes(): Uint8Array {
-  if (templateBytes !== undefined) return templateBytes
-  const bytes = Uint8Array.from(toArray(PQ_WALLET_TEMPLATE_BASE64, 'base64'))
-  if (bytes.length !== PQ_WALLET_TEMPLATE_BYTE_LENGTH) {
-    throw new Error(
-      `PostQuantumWallet artifact length mismatch: expected ${PQ_WALLET_TEMPLATE_BYTE_LENGTH}`
-    )
-  }
-  if (toHex(sha256(bytes)) !== PQ_WALLET_TEMPLATE_SHA256) {
-    throw new Error('PostQuantumWallet artifact checksum mismatch')
-  }
-  if (bytes[PQ_WALLET_ECDSA_SLOT_OFFSET] !== 0 || bytes[PQ_WALLET_WOTS_SLOT_OFFSET] !== 0) {
-    throw new Error('PostQuantumWallet artifact constructor slots are invalid')
-  }
-  templateBytes = bytes
-  return bytes
-}
-
 function validateLockingScript(lockingScript: Script): Uint8Array {
-  const bytes = lockingScript.toUint8Array()
-  if (bytes.length !== BAKED_SCRIPT_BYTE_LENGTH) {
-    throw new Error(`PostQuantumWallet locking script must be ${BAKED_SCRIPT_BYTE_LENGTH} bytes`)
-  }
-  const template = loadTemplateBytes()
-  if (
-    bytes[PQ_WALLET_ECDSA_SLOT_OFFSET] !== HASH_LENGTH ||
-    bytes[BAKED_WOTS_SLOT_OFFSET] !== HASH_LENGTH ||
-    !equalBytes(
-      bytes.subarray(0, PQ_WALLET_ECDSA_SLOT_OFFSET),
-      template.subarray(0, PQ_WALLET_ECDSA_SLOT_OFFSET)
-    ) ||
-    !equalBytes(
-      bytes.subarray(PQ_WALLET_ECDSA_SLOT_OFFSET + 21, BAKED_WOTS_SLOT_OFFSET),
-      template.subarray(PQ_WALLET_ECDSA_SLOT_OFFSET + 1, PQ_WALLET_WOTS_SLOT_OFFSET)
-    ) ||
-    !equalBytes(
-      bytes.subarray(BAKED_WOTS_SLOT_OFFSET + 21),
-      template.subarray(PQ_WALLET_WOTS_SLOT_OFFSET + 1)
-    )
-  ) {
-    throw new Error('PostQuantumWallet locking script structure is invalid')
-  }
-  return bytes
-}
-
-function equalBytes(left: ArrayLike<number>, right: ArrayLike<number>): boolean {
-  let difference = Number(left.length !== right.length)
-  const sharedLength = Math.min(left.length, right.length)
-  for (let index = 0; index < sharedLength; index++) {
-    difference |= left[index]! ^ right[index]!
-  }
-  return difference === 0
+  return validateTwoSlotScript(LOCK, loadTemplateBytes(), lockingScript)
 }

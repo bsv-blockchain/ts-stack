@@ -259,10 +259,15 @@ describe('SPHINCSWallet spend', () => {
       },
       signSlhDsa
     })
-    const { source, spending } = transactionFor(lockingScript, 850)
-    const unlockingScript = await unlocker.sign(spending, 0)
-    expect(validates(lockingScript, unlockingScript, source, spending)).toBe(true)
-    expect(signSlhDsa).toHaveBeenCalledTimes(1)
+    // SLH-DSA is stateless: the same unlocker signs two different transactions.
+    const first = transactionFor(lockingScript, 850)
+    const second = transactionFor(lockingScript, 840)
+    const firstUnlock = await unlocker.sign(first.spending, 0)
+    const secondUnlock = await unlocker.sign(second.spending, 0)
+    expect(validates(lockingScript, firstUnlock, first.source, first.spending)).toBe(true)
+    expect(validates(lockingScript, secondUnlock, second.source, second.spending)).toBe(true)
+    expect(firstUnlock.toHex()).not.toBe(secondUnlock.toHex())
+    expect(signSlhDsa).toHaveBeenCalledTimes(2)
   })
 
   it('refuses keys that do not match the commitments before signing', async () => {
