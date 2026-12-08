@@ -6491,7 +6491,18 @@ export class WalletPermissionsManager implements WalletInterface {
       case 'basket':
         return `basket:${normalizedOriginator}:${r.basket}`
       case 'certificate':
-        return `cert:${normalizedOriginator}:${JSON.stringify([!!r.privileged, r.certificate?.verifier, r.certificate?.certType, [...new Set(r.certificate?.fields ?? [])].sort((a, b) => a.localeCompare(b))])}`
+        return `cert:${normalizedOriginator}:${JSON.stringify([
+          !!r.privileged,
+          r.certificate?.verifier,
+          r.certificate?.certType,
+          [...new Set(r.certificate?.fields ?? [])].sort((a, b) => {
+            const localeOrder = a.localeCompare(b)
+            if (localeOrder !== 0) return localeOrder
+            if (a < b) return -1
+            if (a > b) return 1
+            return 0
+          })
+        ])}`
       case 'spending':
         return `spend:${normalizedOriginator}:${r.spending?.satoshis}`
     }

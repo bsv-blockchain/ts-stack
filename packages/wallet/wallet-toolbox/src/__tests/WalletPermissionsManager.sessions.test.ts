@@ -249,6 +249,34 @@ describe('bounded wallet session permissions', () => {
     await expect(manager.ensureCertificateAccess({ ...certificate, seekPermission: false })).resolves.toBe(true)
   })
 
+  it('matches grouped certificate fields whose distinct names collate equally', async () => {
+    const { manager } = setup()
+    const fields = ['\u00e9', 'e\u0301']
+    jest.spyOn(manager as any, 'findCertificateToken').mockResolvedValue(undefined)
+    jest.spyOn(manager as any, 'fetchManifestGroupPermissions').mockResolvedValue({
+      certificateAccess: [{ type: 'poker-license', verifierPublicKey: 'verifier', fields, description: 'Cards' }]
+    })
+    manager.bindCallback('onGroupedPermissionRequested', async request => {
+      await manager.grantGroupedPermission({
+        requestID: request.requestID,
+        granted: request.permissions,
+        sessionDurationMs: 60_000
+      })
+    })
+    const certificate = {
+      originator: protocol.originator,
+      privileged: false,
+      verifier: 'verifier',
+      certType: 'poker-license',
+      fields,
+      usageType: 'disclosure' as const
+    }
+    await expect(manager.ensureCertificateAccess(certificate)).resolves.toBe(true)
+    await expect(
+      manager.ensureCertificateAccess({ ...certificate, fields: [...fields].reverse(), seekPermission: false })
+    ).resolves.toBe(true)
+  })
+
   it('keeps distinct certificate field sets separate when names contain separators', async () => {
     const { manager } = setup()
     jest.spyOn(manager as any, 'findCertificateToken').mockResolvedValue(undefined)
