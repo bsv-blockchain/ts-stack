@@ -5,8 +5,8 @@ kind: package
 domain: helpers
 version: '2.3.0'
 source_repo: 'bsv-blockchain/ts-stack'
-last_updated: '2026-12-07'
-last_verified: '2026-12-07'
+last_updated: '2026-12-08'
+last_verified: '2026-12-08'
 review_cadence_days: 30
 npm: 'https://www.npmjs.com/package/@bsv/templates'
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/helpers/ts-templates'
@@ -22,7 +22,7 @@ before adopting it.
 
 > Low-level BSV script templates library — provides reusable locking/unlocking script implementations (OpReturn, MultiPushDrop, P2MSKH) for common and advanced Bitcoin SV patterns without abstracting away control.
 
-The next minor source candidate is additive and needs no migration. It adds the subpath `@bsv/templates/PostQuantumWallet.ts`, a precompiled hybrid ECDSA + WOTS+ lock from the Runar `PostQuantumWallet` contract (see below); the root entry is unchanged.
+The next minor source candidate is additive and needs no migration. It adds the subpaths `@bsv/templates/PostQuantumWallet.ts` and `@bsv/templates/SPHINCSWallet.ts`, precompiled hybrid ECDSA + WOTS+ and ECDSA + SLH-DSA locks from the Runar `PostQuantumWallet` and `SPHINCSWallet` contracts (see below); the root entry is unchanged.
 
 2.3.0 (published) is additive and needs no migration. It adds the subpath `@bsv/templates/R1Comb.ts`, the R1C vault lock of the BSV Wallet (see below); the root entry is unchanged.
 
@@ -67,6 +67,7 @@ root and subpath entries and build the same script bytes.
 - **R1K1Wallet** — Salted P-256 hardware signing with independent secp256k1 recovery
 - **R1Comb** (subpath `@bsv/templates/R1Comb.ts`) — 1-of-N (N = 1..5) P-256 vault lock, byte-identical to the BSV Wallet Vault; about 45 KB per lock
 - **PostQuantumWallet** (subpath `@bsv/templates/PostQuantumWallet.ts`) — ECDSA spend authorized by a one-time WOTS+ signature over the ECDSA signature; 19,636-byte lock, no compiler at use time
+- **SPHINCSWallet** (subpath `@bsv/templates/SPHINCSWallet.ts`) — ECDSA spend authorized by a stateless SLH-DSA-SHA2-128s signature over the ECDSA signature; 188,631-byte lock, one key signs many spends
 - **Script utilities** — Type detection, parsing, serialization helpers
 - **Wallet integration** — Templates accept WalletInterface for BRC-29/BRC-42 derivation
 
@@ -291,6 +292,39 @@ calling its WOTS+ signer, reject different bytes across restarts or concurrent
 signers, and retain the completed transaction for rebroadcast. The template's
 guard lasts only for one unlocker instance.
 
+### Lock to an ECDSA key and an SLH-DSA key
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import { SPHINCSWallet, slhDsaKeyPair, slhDsaSign } from '@bsv/templates/SPHINCSWallet.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const skSeed: number[] // 16 secret bytes
+declare const skPrf: number[] // 16 secret bytes
+declare const pkSeed: number[] // 16 bytes, published in the public key
+declare const tx: Transaction // input 0 spends the locked output
+
+const { secretKey, publicKey } = slhDsaKeyPair(skSeed, skPrf, pkSeed)
+const template = new SPHINCSWallet()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  SPHINCSWallet.slhDsaPublicKeyHash(publicKey)
+)
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey,
+  slhDsaPublicKey: publicKey,
+  signSlhDsa: message => slhDsaSign(message, secretKey)
+})
+```
+
+SLH-DSA is stateless, so one key can sign many spends and a re-sign is safe.
+The lock is 188,631 bytes and an unlock is at most 8,000 bytes. The on-chain
+verifier checks the FIPS 205 internal interface over the raw ECDSA checksig
+bytes; a signer that adds the external-interface context prefix does not produce
+a valid signature. `slhDsaSign` runs about 2.2 million SHA-256 operations, so
+expect seconds per signature. The sighash scope and the 20-byte commitment
+margin are the same as for `PostQuantumWallet`.
+
 ## Key concepts
 
 - **ScriptTemplate Interface** — Implements `lock()` to create locking script and `unlock()` to sign/spend
@@ -311,7 +345,7 @@ guard lasts only for one unlocker instance.
 - Implementing multi-owner token systems with PushDrop
 - Building hardware-backed outputs with an intentionally inconvenient K1 recovery path
 - Locking funds to any one of up to five P-256 hardware keys (R1Comb)
-- Adding a hash-based, quantum-resistant authorization to an ECDSA spend (PostQuantumWallet)
+- Adding a hash-based, quantum-resistant authorization to an ECDSA spend (PostQuantumWallet for one spend per key; SPHINCSWallet for a reusable key)
 - Learning Bitcoin Script patterns
 
 ## When NOT to use this
@@ -339,6 +373,7 @@ guard lasts only for one unlocker instance.
 - **Miner policy** — R1K1Wallet's synthesized P-256 script exceeds common 500 KB policy limits
 - **R1C transaction version** — An R1Comb spend must be a version-1 transaction; `buildUnlock` refuses any other preimage. Losing the output's salt makes it unspendable
 - **WOTS+ key reuse** — A second PostQuantumWallet signature from one WOTS+ key, even after a fee bump with a new ECDSA nonce, can enable forgery. One key per output; persist the exact signed ECDSA bytes before WOTS+ signing and rebroadcast the completed transaction
+- **SLH-DSA interface** — SPHINCSWallet verifies the FIPS 205 internal interface. Signatures from an external-interface signer (with a context prefix) do not unlock it; use `slhDsaSign` or a signer that exposes `slh_sign_internal`
 - **OP_RETURN encoding** — Data is UTF-8 by default; encode as hex first and specify `enc: 'hex'` for binary
 
 ## Related packages

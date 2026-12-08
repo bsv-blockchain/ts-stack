@@ -84,6 +84,30 @@
           "brotli": 47000
         }
       }
+    },
+    {
+      "entry": "./SPHINCSWallet.ts",
+      "requiredExports": [
+        "SLHDSA_PUBLIC_KEY_LENGTH",
+        "SLHDSA_SIGNATURE_LENGTH",
+        "SPHINCSWallet",
+        "slhDsaKeyPair",
+        "slhDsaSign",
+        "slhDsaVerify"
+      ],
+      "prohibitedExports": [],
+      "maximumBytes": {
+        "vite": {
+          "raw": 447000,
+          "gzip": 69500,
+          "brotli": 53700
+        },
+        "esbuild": {
+          "raw": 399000,
+          "gzip": 64300,
+          "brotli": 51400
+        }
+      }
     }
   ]
 }

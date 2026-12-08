@@ -56,6 +56,7 @@ policy and lifecycle-script restrictions stay unchanged.
 | [R1K1Wallet](./src/R1K1Wallet.ts)               | Use P-256 hardware normally and a K1 recovery key     |
 | [R1Comb](./src/R1Comb.ts)                       | Let any one of 1..5 P-256 hardware keys open a vault  |
 | [PostQuantumWallet](./src/PostQuantumWallet.ts) | Spend with ECDSA plus a one-time WOTS+ signature      |
+| [SPHINCSWallet](./src/SPHINCSWallet.ts)         | Spend with ECDSA plus a stateless SLH-DSA signature   |
 
 ### Signing trust boundary
 
@@ -390,6 +391,65 @@ tx.inputs[0].unlockingScriptTemplate = template.unlock({
   result to the WOTS+ signer, and call `PostQuantumWallet.unlockingScript`.
 - The locking scripts are byte-identical to Runar compiler output at the commit
   named in `src/PostQuantumWallet.artifact.ts`.
+
+### Hybrid ECDSA + SLH-DSA: `SPHINCSWallet`
+
+`SPHINCSWallet` (subpath `@bsv/templates/SPHINCSWallet.ts`, not in the root
+entry) is the Runar `SPHINCSWallet` contract, stored precompiled. It has the
+same shape as `PostQuantumWallet`, with SLH-DSA-SHA2-128s (FIPS 205, formerly
+SPHINCS+) in place of WOTS+. The lock commits to HASH160 of a compressed
+secp256k1 public key and HASH160 of a 32-byte SLH-DSA public key. A spend gives
+an ECDSA signature and an SLH-DSA signature over those exact ECDSA bytes.
+
+SLH-DSA is stateless: one key can sign many spends, so a fee bump or a re-sign
+is safe and no signing state needs to persist. The cost is size.
+
+|                    | `PostQuantumWallet` | `SPHINCSWallet` |
+| ------------------ | ------------------- | --------------- |
+| Lock               | 19,636 bytes        | 188,631 bytes   |
+| Unlock (max)       | 2,320 bytes         | 8,000 bytes     |
+| Signatures per key | 1                   | many            |
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import { SPHINCSWallet, slhDsaKeyPair, slhDsaSign } from '@bsv/templates/SPHINCSWallet.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const skSeed: number[] // 16 secret bytes
+declare const skPrf: number[] // 16 secret bytes
+declare const pkSeed: number[] // 16 bytes, published in the public key
+declare const tx: Transaction // input 0 spends the locked output
+
+const { secretKey, publicKey } = slhDsaKeyPair(skSeed, skPrf, pkSeed)
+const template = new SPHINCSWallet()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  SPHINCSWallet.slhDsaPublicKeyHash(publicKey)
+)
+
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey, // or ecdsaPublicKey + signEcdsaDigest(digest)
+  slhDsaPublicKey: publicKey,
+  signSlhDsa: message => slhDsaSign(message, secretKey)
+})
+```
+
+- The on-chain verifier checks the FIPS 205 internal interface
+  (`slh_verify_internal`): the message is the raw ECDSA checksig bytes. Signers
+  that only offer the external interface add a `0x00 || len(ctx) || ctx` prefix,
+  and their signatures do not unlock this output. `slhDsaSign` signs with the
+  internal interface and is deterministic (`opt_rand = PK.seed`).
+- `slhDsaKeyPair` runs about 290,000 SHA-256 operations and `slhDsaSign` about
+  2.2 million, both with the pure-JavaScript SHA-256 of `@bsv/sdk`. Expect
+  seconds per signature. `signSlhDsa` can call a faster signer instead.
+- `unlock()`, `sighashPreimage()` and `ecdsaChecksigSignature()` use
+  `SIGHASH_ALL | FORKID` as `PostQuantumWallet` does, and the same 20-byte
+  commitment margin applies.
+- The locking scripts are byte-identical to Runar compiler output at the commit
+  named in `src/SPHINCSWallet.artifact.ts`. A lock and spend of this script ran
+  on BSV mainnet on 2026-12-08
+  ([lock](https://whatsonchain.com/tx/a28f63fa5a5756eec598dd7845c8921bf5eb4155328838beee2ab63229cacf7f),
+  [spend](https://whatsonchain.com/tx/f8054eef217bcf9e598283b3dbde95e105f50629633040be69d9cd0b80b12a64)).
 
 ## Contribution Guidelines
 

@@ -490,6 +490,28 @@ Copyright (c) 2025 Rúnar Contributors
 
 Copyright (c) 2025 Rúnar Contributors
 
+## Runar SLH-DSA reference implementation (f906b348a244c953f98212ce98e3515813afa278)
+
+- License: `MIT`
+- Use in this stack: TypeScript source port with @bsv/sdk hashes, SLH-DSA-SHA2-128s only
+- Upstream: https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/packages/runar-testing/src/crypto/slh-dsa.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/SlhDsa.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
+## Runar SPHINCSWallet contract artifact (f906b348a244c953f98212ce98e3515813afa278)
+
+- License: `MIT`
+- Use in this stack: compiled locking script artifact, base64-encoded
+- Upstream: https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/SPHINCSWallet.artifact.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
 ## Stanford Javascript Crypto Library (1.x lineage)
 
 - License: `BSD-2-Clause`
