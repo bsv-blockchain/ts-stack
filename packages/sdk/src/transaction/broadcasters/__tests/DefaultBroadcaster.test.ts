@@ -23,7 +23,7 @@ function transactions() {
 describe('BSVA default broadcaster', () => {
   afterEach(() => jest.restoreAllMocks())
 
-  it('submits EF, returns each exact txid in input order and holds a missing parent locally', async () => {
+  it('submits raw bytes without parents and EF with parents in input order', async () => {
     const { child, raw } = transactions()
     const request = jest.fn().mockResolvedValue({
       ok: true,
@@ -34,12 +34,13 @@ describe('BSVA default broadcaster', () => {
     const broadcaster = defaultBroadcaster()
     const results = await broadcaster.broadcastMany!([raw, child])
     expect(results).toEqual([
-      expect.objectContaining({ status: 'error', code: 'ERR_MISSING_SOURCE_OUTPUT' }),
+      expect.objectContaining({ status: 'success', txid: raw.id('hex'), txStatus: 'RECEIVED' }),
       expect.objectContaining({ status: 'success', txid: child.id('hex'), txStatus: 'RECEIVED' })
     ])
-    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(2)
     expect(request.mock.calls[0][0]).toBe('https://arcade-v2-us-1.bsvblockchain.tech/tx')
-    expect(request.mock.calls[0][1].data).toEqual({ rawTx: child.toHexEF() })
+    expect(request.mock.calls[0][1].data).toEqual({ rawTx: raw.toHex() })
+    expect(request.mock.calls[1][1].data).toEqual({ rawTx: child.toHexEF() })
   })
 
   it('preserves raw submissions with a caller-selected legacy config and keeps credentials on its origin', async () => {

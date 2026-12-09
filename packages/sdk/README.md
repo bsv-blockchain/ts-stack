@@ -13,9 +13,10 @@ Welcome to the BSV Blockchain Libraries Project, the comprehensive TypeScript SD
 `Transaction.verify()` reads active-chain headers from the BSVA mainnet
 ChainTracks v2 service. `Transaction.fee()` uses the BSVA mainnet Broadcaster
 policy and keeps the existing cached/fallback fee behavior. `Transaction.broadcast()`
-submits Extended Format to the BSVA mainnet Broadcaster. Supply each input's
-source transaction, for example by reading a BEEF with its direct parents.
-A missing source output returns `ERR_MISSING_SOURCE_OUTPUT` before submission.
+submits to the BSVA mainnet Broadcaster. It uses Extended Format when every
+input has its source output and raw transaction bytes otherwise. Supply each
+input's source transaction, for example by reading a BEEF with its direct
+parents, when the endpoint needs that context to accept an orphaned spend.
 `defaultBroadcaster(true)` selects testnet. Explicit `ChainTracker`,
 `Broadcaster` and `LivePolicy` configurations remain supported.
 

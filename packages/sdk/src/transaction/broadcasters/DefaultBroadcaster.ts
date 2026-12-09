@@ -14,21 +14,16 @@ class BSVBroadcaster implements Broadcaster {
   }
 
   async broadcast(tx: Transaction): Promise<BroadcastResponse | BroadcastFailure> {
-    if (tx.inputs.some(input => !input.sourceTransaction?.outputs[input.sourceOutputIndex])) {
-      return {
-        status: 'error',
-        code: 'ERR_MISSING_SOURCE_OUTPUT',
-        description:
-          'BSV Broadcaster requires the parent output for every input. Supply a BEEF or attach the source transactions before broadcasting.'
-      }
-    }
+    const hasSourceOutputs = tx.inputs.every(
+      input => input.sourceTransaction?.outputs[input.sourceOutputIndex] !== undefined
+    )
     return await submitArcTransaction(
       this.#httpClient,
       this.#url,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        data: { rawTx: tx.toHexEF() }
+        data: { rawTx: hasSourceOutputs ? tx.toHexEF() : tx.toHex() }
       },
       tx,
       false
