@@ -350,4 +350,24 @@ describe('WalletPermissionsManager spending self-count', () => {
     await expect(manager.querySpentSince(token, referenced)).resolves.toBe(300_000)
     await expect(manager.querySpentSince(token)).resolves.toBe(700_000)
   })
+
+  it('leaves the monthly total unchanged when the excluded reference matches no action', async () => {
+    const underlying = mockUnderlyingWallet()
+    const actions = trackMonthlyActions(underlying)
+    const manager = new WalletPermissionsManager(underlying, 'admin.example.com')
+    const monthLabels = [`admin originator ${originator}`, `admin month ${currentMonthYearUTC()}`]
+    actions.push({
+      reference: Buffer.from('stored-spend').toString('base64'),
+      satoshis: -250_000,
+      labels: [...monthLabels],
+      status: 'completed',
+      txid: 'bb'.repeat(32)
+    })
+
+    const token = spendingToken()
+    const unmatched = Buffer.from('not-stored').toString('base64')
+    // An absent reference removes nothing, so the strict total stays in place.
+    await expect(manager.querySpentSince(token, unmatched)).resolves.toBe(250_000)
+    await expect(manager.querySpentSince(token)).resolves.toBe(250_000)
+  })
 })
