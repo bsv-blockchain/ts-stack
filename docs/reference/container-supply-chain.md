@@ -155,7 +155,7 @@ packages at `1.37.0-r32`; `busybox-binsh` requires that exact `busybox`
 version. The images do not run the BusyBox HTTP daemon, but the scan gate
 rejects every fixed high finding.
 
-Wallet Infrastructure and the frontend images use `nginx=1.30.8-r1`
+Wallet Infrastructure and the frontend images use `nginx=1.30.8-r2`
 from Alpine v3.24 main. That build includes the HTTP/2 fixes for
 CVE-2026-123633 and CVE-2026-123007. Wallet Infrastructure explicitly disables
 h2c. The frontend serves HTTP on port 8080. Keep the pins current when Alpine
@@ -166,6 +166,14 @@ exact-version install of the earlier build then failed. Aports commit
 [`df82b790b98cfd0c510137ddc8e0440225ff55b0`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/df82b790b98cfd0c510137ddc8e0440225ff55b0)
 removes an unsafe file-migration loop from the package upgrade scripts. The
 nginx version, its modules and its configuration contract do not change.
+
+Alpine v3.24 main replaced `1.30.8-r1` with `1.30.8-r2` by December 6, 2026.
+The former exact-version install now fails in the Wallet Infrastructure and
+frontend image builds. The [Alpine v3.24 x86_64 package index](https://pkgs.alpinelinux.org/packages?arch=x86_64&branch=v3.24&name=nginx)
+lists `1.30.8-r2`; the upstream nginx version remains `1.30.8`. Both Dockerfiles
+pin the available Alpine revision without changing the Node base or nginx
+configuration. Linux/amd64 image builds, scans, and runtime checks remain the
+qualification gate before publication.
 
 The frontend build uses the frozen workspace `pnpm-lock.yaml` and builds its
 workspace dependencies from the same checkout. Its `rev-<source-commit>` tag
