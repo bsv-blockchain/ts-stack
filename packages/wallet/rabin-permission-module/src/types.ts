@@ -45,6 +45,16 @@ export interface RabinPermissionModuleOptions {
   maxCachedKeys?: number
   /** Distinct key generations allowed in flight. Defaults to 4. */
   maxInflightKeygens?: number
+  /**
+   * Maximum `sign` requests one originator may make in a 60-second window.
+   * Defaults to 30 and cannot be raised.
+   */
+  signRateLimit?: number
+  /**
+   * Distinct originators remembered for the signature rate limit. Defaults to
+   * 1024 and cannot be raised.
+   */
+  maxSignRateOrigins?: number
 }
 
 export interface ParsedRabinRequest {

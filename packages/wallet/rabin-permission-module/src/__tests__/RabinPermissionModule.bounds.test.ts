@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PrivateKey, type WalletEncryptArgs } from '@bsv/sdk'
@@ -61,6 +62,20 @@ describe('Rabin permission bounds', () => {
           maxInflightKeygens: 17
         })
     ).toThrow('maxInflightKeygens')
+    expect(
+      () =>
+        new RabinPermissionModule({
+          keyDeriver: refusingDeriver(),
+          signRateLimit: 31
+        })
+    ).toThrow('signRateLimit must be an integer from 1 to 30')
+    expect(
+      () =>
+        new RabinPermissionModule({
+          keyDeriver: refusingDeriver(),
+          maxSignRateOrigins: 0
+        })
+    ).toThrow('maxSignRateOrigins must be an integer from 1 to 1024')
     expect(
       () =>
         new RabinPermissionModule({
@@ -328,5 +343,65 @@ describe('Rabin permission bounds', () => {
       spy.mockRestore()
     }
     expect(didLock).toBe(true)
+  })
+
+  it('rate-limits sign per originator without counting key requests or denials', async () => {
+    expect(seedHex).toMatch(/^[0-9a-f]{64}$/)
+    const calls = { count: 0 }
+    const deriver: RabinKeyDeriver = {
+      derivePrivateKey: () => {
+        calls.count += 1
+        return new PrivateKey(seedHex ?? '', 'hex', 'be', 'nocheck')
+      }
+    }
+    const module = new RabinPermissionModule({
+      keyDeriver: deriver,
+      authorize: async () => false,
+      signRateLimit: 1,
+      maxSignRateOrigins: 2
+    })
+    const sign = args({
+      protocolID: [0, 'p rabin sign 2048 rabin oracle feed'],
+      plaintext: [1, 2, 3]
+    })
+    await expect(
+      execute(
+        module,
+        args({
+          protocolID: [1, 'p rabin sign 2048 rabin oracle feed'],
+          plaintext: [1]
+        })
+      )
+    ).rejects.toThrow('user denied permission')
+    expect(calls.count).toBe(0)
+
+    await execute(module, args())
+    await execute(module, args())
+    expect(calls.count).toBe(1)
+    await execute(module, sign)
+    await expect(execute(module, { ...sign, keyID: 'other slot' })).rejects.toThrow(
+      'signature rate limit exceeded'
+    )
+    await execute(module, args())
+    expect(calls.count).toBe(1)
+    module.dispose()
+    await expect(execute(module, sign)).rejects.toThrow('signature rate limit exceeded')
+    expect(calls.count).toBe(1)
+
+    await execute(module, sign, 'other.example')
+    await expect(execute(module, sign, 'third.example')).rejects.toThrow(
+      'signature rate limit table is full'
+    )
+    // dispose cleared the factor cache, so the second originator derived once.
+    expect(calls.count).toBe(2)
+
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 60_000)
+    try {
+      await execute(module, { ...sign, keyID: 'later' })
+    } finally {
+      clock.mockRestore()
+    }
+    expect(calls.count).toBe(3)
   })
 })

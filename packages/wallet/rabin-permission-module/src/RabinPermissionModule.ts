@@ -35,6 +35,10 @@ const DEFAULT_CACHED_KEYS = 32
 const MAX_CACHED_KEYS_LIMIT = 128
 const DEFAULT_INFLIGHT = 4
 const MAX_INFLIGHT_LIMIT = 16
+const SIGN_RATE_WINDOW_MS = 60_000
+const DEFAULT_SIGN_RATE_LIMIT = 30
+const MAX_SIGN_RATE_LIMIT = 30
+const MAX_SIGN_RATE_ORIGINS = 1024
 const MAX_ORIGINATOR_BYTES = 1024
 const MAX_MESSAGE_BYTES = 65_536
 const SECP256K1_P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn
@@ -43,6 +47,14 @@ const ASCII_CONTROL = /[\0-\x1f\x7f]/
 const UTF8 = new TextEncoder()
 
 const LOCKED = 'Rabin: module was locked during key generation'
+
+const refusal = (method: unknown): Error =>
+  new Error(`Rabin: ${String(method)} is not permitted in the p rabin namespace`)
+
+interface SignRateWindow {
+  start: number
+  count: number
+}
 
 function dataRecord(value: unknown, label: string): Record<string, unknown> {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) {
@@ -240,6 +252,8 @@ function authorizationScope(authorization: RabinAuthorizationRequest): string {
  *
  * `encrypt` is the only accepted BRC-100 method. `key` returns the modulus and `sign` returns a
  * canonical Rabin signature. `decrypt` is rejected because a square-root oracle would factor `n`.
+ * Basket and label hooks are rejected too: the manager skips ordinary grants for `p ` names and
+ * relies on this module.
  */
 export class RabinPermissionModule implements PermissionsModule {
   readonly capabilities: Readonly<Record<string, string>> = { 'brc206-rabin': 'encrypt' }
@@ -253,6 +267,9 @@ export class RabinPermissionModule implements PermissionsModule {
   readonly #pendingGrants = new Map<string, Promise<boolean>>()
   readonly #keys = new Map<string, RabinFactors>()
   readonly #inflight = new Map<string, Promise<RabinFactors>>()
+  readonly #signWindows = new Map<string, SignRateWindow>()
+  readonly #signRateLimit: number
+  readonly #maxSignRateOrigins: number
   #epoch = 0
 
   constructor(options: RabinPermissionModuleOptions) {
@@ -295,6 +312,18 @@ export class RabinPermissionModule implements PermissionsModule {
       1,
       MAX_INFLIGHT_LIMIT
     )
+    this.#signRateLimit = boundedInteger(
+      owned.signRateLimit ?? DEFAULT_SIGN_RATE_LIMIT,
+      'Rabin: signRateLimit',
+      1,
+      MAX_SIGN_RATE_LIMIT
+    )
+    this.#maxSignRateOrigins = boundedInteger(
+      owned.maxSignRateOrigins ?? MAX_SIGN_RATE_ORIGINS,
+      'Rabin: maxSignRateOrigins',
+      1,
+      MAX_SIGN_RATE_ORIGINS
+    )
   }
 
   /** Drops grants, in-flight work, and every cached factor. Cached secret bytes are overwritten. */
@@ -334,16 +363,21 @@ export class RabinPermissionModule implements PermissionsModule {
 
     const parsed = this.#parseRequest(ownedRequest.args)
     await this.#ensureAuthorized(parsed, ownedRequest.originator)
+    if (parsed.operation === 'sign') this.#consumeSign(ownedRequest.originator)
     const factors = await this.#factors(parsed)
     return { ciphertext: await this.#carry(parsed, factors) }
   }
 
+  /** This scheme defines no baskets or labels; refuse rather than skip ordinary checks. */
   onRequest(request: PermissionsModuleRequest): Promise<{ args: object }> {
-    return Promise.resolve({ args: request.args })
+    return Promise.reject(refusal(request.method))
   }
 
-  onResponse(result: unknown): Promise<unknown> {
-    return Promise.resolve(result)
+  onResponse(
+    _result: unknown,
+    context?: { method?: string; originator?: string }
+  ): Promise<unknown> {
+    return Promise.reject(refusal(context?.method))
   }
 
   #clearSecrets(): void {
@@ -413,6 +447,35 @@ export class RabinPermissionModule implements PermissionsModule {
     }
     if (approved !== true) throw new Error('Rabin: user denied permission')
     this.#rememberGrant(scope)
+  }
+
+  /**
+   * Counts one `sign` toward the originator's fixed window. The window survives `dispose` and
+   * `lock` because those calls do not rotate the deterministic Rabin key.
+   */
+  #consumeSign(originator: string): void {
+    const now = Date.now()
+    const current = this.#signWindows.get(originator)
+    if (current != null && now - current.start < SIGN_RATE_WINDOW_MS) {
+      if (current.count >= this.#signRateLimit) {
+        throw new Error('Rabin: signature rate limit exceeded')
+      }
+      current.count += 1
+      return
+    }
+    this.#dropExpiredSignWindows(now)
+    if (!this.#signWindows.has(originator) && this.#signWindows.size >= this.#maxSignRateOrigins) {
+      throw new Error('Rabin: signature rate limit table is full')
+    }
+    this.#signWindows.set(originator, { start: now, count: 1 })
+  }
+
+  #dropExpiredSignWindows(now: number): void {
+    const expired: string[] = []
+    for (const [name, window] of this.#signWindows) {
+      if (now - window.start >= SIGN_RATE_WINDOW_MS) expired.push(name)
+    }
+    for (const name of expired) this.#signWindows.delete(name)
   }
 
   async #ensureAuthorized(parsed: ParsedRabinRequest, originator: string): Promise<void> {

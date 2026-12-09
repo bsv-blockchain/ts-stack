@@ -50,6 +50,8 @@ export async function rabinSign(
   const digest = await sha256(message)
   const hash = leToBigint(digest)
   const hashMod = mod(hash, modulus)
+  // Each hit publishes a square root of a 256-bit value. RabinPermissionModule rate-limits
+  // `sign` per originator before calling here; this function has no caller identity of its own.
   for (let padding = 0n; padding < RABIN_PADDING_LIMIT; padding++) {
     const target = mod(hashMod - padding, modulus)
     if (!isQuadraticResidue(target, p) || !isQuadraticResidue(target, q)) continue

@@ -36,17 +36,21 @@ const refusingDeriver = (): { derivePrivateKey: () => never; calls: number } => 
 }
 
 describe('RabinPermissionModule', () => {
-  it('exports the factory, capability and harmless legacy hooks', async () => {
+  it('exports the factory and capability, and refuses basket and label hooks', async () => {
     const module = createRabinModule({ keyDeriver: new CachedKeyDeriver(new PrivateKey(4)) })
     expect(module).toBeInstanceOf(RabinPermissionModule)
     expect(module.capabilities).toEqual({ 'brc206-rabin': 'encrypt' })
     const request = {
-      method: 'encrypt',
+      method: 'createAction',
       args: args(),
       originator: 'app.example'
     }
-    await expect(module.onRequest(request)).resolves.toEqual({ args: request.args })
-    await expect(module.onResponse({ ciphertext: [1] })).resolves.toEqual({ ciphertext: [1] })
+    await expect(module.onRequest(request)).rejects.toThrow(
+      'createAction is not permitted in the p rabin namespace'
+    )
+    await expect(
+      module.onResponse({ ciphertext: [1] }, { method: 'listActions', originator: 'app.example' })
+    ).rejects.toThrow('listActions is not permitted in the p rabin namespace')
   })
 
   it('rejects decrypt and every method other than encrypt', async () => {
@@ -254,6 +258,20 @@ describe('RabinPermissionModule', () => {
           maxCachedKeys: 0
         })
     ).toThrow('maxCachedKeys')
+    expect(
+      () =>
+        new RabinPermissionModule({
+          keyDeriver: new CachedKeyDeriver(new PrivateKey(7)),
+          signRateLimit: 0
+        })
+    ).toThrow('signRateLimit')
+    expect(
+      () =>
+        new RabinPermissionModule({
+          keyDeriver: new CachedKeyDeriver(new PrivateKey(7)),
+          maxSignRateOrigins: 1025
+        })
+    ).toThrow('maxSignRateOrigins')
     const module = new RabinPermissionModule({
       keyDeriver: new CachedKeyDeriver(new PrivateKey(7))
     })
