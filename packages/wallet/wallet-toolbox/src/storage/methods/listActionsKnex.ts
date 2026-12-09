@@ -1,3 +1,10 @@
+import { withBrc38NativePackedWalletTransaction } from '../portable/Brc38NativePackedWalletNode'
+import { hasBrc38NativePackedTextSchema } from '../portable/Brc38NativePackedTextSchemaNode'
+import {
+  prechargeBrc38NativePackedTextWalletRows,
+  hydrateBrc38NativePackedTextWalletRows
+} from '../portable/Brc38NativePackedTextWalletNode'
+import type { Knex } from 'knex'
 import { type ValidListActionsArgs } from '@bsv/sdk/wallet/validationHelpers'
 import {
   Transaction as BsvTransaction,
@@ -18,6 +25,7 @@ import { TableOutputBasket } from '../schema/tables/TableOutputBasket'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { makeBrc114ActionTimeLabel, parseBrc114ActionTimeLabels } from '../../utility/brc114ActionTimeLabels'
 import { applyBrc153ReferenceLabel } from '../../utility/brc153ReferenceLabels'
+import { isOwnedNativeSqlite } from '../schema/ownedNativeSqliteRuntimeNode'
 
 // Keep each statement below SQLite's and Postgres's bind-parameter limits: a
 // page of 10000 actions can hold far more outputs than either accepts at once.
@@ -67,13 +75,16 @@ async function findMappedNames(
 ): Promise<Map<number, string[]>> {
   const result = new Map<number, string[]>()
   if (keys.length === 0) return result
-  const mapRows: Array<Record<string, unknown>> = await whereInChunks(keys, async chunk =>
-    await storage.toDb()(map.table).whereIn(map.key, chunk).whereNot('isDeleted', true)
+  const mapRows: Array<Record<string, unknown>> = await whereInChunks(
+    keys,
+    async chunk => await storage.toDb()(map.table).whereIn(map.key, chunk).whereNot('isDeleted', true)
   )
   if (postgresIdOrder && storage.dbtype === 'Postgres') mapRows.sort((a, b) => Number(a[map.id]) - Number(b[map.id]))
   const ids = [...new Set(mapRows.map(r => Number(r[map.id])))]
-  const nameRows: Array<Record<string, unknown>> = await whereInChunks(ids, async chunk =>
-    await storage.toDb()(names.table).whereIn(map.id, chunk).whereNot('isDeleted', true).select(map.id, names.name)
+  const nameRows: Array<Record<string, unknown>> = await whereInChunks(
+    ids,
+    async chunk =>
+      await storage.toDb()(names.table).whereIn(map.id, chunk).whereNot('isDeleted', true).select(map.id, names.name)
   )
   const nameById = new Map(nameRows.map(r => [Number(r[map.id]), String(r[names.name])]))
   for (const row of mapRows) {
@@ -87,7 +98,10 @@ async function findMappedNames(
   return result
 }
 
-async function findLabelsByTransactionId(storage: StorageKnex, transactionIds: number[]): Promise<Map<number, string[]>> {
+async function findLabelsByTransactionId(
+  storage: StorageKnex,
+  transactionIds: number[]
+): Promise<Map<number, string[]>> {
   return await findMappedNames(
     storage,
     transactionIds,
@@ -134,7 +148,7 @@ async function findOutputsByTransactionIds(
         .findOutputsQuery({ partial: {}, noScript: !includeScript })
         .whereIn(column, chunk)
         .orderBy(column)
-        .orderBy(column === 'transactionId' ? 'vout' : 'outputId')
+        .orderBy('outputId')
   )
   if (includeScript) {
     await rows.reduce(async (previous, o) => {
@@ -167,10 +181,18 @@ async function enrichActionOutputs(
   transactionIds: number[],
   includeOutputLockingScripts: boolean
 ): Promise<void> {
-  const outputs = await findOutputsByTransactionIds(storage, 'transactionId', transactionIds, includeOutputLockingScripts)
+  const outputs = await findOutputsByTransactionIds(
+    storage,
+    'transactionId',
+    transactionIds,
+    includeOutputLockingScripts
+  )
   const basketIds = [...new Set(outputs.map(o => o.basketId).filter((id): id is number => id != null && id > 0))]
   const [tagsByOutputId, basketNames] = await Promise.all([
-    findTagsByOutputId(storage, outputs.map(o => o.outputId)),
+    findTagsByOutputId(
+      storage,
+      outputs.map(o => o.outputId)
+    ),
     findBasketNamesById(storage, basketIds)
   ])
   const outputsByTransactionId = groupBy(outputs, o => o.transactionId)
@@ -350,6 +372,10 @@ export async function listActions(
     const q = k('transactions').where('userId', userId).whereIn('status', stati)
     applyTimestampFilters(q)
     const qcount = q.clone().count('transactionId as total')
+    // Native main rows contain internal packed markers. This metadata listing
+    // selects its actual declared fields, as the labelled CTE already does;
+    // binary enrichment uses the complete logical reader after this query.
+    if (isOwnedNativeSqlite(k)) q.select(columns)
     return { q, qcount }
   }
 
@@ -357,7 +383,14 @@ export async function listActions(
 
   q.limit(limit).offset(offset).orderBy('transactionId', 'asc')
 
-  const txs: Array<Partial<TableTransaction>> = await q
+  const txs: Array<Partial<TableTransaction>> = await withBrc38NativePackedWalletTransaction(k, async (db, packed) => {
+    const rows: Array<Partial<TableTransaction>> = await (db === k ? q : q.clone().transacting(db as Knex.Transaction))
+    if (packed && (await hasBrc38NativePackedTextSchema(db as Knex.Transaction))) {
+      await prechargeBrc38NativePackedTextWalletRows(db, 'transactions', rows)
+      await hydrateBrc38NativePackedTextWalletRows(db, 'transactions', rows)
+    }
+    return rows
+  })
 
   if (specOp?.postProcess != null) {
     await specOp.postProcess(storage, auth, vargs, specOpLabels, txs)

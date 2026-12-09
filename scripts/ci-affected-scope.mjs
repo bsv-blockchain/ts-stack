@@ -16,10 +16,23 @@ const DEPENDENCY_FIELDS = [
 ]
 
 const PROJECT_REGISTRY_PATH = 'governance/repository-health/projects.json'
+const APPLICATION_PROJECT_PATH = 'packages/application/output-knowledge'
+const APPLICATION_COVERAGE_CONTROLS = new Set([
+  'scripts/output-knowledge-coverage.mjs',
+  'scripts/output-knowledge-coverage-validation.mjs'
+])
+const DURATION_PATH = 'governance/ci-lane-durations.json'
+
+export function applicationCoverageDurationsChanged(baseSource, headSource) {
+  try {
+    const lane = source => JSON.parse(source).lanes?.['output-knowledge-coverage']?.seconds
+    return JSON.stringify(lane(baseSource)) !== JSON.stringify(lane(headSource))
+  } catch {
+    return true
+  }
+}
 
 const FULL_PACKAGE_CONTROL_PATHS = new Set([
-  '.github/workflows/ci.yml',
-  'scripts/ci-result-gate.mjs',
   'package.json',
   'pnpm-workspace.yaml',
   'tsconfig.base.json',
@@ -27,6 +40,7 @@ const FULL_PACKAGE_CONTROL_PATHS = new Set([
   'scripts/check-browser-package.mjs',
   'scripts/check-package-artifact.mjs',
   'scripts/run-prebuilt-package-script.mjs',
+  'scripts/jest-duration-sequencer.cjs',
   'scripts/typescript-toolchain.mjs'
 ])
 
@@ -40,7 +54,7 @@ export const INFRA_COMPONENTS = [
   { component: 'uhrp-server-basic', 'native-modules': '' },
   { component: 'uhrp-server-cloud-bucket', 'native-modules': 'better-sqlite3' },
   { component: 'uhrp-server-cloud-bucket/notifier', 'native-modules': '' },
-  { component: 'wab', 'native-modules': 'better-sqlite3 sqlite3' },
+  { component: 'wab', 'native-modules': 'better-sqlite3' },
   { component: 'wallet-infra', 'native-modules': 'better-sqlite3' },
   { component: 'webrtpay-relay', 'native-modules': '' }
 ]
@@ -60,8 +74,11 @@ export const RUNTIME_COMPONENTS = [
   { name: 'webrtpay-relay', path: 'infra/webrtpay-relay', wallet: false }
 ]
 
+export const FRONTEND_COMPONENTS = JSON.parse(
+  readFileSync(path.join(REPOSITORY_ROOT, 'governance/container-images.json'), 'utf8')
+).components.filter(component => component.kind === 'frontend')
+
 const FULL_INFRA_CONTROL_PATHS = new Set([
-  '.github/workflows/ci.yml',
   'governance/Dockerfile.container-bases',
   'governance/container-images.json'
 ])
@@ -354,7 +371,8 @@ function documentationOnlyProjectFile(projectPath, file) {
   return (
     relative.endsWith('.md') ||
     relative === 'LICENSE' ||
-    relative === 'LICENSE.txt' ||
+    relative === 'NOTICE' ||
+    relative === 'PATENTS' ||
     relative.startsWith('docs/')
   )
 }
@@ -457,7 +475,9 @@ export function selectWorkspaceScope(
           file =>
             projectOwnsFile(project, file) && !documentationOnlyProjectFile(project.path, file)
         ) ||
-        projectPaths.includes(project.path)
+        projectPaths.includes(project.path) ||
+        (project.path === APPLICATION_PROJECT_PATH &&
+          files.some(file => APPLICATION_COVERAGE_CONTROLS.has(file)))
       ) {
         direct.add(project.name)
       }
@@ -505,6 +525,24 @@ export function selectRuntimeComponents(changedFiles) {
     }
   }
   return RUNTIME_COMPONENTS.filter(component => selected.has(component.name))
+}
+
+export function selectFrontendComponents(changedFiles, affectedNames) {
+  const sharedImageChange = changedFiles.some(file =>
+    [
+      'governance/container-images.json',
+      'packages/ui/Dockerfile',
+      'packages/ui/Dockerfile.dockerignore',
+      'packages/ui/nginx.conf',
+      'scripts/check-ui-image.sh',
+      'scripts/check-ui-image.mjs',
+      '.github/workflows/infra-release.yaml',
+      '.github/workflows/ci.yml'
+    ].includes(file)
+  )
+  return FRONTEND_COMPONENTS.filter(
+    component => sharedImageChange || affectedNames.includes(component.workspace)
+  )
 }
 
 export function docsAreAffected(changedFiles) {
@@ -641,6 +679,15 @@ function main(arguments_) {
   ) {
     narrowed.push('pnpm-workspace.yaml')
   }
+  if (
+    !all &&
+    changedFiles.includes(DURATION_PATH) &&
+    applicationCoverageDurationsChanged(
+      baseText(base, DURATION_PATH),
+      readFileSync(path.join(REPOSITORY_ROOT, DURATION_PATH), 'utf8')
+    )
+  )
+    projectPaths.push(APPLICATION_PROJECT_PATH)
   const projects = loadProjects()
   const workspace = all
     ? selectWorkspaceScope(projects, ['tsconfig.base.json'])
@@ -667,6 +714,9 @@ function main(arguments_) {
       affectedProjects: projectRecords(projects, workspace.affected),
       buildProjects: projectRecords(projects, buildNames),
       infraMatrix: { include: infraEntries },
+      frontendMatrix: {
+        include: selectFrontendComponents(changedFiles, workspace.affected)
+      },
       runtimeMatrix: {
         include: runtimeComponents.map(component => ({ component }))
       },

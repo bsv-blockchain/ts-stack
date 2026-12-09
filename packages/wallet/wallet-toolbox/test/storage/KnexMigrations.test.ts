@@ -56,7 +56,7 @@ describe('KnexMigrations tests', () => {
       }
       const count = Object.keys(config.migrationSource.migrations).length
       for (let i = 0; i < count; i++) {
-        if (await knex.migrate.currentVersion(config) === 'none') break
+        if ((await knex.migrate.currentVersion(config)) === 'none') break
         const r = await knex.migrate.down(config)
         expect(r).toBeTruthy()
       }
@@ -194,20 +194,20 @@ describe('KnexMigrations tests', () => {
       const migration = await source.getMigration(CREATE_ACTION_FUNDING_INDEX_MIGRATION)
       await migration.up(knex)
 
-      await expect(knex('sqlite_master')
-        .where({ type: 'index', name: 'idx_outputs_funding_selection' })
-        .first()).resolves.toBeDefined()
-      const plan = await knex.raw(
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_funding_selection' }).first()
+      ).resolves.toBeDefined()
+      const plan = (await knex.raw(
         'EXPLAIN QUERY PLAN SELECT outputId FROM outputs ' +
-        'WHERE userId = ? AND basketId = ? AND spendable = ? AND spentBy IS NULL',
+          'WHERE userId = ? AND basketId = ? AND spendable = ? AND spentBy IS NULL',
         [1, 1, true]
-      ) as Array<{ detail: string }>
+      )) as Array<{ detail: string }>
       expect(plan.some(step => step.detail.includes('idx_outputs_funding_selection'))).toBe(true)
 
       await migration.down?.(knex)
-      await expect(knex('sqlite_master')
-        .where({ type: 'index', name: 'idx_outputs_funding_selection' })
-        .first()).resolves.toBeUndefined()
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_funding_selection' }).first()
+      ).resolves.toBeUndefined()
     } finally {
       await knex.destroy()
     }
@@ -223,7 +223,9 @@ describe('KnexMigrations tests', () => {
         ['txid = ? AND vout = ?', [txid, 0]]
       ] as const
       for (const [where, bindings] of plans) {
-        const plan = (await knex.raw(`EXPLAIN QUERY PLAN SELECT * FROM outputs WHERE ${where}`, [...bindings])) as Array<{
+        const plan = (await knex.raw(`EXPLAIN QUERY PLAN SELECT * FROM outputs WHERE ${where}`, [
+          ...bindings
+        ])) as Array<{
           detail: string
         }>
         expect(plan.map(step => step.detail).join('\n')).toContain('idx_outputs_txid_vout_user')
@@ -232,14 +234,48 @@ describe('KnexMigrations tests', () => {
       const migration = await new KnexMigrations('test', 'outpoint index test', '1'.repeat(64), 1000).getMigration(
         OUTPUT_OUTPOINT_INDEX_MIGRATION
       )
+      const journalEnabled = await ctx.activeStorage.supportsSnapshotJournalSync()
       await migration.down?.(knex)
-      await expect(knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_txid_vout_user' }).first()).resolves
-        .toBeUndefined()
+      await migration.down?.(knex)
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_txid_vout_user' }).first()
+      ).resolves.toBeUndefined()
       await migration.up(knex)
-      await expect(knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_txid_vout_user' }).first()).resolves
-        .toBeDefined()
+      await migration.up(knex)
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_txid_vout_user' }).first()
+      ).resolves.toBeDefined()
+      await expect(ctx.activeStorage.supportsSnapshotJournalSync()).resolves.toBe(journalEnabled)
     } finally {
       await ctx.storage.destroy()
+    }
+  })
+
+  test('4c outpoint index rollback remains available before snapshot source binding', async () => {
+    const localSQLiteFile = await _tu.newTmpFile('migrateoutpointrollback.sqlite', false, false, false)
+    const knex = _tu.createLocalSQLite(localSQLiteFile)
+    try {
+      await knex.schema.createTable('outputs', table => {
+        table.increments('outputId')
+        table.string('txid')
+        table.integer('vout')
+        table.integer('userId')
+      })
+      const migration = await new KnexMigrations('test', 'outpoint index test', '1'.repeat(64), 1000).getMigration(
+        OUTPUT_OUTPOINT_INDEX_MIGRATION
+      )
+      await migration.up(knex)
+      await migration.up(knex)
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_txid_vout_user' }).first()
+      ).resolves.toBeDefined()
+      await migration.down?.(knex)
+      await migration.down?.(knex)
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_outputs_txid_vout_user' }).first()
+      ).resolves.toBeUndefined()
+    } finally {
+      await knex.destroy()
     }
   })
 
@@ -267,17 +303,17 @@ describe('KnexMigrations tests', () => {
         .pluck('name')
       expect(indexes.sort()).toEqual(['idx_transactions_user_proven_tx', 'idx_transactions_user_txid'])
 
-      const provenPlan = await knex.raw(
+      const provenPlan = (await knex.raw(
         'EXPLAIN QUERY PLAN SELECT * FROM proven_txs WHERE EXISTS (' +
-        'SELECT * FROM transactions WHERE proven_txs.provenTxId = transactions.provenTxId AND transactions.userId = ?)',
+          'SELECT * FROM transactions WHERE proven_txs.provenTxId = transactions.provenTxId AND transactions.userId = ?)',
         [1]
-      ) as Array<{ detail: string }>
+      )) as Array<{ detail: string }>
       expect(provenPlan.some(step => step.detail.includes('idx_transactions_user_proven_tx'))).toBe(true)
 
-      const requestPlan = await knex.raw(
+      const requestPlan = (await knex.raw(
         'EXPLAIN QUERY PLAN SELECT * FROM transactions WHERE userId = ? AND txid = ?',
         [1, '00'.repeat(32)]
-      ) as Array<{ detail: string }>
+      )) as Array<{ detail: string }>
       expect(requestPlan.some(step => step.detail.includes('idx_transactions_user_txid'))).toBe(true)
 
       await migration.down?.(knex)
@@ -346,10 +382,9 @@ describe('KnexMigrations tests', () => {
       const rows = await knex('output_baskets').orderBy('userId')
       expect(rows.map(row => Number(row.minimumDesiredUTXOValue))).toEqual([5_000, 64, 32, 32])
       expect(rows[0].updated_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
-      await expect(knex('output_baskets')
-        .where('updated_at', '>=', incrementalSyncSince)
-        .orderBy('userId'))
-        .resolves.toMatchObject([{ userId: 1, minimumDesiredUTXOValue: 5_000 }])
+      await expect(
+        knex('output_baskets').where('updated_at', '>=', incrementalSyncSince).orderBy('userId')
+      ).resolves.toMatchObject([{ userId: 1, minimumDesiredUTXOValue: 5_000 }])
       await migration.down?.(knex)
       const afterDown = await knex('output_baskets').orderBy('userId')
       expect(afterDown.map(row => Number(row.minimumDesiredUTXOValue))).toEqual([5_000, 64, 32, 32])
@@ -379,12 +414,12 @@ describe('KnexMigrations tests', () => {
       ]) {
         await expect(knex.schema.hasColumn('transactions', column)).resolves.toBe(true)
       }
-      await expect(knex('sqlite_master')
-        .where({ type: 'index', name: 'idx_transactions_nosend_expiry' })
-        .first()).resolves.toBeDefined()
-      await expect(knex('sqlite_master')
-        .where({ type: 'index', name: 'idx_transactions_nosend_reclaim' })
-        .first()).resolves.toBeDefined()
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_transactions_nosend_expiry' }).first()
+      ).resolves.toBeDefined()
+      await expect(
+        knex('sqlite_master').where({ type: 'index', name: 'idx_transactions_nosend_reclaim' }).first()
+      ).resolves.toBeDefined()
 
       await migration.down?.(knex)
       await expect(knex.schema.hasColumn('transactions', 'noSendExpiryState')).resolves.toBe(false)
@@ -412,35 +447,31 @@ describe('KnexMigrations tests', () => {
     {
       migrationName: '2026-02-27-002 add createAction path indexes',
       supportIndex: 'outputs_spentby_foreign',
-      addedIndexes: [
-        'idx_outputs_spentby',
-        'idx_outputs_user_basket_spendable_satoshis'
-      ]
+      addedIndexes: ['idx_outputs_spentby', 'idx_outputs_user_basket_spendable_satoshis']
     }
-  ])('6 restores the MySQL support index before rolling back $migrationName', async ({
-    migrationName,
-    supportIndex,
-    addedIndexes
-  }) => {
-    const index = jest.fn()
-    const dropIndex = jest.fn()
-    const table = { index, dropIndex }
-    const raw = jest.fn()
-      .mockResolvedValueOnce([[{ database_type: 'MySQL' }]])
-      .mockResolvedValueOnce([[]])
-    const alterTable = jest.fn(async (
-      _tableName: string,
-      callback: (tableBuilder: typeof table) => void
-    ) => { callback(table) })
-    const knex = { raw, schema: { alterTable } } as unknown as Knex
-    const source = new KnexMigrations('test', 'MySQL rollback test', '1'.repeat(64), 1000)
-    const migration = await source.getMigration(migrationName)
+  ])(
+    '6 restores the MySQL support index before rolling back $migrationName',
+    async ({ migrationName, supportIndex, addedIndexes }) => {
+      const index = jest.fn()
+      const dropIndex = jest.fn()
+      const table = { index, dropIndex }
+      const raw = jest
+        .fn()
+        .mockResolvedValueOnce([[{ database_type: 'MySQL' }]])
+        .mockResolvedValueOnce([[]])
+      const alterTable = jest.fn(async (_tableName: string, callback: (tableBuilder: typeof table) => void) => {
+        callback(table)
+      })
+      const knex = { raw, schema: { alterTable } } as unknown as Knex
+      const source = new KnexMigrations('test', 'MySQL rollback test', '1'.repeat(64), 1000)
+      const migration = await source.getMigration(migrationName)
 
-    await migration.down?.(knex)
+      await migration.down?.(knex)
 
-    expect(index).toHaveBeenCalledWith(expect.any(Array), supportIndex)
-    expect(dropIndex.mock.calls.map(call => call[1])).toEqual(addedIndexes)
-  })
+      expect(index).toHaveBeenCalledWith(expect.any(Array), supportIndex)
+      expect(dropIndex.mock.calls.map(call => call[1])).toEqual(addedIndexes)
+    }
+  )
 
   test.each([
     WALLET_SYNC_SOURCE_INDEX_MIGRATION,
@@ -450,13 +481,13 @@ describe('KnexMigrations tests', () => {
     const index = jest.fn()
     const dropIndex = jest.fn()
     const table = { index, dropIndex }
-    const raw = jest.fn()
+    const raw = jest
+      .fn()
       .mockResolvedValueOnce([[{ database_type: 'MySQL' }]])
       .mockResolvedValueOnce([[{ Key_name: 'existing_support_index' }]])
-    const alterTable = jest.fn(async (
-      _tableName: string,
-      callback: (tableBuilder: typeof table) => void
-    ) => { callback(table) })
+    const alterTable = jest.fn(async (_tableName: string, callback: (tableBuilder: typeof table) => void) => {
+      callback(table)
+    })
     const knex = { raw, schema: { alterTable } } as unknown as Knex
     const source = new KnexMigrations('test', 'MySQL rollback test', '1'.repeat(64), 1000)
     const migration = await source.getMigration(migrationName)
@@ -473,13 +504,15 @@ describe('KnexMigrations tests', () => {
     '2026-02-27-002 add createAction path indexes'
   ])('8 rolls back %s without MySQL support-index repair on SQLite', async migrationName => {
     const dropIndex = jest.fn()
-    const raw = jest.fn(async () => await Promise.reject(
-      Object.assign(new Error('SQLite does not implement VERSION()'), { code: 'SQLITE_ERROR' })
-    ))
-    const alterTable = jest.fn(async (
-      _tableName: string,
-      callback: (tableBuilder: { dropIndex: typeof dropIndex }) => void
-    ) => { callback({ dropIndex }) })
+    const raw = jest.fn(
+      async () =>
+        await Promise.reject(Object.assign(new Error('SQLite does not implement VERSION()'), { code: 'SQLITE_ERROR' }))
+    )
+    const alterTable = jest.fn(
+      async (_tableName: string, callback: (tableBuilder: { dropIndex: typeof dropIndex }) => void) => {
+        callback({ dropIndex })
+      }
+    )
     const knex = { raw, schema: { alterTable } } as unknown as Knex
     const source = new KnexMigrations('test', 'SQLite rollback test', '1'.repeat(64), 1000)
     const migration = await source.getMigration(migrationName)

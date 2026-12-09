@@ -17,7 +17,6 @@ allowBuilds:
   better-sqlite3: true
   esbuild: true
   mongodb-memory-server: true
-  sqlite3: true
   unrs-resolver: true
 # Reject registry-bypassing git, URL, and local references introduced by
 # transitive dependencies. Workspace-owned direct links remain explicit.
@@ -35,10 +34,6 @@ overrides:
   # 7.3.0, whose AbstractStream does not declare that field. 7.4.1 does.
   '@chainsafe/libp2p-yamux>@libp2p/utils': 7.4.1
   brace-expansion@<5.0.12: 5.0.12
-  # Socket.IO retains engine.io releases vulnerable to the protocol-revision
-  # mismatch DoS. Select the first patched release; authsocket consumes the
-  # same public API.
-  engine.io@<6.6.10: 6.6.10
   # Vite's PostCSS graph permits nanoid 3 releases older than the security
   # fix. Select the first patched 3.x release without changing its public API.
   nanoid@<3.3.18: 3.3.18
@@ -54,9 +49,10 @@ overrides:
   # by GHSA-r5fr-rjxr-66jc (_.template imports key-name code injection). Select
   # the patched release already used elsewhere in the graph; the API is unchanged.
   lodash-es@<4.18.0: 4.18.1
-  # Metro-file-map only uses micromatch.some, which delegates to Picomatch.
-  # The paired patch retains that matcher and removes the affected unused closure.
-  'metro-file-map@0.87.1>micromatch': '-'
+  # engine.io-client 6.6.8, its newest release, still constrains ws to ~8.21.0,
+  # affected by GHSA-37g9-w4hg-h9qr (unbounded automatic pong replies). Select
+  # the patched 8.23.1 already used by engine.io; the ws 8 API is unchanged.
+  'engine.io-client>ws': 8.23.1
   # VeriFast's private browser harness uses CDP exclusively. Remove the unused
   # BiDi adapter and its vulnerable Zod 3 closure; retain provenance checks.
   'puppeteer-core@25.11.0>chromium-bidi': '-'
@@ -70,11 +66,11 @@ trustPolicy: no-downgrade
 # false positives (for example chokidar 4.0.3 in pnpm's own documentation).
 trustPolicyIgnoreAfter: 525600
 
-# Temporary exact-version build-tool repair; ownership/removal criteria live in
-# governance/dependency-release-policy.json and the override exception registry.
-packageExtensions:
-  'metro-file-map@0.87.1':
-    dependencies:
-      picomatch: 2.3.2
+# Key patches by package name, not by exact version. An exact key stops every
+# `pnpm update` that moves the package with ERR_PNPM_UNUSED_PATCH, and that
+# blocks the grouped Dependabot update. pnpm skips a failed name-keyed patch
+# without a message unless ignorePatchFailures is false, so keep it false: a
+# patch that no longer applies must fail the install.
+ignorePatchFailures: false
 patchedDependencies:
-  'metro-file-map@0.87.1': patches/metro-file-map@0.87.1.patch
+  fake-indexeddb: packages/wallet/wallet-toolbox/test/utils/fake-indexeddb-readonly-name.patch

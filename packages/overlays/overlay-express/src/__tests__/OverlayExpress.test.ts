@@ -2,7 +2,7 @@ import { describe, it, expect, jest, beforeEach } from '@jest/globals'
 import OverlayExpress, { type RegisteredRouterFactory } from '../OverlayExpress.js'
 import Knex from 'knex'
 import { MongoClient } from 'mongodb'
-import { TopicManager, LookupService, serializeErrorForLog, serializeLogValue } from '@bsv/overlay'
+import { Engine, TopicManager, LookupService, serializeErrorForLog, serializeLogValue } from '@bsv/overlay'
 import { ChainTracker } from '@bsv/sdk'
 import * as DiscoveryServices from '@bsv/overlay-discovery-services'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
@@ -1132,6 +1132,21 @@ describe('OverlayExpress', () => {
       expect(() => overlayExpress.configureEngineParams({ slapTrackers: {} as any })).toThrow(
         'slapTrackers'
       )
+      for (const scriptVerifier of [
+        null,
+        {},
+        { verifyScripts: true },
+        'verifier',
+        Object.assign(() => true, { verifyScripts: async () => true })
+      ]) {
+        expect(() =>
+          overlayExpress.configureEngineParams({ scriptVerifier: scriptVerifier as any })
+        ).toThrow('scriptVerifier must provide verifyScripts()')
+        expect(() => overlayExpress.configureScriptVerifier(scriptVerifier as any)).toThrow(
+          'scriptVerifier must provide verifyScripts()'
+        )
+      }
+      expect(overlayExpress.engineConfig.scriptVerifier).toBeUndefined()
 
       const slapTrackers = ['https://slap.example']
       const resolver = async (blockHeight: number): Promise<any> => ({
@@ -1196,6 +1211,29 @@ describe('OverlayExpress', () => {
       await expect(freshInstance.configureEngine()).rejects.toThrow(
         'You must configure your SQL database with the .configureKnex() method first!'
       )
+    })
+
+    it('passes a configured script verifier to the engine, and none by default', async () => {
+      const EngineMock = Engine as unknown as jest.Mock
+      await overlayExpress.configureEngine(false)
+      expect(EngineMock.mock.calls.at(-1)).toHaveLength(21)
+      expect(EngineMock.mock.calls.at(-1)?.[20]).toBeUndefined()
+
+      const scriptVerifier = { verifyScripts: async () => true }
+      const log = jest.spyOn(overlayExpress.logger, 'log')
+      overlayExpress.configureScriptVerifier(scriptVerifier)
+      expect(overlayExpress.engineConfig.scriptVerifier).toBe(scriptVerifier)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('Script verifier has been configured.'))
+      const warn = jest.spyOn(overlayExpress.logger, 'warn')
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not ready'))
+      overlayExpress.configureScriptVerifier({ ...scriptVerifier, isReady: () => true } as any)
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not ready'))
+      const cold = { ...scriptVerifier, isReady: () => false }
+      overlayExpress.configureScriptVerifier(cold as any)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Script verifier is not ready'))
+      overlayExpress.configureScriptVerifier(scriptVerifier)
+      await overlayExpress.configureEngine(false)
+      expect(EngineMock.mock.calls.at(-1)?.[20]).toBe(scriptVerifier)
     })
 
     it('should configure engine with auto SHIP/SLAP', async () => {
@@ -2397,6 +2435,82 @@ describe('OverlayExpress', () => {
 
         expect(res.status).toHaveBeenCalledWith(202)
         expect(mockEngine.handleNewMerkleProof).not.toHaveBeenCalled()
+      })
+
+      it('accepts a callback with no status and no Merkle proof', async () => {
+        instance.configureArcade('https://arcade.example')
+        instance.configureArcCallbackToken('test-callback-token-0123456789abcdef')
+        const handler = await captureArcIngestHandler()
+        const res = mockRes()
+
+        handler(
+          {
+            headers: { authorization: 'Bearer test-callback-token-0123456789abcdef' },
+            body: { txid: '11'.repeat(32) }
+          },
+          res
+        )
+        await flush()
+
+        expect(res.status).toHaveBeenCalledWith(202)
+        expect(res.json).toHaveBeenCalledWith({
+          status: 'success',
+          message: 'Transaction status received without proof'
+        })
+        expect(mockEngine.handleNewMerkleProof).not.toHaveBeenCalled()
+      })
+
+      it.each(['MINED', 'IMMUTABLE', 'mined'])(
+        'answers 503 to a %s callback without a Merkle proof so the provider retries',
+        async txStatus => {
+          instance.configureArcade('https://arcade.example')
+          instance.configureArcCallbackToken('test-callback-token-0123456789abcdef')
+          const handler = await captureArcIngestHandler()
+          const res = mockRes()
+
+          handler(
+            {
+              headers: { authorization: 'Bearer test-callback-token-0123456789abcdef' },
+              body: {
+                txid: '11'.repeat(32),
+                txStatus,
+                blockHash: '22'.repeat(32),
+                blockHeight: 800000
+              }
+            },
+            res
+          )
+          await flush()
+
+          expect(res.status).toHaveBeenCalledWith(503)
+          expect(res.json).toHaveBeenCalledWith({
+            status: 'error',
+            message: 'Mined transaction status received without proof'
+          })
+          expect(mockEngine.handleNewMerkleProof).not.toHaveBeenCalled()
+          expect(mockEngine.evictAppliedTransaction).not.toHaveBeenCalled()
+        }
+      )
+
+      it('ingests the proof when the retried MINED callback carries it', async () => {
+        instance.configureArcade('https://arcade.example')
+        instance.configureArcCallbackToken('test-callback-token-0123456789abcdef')
+        const handler = await captureArcIngestHandler()
+        const headers = { authorization: 'Bearer test-callback-token-0123456789abcdef' }
+        const first = mockRes()
+        const retry = mockRes()
+
+        handler({ headers, body: { txid: '11'.repeat(32), txStatus: 'MINED' } }, first)
+        await flush()
+        handler({ headers, body: { ...proofCallbackBody, txStatus: 'MINED' } }, retry)
+        await flush()
+
+        expect(first.status).toHaveBeenCalledWith(503)
+        expect(retry.status).toHaveBeenCalledWith(200)
+        expect(mockEngine.handleNewMerkleProof).toHaveBeenCalledTimes(1)
+        const [txid, , blockHeight] = mockEngine.handleNewMerkleProof.mock.calls[0]
+        expect(txid).toBe('11'.repeat(32))
+        expect(blockHeight).toBe(800000)
       })
 
       it('evicts a transaction when a provider reports a terminal double-spend status', async () => {
