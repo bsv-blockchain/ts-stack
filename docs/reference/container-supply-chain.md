@@ -167,13 +167,19 @@ exact-version install of the earlier build then failed. Aports commit
 removes an unsafe file-migration loop from the package upgrade scripts. The
 nginx version, its modules and its configuration contract do not change.
 
-Alpine replaced `1.30.8-r1` with `1.30.8-r2` on December 6, 2026, with the same
-result. Aports commit
+Alpine v3.24 main replaced `1.30.8-r1` with `1.30.8-r2` on December 6, 2026,
+and the former exact-version install then failed in the Wallet Infrastructure
+and frontend image builds. Aports commit
 [`271f7eddc5fad3460a88a955855155bba278430a`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/271f7eddc5fad3460a88a955855155bba278430a)
 changes only the OpenRC init script, which now gives `/var/lib/nginx`,
 `/var/log/nginx` and the PID directory to root when the master process runs as
 root, and an upgrade notice. The images do not run OpenRC, so the nginx binary,
-its modules and its configuration contract do not change.
+its modules and its configuration contract do not change. The
+[Alpine v3.24 x86_64 package index](https://pkgs.alpinelinux.org/packages?arch=x86_64&branch=v3.24&name=nginx)
+lists `1.30.8-r2`; the upstream nginx version remains `1.30.8`. Both Dockerfiles
+pin the available Alpine revision without changing the Node base or nginx
+configuration. Linux/amd64 image builds, scans, and runtime checks remain the
+qualification gate before publication.
 
 The frontend build uses the frozen workspace `pnpm-lock.yaml` and builds its
 workspace dependencies from the same checkout. Its `rev-<source-commit>` tag
