@@ -21,6 +21,7 @@ import {
   equalBytes,
   readTwoSlots,
   requireAllForkidPreimage,
+  requireAllForkidSignature,
   templateLoader,
   toBytes,
   validateTwoSlotScript
@@ -220,14 +221,16 @@ export class SPHINCSWallet implements ScriptTemplate {
 
   /**
    * Assembles the unlocking script from finished signatures. It checks every
-   * length, checks the SLH-DSA signature over `ecdsaSignature`, and pushes the
-   * same bytes that the SLH-DSA check used.
+   * length, requires the ECDSA signature's last byte to be 0x41
+   * (SIGHASH_ALL | FORKID), checks the SLH-DSA signature over `ecdsaSignature`,
+   * and pushes the same bytes that the SLH-DSA check used.
    */
   static unlockingScript(parts: SPHINCSWalletUnlockingParts): UnlockingScript {
     const ecdsaSignature = toBytes(parts.ecdsaSignature, 'ECDSA signature')
     if (ecdsaSignature.length < 9 || ecdsaSignature.length > 73) {
       throw new Error('ECDSA signature must be 9 to 73 bytes with its sighash byte')
     }
+    requireAllForkidSignature(ecdsaSignature)
     const ecdsaPublicKey = compressedPublicKey(parts.ecdsaPublicKey)
     const slhDsaPublicKey = toBytes(
       parts.slhDsaPublicKey,

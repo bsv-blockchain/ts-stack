@@ -137,6 +137,18 @@ export function requireAllForkidPreimage(preimage: number[]): void {
 }
 
 /**
+ * Throws unless an OP_CHECKSIG signature's last byte is SIGHASH_ALL | FORKID
+ * (0x41). The length check belongs to the caller.
+ */
+export function requireAllForkidSignature(signature: number[]): void {
+  if (signature[signature.length - 1] !== SIGHASH_ALL_FORKID) {
+    throw new Error(
+      `ECDSA signature sighash byte must be 0x${SIGHASH_ALL_FORKID.toString(16)} (SIGHASH_ALL | FORKID)`
+    )
+  }
+}
+
+/**
  * Parses a DER signature, normalizes it to low-S, verifies it against the
  * digest, and returns the OP_CHECKSIG bytes with SIGHASH_ALL | FORKID.
  */

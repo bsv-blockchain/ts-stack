@@ -388,6 +388,17 @@ describe('SPHINCSWallet refusals', () => {
     expect(() => SPHINCSWallet.unlockingScript({ ...parts, ecdsaSignature: [1, 2, 3] })).toThrow(
       '9 to 73 bytes'
     )
+    const wrongScope = [...ecdsaSignature!]
+    wrongScope[wrongScope.length - 1] = 0x43
+    expect(() => SPHINCSWallet.unlockingScript({ ...parts, ecdsaSignature: wrongScope })).toThrow(
+      'sighash byte must be 0x41'
+    )
+    const altered = [...ecdsaSignature!]
+    altered[2]! ^= 1
+    expect(altered[altered.length - 1]).toBe(0x41)
+    expect(() => SPHINCSWallet.unlockingScript({ ...parts, ecdsaSignature: altered })).toThrow(
+      'does not verify'
+    )
     expect(() =>
       SPHINCSWallet.unlockingScript({ ...parts, ecdsaPublicKey: ecdsaPublicKey.slice(1) })
     ).toThrow('33 bytes')

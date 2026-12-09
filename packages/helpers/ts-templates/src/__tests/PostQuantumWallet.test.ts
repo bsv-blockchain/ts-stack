@@ -434,14 +434,48 @@ describe('PostQuantumWallet spend', () => {
       ecdsaPublicKey: ecdsaKeyBytes!
     })
     expect(rebuilt.toHex()).toBe(unlockingScript.toHex())
+    const wrongScope = [...ecdsaSignature!.slice(0, -1), 0x43]
+    expect(() =>
+      PostQuantumWallet.unlockingScript({
+        wotsSignature: wotsPlusSign(wrongScope, wotsSeed, wotsPubSeed),
+        wotsPublicKey: wotsKey!,
+        ecdsaSignature: wrongScope,
+        ecdsaPublicKey: ecdsaKeyBytes!
+      })
+    ).toThrow('sighash byte must be 0x41')
+    const altered = [...ecdsaSignature!]
+    altered[2]! ^= 1
+    expect(altered[altered.length - 1]).toBe(0x41)
     expect(() =>
       PostQuantumWallet.unlockingScript({
         wotsSignature: wotsSignature!,
         wotsPublicKey: wotsKey!,
-        ecdsaSignature: [...ecdsaSignature!.slice(0, -1), 0x43],
+        ecdsaSignature: altered,
         ecdsaPublicKey: ecdsaKeyBytes!
       })
     ).toThrow('does not verify')
+  })
+
+  it('gives a deterministic digest signer and the private key the same WOTS+ message', async () => {
+    const { spending } = transactionFor(lockingScript)
+    const fromKey = wotsSigner()
+    const fromDigest = wotsSigner()
+    await template
+      .unlock({ ecdsaPrivateKey: ecdsaKey, wotsPublicKey, signWots: fromKey })
+      .sign(spending, 0)
+    await template
+      .unlock({
+        ecdsaPublicKey,
+        signEcdsaDigest: digest => signDigest(ecdsaKey, digest).toDER() as number[],
+        wotsPublicKey,
+        signWots: fromDigest
+      })
+      .sign(spending, 0)
+    expect(fromKey).toHaveBeenCalledTimes(1)
+    expect(fromDigest).toHaveBeenCalledTimes(1)
+    expect(Array.from(fromDigest.mock.calls[0]![0] as Uint8Array)).toEqual(
+      Array.from(fromKey.mock.calls[0]![0] as Uint8Array)
+    )
   })
 })
 
@@ -500,10 +534,13 @@ describe('PostQuantumWallet refusals', () => {
     expect(() =>
       PostQuantumWallet.unlockingScript({
         ...parts,
-        ecdsaSignature: '00'.repeat(70),
+        ecdsaSignature: `${'00'.repeat(69)}41`,
         ecdsaPublicKey: [0x04, ...ecdsaPublicKey.slice(1)]
       })
     ).toThrow('compressed secp256k1')
+    expect(() =>
+      PostQuantumWallet.unlockingScript({ ...parts, ecdsaSignature: '00'.repeat(70) })
+    ).toThrow('sighash byte must be 0x41')
     expect(() => template.lock([256, ...Array.from({ length: 19 }, () => 0)], hashes[1])).toThrow(
       'only bytes'
     )

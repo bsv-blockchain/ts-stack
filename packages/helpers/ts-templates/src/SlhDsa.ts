@@ -611,19 +611,21 @@ function extractForsIdx(md: Uint8Array, treeIdx: number, a: number): number {
   const byteStart = Math.floor(bitStart / 8)
   const bitOffset = bitStart % 8
 
-  // Read enough bytes to cover a bits starting at bitOffset
+  // Read enough bytes to cover `a` bits starting at bitOffset.
   let value = 0
   const bitsNeeded = a
   let bitsRead = 0
+  let index = byteStart
 
-  for (let i = byteStart; bitsRead < bitsNeeded; i++) {
-    const byte = md[i] ?? 0
-    const availBits = i === byteStart ? 8 - bitOffset : 8
+  while (bitsRead < bitsNeeded) {
+    const byte = md[index] ?? 0
+    const availBits = index === byteStart ? 8 - bitOffset : 8
     const bitsToTake = Math.min(availBits, bitsNeeded - bitsRead)
-    const shift = i === byteStart ? availBits - bitsToTake : 8 - bitsToTake
+    const shift = index === byteStart ? availBits - bitsToTake : 8 - bitsToTake
     const mask = (1 << bitsToTake) - 1
     value = (value << bitsToTake) | ((byte >> shift) & mask)
     bitsRead += bitsToTake
+    index += 1
   }
 
   return value

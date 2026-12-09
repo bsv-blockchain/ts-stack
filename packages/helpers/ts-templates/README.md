@@ -330,13 +330,15 @@ R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlo
 root entry) is the Runar `PostQuantumWallet` contract, stored precompiled. The
 lock commits to HASH160 of a compressed secp256k1 public key and HASH160 of a
 64-byte WOTS+ public key. A spend gives an ECDSA signature and a WOTS+
-signature over those exact ECDSA bytes, including the sighash flag. The default
-signing helpers use `SIGHASH_ALL | FORKID`, which commits to all outputs and
-input outpoints. The contract also accepts other valid sighash scopes when a
-caller deliberately supplies matching signatures; transaction fields outside
-the chosen scope remain changeable. WOTS+ is hash-based, so Shor's algorithm
+signature over those exact ECDSA bytes, including the sighash flag. The signing helpers use `SIGHASH_ALL | FORKID` (0x41), which commits to all
+outputs and input outpoints. `unlockingScript()` refuses an ECDSA signature
+whose last byte is not 0x41. The on-chain contract can accept another valid
+sighash scope, and fields outside that scope would remain changeable; these
+helpers do not assemble that spend. WOTS+ is hash-based, so Shor's algorithm
 does not apply to it. With one-time WOTS+ key use and an intact key commitment,
 recovering the ECDSA key alone does not authorize a new ECDSA signature.
+`pubSeed` does not separate WOTS+ keys: the secret chain starts depend only on
+the secret seed.
 
 Both public-key commitments are 20-byte HASH160 values. Finding another key
 that matches a fixed commitment takes about 2^160 generic classical trials or
@@ -354,7 +356,7 @@ import {
 
 declare const ecdsaKey: PrivateKey
 declare const seed: number[] // 32 secret bytes, one value per output
-declare const pubSeed: number[] // 32 public bytes
+declare const pubSeed: number[] // 32 public bytes; does not separate keys
 declare const tx: Transaction // input 0 spends the locked output
 
 const wotsPublicKey = wotsPlusPublicKey(seed, pubSeed)
@@ -373,13 +375,17 @@ tx.inputs[0].unlockingScriptTemplate = template.unlock({
 
 - A lock is 19,636 bytes. An unlock is at most 2,320 bytes
   (`PostQuantumWallet.maxUnlockingScriptLength`).
-- `unlock()` and `sighashPreimage()` use `SIGHASH_ALL | FORKID` with the whole
-  locking script as the subscript; `ecdsaChecksigSignature()` requires that
-  scope in its supplied preimage. The lock itself permits other valid scopes;
-  WOTS+ authenticates the ECDSA signature's scope byte too.
-- A WOTS+ key is safe for one message only. Use one key per output, never reuse
-  an address, and retain the signed transaction for rebroadcast. A new ECDSA
-  signature, even with only a new nonce, is a second WOTS+ message.
+- `unlock()`, `sighashPreimage()`, `ecdsaChecksigSignature()` and
+  `unlockingScript()` require `SIGHASH_ALL | FORKID` (0x41). The subscript is
+  the whole locking script. `unlockingScript()` checks the sighash byte before
+  the WOTS+ signature. The lock itself can accept another scope; WOTS+
+  authenticates the ECDSA signature's scope byte too, and these helpers will
+  not build that spend.
+- A WOTS+ key is safe for one message only. Use one secret seed per output,
+  never reuse an address, and retain the signed transaction for rebroadcast.
+  `pubSeed` does not separate keys. `signEcdsaDigest` must be deterministic:
+  the same digest must always return the same DER bytes. A new ECDSA signature,
+  even with only a new nonce, is a second WOTS+ message.
 - `unlock` verifies the ECDSA signature before `signWots` runs, and one unlocker
   signs one transaction digest only. That guard lasts for the life of the
   unlocker. A higher-level wallet must atomically persist each WOTS+ key's
@@ -442,9 +448,9 @@ tx.inputs[0].unlockingScriptTemplate = template.unlock({
 - `slhDsaKeyPair` runs about 290,000 SHA-256 operations and `slhDsaSign` about
   2.2 million, both with the pure-JavaScript SHA-256 of `@bsv/sdk`. Expect
   seconds per signature. `signSlhDsa` can call a faster signer instead.
-- `unlock()`, `sighashPreimage()` and `ecdsaChecksigSignature()` use
-  `SIGHASH_ALL | FORKID` as `PostQuantumWallet` does, and the same 20-byte
-  commitment margin applies.
+- `unlock()`, `sighashPreimage()`, `ecdsaChecksigSignature()` and
+  `unlockingScript()` require `SIGHASH_ALL | FORKID` as `PostQuantumWallet`
+  does, and the same 20-byte commitment margin applies.
 - The locking scripts are byte-identical to Runar compiler output at the commit
   named in `src/SPHINCSWallet.artifact.ts`. A lock and spend of this script ran
   on BSV mainnet on 2026-12-08

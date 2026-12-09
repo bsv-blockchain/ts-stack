@@ -259,7 +259,7 @@ import {
 
 declare const ecdsaKey: PrivateKey
 declare const seed: number[] // 32 secret bytes, one value per output
-declare const pubSeed: number[] // 32 public bytes
+declare const pubSeed: number[] // 32 public bytes; does not separate keys
 declare const tx: Transaction // input 0 spends the locked output
 
 const wotsPublicKey = wotsPlusPublicKey(seed, pubSeed)
@@ -275,11 +275,21 @@ tx.inputs[0].unlockingScriptTemplate = template.unlock({
 })
 ```
 
-`unlock()` and `ecdsaChecksigSignature()` use `SIGHASH_ALL | FORKID`, committing
-to all outputs and input outpoints. The contract also accepts other valid sighash
-scopes when callers deliberately supply matching signatures; fields outside
-the chosen scope remain changeable. WOTS+ authenticates the exact ECDSA
-signature bytes, including the scope byte.
+`unlock()`, `sighashPreimage()`, `ecdsaChecksigSignature()` and
+`unlockingScript()` require `SIGHASH_ALL | FORKID` (0x41), committing to all
+outputs and input outpoints. `unlockingScript()` refuses an ECDSA signature
+whose last byte is not 0x41 before it checks the WOTS+ signature. The on-chain
+lock can accept another valid scope, and fields outside that scope would remain
+changeable; these helpers do not assemble that spend. WOTS+ authenticates the
+exact ECDSA signature bytes, including the scope byte.
+
+`signEcdsaDigest` must be deterministic: the same 32-byte digest must always
+return the same DER bytes. A fresh nonce is a different ECDSA signature and a
+second WOTS+ message, even when the transaction is unchanged.
+
+`pubSeed` does not separate WOTS+ keys. The secret chain starts depend only on
+`seed`, so pairing that seed with another public seed is the same one-time key.
+Use a new `seed` for every output.
 
 The lock uses 20-byte HASH160 commitments to both public keys. Matching a
 fixed commitment takes about 2^160 generic classical trials or 2^80 generic

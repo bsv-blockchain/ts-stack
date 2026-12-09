@@ -11,6 +11,11 @@ import { toArray } from '@bsv/sdk/primitives/utils'
  *
  * A WOTS+ key is safe for ONE message only. Two signatures from the same key
  * over different messages let anyone forge signatures over further messages.
+ *
+ * `pubSeed` does not separate WOTS+ keys. It is published in the public key and
+ * only tweaks the hash chains. Secret chain starts are SHA-256(seed || uint32be(i))
+ * and do not include `pubSeed`, so the same `seed` with another `pubSeed` is
+ * still that one key. Use a new `seed` for every output.
  */
 
 export type WotsPlusBytes = string | number[] | Uint8Array
@@ -33,7 +38,9 @@ export const WOTS_PLUS_PUBLIC_KEY_LENGTH = 2 * N
  *
  * The 67 secret chain starts are SHA-256(seed || uint32be(i)), as in the Runar
  * reference implementation. `seed` is secret. `pubSeed` is published as the
- * first half of the public key.
+ * first half of the public key. `pubSeed` does not separate WOTS+ keys: it is
+ * not part of those secret starts, so a different public seed does not make a
+ * new one-time key.
  */
 export function wotsPlusPublicKey(seed: WotsPlusBytes, pubSeed: WotsPlusBytes): number[] {
   const secretSeed = wotsPlusBytes(seed, 'WOTS+ seed', N)
@@ -49,8 +56,9 @@ export function wotsPlusPublicKey(seed: WotsPlusBytes, pubSeed: WotsPlusBytes): 
  * Signs `message` with the WOTS+ key that `seed` and `pubSeed` define.
  * Returns the 2,144-byte signature. The message is hashed with SHA-256 first.
  *
- * Call this once per key. The caller must record the message before it calls
- * this function and must refuse any other message for the same key.
+ * Call this once per `seed`. The caller must record the message before it calls
+ * this function and must refuse any other message for the same seed. Another
+ * `pubSeed` does not make a new key.
  */
 export function wotsPlusSign(
   message: WotsPlusBytes,

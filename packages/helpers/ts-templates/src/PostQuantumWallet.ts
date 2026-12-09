@@ -22,6 +22,7 @@ import {
   equalBytes,
   readTwoSlots,
   requireAllForkidPreimage,
+  requireAllForkidSignature,
   templateLoader,
   toBytes,
   validateTwoSlotScript
@@ -52,6 +53,11 @@ export type PostQuantumWalletBytes = WotsPlusBytes
  * preimage) with the secp256k1 key whose HASH160 the output commits to.
  * Returns a DER signature without a sighash byte. A BRC-100 wallet can pass the
  * digest to `createSignature({ hashToDirectlySign })`.
+ *
+ * The signer must be deterministic. The same digest must always return the same
+ * DER encoding. A fresh nonce is a different ECDSA signature and therefore a
+ * second WOTS+ message, which uses up the one-time key even when the
+ * transaction has not changed.
  */
 export type PostQuantumWalletEcdsaSigner = (
   digest: Uint8Array
@@ -80,6 +86,11 @@ export interface PostQuantumWalletKeyUnlockParams extends PostQuantumWalletUnloc
 export interface PostQuantumWalletSignerUnlockParams extends PostQuantumWalletUnlockBase {
   /** 33-byte compressed secp256k1 public key. */
   ecdsaPublicKey: PostQuantumWalletBytes
+  /**
+   * Deterministic digest signer. The same 32-byte digest must always return
+   * the same DER bytes; a fresh nonce is a second WOTS+ message. See
+   * `PostQuantumWalletEcdsaSigner`.
+   */
   signEcdsaDigest: PostQuantumWalletEcdsaSigner
 }
 
@@ -120,6 +131,8 @@ const loadTemplateBytes = templateLoader(LOCK)
  * no compiler runs at use time.
  *
  * Each output must use its own WOTS+ key, and each key must sign once.
+ * `pubSeed` does not separate WOTS+ keys: another public seed with the same
+ * secret seed is still that key.
  */
 export class PostQuantumWallet implements ScriptTemplate {
   static readonly compiledTemplateByteLength = PQ_WALLET_TEMPLATE_BYTE_LENGTH
@@ -174,14 +187,16 @@ export class PostQuantumWallet implements ScriptTemplate {
 
   /**
    * Assembles the unlocking script from finished signatures. It checks every
-   * length, checks the WOTS+ signature over `ecdsaSignature`, and pushes the
-   * same bytes that the WOTS+ check used.
+   * length, requires the ECDSA signature's last byte to be 0x41
+   * (SIGHASH_ALL | FORKID), checks the WOTS+ signature over `ecdsaSignature`,
+   * and pushes the same bytes that the WOTS+ check used.
    */
   static unlockingScript(parts: PostQuantumWalletUnlockingParts): UnlockingScript {
     const ecdsaSignature = toBytes(parts.ecdsaSignature, 'ECDSA signature')
     if (ecdsaSignature.length < 9 || ecdsaSignature.length > 73) {
       throw new Error('ECDSA signature must be 9 to 73 bytes with its sighash byte')
     }
+    requireAllForkidSignature(ecdsaSignature)
     const ecdsaPublicKey = compressedPublicKey(parts.ecdsaPublicKey)
     const wotsPublicKey = toBytes(
       parts.wotsPublicKey,
