@@ -54,7 +54,7 @@ export const INFRA_COMPONENTS = [
   { component: 'uhrp-server-basic', 'native-modules': '' },
   { component: 'uhrp-server-cloud-bucket', 'native-modules': 'better-sqlite3' },
   { component: 'uhrp-server-cloud-bucket/notifier', 'native-modules': '' },
-  { component: 'wab', 'native-modules': 'better-sqlite3 sqlite3' },
+  { component: 'wab', 'native-modules': 'better-sqlite3' },
   { component: 'wallet-infra', 'native-modules': 'better-sqlite3' },
   { component: 'webrtpay-relay', 'native-modules': '' }
 ]
@@ -73,6 +73,10 @@ export const RUNTIME_COMPONENTS = [
   { name: 'wallet-infra', path: 'infra/wallet-infra', wallet: false },
   { name: 'webrtpay-relay', path: 'infra/webrtpay-relay', wallet: false }
 ]
+
+export const FRONTEND_COMPONENTS = JSON.parse(
+  readFileSync(path.join(REPOSITORY_ROOT, 'governance/container-images.json'), 'utf8')
+).components.filter(component => component.kind === 'frontend')
 
 const FULL_INFRA_CONTROL_PATHS = new Set([
   'governance/Dockerfile.container-bases',
@@ -523,6 +527,24 @@ export function selectRuntimeComponents(changedFiles) {
   return RUNTIME_COMPONENTS.filter(component => selected.has(component.name))
 }
 
+export function selectFrontendComponents(changedFiles, affectedNames) {
+  const sharedImageChange = changedFiles.some(file =>
+    [
+      'governance/container-images.json',
+      'packages/ui/Dockerfile',
+      'packages/ui/Dockerfile.dockerignore',
+      'packages/ui/nginx.conf',
+      'scripts/check-ui-image.sh',
+      'scripts/check-ui-image.mjs',
+      '.github/workflows/infra-release.yaml',
+      '.github/workflows/ci.yml'
+    ].includes(file)
+  )
+  return FRONTEND_COMPONENTS.filter(
+    component => sharedImageChange || affectedNames.includes(component.workspace)
+  )
+}
+
 export function docsAreAffected(changedFiles) {
   return changedFiles.some(file => {
     const normalizedFile = normalized(file)
@@ -692,6 +714,9 @@ function main(arguments_) {
       affectedProjects: projectRecords(projects, workspace.affected),
       buildProjects: projectRecords(projects, buildNames),
       infraMatrix: { include: infraEntries },
+      frontendMatrix: {
+        include: selectFrontendComponents(changedFiles, workspace.affected)
+      },
       runtimeMatrix: {
         include: runtimeComponents.map(component => ({ component }))
       },

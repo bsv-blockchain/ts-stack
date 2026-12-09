@@ -3,7 +3,7 @@ id: pkg-verifast
 title: '@bsv/verifast'
 kind: package
 domain: sdk
-version: '0.3.10'
+version: '0.3.11'
 last_updated: '2026-11-20'
 last_verified: '2026-11-20'
 review_cadence_days: 30

@@ -77,6 +77,14 @@ function largerBigNumber(left: BigNumber, right: BigNumber): BigNumber {
   return left.cmp(right) > 0 ? left : right
 }
 
+function parseSpendVerificationFlags(
+  flags: string | string[] | undefined
+): Set<string> | undefined {
+  if (flags === undefined) return undefined
+  const names = Array.isArray(flags) ? flags : flags.split(',')
+  return new Set(names.map(name => name.trim()).filter(name => name.length > 0))
+}
+
 function snapshotSpendVerificationContext(
   context: SpendVerificationContext
 ): SpendVerificationContext {
@@ -301,14 +309,7 @@ export default class Spend {
     this.hasExplicitMemoryLimit = params.memoryLimit !== undefined
     this.memoryLimit = params.memoryLimit ?? Number.POSITIVE_INFINITY
     this.isRelaxedOverride = params.isRelaxed === true
-    if (params.verifyFlags === undefined) {
-      this.verifyFlags = undefined
-    } else {
-      const flagArr = Array.isArray(params.verifyFlags)
-        ? params.verifyFlags
-        : params.verifyFlags.split(',')
-      this.verifyFlags = new Set(flagArr.map(flag => flag.trim()).filter(flag => flag.length > 0))
-    }
+    this.verifyFlags = parseSpendVerificationFlags(params.verifyFlags)
     this.stack = []
     this.altStack = []
     this.ifStack = []
@@ -601,8 +602,17 @@ export default class Spend {
   }
 
   #enforceSignatureForkId(sig: TransactionSignature): void {
-    if (!this.#hasExplicitFlags() || !this.#hasFlag('STRICTENC')) return
     const hasForkId = (sig.scope & TransactionSignature.SIGHASH_FORKID) !== 0
+    // Callers that omit verifyFlags, including Transaction.verify(), follow the
+    // network rule that every signature sets SIGHASH_FORKID. An explicit flag
+    // set stays authoritative and can omit that requirement.
+    if (!this.#hasExplicitFlags()) {
+      if (!hasForkId) {
+        this.#scriptEvaluationError('The signature must use SIGHASH_FORKID.')
+      }
+      return
+    }
+    if (!this.#shouldEnforceStrictEncoding()) return
     if (this.#hasFlag('SIGHASH_FORKID') && !hasForkId) {
       this.#scriptEvaluationError('The signature must use SIGHASH_FORKID.')
     }
@@ -627,7 +637,8 @@ export default class Spend {
         this.#scriptEvaluationError('The signature must have a low S value.')
         return false
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof ScriptEvaluationError) throw error
       if (enforceDer) {
         this.#scriptEvaluationError('The signature format is invalid.')
         return false
@@ -817,7 +828,7 @@ export default class Spend {
         `This data is not minimally-encoded. (PC: ${this.programCounter})`
       )
     }
-    this.#pushStack(Array.isArray(operation.data) ? operation.data : [])
+    this.#pushStackCopy(Array.isArray(operation.data) ? operation.data : [])
   }
 
   #countExecutedOpcode(currentOpcode: number, isScriptExecuting: boolean): void {
@@ -2028,7 +2039,7 @@ export default class Spend {
    * @method validate
    * Validates the spend action by interpreting the locking and unlocking scripts.
    * @param {SpendVerificationContext} context - Optional explicit consensus or
-   *        policy context passed to a registered script backend.
+   *        policy context. Its explicit flags also apply in TypeScript.
    * @returns {boolean} Returns true when the spend is valid.
    * @throws {ScriptEvaluationError} If script validation fails.
    * @throws {ScriptResourceLimitError} If a local interpreter resource is
@@ -2042,6 +2053,7 @@ export default class Spend {
     const spend = this.#snapshotForVerifier()
     const ownedContext =
       context === undefined ? undefined : snapshotSpendVerificationContext(context)
+    const flags = parseSpendVerificationFlags(ownedContext?.verifyFlags)
     if (
       verifier?.verifySpendSync !== undefined &&
       (verifier.isReady?.() ?? true) &&
@@ -2062,7 +2074,18 @@ export default class Spend {
     // installed), validate the original locally owned Spend so malformed
     // pushdata markers and caller-owned signature-hash caches retain their
     // established semantics.
-    return this.validateJavaScript()
+    return this.#validateJavaScriptWithFlags(flags)
+  }
+
+  #validateJavaScriptWithFlags(flags: Set<string> | undefined): boolean {
+    if (flags === undefined) return this.validateJavaScript()
+    const original = this.verifyFlags
+    this.verifyFlags = flags
+    try {
+      return this.validateJavaScript()
+    } finally {
+      this.verifyFlags = original
+    }
   }
 
   /**
@@ -2187,6 +2210,8 @@ export default class Spend {
     const spend = this.#snapshotForVerifier()
     const ownedContext =
       context === undefined ? undefined : snapshotSpendVerificationContext(context)
+    const flags = parseSpendVerificationFlags(ownedContext?.verifyFlags)
+    const fallbackSpend = flags === undefined ? spend : this.#snapshotForVerifier()
     const shouldVerify =
       ownedContext === undefined
         ? verifier.shouldVerifySpend?.(spend)
@@ -2195,7 +2220,7 @@ export default class Spend {
       throw new TypeError('Spend verifier selection must be boolean')
     }
     if (shouldVerify === false) {
-      return spend.validateJavaScript()
+      return fallbackSpend.#validateJavaScriptWithFlags(flags)
     }
     const verdict =
       ownedContext === undefined

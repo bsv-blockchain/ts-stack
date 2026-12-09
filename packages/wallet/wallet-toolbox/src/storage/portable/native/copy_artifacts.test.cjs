@@ -43,6 +43,10 @@ test('copies only fixed source/runtime assets and independently records actual p
     expect(bytes.length).toBe(record.bytes)
     expect(crypto.createHash('sha256').update(bytes).digest('hex')).toBe(record.sha256)
   }
+  if (process.platform !== 'win32') {
+    const asset = await fs.stat(path.join(output, assets[0]))
+    expect(asset.mode & 0o777).toBe(0o400)
+  }
   await expect(fs.stat(path.join(output, 'native/secret.sqlite'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect((await fs.readdir(output)).filter(value => value.startsWith('.native-artifact-source-'))).toEqual([])
 })
