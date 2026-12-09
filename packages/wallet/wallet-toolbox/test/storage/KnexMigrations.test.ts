@@ -350,6 +350,17 @@ describe('KnexMigrations tests', () => {
     const migration = await source.getMigration(WALLET_SYNC_PAGING_INDEX_MIGRATION)
 
     for (const knex of knexs) {
+      if (!['mysql2', 'pg'].includes(String(knex.client.config.client))) {
+        // SQLite owns both indexes and the source bindings in one transaction.
+        // A partial raw DDL change after that commit is schema tampering, not a
+        // retryable migration state.
+        await migration.down?.(knex)
+        expect(await pagingIndexes(knex)).toEqual([])
+        await migration.up(knex)
+        await migration.up(knex)
+        expect(await pagingIndexes(knex)).toEqual(['idx_outputs_user_outputid', 'idx_transactions_user_transactionid'])
+        continue
+      }
       // A partial earlier run: one index committed, the other missing.
       await knex.schema.alterTable('outputs', table => {
         table.dropIndex(['userId', 'outputId'], 'idx_outputs_user_outputid')

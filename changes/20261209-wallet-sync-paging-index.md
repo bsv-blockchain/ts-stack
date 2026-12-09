@@ -11,4 +11,6 @@ the existing filters, order, limits, and offsets.
 
 No consumer migration is required. The wallet storage migration creates two
 indexes. On large Postgres databases, schedule the index build because writes
-to the indexed tables pause while Knex creates them.
+to the indexed tables pause while Knex creates them. SQLite creation and
+rollback update snapshot and journal source bindings atomically; drain live
+journal captures before migrating.

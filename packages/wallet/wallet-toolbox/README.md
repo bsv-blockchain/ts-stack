@@ -630,8 +630,10 @@ Knex storage adds `(userId, transactionId)` and `(userId, outputId)` indexes
 when the wallet migrations run, so paged backup and restore reads retain their
 existing order and offsets without sorting all of a user's rows for each page.
 On a large hosted database, plan for the index build during migration:
-Postgres writes to those tables pause while Knex creates the indexes. No sync
-wire or wallet data migration is required.
+Postgres writes to those tables pause while Knex creates the indexes. SQLite
+creation and rollback rebind snapshot and journal source identities atomically;
+drain live journal captures before migrating. No sync wire or wallet data
+migration is required.
 
 Durable permission grants queue their internal token transaction for delayed
 broadcast, so permission approval does not inherit network-broadcast latency.

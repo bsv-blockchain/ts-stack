@@ -1,4 +1,5 @@
 import { promiseFromSync } from '../../utility/promiseFromSync'
+import { addSnapshotSqliteSourceIndexes, removeSnapshotSqliteSourceIndexes } from './snapshotSqliteIndexGeneration'
 import {
   SNAPSHOT_ARCHIVE_PACKET_LABEL_MIGRATION,
   widenSnapshotArchivePacketLabels,
@@ -122,8 +123,18 @@ export const INTERNALIZE_RECEIPT_MIGRATION = '2026-10-13-001 coordinate wallet r
 export const WALLET_SYNC_PAGING_INDEX_MIGRATION = '2026-12-09-001 add wallet sync paging indexes'
 
 const WALLET_SYNC_PAGING_INDEXES = [
-  { tableName: 'transactions', columns: ['userId', 'transactionId'], indexName: 'idx_transactions_user_transactionid' },
-  { tableName: 'outputs', columns: ['userId', 'outputId'], indexName: 'idx_outputs_user_outputid' }
+  {
+    tableName: 'transactions',
+    columns: ['userId', 'transactionId'],
+    indexName: 'idx_transactions_user_transactionid',
+    sql: 'CREATE INDEX idx_transactions_user_transactionid ON transactions (userId, transactionId)'
+  },
+  {
+    tableName: 'outputs',
+    columns: ['userId', 'outputId'],
+    indexName: 'idx_outputs_user_outputid',
+    sql: 'CREATE INDEX idx_outputs_user_outputid ON outputs (userId, outputId)'
+  }
 ]
 
 interface Migration {
@@ -186,33 +197,87 @@ export class KnexMigrations implements MigrationSource<string> {
     const migrations: Record<string, Migration> = {}
 
     migrations[WALLET_SYNC_PAGING_INDEX_MIGRATION] = {
+      // MySQL commits index DDL independently. SQLite owns an explicit writer
+      // so the snapshot and journal source bindings advance with both indexes.
+      config: { transaction: false },
       async up(knex) {
         // Sync readers page each user's rows with
         // `where userId = ? order by <primary key> limit ? offset ?`. Without
-        // an index in that order every page sorts all of the user's rows,
-        // rawTx and lockingScript included, so a full sync is quadratic.
-        // MySQL commits each CREATE INDEX on its own, so a retry after a
-        // partial run must skip the index that already exists.
+        // an index in that order every page sorts all of the user's rows.
+        // MySQL commits each CREATE INDEX separately, so retries skip any
+        // index already installed by a partial run.
         const dbtype = await determineDBType(knex)
-        await WALLET_SYNC_PAGING_INDEXES.reduce(async (previous, { tableName, columns, indexName }) => {
-          await previous
-          if (await hasIndex(knex, dbtype, tableName, indexName)) return
-          await knex.schema.alterTable(tableName, table => {
-            table.index(columns, indexName)
-          })
-        }, Promise.resolve())
+        const present = await Promise.all(
+          WALLET_SYNC_PAGING_INDEXES.map(
+            async ({ tableName, indexName }) => await hasIndex(knex, dbtype, tableName, indexName)
+          )
+        )
+        const missing = WALLET_SYNC_PAGING_INDEXES.filter((_, i) => !present[i])
+        if (missing.length === 0) return
+        if (dbtype === 'SQLite') {
+          await knex.transaction(
+            async trx =>
+              await migrateSnapshotJournalSqliteSourceAddition(
+                trx,
+                async () =>
+                  await addSnapshotSqliteSourceIndexes(
+                    trx,
+                    missing.map(index => index.sql),
+                    async () =>
+                      await missing.reduce(async (previous, index) => {
+                        await previous
+                        await trx.raw(index.sql)
+                      }, Promise.resolve())
+                  ),
+                trx.client.config.migrations
+              )
+          )
+        } else {
+          await missing.reduce(async (previous, { tableName, columns, indexName }) => {
+            await previous
+            await knex.schema.alterTable(tableName, table => {
+              table.index(columns, indexName)
+            })
+          }, Promise.resolve())
+        }
       },
       async down(knex) {
         // Earlier migrations keep a userId-leading index on both tables, so
         // MySQL still has a foreign-key support index after these are dropped.
         const dbtype = await determineDBType(knex)
-        await WALLET_SYNC_PAGING_INDEXES.reduce(async (previous, { tableName, columns, indexName }) => {
-          await previous
-          if (!(await hasIndex(knex, dbtype, tableName, indexName))) return
-          await knex.schema.alterTable(tableName, table => {
-            table.dropIndex(columns, indexName)
-          })
-        }, Promise.resolve())
+        const present = await Promise.all(
+          WALLET_SYNC_PAGING_INDEXES.map(
+            async ({ tableName, indexName }) => await hasIndex(knex, dbtype, tableName, indexName)
+          )
+        )
+        const installed = WALLET_SYNC_PAGING_INDEXES.filter((_, i) => present[i])
+        if (installed.length === 0) return
+        if (dbtype === 'SQLite') {
+          await knex.transaction(
+            async trx =>
+              await migrateSnapshotJournalSqliteSourceAddition(
+                trx,
+                async () =>
+                  await removeSnapshotSqliteSourceIndexes(
+                    trx,
+                    installed.map(index => index.sql),
+                    async () =>
+                      await installed.reduce(async (previous, index) => {
+                        await previous
+                        await trx.raw(`DROP INDEX ${index.indexName}`)
+                      }, Promise.resolve())
+                  ),
+                trx.client.config.migrations
+              )
+          )
+        } else {
+          await installed.reduce(async (previous, { tableName, columns, indexName }) => {
+            await previous
+            await knex.schema.alterTable(tableName, table => {
+              table.dropIndex(columns, indexName)
+            })
+          }, Promise.resolve())
+        }
       }
     }
 
