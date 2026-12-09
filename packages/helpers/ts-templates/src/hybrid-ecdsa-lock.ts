@@ -141,7 +141,7 @@ export function requireAllForkidPreimage(preimage: number[]): void {
  * (0x41). The length check belongs to the caller.
  */
 export function requireAllForkidSignature(signature: number[]): void {
-  if (signature[signature.length - 1] !== SIGHASH_ALL_FORKID) {
+  if (signature.at(-1) !== SIGHASH_ALL_FORKID) {
     throw new Error(
       `ECDSA signature sighash byte must be 0x${SIGHASH_ALL_FORKID.toString(16)} (SIGHASH_ALL | FORKID)`
     )
