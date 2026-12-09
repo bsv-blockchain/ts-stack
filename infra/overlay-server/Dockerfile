@@ -1,5 +1,5 @@
-# Base version 24.20.0-alpine3.24; the digest is the authoritative build input.
-FROM node@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b641307de684d4a015ba7a4eaf AS build
+# Base version 24.22.3-alpine3.24; the digest is the authoritative build input.
+FROM node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build
 
 WORKDIR /app
 
@@ -11,7 +11,7 @@ COPY src ./src
 RUN npm run build \
  && npm prune --omit=dev
 
-FROM node@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b641307de684d4a015ba7a4eaf
+FROM node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 
 WORKDIR /app
 
@@ -20,15 +20,20 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 
 # Keep first-party and incorporated-material terms with the deployed image.
-COPY LICENSE.txt THIRD_PARTY_NOTICES.md /usr/share/licenses/ts-stack/
+COPY LICENSE NOTICE PATENTS THIRD_PARTY_NOTICES.md /usr/share/licenses/ts-stack/
 COPY LICENSES /usr/share/licenses/ts-stack/LICENSES
 RUN chmod -R a=rX /usr/share/licenses/ts-stack
 LABEL org.bsvblockchain.license.notice="/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md"
 
 # The service starts directly with Node, so the runtime image does not retain
 # npm or its unrelated dependency graph. Install the reviewed Alpine
-# libcrypto3/libssl3 3.5.9-r0 pin for CVE-2026-84782.
-RUN apk add --no-cache libcrypto3=3.5.9-r0 libssl3=3.5.9-r0 \
+# libcrypto3/libssl3 3.5.10-r0 pin for CVE-2026-121482 and the BusyBox 1.37.0-r32 pin for CVE-2026-140044.
+RUN apk add --no-cache \
+    busybox-binsh=1.37.0-r32 \
+    busybox=1.37.0-r32 \
+    libcrypto3=3.5.10-r0 \
+    libssl3=3.5.10-r0 \
+    ssl_client=1.37.0-r32 \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 USER node

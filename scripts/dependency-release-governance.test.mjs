@@ -13,6 +13,7 @@ import {
   collectOverrides,
   immutableDeploymentImages,
   isAutomationPullRequest,
+  isRegistryNotFound,
   parsePnpmOverrides,
   publishedInstallContexts,
   validateDependabotExclusions,
@@ -30,16 +31,38 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 27)
+  assert.equal(overrides.length, 28)
+  assert.equal(overrides.find(entry => entry.selector === 'engine.io-client>ws')?.value, '8.23.1')
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector === 'engine.io-client').map(entry => entry.value),
+    [{ ws: '8.23.1' }]
+  )
+  // node-gyp's header download uses the tar 7 stream API that tar 8 removes.
+  assert.deepEqual(
+    overrides.filter(entry => /(^|>)tar$/.test(entry.selector) || entry.value?.tar),
+    []
+  )
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector === 'nodemon'),
+    []
+  )
   assert.equal(overrides.filter(entry => entry.selector === 'gaxios').length, 8)
   assert.equal(overrides.filter(entry => entry.selector === 'uuid').length, 3)
   assert.equal(overrides.filter(entry => entry.selector === 'brace-expansion').length, 4)
   assert.equal(
-    overrides.find(entry => entry.selector === 'brace-expansion@<5.0.11')?.value,
-    '5.0.11'
+    overrides.find(entry => entry.selector === 'brace-expansion@<5.0.12')?.value,
+    '5.0.12'
   )
-  assert.equal(overrides.find(entry => entry.selector === 'engine.io@<6.6.10')?.value, '6.6.10')
-  assert.equal(overrides.filter(entry => entry.selector === 'toml@<4.2.0').length, 1)
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector.split('@')[0] === 'engine.io'),
+    []
+  )
+  assert.equal(
+    overrides.find(entry => entry.selector === 'puppeteer-core@25.11.0>chromium-bidi')?.value,
+    "'-'"
+  )
+  assert.equal(overrides.find(entry => entry.selector === 'zod@>=4.0.0 <4.6.6')?.value, '4.6.7')
+  assert.equal(overrides.filter(entry => entry.selector.startsWith('toml')).length, 0)
   assert.equal(overrides.filter(entry => entry.selector === 'js-yaml@<3.15.2').length, 1)
   assert.equal(overrides.filter(entry => entry.selector === 'js-yaml').length, 1)
   assert.equal(overrides.find(entry => entry.selector === 'lodash-es@<4.18.0')?.value, '4.18.1')
@@ -48,10 +71,7 @@ test('dependency and release governance is internally complete', () => {
     overrides.filter(entry => entry.source.includes('nodemon')),
     []
   )
-  assert.equal(
-    overrides.find(entry => entry.selector === 'metro-file-map@0.87.1>micromatch')?.value,
-    "'-'"
-  )
+  assert.equal(overrides.filter(entry => entry.selector.startsWith('metro-file-map')).length, 0)
 })
 
 test('pnpm override parsing preserves scoped parent selectors', () => {
@@ -274,6 +294,21 @@ test('every governed public package gets an exact isolated consumer, including h
   }
 })
 
+test('isolated consumers use the published package’s declared React host', () => {
+  const name = '@bsv/brc100-ui-react-components'
+  const report = installReport([name])
+  report.packages[0].reactHostPeers = { react: '^18.3.1', 'react-dom': '^18.3.1' }
+  const [context] = publishedInstallContexts(report, [name])
+  assert.deepEqual(context.manifest.dependencies, {
+    [name]: '1.2.3',
+    react: '^18.3.1',
+    'react-dom': '^18.3.1'
+  })
+
+  report.packages[0].reactHostPeers.react = 'file:../arbitrary-package'
+  assert.throws(() => publishedInstallContexts(report, [name]), /invalid react peer range/)
+})
+
 test('published consumer admission rejects incomplete reports, duplicate packages and unsafe selectors', () => {
   const names = ['@bsv/sdk', '@bsv/paymail']
   const valid = installReport(names)
@@ -428,4 +463,62 @@ test('dependency resolution has no release-age block and retains real security c
   const lock = fs.readFileSync('pnpm-lock.yaml', 'utf8')
   assert.doesNotMatch(lock, /handlebars@4\.7\.9:/)
   assert.match(lock, /handlebars@4\.7\.10:/)
+})
+
+test('only a completed npm E404 is registry absence, never authentication or observer failure', () => {
+  const error = { code: 1, stdout: JSON.stringify({ error: { code: 'E404' } }) }
+  assert.equal(isRegistryNotFound(error), true)
+  for (const value of [
+    undefined,
+    { ...error, code: 'ETIMEDOUT' },
+    { ...error, killed: true },
+    { ...error, signal: 'SIGTERM' },
+    { ...error, stdout: '' },
+    { ...error, stdout: JSON.stringify({ error: { code: 'E401' } }) },
+    { ...error, stdout: JSON.stringify({ error: { code: 'E403' } }) },
+    { ...error, stdout: JSON.stringify({ error: { code: 'EAI_AGAIN' } }) }
+  ]) {
+    assert.equal(isRegistryNotFound(value), false)
+  }
+})
+
+test('explicit initial-release holds stay in complete reports without inventing published consumers', () => {
+  const names = ['@bsv/sdk', '@bsv/new']
+  const report = installReport(names)
+  const initial = {
+    name: '@bsv/new',
+    sourceVersion: '0.1.0',
+    publishedLatest: null,
+    recordedPublishedBaseline: '0.0.0',
+    status: 'first-party-initial-release-held',
+    registryNotFound: true
+  }
+  report.packages[1] = initial
+  const contexts = publishedInstallContexts(report, names, ['@bsv/new'])
+  assert.equal(contexts.length, 1)
+  assert.equal(contexts[0].name, '@bsv/sdk')
+  assert.throws(() => publishedInstallContexts(report, names, []))
+  assert.throws(() =>
+    publishedInstallContexts({ ...report, packages: [initial] }, names, ['@bsv/new'])
+  )
+  assert.throws(() =>
+    publishedInstallContexts({ ...report, packages: [initial, initial] }, names, ['@bsv/new'])
+  )
+  for (const change of [
+    { recordedPublishedBaseline: '1.0.0' },
+    { registryNotFound: false },
+    { publishedLatest: '0.1.0' },
+    { sourceVersion: '0.0.0' },
+    { sourceVersion: 'latest' },
+    { integrity: 'unverified' },
+    { provenance: false }
+  ]) {
+    assert.throws(() =>
+      publishedInstallContexts(
+        { ...report, packages: [report.packages[0], { ...initial, ...change }] },
+        names,
+        ['@bsv/new']
+      )
+    )
+  }
 })

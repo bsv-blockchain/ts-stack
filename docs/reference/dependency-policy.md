@@ -3,8 +3,8 @@ id: dependency-release-policy
 title: 'Dependency and Release Policy'
 kind: reference
 version: '1.5.0'
-last_updated: '2026-10-15'
-last_verified: '2026-10-15'
+last_updated: '2026-10-23'
+last_verified: '2026-10-23'
 review_cadence_days: 30
 status: stable
 tags: [reference, dependencies, security, releases]
@@ -142,30 +142,203 @@ runtime/deployment effects, remove obsolete dependencies, and require the same
 tests, security analysis, and package checks as human-authored work. Bot noise,
 conflicting single-package bumps, and first-party version PRs are consolidated
 or closed rather than merged piecemeal. CI recognizes dependency-shaped diffs
-and requires the pull request's dependency-evidence section to record release
-notes and necessity, runtime/build/peer compatibility, lockfile deduplication,
-audit and CodeQL results, package and consumer tests, bundle/performance
-impact, and affected public versions.
+and reports advisory evidence for release notes and necessity, runtime/build/peer
+compatibility, lockfile deduplication, audit and CodeQL results, package and
+consumer tests, bundle/performance impact, and affected public versions. Missing
+fields produce a warning; they do not waive any security or merge gate.
 
-## Temporary Metro watcher repair
+The docs-site Mermaid graph selects DOMPurify 3.4.16 instead of 3.4.13 for
+[GHSA-p98j-92pf-mc4p](https://github.com/advisories/GHSA-p98j-92pf-mc4p).
+The reviewed [3.4.16 release](https://github.com/cure53/DOMPurify/releases/tag/3.4.16)
+fits Mermaid 11.16.1's existing `^3.3.3` range and exceeds the seven-day release
+age. pnpm regenerates only that package resolution, integrity and existing graph
+reference; all importers, manifests and unrelated resolutions remain unchanged.
+The governed bundle inventory records the same version, with its license
+expression and license-file hash unchanged. This private documentation dependency does not change wallet runtime packages,
+public APIs or candidate versions. Frozen installation, root checks, docs tests
+and a built-site browser check qualify the ordinary Mermaid consumer. No service
+or package is deployed by this source change.
 
-Metro-file-map 0.87.1 consumes only `micromatch.some()`, whose matcher is already
-Picomatch 2.3.2. An exact-version paired source/distribution patch uses the same
-matcher loop directly, declares that exact dependency, and removes only the
-parent-scoped micromatch dependency and unused braces closure. The reviewed
-[braces advisory](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) lists no
-patched release; the [upstream proposal](https://github.com/micromatch/braces/pull/72)
-has not supplied a published repair. No audit exclusion or threshold change is added.
+The October 3 independent qualification on the application-runtime branch passed the frozen
+installation and high-severity audit with no known vulnerabilities, all seven docs
+unit tests, 140 source-page frontmatter/link checks and 145 built-page link checks.
+Actual Chrome renders all 14 Mermaid diagrams across the wallet lifecycle and LCH
+production guides without page errors. The existing license inventory and root
+health checks pass; no public runtime package or version changes with this update.
 
-The mobile platform gate checks all 1,120 results independently reproduced from
-the unmodified published watcher, event/stat/path contracts, and absence of the
-removed dependencies before its existing packed Metro/Hermes compilation,
-source-map and bundle checks. All prior assertions and bounds remain.
-The dated registry owns this 27th selector, its package extension and patch as
-one repair. Remove all three together when a compatible official release removes
-the affected path and the complete compatibility, frozen-graph, audit and platform
-checks pass. This development-tool repair changes no public package API, version
-or production service startup.
+## October 6 compatible audit remediation
+
+The October 5 advisory database update identified the existing locked
+`proxy-addr` 2.0.7 and `source-map-js` 1.2.1 resolutions. The workspace now
+selects the upstream patched
+[proxy-addr 2.0.8](https://github.com/advisories/GHSA-jqcg-44mw-7w3h) and
+[source-map-js 1.2.2](https://github.com/advisories/GHSA-68fv-2mgg-jv7q)
+within their parents' existing ranges. The six affected standalone server
+locks also select proxy-addr 2.0.8; the Overlay lock already selected it.
+Package manifests, public APIs, peers, overrides and unrelated resolutions
+remain unchanged. Both patches retain their existing Node runtime floors and
+dependency graph; source-map-js still has no runtime dependencies.
+
+The proxy-addr patch was published September 15. The source-map-js patch was
+published September 30 and was about 131 hours old at review: older than the
+governed 24-hour floor, younger than the automatic seven-day delay for
+ordinary updates. Its targeted security resolution used
+`pnpm --config.minimumReleaseAge=1440 --recursive update --depth Infinity
+--lockfile-only --ignore-scripts --no-save source-map-js`. This is an explicit
+security selection, with the ordinary workspace default, provenance policy
+and lifecycle denial preserved. No permanent age exclusion, override or
+advisory dismissal was added. pnpm generated the workspace lock, and
+`npm update proxy-addr --package-lock-only --ignore-scripts --audit=false
+--fund=false --workspaces=false` generated each affected standalone lock.
+
+The coherent batch must pass frozen installs, security audits, complete root
+checks, affected consumers and the exact-head hosted gate before review.
+Lockfile remediation does not publish a package or deploy a service. Protected
+publication and normal source-owned availability, provenance and rollback
+checks remain separate requirements for any later service rollout.
+
+## Temporary CDP browser tooling repair
+
+VeriFast's private browser qualification uses Chrome DevTools Protocol (CDP).
+Puppeteer 25.11.0 dynamically loads its Chromium-BiDi adapter only for WebDriver
+BiDi, which this harness does not exercise. Its unused adapter retains Zod 3,
+affected by [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
+The available Puppeteer upgrade selects an adapter without the provenance
+required by the existing no-downgrade policy.
+
+An exact-parent removal excludes only `puppeteer-core@25.11.0>chromium-bidi`;
+the unchanged harness retains Chrome's existing CDP default and its full browser, WASM, worker,
+CSP and streaming-fallback assertions. Public package APIs, application-wallet
+transports, audit thresholds and provenance protections are unchanged. The
+remaining Zod 4 mutation-tooling path has a narrow patched-version floor
+(`zod@>=4.0.0 <4.6.6` to 4.6.7), within its upstream API range. This avoids
+refreshing unrelated Babel, Inquirer and Node-type dependencies. Its separate
+owned exception is `zod4-mutation-protocol-security-floor`. body-parser's compatible patch closes
+[GHSA-27r3-jxmh-p828](https://github.com/advisories/GHSA-27r3-jxmh-p828).
+
+The owned exception `verifast-cdp-only-browser-tooling` records the evidence,
+review deadline and retirement checks. Restore an explicitly supported,
+provenance-verified adapter before adding BiDi tests. This removal makes no
+claim to qualify BiDi. Retire it once the compatible official dependency graph
+passes provenance, the full audit and the unchanged browser contract.
+
+## Retired Metro watcher dependency repair
+
+Metro-file-map 0.87.1 reached the braces package through micromatch, affected by
+[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm). A
+temporary exact-version patch, package extension and scoped removal replaced
+that path. Metro-file-map 0.87.2 and later match watched files without
+micromatch, so Metro 0.87.3 removes the path upstream and the repair is retired.
+The mobile platform gate now fails if metro-file-map declares micromatch or
+braces again, before its packed Metro/Hermes compilation, source-map and
+bundle budget checks.
+
+The exact `metro-file-map@0.87.1` patch key also stopped every Dependabot
+update of Metro with `ERR_PNPM_UNUSED_PATCH`, because pnpm rejects a patch key
+that no longer matches an installed version. Key a patch by package name in
+`patchedDependencies`, and keep `ignorePatchFailures: false`, so that a version
+update keeps the patch and a patch that no longer applies fails the install.
+
+## Retired Engine.IO substitution and December 1 audit remediation
+
+The workspace selector `engine.io@<6.6.10` matched the `socket.io` range
+`~6.6.0` and replaced it with the exact 6.6.10 release. That release is
+affected by [GHSA-v775-f652-7rv6](https://github.com/advisories/GHSA-v775-f652-7rv6),
+and the substitution stopped the frozen graph from taking a later patch. Its
+removal condition was met, so the selector, its exception and its registry row
+are retired together. The unmodified `socket.io` 4.8.3 range now resolves
+`engine.io` 6.6.13 in the workspace and the Message Box server. The reviewed
+[6.6.11](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.11),
+[6.6.12](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.12) and
+[6.6.13](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.13)
+releases contain fixes only and keep the server API that AuthSocket consumes.
+Release 6.6.13 moves its own `ws` dependency to 8.23.1 for
+[GHSA-37g9-w4hg-h9qr](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr);
+other `ws` consumers keep their resolution.
+
+The same change selects two more patched releases within existing ranges.
+`cross-spawn` 7.1.2 replaces 7.0.6 for the critical
+[GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) in the
+workspace and in the Message Box, both UHRP, WAB and WebRTPay relay locks. Its
+[changelog](https://github.com/moxystudio/node-cross-spawn/blob/master/CHANGELOG.md)
+limits the 7.1 changes to Windows batch-file handling; dependencies and the
+Node engine range are the same. `react-router` 8.5.3 replaces 8.4.0 in the
+documentation site for
+[GHSA-2rq8-3rm6-2w8f](https://github.com/advisories/GHSA-2rq8-3rm6-2w8f) and
+[GHSA-qhgm-jj2j-75wj](https://github.com/advisories/GHSA-qhgm-jj2j-75wj), and
+the site manifest floor moves to `^8.5.3`. The reviewed
+[changelog](https://github.com/remix-run/react-router/blob/main/CHANGELOG.md#v853)
+lists router fixes and stricter path and session validation for 8.5.1 to
+8.5.3; the site build and its built-link check pass. Its peer and Node
+requirements fit the existing toolchain; the two new type peers are optional
+and already present. `cross-spawn` 7.1.2 was two days old at review; release age is an
+advisory reminder and the provenance policy accepted the install. No public
+npm package changes, and this source change does not release packages or
+deploy service images.
+
+## December 2 ws and tar advisory repair
+
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+affects `ws` releases below 7.5.14 and 8.0.0 to 8.22.2. The workspace lock
+selects `ws` 7.5.14 under Metro and 8.23.1 for the WebRTPay, wallet relay and
+wallet-toolbox importers, Puppeteer and jsdom, all within their declared
+ranges. `socket.io-adapter` 2.5.9 declares `ws` `^8.23.0`, so the workspace
+and Message Box take it in place of 2.5.8. Six infrastructure locks select
+`ws` 8.23.1. Message Box also takes `websocket-driver` 0.8.3 for the critical
+[GHSA-c4gv-fww2-jp3r](https://github.com/advisories/GHSA-c4gv-fww2-jp3r),
+[GHSA-v36f-rjg3-3v46](https://github.com/advisories/GHSA-v36f-rjg3-3v46) and
+[GHSA-9g4r-f5gq-qjrr](https://github.com/advisories/GHSA-9g4r-f5gq-qjrr).
+
+Two paths have no compatible upstream release:
+
+- `engine.io-client` 6.6.8, its newest release, constrains `ws` to `~8.21.0`.
+  The workspace selector `engine.io-client>ws` and the Message Box override
+  `engine.io-client: { ws }` select 8.23.1, the release that `engine.io`
+  6.6.13 already uses. The `ws` 8 client API is unchanged. Exception:
+  `engine-io-client-ws-advisory-override`. Remove the selector when
+  `engine.io-client` declares a range that admits `ws` 8.23.0 or newer.
+- `sqlite3` 6.0.1 and `node-gyp` 12 and 13 constrain `tar` to `^7`. The
+  [GHSA-mhqm-9wj8-w7r4](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4)
+  symlink-escape family and the related PAX parser advisories are fixed only
+  in `tar` 8. A parent-scoped `tar` 8.0.2 selector was rehearsed and
+  withdrawn: `node-gyp` downloads Node headers through the `tar` 7 stream
+  API, which `tar` 8 removes (`TypeError: extract needs input or file`), so
+  the WAB `better-sqlite3` build failed. The repair removes `sqlite3`, the
+  only package that brought `tar` and `node-gyp` into either graph. The
+  private wallet-toolbox examples package listed it as an unused development
+  dependency. WAB used it only as the knex client for development and tests;
+  those now use `better-sqlite3`, which WAB already installs through
+  `@bsv/wallet-toolbox`, and the WAB image rebuilds only that binding. A WAB
+  deployment that sets `DB_CLIENT=sqlite3` must set `better-sqlite3`;
+  production deployments use `mysql2`.
+
+No public npm package changes.
+
+Moderate and low findings remain in both graphs and do not fail the
+high-severity gate. The `minimatch` and `glob` findings in the Jest, Stryker
+and Swagger tooling graphs have no patched release inside the declared
+ranges. The `qs@<6.16.0` substitution selects 6.16.0, which is affected by the
+moderate [GHSA-6pq8-jhm2-2vcw](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw);
+its floor needs a separate review.
+
+## Temporary standalone service watcher repair
+
+The basic and cloud UHRP services and WAB use Nodemon 3.1.14 with a parent-scoped
+Chokidar 4.0.3 substitution, removing the same affected braces closure without
+an advisory exclusion. Nodemon already resolves watched globs to literal
+directories; the source-owned adapter retains the old anymatch 3 ignore
+semantics, including recursive literal directories, custom cwd, dotfiles,
+regex and function options. WAB replaces ts-node-dev with this same CLI.
+The existing Node/ts-node/telemetry execution paths remain intact, with explicit
+TypeScript and env extensions, manual `rs` and graceful shutdown regressions
+run before each service's ordinary tests. The service-copy policy keeps both
+adapter and native regression identical across all three service contexts.
+
+The three new registered substitutions bring the combined retained count to 30. Remove them and the adapter together after a compatible official Nodemon
+release resolves the dependency path natively and all watcher, frozen audit,
+service and protected Linux image gates pass. These standalone development
+tools change no public npm candidate version, service HTTP API, production
+startup or persisted schema; deployed images require separate promotion.
 
 ## Supply-chain controls
 
@@ -174,7 +347,8 @@ or production service startup.
 - dependency build scripts are denied unless explicitly listed in `allowBuilds`;
 - peer dependencies must be declared explicitly instead of being installed
   implicitly (including unused optional tooling peers);
-- ordinary releases must age for 24 hours before installation;
+- ordinary releases wait seven days before automatic installation; the governed
+  inventory floor remains 24 hours, including explicitly reviewed security updates;
 - first-party `@bsv/*` packages are exempt so coordinated releases can complete;
 - registry provenance downgrades are rejected for recent packages; and
 - `pnpm audit --audit-level=high` blocks high and critical advisories in CI and
@@ -195,17 +369,79 @@ must be a dependency or peer, and clean packed consumers must typecheck it.
 This keeps build-only advisory trees out of consumer installs without shipping
 unresolvable public declarations.
 
-The root workspace carries seven narrow audited dependency overrides:
+The September 30 audit refresh also selects compatible transitive releases within
+existing ranges: `engine.io` 6.6.10 in the workspace and Message Box server;
+`ip-address` 10.7.1 in Message Box, both UHRP servers and WAB; `fast-uri` 3.1.8 in
+Message Box; and `undici` 6.28.1 in WAB. The workspace additionally selects
+`ip-address` 10.7.2, whose reviewed change since 10.7.1 only accepts the ARPA
+suffix case-insensitively and without the root dot. Wallet rate-limit and CHIRP
+consumer tests pass with that resolution. These generated lock changes add no
+manifest ranges or overrides. All selected versions exceed the seven-day release
+age. Upstream releases preserve their module and Node contracts; service suites,
+AuthSocket coverage and frozen-install audits qualify the affected consumers.
+The relevant upstream releases are [Engine.IO](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.10),
+[ip-address](https://github.com/beaugunderson/ip-address/compare/v10.3.1...v10.7.2),
+[fast-uri](https://github.com/fastify/fast-uri/releases/tag/v3.1.8) and
+[Undici](https://github.com/nodejs/undici/releases/tag/v6.28.1).
+Source reconciliation does not release packages or deploy service images.
 
-- Jest 30.4.2 and Stryker still constrain parts of their reporting and coverage
-  graphs to minimatch releases with older `brace-expansion` ranges.
-  GHSA-rgw5-rvv9-x895 required 5.0.9. GHSA-6j4f-fj2g-mc7p requires 5.0.10 and
-  GHSA-qhr7-859c-m2p7 requires 5.0.11, so the workspace substitutes 5.0.11
-  until every supported path resolves it natively.
-- `socket.io` in `@bsv/authsocket` still admits `engine.io` releases below
-  6.6.10. GHSA-2gc4-cqfq-p2gv is a protocol-revision mismatch that can crash
-  the Node process during a transport upgrade, so the workspace selects
-  6.6.10, the first patched release, without changing the public Engine.IO API.
+The follow-up Axios audit correction selects `axios` 1.20.0 in the five existing
+Message Box, UHRP basic, UHRP cloud, notifier and WAB locks. Only Axios resolution
+and dependency metadata change; manifests, declared ranges, lock formats and all
+other resolved versions are preserved. The already-selected `form-data` 4.0.6
+satisfies the raised dependency floor. Review of the
+[1.19.0](https://github.com/axios/axios/releases/tag/v1.19.0) and
+[1.20.0](https://github.com/axios/axios/releases/tag/v1.20.0) releases includes
+configuration hardening, proxy behavior, cancellation and declaration changes.
+The services use ordinary own-property request options; their frozen installs,
+high/critical audits, builds where applicable and deterministic suites pass on
+Node 24. Public workspace manifests and browser/mobile dependency graphs are
+unchanged. Infrastructure locks are container/function build inputs, so this
+correction needs no public npm version change or consumer migration. Hosted
+Linux image and exact-head analysis gates remain required before promotion;
+these local results do not establish deployed behavior.
+
+The subsequent gRPC correction selects `@grpc/grpc-js` 1.14.5 in all seven
+standalone service locks, addressing two advisories found by the September 30 audit:
+[GHSA-m9gg-hp2v-232j](https://github.com/advisories/GHSA-m9gg-hp2v-232j) and
+[GHSA-f596-whhp-79r4](https://github.com/advisories/GHSA-f596-whhp-79r4).
+The reviewed [1.14.5 release](https://github.com/grpc/grpc-node/releases/tag/%40grpc/grpc-js%401.14.5)
+preserves the Node engine and dependency ranges; its fixes also cover stale call
+retention, status fields and completed HTTP/2 streams. Chaintracks Server and
+Wallet Infra additionally adopt the already-reviewed `ip-address` 10.7.2 within
+their existing ranges. Package-manager regeneration changes only these nine
+resolved nodes; manifests, lock formats, all other dependencies, the workspace
+lock and the earlier Axios correction are unchanged.
+
+All seven frozen installs, allowlisted native rebuilds, builds and lints pass
+on Node 24, with 658 service tests and seven zero-finding audits. Wallet Infra
+has no standalone test script; its build/lint and the shared dependency checks
+are reported separately. Each installed gRPC copy passes an ordinary loopback
+unary call and client cancellation; both changed IP consumers pass IPv4/IPv6
+parsing and invalid-syntax checks. The gRPC registry's unpacked size grows by
+49,814 bytes; no public workspace/browser/mobile graph changes. These are
+compatibility checks, not a throughput or memory benchmark. No public npm
+version or consumer migration changes; protected Linux image and exact-head
+analysis gates still qualify the eventual service artifacts before promotion.
+
+The Overlay Express authenticated root-response test fixture declares
+`express-rate-limit` 8.6.1 as a development dependency, reusing the existing
+workspace resolution. Its limiter runs before JSON parsing and authentication,
+and teardown shuts down its per-fixture memory store. The reviewed
+[8.6.1 changelog](https://github.com/express-rate-limit/express-rate-limit/blob/v8.6.1/docs/reference/changelog.mdx)
+retains the middleware API used here; Node and Express peer requirements fit the
+existing toolchain. Only that importer reference is added to the generated lock.
+No package resolution, production route, runtime dependency or wallet graph changes.
+
+The combined workspace and standalone registries carry 32 audited dependency overrides, including:
+
+- Jest 30.4.2 still constrains parts of its reporting and coverage graph to
+  minimatch releases with older `brace-expansion` ranges. The follow-up
+  advisories GHSA-qhr7-859c-m2p7, GHSA-6j4f-fj2g-mc7p and
+  GHSA-q2hr-2g5m-vwhr require `brace-expansion` 5.0.12, so the workspace
+  and existing standalone substitutions select 5.0.12 until every supported
+  path resolves it natively. The release preserves the existing module exports,
+  types and Node engine range.
 - Express/body-parser, Superagent, and Stryker's `typed-rest-client@2.3.1` can
   retain vulnerable `qs` releases. A version-bounded substitution selects
   6.16.0, the first release that also fixes the bracket/comma array-limit bypass
@@ -235,17 +471,15 @@ changed, stale, unowned, or upstream-unlinked override. Elapsed review dates
 produce maintenance reminders in source CI and fail the separate weekly
 maintenance audit (`node scripts/repository-health.mjs --maintenance`).
 
-The 2026-10-01 review rechecked all 25 selectors against the frozen graph.
-Jest, Stryker, and socket.io still admit the vulnerable `brace-expansion` and
-`engine.io` ranges, so those two substitutions stay. The earlier findings still
-hold for the rest: the supported graphs select exact `gaxios@7.1.3`, admit
-`uuid@9`, and pin `qs@6.15.1` without their registered substitutions, while the
-current frontmatter plugin still requests TOML 3.x. New upstream majors can
-remove some legacy paths only through a coordinated Stryker or Google Cloud
-migration. Metro 0.87.1 replaced its `image-size` dependency with an in-tree
-parser, so the former Metro-scoped substitution was retired; the mobile
-platform contract verifies that boundary. The method, result, count, and next
-rehearsal are enforced in
+The 2026-10-02 reconciliation retains 26 selectors from the reviewed main
+updates, including the Mermaid/chevrotain `lodash-es` remediation and the
+Yamux-scoped stream-interface compatibility substitution. It preserves the
+qualified `brace-expansion` 5.0.12 workspace and standalone floor for
+GHSA-q2hr-2g5m-vwhr; Jest and Stryker still admit vulnerable earlier ranges.
+The `engine.io` substitution remains. Metro 0.87.1 replaced its `image-size`
+dependency with an in-tree parser, so the former Metro-scoped substitution
+was retired; the mobile platform contract verifies that boundary. The method,
+result, count and next rehearsal are enforced in
 `governance/dependency-release-policy.json`.
 
 The independently locked OpenAPI generator also carries a narrow Redocly
@@ -364,9 +598,11 @@ are the same governed false positive after workflow line movement; retain the
 check and the exception evidence rather than deleting the deterministic lock
 refresh.
 
-Breaking major upgrades are handled as focused migrations with an explicit
-compatibility and rollback plan. They are not forced into the workspace through
-transitive overrides.
+Major dependency upgrades require focused compatibility work and an explicit
+rollback plan. They must preserve the [compatibility contract](../about/compatibility.md),
+including existing application-wallet boundaries; a major version or migration
+plan never authorizes breaking those contracts. Do not force incompatible
+dependency APIs into the workspace through transitive overrides.
 
 See [Release and Operations Guide](./release-operations.md) for the complete
 preflight, publication, reconciliation, image, failure, and rollback path.

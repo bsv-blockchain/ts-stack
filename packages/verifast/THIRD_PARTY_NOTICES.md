@@ -2,7 +2,7 @@
 
 # Third-Party Notices
 
-The Open BSV License Version 6 in `LICENSE.txt` applies to current TS Stack
+The Apache License, Version 2.0 in `LICENSE` applies to current TS Stack
 first-party contributions. It does not replace, narrow, or relicense historical
 or third-party material identified below. Each identified portion remains available
 under its stated terms.
@@ -22,22 +22,22 @@ blocked while any item marked `required` remains unresolved.
 - **2026-stack-license-uniformization-authority — cleared:** The uniformization changed 107 total paths, including 55 license or policy texts; all 28 preexisting license/policy files are inventoried and every prior grant remains scoped to its snapshot code, so no blanket retroactive relicensing authority is relied upon.
   Accepted evidence: governance/license-continuity.json, governance/license-evidence/pre-uniformization-root-policy.md, and the nine hash-pinned historical Open BSV texts.
 
-## Bitcoin Development Kit (BDK) (1.2.2 at 6d1e8092e8a9917d2544cddc9e20c6dc38242d93)
+## Bitcoin Development Kit (BDK) (1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix 1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9)
 
 - License: `LicenseRef-Open-BSV-License-Legacy AND MIT`
 - Use in this stack: compiled into bundled JavaScript and WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bdk/tree/6d1e8092e8a9917d2544cddc9e20c6dc38242d93
+- Upstream: https://github.com/ty-everett/bdk/tree/1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9
 - License text: [bdk-1.2.2.txt](./LICENSES/bdk-1.2.2.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
 
 Copyright holders listed in the accompanying BDK license
 
-## bitcoin-sv node (879fc8b42168dd0e608dafd51b39c6dabad37d4d)
+## bitcoin-sv node (6504a3aff65ba97c0f6c80962b033e35ecbfed4b)
 
 - License: `LicenseRef-Open-BSV-License-5 AND MIT`
 - Use in this stack: compiled into bundled WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d
+- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b
 - License text: [bitcoin-sv-879fc8b4.txt](./LICENSES/bitcoin-sv-879fc8b4.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
@@ -66,11 +66,11 @@ Boost contributors
 
 Copyright (c) 2010-2014 Emscripten authors
 
-## libsecp256k1 (bitcoin-sv vendored snapshot at 879fc8b42168dd0e608dafd51b39c6dabad37d4d)
+## libsecp256k1 (bitcoin-sv vendored snapshot at 6504a3aff65ba97c0f6c80962b033e35ecbfed4b)
 
 - License: `MIT`
 - Use in this stack: compiled into bundled WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d/src/secp256k1
+- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b/src/secp256k1
 - License text: [libsecp256k1-MIT.txt](./LICENSES/libsecp256k1-MIT.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`

@@ -10,7 +10,9 @@
     "dist",
     "src",
     "mod.ts",
-    "LICENSE.txt"
+    "LICENSE",
+    "NOTICE",
+    "PATENTS"
   ],
   "exports": {
     ".": {
@@ -36,7 +38,7 @@
     "doc": "ts2md --inputFilename=mod.ts --outputFilename=API.md --filenameSubstring=API --firstHeadingLevel=1"
   },
   "author": "BSV Association",
-  "license": "SEE LICENSE IN LICENSE.txt",
+  "license": "Apache-2.0",
   "devDependencies": {
     "@jest/globals": "^30.5.1",
     "@types/jest": "^30.0.0",
@@ -44,7 +46,7 @@
     "@typescript/native": "npm:typescript@7.0.2",
     "fast-check": "^4.9.0",
     "jest": "^30.5.1",
-    "mongodb-memory-server": "^11.2.0",
+    "mongodb-memory-server": "^12.0.0",
     "oxlint": "^1.83.0",
     "ts-jest": "^29.4.12",
     "ts-node": "^10.9.2",
@@ -55,7 +57,7 @@
   "dependencies": {
     "@bsv/overlay": "workspace:^",
     "@bsv/sdk": "workspace:^",
-    "mongodb": "^7.6.0"
+    "mongodb": "^7.9.1"
   },
   "repository": {
     "type": "git",
