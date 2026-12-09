@@ -265,12 +265,16 @@ did before; no workflow change is necessary.
 The `Sonar fork pull request scan` workflow
 (`.github/workflows/sonar-fork-scan.yml`) scans the exact head of one open fork
 pull request to `main`. Only a user with write access can dispatch it. Review
-the pull request before you dispatch the scan, and dispatch it again after each
-new head commit:
+the pull request before you dispatch the scan. Give the full head SHA that you
+reviewed, and dispatch it again after each new head commit:
 
 ```bash
-gh workflow run sonar-fork-scan.yml --repo bsv-blockchain/ts-stack --ref main -f pull-request=<number>
+gh workflow run sonar-fork-scan.yml --repo bsv-blockchain/ts-stack --ref main -f pull-request=<number> -f head-sha=<reviewed-sha>
 ```
+
+The job fails if the pull request head is not the reviewed SHA. A fork that
+pushes between the review and the dispatch therefore gets no scan and no green
+Sonar analysis for the unreviewed head.
 
 When the scan passes, rerun the whole CI run of the same head. Do not rerun
 only the failed jobs, because a partial rerun keeps stale coverage evidence.
@@ -289,8 +293,9 @@ fork tree as data:
   tree before the scan. The repository tracks no symlinks, and a test keeps it
   so. A symlink could point the scanner at a file outside the tree, such as
   the scanner's own environment.
-- It confirms that the checked-out head is the SHA that the GitHub API reported.
-  A push between the two reads fails the job.
+- It confirms that the GitHub API reports the reviewed SHA as the head, and
+  that the checked-out head is the same SHA. A push between the review, the
+  API read and the checkout fails the job.
 - It passes the pull request key, the `owner:branch` label, the base and the
   revision on the command line, as the queue scan does. Draft 1820 above
   proves that a non-`pull_request` scan with these arguments reports on the

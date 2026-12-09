@@ -35,7 +35,7 @@ function apiReturning(pr) {
 
 test('fork scan reports the exact fork head on its own pull request key', async () => {
   const { api, calls } = apiReturning(forkPullRequest())
-  assert.deepEqual(await forkScanTarget(1760, { api }), {
+  assert.deepEqual(await forkScanTarget(1760, SHA, { api }), {
     number: 1760,
     sha: SHA,
     scannerArguments: [
@@ -78,20 +78,39 @@ test('fork scan refuses every pull request that is not an open fork pull request
       /full lowercase commit SHA/
     ]
   ]) {
-    await assert.rejects(forkScanTarget(1760, apiReturning(pr)), expected)
+    await assert.rejects(forkScanTarget(1760, SHA, apiReturning(pr)), expected)
   }
   for (const value of [0, -1, 1.5, Number.NaN])
     await assert.rejects(
-      forkScanTarget(value, apiReturning(forkPullRequest())),
+      forkScanTarget(value, SHA, apiReturning(forkPullRequest())),
       /positive GitHub ID/
     )
+})
+
+test('fork scan refuses a head that is not the reviewed SHA', async () => {
+  // A fork can force-push after the review. The scan must not read the new bytes.
+  const pushed = forkPullRequest({ head: { ...forkPullRequest().head, sha: 'b'.repeat(40) } })
+  const { api, calls } = apiReturning(pushed)
+  await assert.rejects(forkScanTarget(1760, SHA, { api }), /not the reviewed a{40}/)
+  assert.deepEqual(calls, ['/pulls/1760'])
+  for (const reviewed of [undefined, '', 'abc', 'A'.repeat(40), `${SHA}\n`])
+    await assert.rejects(
+      forkScanTarget(1760, reviewed, apiReturning(forkPullRequest())),
+      /full lowercase commit SHA/
+    )
+})
+
+test('fork scan workflow requires the reviewed head SHA and passes it through env', () => {
+  assert.match(WORKFLOW, /\n {6}head-sha:\n(?: {8}.*\n)*? {8}required: true\n/)
+  assert.match(WORKFLOW, /HEAD_SHA: \$\{\{ inputs\.head-sha \}\}/)
+  assert.doesNotMatch(WORKFLOW, /run:.*inputs\./)
 })
 
 test('fork scan rejects a head label that could add a line or an argument', async () => {
   for (const ref of ['a b', 'a\nb', 'a;b', 'a$b', ' a']) {
     const pr = forkPullRequest({ head: { ...forkPullRequest().head, ref } })
     await assert.rejects(
-      forkScanTarget(1760, apiReturning(pr)),
+      forkScanTarget(1760, SHA, apiReturning(pr)),
       /Unexpected character|unexpected head label/
     )
   }

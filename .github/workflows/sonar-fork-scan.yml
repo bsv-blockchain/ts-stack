@@ -3,6 +3,8 @@ name: Sonar fork pull request scan
 # Fork pull requests receive no Actions secrets, so ci.yml cannot scan them and
 # their Sonar gate times out. A maintainer dispatches this workflow from main for
 # one open fork pull request. Only users with write access can dispatch it.
+# The dispatch names the head SHA that the maintainer reviewed. The job fails if
+# the fork pushed a different head after that review.
 #
 # The job reads fork source with the Sonar credential, so it never runs fork
 # code: it installs nothing, builds nothing and runs only scripts from the main
@@ -15,6 +17,10 @@ on:
         description: Number of the open fork pull request to scan
         required: true
         type: number
+      head-sha:
+        description: Full 40-character head commit SHA that you reviewed
+        required: true
+        type: string
 
 permissions: {}
 
@@ -54,6 +60,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PULL_REQUEST: ${{ inputs.pull-request }}
+          HEAD_SHA: ${{ inputs.head-sha }}
         run: node controller/scripts/sonar-fork-scan.mjs
 
       # Full history gives the scanner the base branch for new-code detection.

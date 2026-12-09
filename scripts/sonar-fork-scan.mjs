@@ -8,14 +8,16 @@ const BASE_BRANCH = 'main'
 const SAFE_ARGUMENT = /^-Dsonar\.[a-z.]+=[A-Za-z0-9._/:-]+$/
 
 /** Resolve one open fork pull request to the scanner arguments for its exact head.
- * Every value comes from the GitHub API for this repository. The caller checks
- * out refs/pull/<number>/head and must confirm that it is still this SHA.
+ * The maintainer names the head SHA that they reviewed. The GitHub API must
+ * still report that head, so a fork that pushes after the review gets no scan.
+ * The caller checks out refs/pull/<number>/head and must confirm this SHA again.
  */
-export async function forkScanTarget(pullRequestNumber, dependencies = {}) {
+export async function forkScanTarget(pullRequestNumber, reviewedHeadSha, dependencies = {}) {
   const api =
     dependencies.api ??
     githubClient(process.env.GITHUB_TOKEN, dependencies.fetchImpl ?? globalThis.fetch)
   const number = positiveId(pullRequestNumber)
+  const reviewedSha = revision(reviewedHeadSha)
   const pr = await api(`/pulls/${number}`)
   if (pr?.number !== number) throw new Error('GitHub returned a different pull request')
   if (pr.state !== 'open') throw new Error(`Pull request #${number} is not open`)
@@ -28,6 +30,10 @@ export async function forkScanTarget(pullRequestNumber, dependencies = {}) {
   if (headRepository === REPOSITORY)
     throw new Error(`Pull request #${number} is not from a fork; ci.yml scans it`)
   const sha = revision(pr.head?.sha)
+  if (sha !== reviewedSha)
+    throw new Error(
+      `Pull request #${number} head is ${sha}, not the reviewed ${reviewedSha}; review the new head and dispatch again`
+    )
   const owner = pr.head?.repo?.owner?.login
   const ref = pr.head?.ref
   if (typeof owner !== 'string' || typeof ref !== 'string' || ref !== ref.trim())
@@ -48,7 +54,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   try {
     if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch')
       throw new Error('Expected workflow_dispatch')
-    const target = await forkScanTarget(Number(process.env.PULL_REQUEST))
+    const target = await forkScanTarget(Number(process.env.PULL_REQUEST), process.env.HEAD_SHA)
     appendFileSync(
       process.env.GITHUB_OUTPUT,
       `number=${target.number}\nsha=${target.sha}\narguments=${target.scannerArguments.join(' ')}\n`
