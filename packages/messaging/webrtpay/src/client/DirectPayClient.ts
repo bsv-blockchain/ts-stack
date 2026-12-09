@@ -203,7 +203,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 const SID_BYTES = 16
 
 /** Options for {@link DirectPayClient.connect}. */
-export interface DialOptions<M = WireMessage> {
+export interface DialOptions<M extends object = WireMessage> {
   /**
    * Cap on the whole dial; defaults to the client's `connectMs` (30 s). Running out before
    * the recipient replied is `peer_unreachable`, after it `timeout`.
@@ -226,7 +226,9 @@ export interface DialOptions<M = WireMessage> {
    * relay's presence, say), the offer is sent as soon as it is gathered, with no knock and no
    * ring. The presence clock does not run; `dialTimeoutMs` runs from the carrier taking the
    * offer; `timeoutMs` still caps the whole dial and a reject is `rejected` as with a knock.
-   * The recipient answers a bare offer as it always has. Defaults to `true`.
+   * The recipient answers a bare offer as it always has. The offer may disclose ICE
+   * candidates and local addresses to the recipient before it confirms presence.
+   * Privacy-sensitive callers can use relay-only ICE. Defaults to `true`.
    */
   knock?: boolean
   /**
@@ -238,7 +240,7 @@ export interface DialOptions<M = WireMessage> {
 }
 
 /** One dial in progress, as {@link DirectPayClient.connect} runs it. */
-interface DialRun<M> {
+interface DialRun<M extends object> {
   sid: string
   recipient: PubKeyHex
   signaler: Signaler
@@ -472,7 +474,7 @@ export class DirectPayClient {
    * first. `TypeError` for a recipient that is not an identity key, `RangeError` for an
    * invalid timeout.
    */
-  connect<M = WireMessage>(
+  connect<M extends object = WireMessage>(
     recipient: PubKeyHex,
     o: DialOptions<M> = {}
   ): Promise<AuthenticatedPeer<M>> {
@@ -513,7 +515,7 @@ export class DirectPayClient {
   }
 
   /** Run dial `d` under its clocks until it settles; `signal` cancels it. */
-  private startDial<M>(
+  private startDial<M extends object>(
     d: DialRun<M>,
     signal: AbortSignal | undefined
   ): Promise<AuthenticatedPeer<M>> {
@@ -829,7 +831,7 @@ export class DirectPayClient {
   }
 
   /** The clocks of a dial: per-call options, else the client's, else the defaults. */
-  private dialTimeouts(o: DialOptions<unknown>): DialTimeouts {
+  private dialTimeouts(o: DialOptions<object>): DialTimeouts {
     return {
       presenceMs: timerMs(o.presenceTimeoutMs, this.presenceMs, 'presenceTimeoutMs'),
       dialMs: timerMs(o.dialTimeoutMs, this.dialMs, 'dialTimeoutMs'),
@@ -844,7 +846,7 @@ export class DirectPayClient {
    * (`DialOptions.knock` false) the offer goes out once gathered and its answer or reject is
    * the only reply.
    */
-  private async runDial<M>(d: DialRun<M>): Promise<AuthenticatedPeer<M>> {
+  private async runDial<M extends object>(d: DialRun<M>): Promise<AuthenticatedPeer<M>> {
     await this.syncListening()
     const me = await this.getIdentityKey()
     throwIfFailed(d)
@@ -897,7 +899,7 @@ export class DirectPayClient {
   }
 
   /** The dial's offer and link; a link that arrives after the dial ended is closed. */
-  private async prepareDialLink(d: DialRun<unknown>): Promise<{ link: PeerLink; sdp: string }> {
+  private async prepareDialLink(d: DialRun<object>): Promise<{ link: PeerLink; sdp: string }> {
     const options = await this.linkOptions(DEFAULTS.dialGatherTimeoutMs)
     // a dial that has already failed spends no TURN credentials
     throwIfFailed(d)
@@ -1424,7 +1426,7 @@ function cancelledError(): WebRTPayError {
 }
 
 /** Stop a dial's run once the dial has ended. */
-function throwIfFailed(d: DialRun<unknown>): void {
+function throwIfFailed(d: DialRun<object>): void {
   if (d.failure !== undefined) throw d.failure
 }
 

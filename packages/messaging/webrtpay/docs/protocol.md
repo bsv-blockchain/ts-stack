@@ -772,7 +772,8 @@ the offer (the post), not at a reply, and running out of it is `timeout`; the wh
 still capped at 30 s, and a reject is `rejected` as above. The payee is unchanged: it answers a
 bare offer as it always has (above), so the envelopes, their plaintext and the handshake are
 the same bytes. Such a dial posts one signal, the offer, and saves the knock's round trip and
-the payee's ring.
+the payee's ring. The offer may disclose ICE candidates and local addresses to the
+recipient before it confirms presence; privacy-sensitive callers can use relay-only ICE.
 
 **Network binding.** An identity key is the same on every network, so a dial names the
 network too. A client given a network (`chain`) puts it in its knocks, rings, offers and

@@ -927,6 +927,21 @@ describe('AuthenticatedPeer', () => {
     expect(sent).toHaveBeenCalledWith({ t: 'error', code: 'protocol' })
   })
 
+  it('rejects a late handshake kind before invoking the consumer codec', async () => {
+    const A = party()
+    const B = party()
+    const { a, b } = await linkPair()
+    const codec = jest.fn(lowCodec)
+    const [pa] = await Promise.all([
+      authenticate<LowEnvelope>(a, { wallet: A.wallet, codec }),
+      authenticate(b, { wallet: B.wallet })
+    ])
+    const closed = closeOf(pa)
+    await b.send({ t: 'ready' })
+    expect((await closed)?.code).toBe('protocol')
+    expect(codec).not.toHaveBeenCalled()
+  })
+
   it('closes the link with the reason given to close', async () => {
     const { pa, pb } = await authenticatedPair()
     const atB = closeOf(pb)

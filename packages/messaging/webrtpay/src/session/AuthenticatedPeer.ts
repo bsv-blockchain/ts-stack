@@ -15,7 +15,7 @@ export const MAX_BACKLOG = 64
  * consumer that carries its own kinds over the channel passes its own parser and receives
  * them unparsed by the payments layer. The handshake itself always uses the payments wire.
  */
-export type SessionCodec<M> = (raw: unknown) => M
+export type SessionCodec<M extends object> = (raw: unknown) => M
 
 const HANDSHAKE_KINDS: ReadonlySet<unknown> = new Set(['hello', 'auth', 'ready'])
 
@@ -36,7 +36,7 @@ function isHandshakeKind(raw: unknown): boolean {
  * handed to that first listener, in order; after that, messages that arrive while no
  * listener is registered are dropped.
  */
-export class AuthenticatedPeer<M = WireMessage> {
+export class AuthenticatedPeer<M extends object = WireMessage> {
   /** The identity key the peer signed the channel binding with. */
   readonly peerIdentityKey: PubKeyHex
   /** This side's identity key. */
@@ -61,7 +61,7 @@ export class AuthenticatedPeer<M = WireMessage> {
     codec?: SessionCodec<M>
   ) {
     this.link = link
-    this.codec = codec ?? (parseWireMessage as SessionCodec<unknown> as SessionCodec<M>)
+    this.codec = codec ?? (parseWireMessage as SessionCodec<object> as SessionCodec<M>)
     this.localIdentityKey = keys.localIdentityKey
     this.peerIdentityKey = keys.peerIdentityKey
     for (const raw of pending) this.receive(raw)
@@ -74,7 +74,7 @@ export class AuthenticatedPeer<M = WireMessage> {
    * @throws The close reason (or `closed`) once the session is closed.
    */
   send(m: M): Promise<void> {
-    return this.link.send(m as object)
+    return this.link.send(m)
   }
 
   /**
@@ -153,16 +153,16 @@ export class AuthenticatedPeer<M = WireMessage> {
 
   private receive(raw: unknown): void {
     if (this.failed) return
+    if (isHandshakeKind(raw)) {
+      const t = String((raw as { t: unknown }).t)
+      this.fail(new WebRTPayError('protocol', `Peer sent '${t}' after the handshake`))
+      return
+    }
     let m: M
     try {
       m = this.codec(raw)
     } catch (cause) {
       this.fail(new WebRTPayError('protocol', 'Peer sent an invalid message', { cause }))
-      return
-    }
-    if (isHandshakeKind(raw)) {
-      const t = String((raw as { t: unknown }).t)
-      this.fail(new WebRTPayError('protocol', `Peer sent '${t}' after the handshake`))
       return
     }
     if (this.backlog === undefined) {

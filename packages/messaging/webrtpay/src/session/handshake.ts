@@ -84,7 +84,7 @@ export function bindingTranscript(a: BindingTranscriptInput): number[] {
 }
 
 /** Options for {@link authenticate}. */
-export interface AuthenticateOptions<M = WireMessage> {
+export interface AuthenticateOptions<M extends object = WireMessage> {
   wallet: Pick<WalletLike, 'getPublicKey' | 'createSignature' | 'verifySignature'>
   /** Passed to every wallet call. */
   originator?: string
@@ -139,7 +139,7 @@ export interface AuthenticateOptions<M = WireMessage> {
  * (or `closed`) when it closes first, such as `too_large` for a message over 65536 bytes
  * before the peer authenticated; `RangeError` for an invalid `maxMessageBytes`.
  */
-export function authenticate<M = WireMessage>(
+export function authenticate<M extends object = WireMessage>(
   link: PeerLink,
   o: AuthenticateOptions<M>
 ): Promise<AuthenticatedPeer<M>> {
@@ -157,7 +157,7 @@ function authFailed(message: string, cause?: unknown): WebRTPayError {
 }
 
 /** One run of the handshake on one link; settles exactly once. */
-class Handshake<M> {
+class Handshake<M extends object> {
   /** The peer message expected next; they always come hello, auth, ready. */
   private expecting: 'hello' | 'auth' | 'ready' = 'hello'
   /** Peer messages not yet handled, oldest first. */
