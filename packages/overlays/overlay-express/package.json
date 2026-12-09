@@ -176,7 +176,7 @@
     "chalk": "^6.0.0",
     "express": "^5.2.1",
     "knex": "^3.3.0",
-    "mongodb": "^7.6.0",
+    "mongodb": "^7.9.1",
     "uuid": "^14.0.2"
   },
   "peerDependencies": {
