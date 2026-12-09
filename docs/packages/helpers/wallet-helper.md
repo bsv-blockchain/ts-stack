@@ -3,7 +3,7 @@ id: pkg-wallet-helper
 title: '@bsv/wallet-helper'
 kind: package
 domain: helpers
-version: '0.2.0'
+version: '0.2.1'
 source_repo: 'bsv-blockchain/ts-stack'
 last_updated: '2026-11-21'
 last_verified: '2026-11-21'
