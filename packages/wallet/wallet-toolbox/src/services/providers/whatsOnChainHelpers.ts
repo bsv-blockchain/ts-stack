@@ -1,3 +1,4 @@
+import { Random } from '@bsv/sdk'
 import { parseWalletOutpoint } from '@bsv/sdk/wallet/validationHelpers'
 import { WERR_BAD_REQUEST, WERR_INTERNAL } from '../../sdk/WERR_errors'
 import { WalletError } from '../../sdk/WalletError'
@@ -161,7 +162,7 @@ export function handleScriptHashHistoryResponse(
   methodName: string,
   retry: number
 ): 'continue' | 'return' | 'ok' {
-  if (response.statusText === 'Too Many Requests' && retry < 2) {
+  if (isWocRateLimited(response) && retry < 2) {
     return 'continue'
   }
 
@@ -245,7 +246,86 @@ export function classifyMerklePathResponse(
   statusText: string,
   retry: number
 ): 'retry' | 'notFound' | 'badStatus' | 'ok' {
-  if (statusText === 'Too Many Requests' && retry < 2) return 'retry'
+  if (isWocRateLimited({ status, statusText }) && retry < 2) return 'retry'
   if (status === 404 && statusText === 'Not Found') return 'notFound'
   return 'badStatus'
+}
+
+// ---------------------------------------------------------------------------
+// Rate limiting (HTTP 429)
+// ---------------------------------------------------------------------------
+
+/** Rate-limited attempts retried before a WhatsOnChain lookup reports an error. */
+export const WOC_RATE_LIMIT_RETRIES = 2
+/** First backoff after a 429 without a usable `Retry-After`; doubles per retry. */
+export const WOC_RATE_LIMIT_BACKOFF_MSECS = 1_000
+/** Upper bound for any single 429 wait, including a server-supplied `Retry-After`. */
+export const WOC_RATE_LIMIT_MAX_BACKOFF_MSECS = 5_000
+
+const MAX_RETRY_AFTER_LENGTH = 64
+
+/**
+ * True for an HTTP 429 response. The status code is authoritative; the status
+ * text is a fallback for clients that do not report the code. HTTP/2 responses
+ * carry no reason phrase, so the status text alone misses them.
+ */
+export function isWocRateLimited(response: { status?: unknown; statusText?: unknown }): boolean {
+  return response.status === 429 || response.statusText === 'Too Many Requests'
+}
+
+function headerValue(headers: unknown, name: string): unknown {
+  if (headers == null || typeof headers !== 'object') return undefined
+  const get = (headers as { get?: unknown }).get
+  if (typeof get === 'function') return get.call(headers, name)
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(headers))) {
+    if (key.toLowerCase() === name && 'value' in descriptor) return descriptor.value
+  }
+  return undefined
+}
+
+/**
+ * Read a `Retry-After` header (delay-seconds or HTTP-date) from a response, in
+ * milliseconds. The SDK's default HTTP clients do not surface response headers,
+ * so this returns `undefined` for them and the caller falls back to backoff; an
+ * injected client that exposes `headers` (a `Headers`-like object with `get`, or
+ * a plain record) is honoured.
+ */
+export function wocRetryAfterMsecs(response: unknown, nowMsecs: number = Date.now()): number | undefined {
+  if (response == null || typeof response !== 'object') return undefined
+  const raw = headerValue(Object.getOwnPropertyDescriptor(response, 'headers')?.value, 'retry-after')
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.length > MAX_RETRY_AFTER_LENGTH) return undefined
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000
+  // An HTTP-date always names its weekday or month; this rejects bare numbers Date.parse would read as years.
+  if (!/[a-z]/i.test(trimmed)) return undefined
+  const dateMsecs = Date.parse(trimmed)
+  if (!Number.isFinite(dateMsecs)) return undefined
+  return Math.max(0, dateMsecs - nowMsecs)
+}
+
+function secureUnitRandom(): number {
+  try {
+    return Random(1)[0] / 255
+  } catch {
+    return 0.5
+  }
+}
+
+/**
+ * Milliseconds to wait before retrying a rate-limited request. A server
+ * `Retry-After` wins, capped at {@link WOC_RATE_LIMIT_MAX_BACKOFF_MSECS};
+ * otherwise exponential backoff from {@link WOC_RATE_LIMIT_BACKOFF_MSECS} with
+ * ±25% jitter so concurrent clients do not retry in lockstep.
+ */
+export function wocRateLimitBackoffMsecs(
+  retry: number,
+  retryAfterMsecs?: number,
+  random: () => number = secureUnitRandom
+): number {
+  if (retryAfterMsecs !== undefined) return Math.min(Math.max(0, retryAfterMsecs), WOC_RATE_LIMIT_MAX_BACKOFF_MSECS)
+  const exponential = Math.min(WOC_RATE_LIMIT_BACKOFF_MSECS * 2 ** retry, WOC_RATE_LIMIT_MAX_BACKOFF_MSECS)
+  const jitter = 0.75 + Math.min(1, Math.max(0, random())) * 0.5
+  return Math.min(Math.round(exponential * jitter), WOC_RATE_LIMIT_MAX_BACKOFF_MSECS)
 }

@@ -1,5 +1,5 @@
 import { toHex } from '@bsv/sdk/primitives/utils'
-import type { WalletServices } from '../sdk/WalletServices.interfaces'
+import type { GetUtxoStatusOutputFormat, GetUtxoStatusResult, WalletServices } from '../sdk/WalletServices.interfaces'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
 import type { TableOutput } from '../storage/schema/tables/TableOutput'
 import { validateUtxoStatusResult } from './validateUtxoStatusResult'
@@ -12,7 +12,21 @@ export interface OutputUtxoClassification {
   error?: unknown
 }
 
-type UtxoServices = Pick<WalletServices, 'getUtxoStatus' | 'hashOutputScript'>
+/**
+ * The services a classification needs. `getUtxoStatus` may accept the
+ * `Services` cancellation signal in sixth position; other implementations
+ * ignore it.
+ */
+type UtxoServices = Pick<WalletServices, 'hashOutputScript'> & {
+  getUtxoStatus: (
+    output: string,
+    outputFormat?: GetUtxoStatusOutputFormat,
+    outpoint?: string,
+    useNext?: boolean,
+    logger?: undefined,
+    signal?: AbortSignal
+  ) => Promise<GetUtxoStatusResult>
+}
 
 export const UTXO_PROVIDER_MAX_CONCURRENCY = 4
 
@@ -41,7 +55,8 @@ export async function mapWithConcurrency<T, R>(
  */
 export async function classifyOutputUtxo(
   services: UtxoServices,
-  output: TableOutput
+  output: TableOutput,
+  signal?: AbortSignal
 ): Promise<OutputUtxoClassification> {
   if (output.lockingScript == null || output.lockingScript.length === 0) {
     return {
@@ -67,7 +82,10 @@ export async function classifyOutputUtxo(
   let rawResult: unknown
   try {
     const hash = services.hashOutputScript(toHex(output.lockingScript))
-    rawResult = await services.getUtxoStatus(hash, undefined, outpoint)
+    rawResult =
+      signal === undefined
+        ? await services.getUtxoStatus(hash, undefined, outpoint)
+        : await services.getUtxoStatus(hash, undefined, outpoint, undefined, undefined, signal)
   } catch (error: unknown) {
     return {
       verdict: 'unknown',
