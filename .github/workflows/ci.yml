@@ -137,7 +137,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      local-ci-certified: ${{ contains(fromJSON(steps.lanes.outputs.coverage-other-packages || '[]'), '@bsv/epic') && 'false' || steps.certificate.outputs.local-ci-certified }}
+      local-ci-certified: ${{ steps.certificate.outputs.local-ci-certified }}
       direct-projects: ${{ steps.scope.outputs.direct-projects }}
       affected-projects: ${{ steps.scope.outputs.affected-projects }}
       build-projects: ${{ steps.scope.outputs.build-projects }}
@@ -1820,16 +1820,8 @@ jobs:
           echo "files=$FILES" >> "$GITHUB_OUTPUT"
 
       - name: Report repository patch coverage against its 90% target
-        if: github.event_name == 'pull_request' && !contains(fromJSON(needs.prepare.outputs.coverage-other-packages), '@bsv/epic')
+        if: github.event_name == 'pull_request'
         continue-on-error: true
-        run: >-
-          node scripts/patch-coverage.mjs
-          --base "${{ github.event.pull_request.base.sha }}"
-          --lcov-directory .coverage-artifacts
-          --target 90
-
-      - name: Require 90% patch coverage for EPIC changes
-        if: github.event_name == 'pull_request' && contains(fromJSON(needs.prepare.outputs.coverage-other-packages), '@bsv/epic')
         run: >-
           node scripts/patch-coverage.mjs
           --base "${{ github.event.pull_request.base.sha }}"

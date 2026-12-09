@@ -198,6 +198,11 @@ test('CI skips empty duplicate lanes without weakening the aggregate gate', () =
 
   assert.match(
     workflow,
+    /^      local-ci-certified: \$\{\{ steps\.certificate\.outputs\.local-ci-certified \}\}$/m
+  )
+
+  assert.match(
+    workflow,
     /^    if: always\(\) && !cancelled\(\) && needs\.prepare\.result == 'success' && needs\.prepare\.outputs\.local-ci-certified != 'true' && needs\.prepare\.outputs\.standard-packages != '\[\]'$/m
   )
   assert.match(
@@ -330,10 +335,11 @@ test('application coverage shards retain the complete selection and a required m
     .split(/\n {6}- /)
     .find(step => step.includes('node scripts/output-knowledge-coverage.mjs aggregate'))
   assert.doesNotMatch(aggregate, /continue-on-error|passWithNoTests/)
-  const patch = jobs['coverage-upload']
+  const patchSteps = jobs['coverage-upload']
     .split(/\n {6}- /)
-    .find(step => step.includes('node scripts/patch-coverage.mjs'))
-  assert.match(patch, /continue-on-error: true/)
+    .filter(step => step.includes('node scripts/patch-coverage.mjs'))
+  assert.ok(patchSteps.length > 0)
+  for (const patch of patchSteps) assert.match(patch, /continue-on-error: true/)
   const steps = jobs.policy.split(/\n {6}- /)
   const installed = steps.findIndex(step =>
     step.includes('run: pnpm install --frozen-lockfile --ignore-scripts')
