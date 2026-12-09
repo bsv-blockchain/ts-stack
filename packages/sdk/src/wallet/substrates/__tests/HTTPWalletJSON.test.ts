@@ -472,7 +472,7 @@ describe('HTTPWalletJSON – api() error responses', () => {
     await expect(client.internalizeAction(internalizeRequest)).rejects.toThrow('sendWithResults')
   })
 
-  it('rejects an internalizeAction review when the submitted transaction is replaced', async () => {
+  it('keeps an internalizeAction review bound to the submitted transaction when args.tx is replaced', async () => {
     let respond: (value: unknown) => void = () => {}
     const mockFetch = jest.fn().mockImplementation(
       () =>
@@ -497,6 +497,78 @@ describe('HTTPWalletJSON – api() error responses', () => {
           reviewActionResults: [{ txid: MINIMAL_TXID, status: 'serviceError' }],
           sendWithResults: [],
           txid: MINIMAL_TXID
+        })
+    })
+
+    const error = await pending.catch(caught => caught)
+
+    expect(error).toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.txid).toBe(MINIMAL_TXID)
+    expect(error.tx).toBeUndefined()
+    expect(error.reviewActionResults).toEqual([{ txid: MINIMAL_TXID, status: 'serviceError' }])
+    expect(error.sendWithResults).toEqual([])
+  })
+
+  it('keeps an internalizeAction review bound when the submitted bytes are overwritten in place', async () => {
+    let respond: (value: unknown) => void = () => {}
+    const mockFetch = jest.fn().mockImplementation(
+      () =>
+        new Promise(resolve => {
+          respond = resolve
+        })
+    )
+    const client = makeClient(mockFetch)
+    const tx = [...MINIMAL_BEEF]
+    const args = { ...internalizeRequest, tx }
+    const pending = client.internalizeAction(args)
+    tx[0] = tx[0] === 0 ? 1 : 0
+    respond({
+      ok: false,
+      status: 400,
+      json: () =>
+        Promise.resolve({
+          isError: true,
+          code: 5,
+          reviewActionResults: [{ txid: MINIMAL_TXID, status: 'serviceError' }],
+          sendWithResults: [{ txid: MINIMAL_TXID, status: 'failed' }],
+          txid: MINIMAL_TXID
+        })
+    })
+
+    const error = await pending.catch(caught => caught)
+
+    expect(error).toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(error.txid).toBe(MINIMAL_TXID)
+  })
+
+  it('rejects an internalizeAction review for a transaction substituted after the request', async () => {
+    const substituted = new Transaction(2)
+    const substitutedTxid = substituted.id('hex')
+    expect(substitutedTxid).not.toBe(MINIMAL_TXID)
+    let respond: (value: unknown) => void = () => {}
+    const mockFetch = jest.fn().mockImplementation(
+      () =>
+        new Promise(resolve => {
+          respond = resolve
+        })
+    )
+    const client = makeClient(mockFetch)
+    const args = {
+      ...internalizeRequest,
+      tx: [...MINIMAL_BEEF]
+    }
+    const pending = client.internalizeAction(args)
+    args.tx = substituted.toAtomicBEEF()
+    respond({
+      ok: false,
+      status: 400,
+      json: () =>
+        Promise.resolve({
+          isError: true,
+          code: 5,
+          reviewActionResults: [{ txid: substitutedTxid, status: 'serviceError' }],
+          sendWithResults: [{ txid: substitutedTxid, status: 'failed' }],
+          txid: substitutedTxid
         })
     })
 

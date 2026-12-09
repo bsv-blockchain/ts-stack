@@ -336,6 +336,45 @@ function sourceValueEvidenceFromCreateActionRequest(request: unknown): SourceVal
 }
 
 /**
+ * Copy the Atomic BEEF submitted with `internalizeAction`. The caller can
+ * replace `args.tx`, or overwrite its bytes, while the call is still pending.
+ * A review stays bound to the bytes that were sent.
+ */
+function snapshotInternalizeTransaction(value: unknown): unknown {
+  if (value != null && typeof value === 'object' && isUint8Array(value)) {
+    const details = typedArrayDetails(value)
+    if (
+      details == null ||
+      !intrinsicNumberIsSafeInteger(details.length) ||
+      details.length < 0 ||
+      details.length > MAX_WALLET_WIRE_FRAME_BYTES
+    ) {
+      throw new Error('Wallet request arrays must contain only dense data properties')
+    }
+    const snapshot = new IntrinsicUint8Array(details.length)
+    try {
+      intrinsicApply(intrinsicUint8ArraySet, snapshot, [value])
+    } catch {
+      throw new Error('Wallet request arrays must contain only dense data properties')
+    }
+    return snapshot
+  }
+  if (!arrayIsArray(value)) return value
+  const length = ownArrayLength(value)
+  if (length === undefined || length > MAX_WALLET_WIRE_FRAME_BYTES) {
+    throw new Error('Wallet request arrays must have a bounded own length')
+  }
+  const snapshot = snapshotDenseByteArray(value, length, MAX_WALLET_WIRE_FRAME_BYTES)
+  if (snapshot === byteBudgetExceeded) {
+    throw new Error('Wallet request arrays must have a bounded own length')
+  }
+  if (!arrayIsArray(snapshot)) {
+    throw new Error('Wallet request arrays must contain only dense data properties')
+  }
+  return snapshot
+}
+
+/**
  * Capture only the immutable request fields used to bind a later wallet
  * result. A caller, bridge, or direct substrate must not be able to change the
  * authorization/filter context while an asynchronous wallet call is pending.
@@ -421,6 +460,8 @@ export function snapshotWalletResultRequest(call: CallType, request: unknown): u
             : snapshotFields(options, ['returnTXIDOnly', 'sendWith'], ['sendWith'])
       }
     }
+    case 'internalizeAction':
+      return { tx: snapshotInternalizeTransaction(source.tx) }
     case 'listActions':
       return snapshotFields(
         source,

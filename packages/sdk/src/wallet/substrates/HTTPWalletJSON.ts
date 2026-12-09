@@ -265,9 +265,10 @@ const sendWithStatuses = new Set(['unproven', 'sending', 'failed'])
 /**
  * `internalizeAction` already names its transaction. A review error for that
  * call may describe only that transaction, and it does not return `tx` or
- * `noSendChange`.
+ * `noSendChange`. The subject is the transaction captured when the call was
+ * issued, not a later value of the caller's args.
  */
-function validateInternalizeReview(data: Record<string, unknown>, args: object): string {
+function validateInternalizeReview(data: Record<string, unknown>, request: object): string {
   if (
     data.tx !== undefined ||
     data.noSendChange !== undefined ||
@@ -275,7 +276,7 @@ function validateInternalizeReview(data: Record<string, unknown>, args: object):
   ) {
     throw new Error('Invalid wallet error internalizeAction review')
   }
-  const requestTx = (args as InternalizeActionArgs).tx
+  const requestTx = (request as InternalizeActionArgs).tx
   let subjectTxid: string
   try {
     subjectTxid = parseWalletResultAtomicBEEF(requestTx).txid.toLowerCase()
@@ -335,7 +336,8 @@ function deserializeWalletError(
       // identify the rejected transaction without returning its full envelope,
       // while any envelope it does carry must still be parsed and bound.
       // internalizeAction already submitted that transaction, so its review is
-      // bound to the request txid and cannot carry tx or noSendChange.
+      // bound to the transaction captured when the call was issued and cannot
+      // carry tx or noSendChange.
       const internalizeSubjectTxid =
         call === 'internalizeAction' ? validateInternalizeReview(data, args) : undefined
       const reviewRequest = {
