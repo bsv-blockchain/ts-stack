@@ -144,9 +144,10 @@ async function migrateWalletSyncPagingSqliteIndexes(
 ): Promise<void> {
   await knex.transaction(async trx => {
     const apply = async (): Promise<void> => {
-      for (const index of indexes) {
+      await indexes.reduce(async (previous, index) => {
+        await previous
         await trx.raw(direction === 'up' ? index.sql : `DROP INDEX ${index.indexName}`)
-      }
+      }, Promise.resolve())
     }
     const updateSource = direction === 'up' ? addSnapshotSqliteSourceIndexes : removeSnapshotSqliteSourceIndexes
     await migrateSnapshotJournalSqliteSourceAddition(
