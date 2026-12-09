@@ -346,7 +346,8 @@ jobs:
     # CI analysis replaces SonarCloud Automatic Analysis; the two methods cannot
     # run together. SONAR_EXACT_SCAN_ENABLED is true only while a Sonar organization
     # admin keeps Automatic Analysis off. Fork and Dependabot pull requests
-    # receive no Actions secrets, so they get no scan and their gate stays red
+    # receive no Actions secrets, so they get no scan here. A maintainer scans a
+    # fork pull request with sonar-fork-scan.yml; a Dependabot gate stays red
     # until a maintainer pushes the branch to this repository.
     # This job does not install or build the repository: the scanner reads
     # source only, and no repository code runs with the credential.
