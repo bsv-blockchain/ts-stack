@@ -18,6 +18,7 @@ fc.configureGlobal({
   ...(replayPath ? { path: replayPath } : {})
 })
 
+// Each run constructs a transaction and registration script; retain all 300 cases on shared CI runners.
 test('overlay keys preserve the exact issued digest and reject a registration bound to another input', () => {
   const p = {
     profile: 'https://brc.dev/epic/v1/bsv-pay',
@@ -63,4 +64,4 @@ test('overlay keys preserve the exact issued digest and reject a registration bo
       }
     )
   )
-})
+}, 20_000)
