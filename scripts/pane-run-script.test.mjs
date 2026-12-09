@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 
@@ -52,10 +52,29 @@ test('isOwnDevServer needs a dev-server command and an owned working directory',
     ),
     false
   )
-  // Windows has no cwd: the command line must reference this checkout.
-  assert.equal(runner.isOwnDevServer({ commandLine: vite, cwd: null }, context), true)
+  // Windows has no cwd. A Vite path under the checkout root is not this target:
+  // lch-reference must not be killed when it falls onto output-knowledge's port.
+  assert.equal(runner.isOwnDevServer({ commandLine: vite, cwd: null }, context), false)
   assert.equal(
-    runner.isOwnDevServer({ commandLine: vite.replaceAll(WORKTREE, OTHER), cwd: null }, context),
+    runner.isOwnDevServer(
+      { commandLine: `${vite} --root ${WORKTREE}/docs-site`, cwd: null },
+      context
+    ),
+    true
+  )
+  assert.equal(
+    runner.isOwnDevServer(
+      { commandLine: `${vite} --root ${WORKTREE}/apps/lch-reference`, cwd: null },
+      context
+    ),
+    false
+  )
+  // Bare node matches every Node listener, including ones inside the target directory.
+  assert.equal(
+    runner.isOwnDevServer(
+      { commandLine: `node ${WORKTREE}/docs-site/scripts/build-manifest.mjs`, cwd: null },
+      context
+    ),
     false
   )
   assert.equal(runner.isOwnDevServer({ commandLine: '', cwd: null }, context), false)
@@ -130,49 +149,112 @@ test('packageEntryFiles lists the root export, main and module', () => {
 test('nodeInstallIsStale compares the pnpm lock file with the installed copy', t => {
   const dir = mkdtempSync(join(tmpdir(), 'pane-run-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const manager = { name: 'pnpm', lock: 'pnpm-lock.yaml', lockDir: dir }
-  assert.match(runner.nodeInstallIsStale(manager), /node_modules is missing/)
+  assert.match(runner.nodeInstallIsStale(dir), /node_modules is missing/)
   mkdirSync(join(dir, 'node_modules', '.pnpm'), { recursive: true })
+  assert.match(runner.nodeInstallIsStale(dir), /lock.yaml is missing/)
   writeFileSync(join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
   writeFileSync(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), 'lockfileVersion: 9\n')
-  assert.equal(runner.nodeInstallIsStale(manager), null)
+  assert.equal(runner.nodeInstallIsStale(dir), null)
   writeFileSync(join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\nchanged: true\n')
-  assert.match(runner.nodeInstallIsStale(manager), /changed since the last install/)
+  assert.match(runner.nodeInstallIsStale(dir), /changed since the last install/)
 })
 
-test('nodeInstallIsStale uses marker mtimes for npm', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'pane-run-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const manager = { name: 'npm', lock: 'package-lock.json', lockDir: dir }
-  mkdirSync(join(dir, 'node_modules'))
-  writeFileSync(join(dir, 'package-lock.json'), '{}')
-  writeFileSync(join(dir, 'node_modules', '.package-lock.json'), '{}')
-  utimesSync(join(dir, 'package-lock.json'), 1000, 1000)
-  assert.equal(runner.nodeInstallIsStale(manager), null)
-  utimesSync(join(dir, 'package-lock.json'), Date.now() / 1000 + 60, Date.now() / 1000 + 60)
-  assert.match(runner.nodeInstallIsStale(manager), /newer than node_modules/)
+test('dependency reinstall matches CONTRIBUTING.md and CI', () => {
+  assert.deepEqual(runner.PNPM_INSTALL_ARGS, ['install', '--frozen-lockfile', '--ignore-scripts'])
+  assert.deepEqual(runner.PNPM_REBUILD_ARGS, ['rebuild', 'esbuild'])
+  const source = readFileSync(new URL('./pane-run-script.js', import.meta.url), 'utf8')
+  assert.match(source, /runVisible\('pnpm', PNPM_INSTALL_ARGS/)
+  assert.match(source, /runVisible\('pnpm', PNPM_REBUILD_ARGS/)
 })
 
-test('detectProject identifies this repository and other project types', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'pane-run-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  for (const [file, type] of [
-    ['Cargo.toml', 'rust'],
-    ['go.mod', 'go'],
-    ['requirements.txt', 'python']
-  ]) {
-    const project = join(dir, type)
-    mkdirSync(project)
-    writeFileSync(join(project, file), '')
-    assert.equal(runner.detectProject(project, project).type, type)
-  }
-  const docs = runner.detectProject(
-    join(import.meta.dirname, '..', 'docs-site'),
-    join(import.meta.dirname, '..')
+test('resolveTarget accepts only the three Vite apps', () => {
+  const checkout = { root: '/repo/ts-stack' }
+  assert.equal(
+    runner.resolveTarget('docs-site', checkout).targetDir,
+    join('/repo/ts-stack', 'docs-site')
   )
-  assert.equal(docs.type, 'node')
-  assert.equal(docs.framework, 'vite')
-  assert.equal(docs.manager.name, 'pnpm')
+  assert.equal(runner.resolveTarget('lch-reference', checkout).dir, 'apps/lch-reference')
+  assert.equal(runner.resolveTarget('output-knowledge-reference', checkout).offset, 2)
+  assert.throws(() => runner.resolveTarget('infra/wab', checkout), /unknown target/)
+  assert.throws(() => runner.resolveTarget('apps/lch-reference', checkout), /unknown target/)
+  assert.throws(() => runner.resolveTarget('Cargo.toml', checkout), /docs-site, lch-reference/)
+})
+
+test('viteDevArgs names the target directory and pins the port', () => {
+  const target = join('repo', 'docs-site')
+  assert.deepEqual(runner.viteDevArgs('vite.js', target, 5230, ['--host']), [
+    'vite.js',
+    '--root',
+    resolve(target),
+    '--port',
+    '5230',
+    '--strictPort',
+    '--host'
+  ])
+})
+
+test('pnpmInvocation runs a Windows cmd shim through node, including paths with spaces', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pane run '))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const entry = join(dir, 'node_modules', 'corepack', 'dist', 'pnpm.js')
+  mkdirSync(join(dir, 'node_modules', 'corepack', 'dist'), { recursive: true })
+  writeFileSync(entry, '')
+  const shim = join(dir, 'pnpm.cmd')
+  writeFileSync(
+    shim,
+    [
+      '@SETLOCAL',
+      '@IF EXIST "%~dp0\\node.exe" (',
+      '  "%~dp0\\node.exe"  "%~dp0\\node_modules\\corepack\\dist\\pnpm.js" %*',
+      ') ELSE (',
+      '  node  "%~dp0\\node_modules\\corepack\\dist\\pnpm.js" %*',
+      ')'
+    ].join('\r\n')
+  )
+  assert.equal(runner.pnpmJsEntry(shim), entry)
+  assert.deepEqual(
+    runner.pnpmInvocation(shim, ['install', '--frozen-lockfile', '--ignore-scripts'], true),
+    {
+      command: process.execPath,
+      args: [entry, 'install', '--frozen-lockfile', '--ignore-scripts']
+    }
+  )
+
+  const npmShim = join(dir, 'pnpm-npm.cmd')
+  const npmEntry = join(dir, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+  mkdirSync(join(dir, 'node_modules', 'pnpm', 'bin'), { recursive: true })
+  writeFileSync(npmEntry, '')
+  writeFileSync(npmShim, '"%NODE_EXE%" "%~dp0\\node_modules\\pnpm\\bin\\pnpm.cjs" %*\r\n')
+  assert.equal(runner.pnpmJsEntry(npmShim), npmEntry)
+  const dp0Shim = join(dir, 'pnpm-dp0.cmd')
+  writeFileSync(dp0Shim, '"%_prog%" "%dp0%\\node_modules\\corepack\\dist\\pnpm.js" %*\r\n')
+  assert.equal(runner.pnpmJsEntry(dp0Shim), entry)
+  const fallback = join(dir, 'fallback.cmd')
+  writeFileSync(fallback, '"%_prog%" "%~dp0\\missing.js" %*\r\n')
+  assert.equal(runner.pnpmJsEntry(fallback), entry)
+
+  assert.deepEqual(runner.pnpmInvocation('/usr/bin/pnpm', ['rebuild', 'esbuild'], false), {
+    command: '/usr/bin/pnpm',
+    args: ['rebuild', 'esbuild']
+  })
+  assert.deepEqual(runner.pnpmInvocation('C:\\Program Files\\pnpm\\pnpm.exe', ['install'], true), {
+    command: 'C:\\Program Files\\pnpm\\pnpm.exe',
+    args: ['install']
+  })
+  const emptyDir = join(dir, 'empty')
+  mkdirSync(emptyDir)
+  writeFileSync(join(emptyDir, 'pnpm.cmd'), '@ECHO off\r\n')
+  assert.equal(runner.pnpmJsEntry(join(emptyDir, 'pnpm.cmd')), null)
+  assert.throws(
+    () => runner.pnpmInvocation(join(emptyDir, 'pnpm.cmd'), ['install'], true),
+    /refusing to run a \.cmd file through a shell/
+  )
+})
+
+test('the runner does not spawn through a shell', () => {
+  const source = readFileSync(new URL('./pane-run-script.js', import.meta.url), 'utf8')
+  assert.equal(/\bshell\s*:/.test(source), false)
+  assert.equal(source.includes('needsShell'), false)
 })
 
 test('isPortFree sees a listener on any address family', async t => {

@@ -7,11 +7,10 @@
  * Usage:
  *   node scripts/pane-run-script.js [target] [-- extra dev-server args]
  *
- * Targets:
+ * Targets (Vite only):
  *   docs-site (default)          Vite docs site, served at /ts-stack/
  *   lch-reference                apps/lch-reference (Vite)
  *   output-knowledge-reference   apps/output-knowledge-reference (Vite)
- *   <relative directory>         any other project; its type is auto-detected
  *
  * Every Pane terminal has its own block of 10 ports that starts at PANE_PORT.
  * Without PANE_PORT the block comes from a hash of the checkout path, with
@@ -51,14 +50,8 @@ const KNOWN_TARGETS = {
   }
 }
 
-/** Framework leftovers from a killed session. Patterns are relative to the target directory. */
+/** Vite leftovers from a killed session. Patterns are relative to the target directory. */
 const STALE_LOCK_PATTERNS = [
-  '.next/dev/lock',
-  '.next/lock',
-  '.cache/lock',
-  '.parcel-cache/lock',
-  '.svelte-kit/lock',
-  '.nuxt/lock',
   'node_modules/.vite/deps_temp_*',
   'node_modules/.vite-temp/*',
   'vite.config.*.timestamp-*',
@@ -104,11 +97,6 @@ function resolveExecutable(name) {
   }
   executableCache.set(name, found)
   return found
-}
-
-/** Windows runs .cmd and .bat files (pnpm.cmd, npm.cmd) only through a shell. */
-function needsShell(file) {
-  return IS_WINDOWS && /\.(cmd|bat)$/i.test(file)
 }
 
 function run(command, args, options = {}) {
@@ -180,7 +168,7 @@ function isOwnedPath(candidate, owner, otherWorktrees) {
 }
 
 // ---------------------------------------------------------------------------
-// Project type detection
+// Files
 // ---------------------------------------------------------------------------
 
 function exists(file) {
@@ -195,52 +183,13 @@ function readJson(file) {
   }
 }
 
-/** Find the nearest directory at or above `dir` (but not above `root`) that holds `name`. */
-function findUp(dir, root, name) {
-  let current = dir
-  for (;;) {
-    if (exists(path.join(current, name))) return current
-    if (current === root || path.dirname(current) === current) return null
-    current = path.dirname(current)
-  }
-}
-
-function detectNodePackageManager(dir, root) {
-  const managers = [
-    { name: 'pnpm', lock: 'pnpm-lock.yaml' },
-    { name: 'yarn', lock: 'yarn.lock' },
-    { name: 'bun', lock: 'bun.lockb' },
-    { name: 'npm', lock: 'package-lock.json' }
-  ]
-  for (const manager of managers) {
-    const lockDir = findUp(dir, root, manager.lock)
-    if (lockDir) return { ...manager, lockDir }
-  }
-  return { name: 'npm', lock: null, lockDir: dir }
-}
-
-function detectProject(dir, root) {
-  if (exists(path.join(dir, 'package.json'))) {
-    const pkg = readJson(path.join(dir, 'package.json')) ?? {}
-    const scripts = pkg.scripts ?? {}
-    const deps = { ...pkg.dependencies, ...pkg.devDependencies }
-    let framework = 'node'
-    if (deps.next) framework = 'next'
-    else if (deps.vite || /\bvite\b/.test(scripts.dev ?? '')) framework = 'vite'
-    return { type: 'node', framework, pkg, manager: detectNodePackageManager(dir, root) }
-  }
-  if (exists(path.join(dir, 'Cargo.toml'))) return { type: 'rust', framework: 'cargo' }
-  if (exists(path.join(dir, 'go.mod'))) return { type: 'go', framework: 'go' }
-  if (exists(path.join(dir, 'manage.py'))) return { type: 'python', framework: 'django' }
-  if (exists(path.join(dir, 'requirements.txt')) || exists(path.join(dir, 'pyproject.toml'))) {
-    return { type: 'python', framework: 'python' }
-  }
-  return null
-}
-
 // ---------------------------------------------------------------------------
 // Dependency freshness
 // ---------------------------------------------------------------------------
+
+/** Same install CI and CONTRIBUTING.md use. Lifecycle scripts stay denied. */
+const PNPM_INSTALL_ARGS = ['install', '--frozen-lockfile', '--ignore-scripts']
+const PNPM_REBUILD_ARGS = ['rebuild', 'esbuild']
 
 function mtimeMs(file) {
   try {
@@ -259,77 +208,96 @@ function sameContent(a, b) {
 }
 
 /**
- * Decide whether node_modules is out of date with the lock file. pnpm keeps a
+ * Decide whether node_modules is out of date with pnpm-lock.yaml. pnpm keeps a
  * copy of the lock file in node_modules/.pnpm/lock.yaml, so a content
  * comparison works even after Pane copies node_modules with new mtimes.
  */
-function nodeInstallIsStale(manager) {
-  const dir = manager.lockDir
-  const modules = path.join(dir, 'node_modules')
+function nodeInstallIsStale(root) {
+  const modules = path.join(root, 'node_modules')
   if (!exists(modules)) return 'node_modules is missing'
-  if (!manager.lock) return null
-  const lockFile = path.join(dir, manager.lock)
-  if (manager.name === 'pnpm') {
-    const installed = path.join(modules, '.pnpm', 'lock.yaml')
-    if (!exists(installed)) return 'node_modules/.pnpm/lock.yaml is missing'
-    return sameContent(lockFile, installed) ? null : 'pnpm-lock.yaml changed since the last install'
-  }
-  const markers = {
-    npm: '.package-lock.json',
-    yarn: exists(path.join(modules, '.yarn-state.yml')) ? '.yarn-state.yml' : '.yarn-integrity',
-    bun: '.bun-tag'
-  }
-  const marker = path.join(modules, markers[manager.name] ?? '.package-lock.json')
-  if (!exists(marker)) return null
-  return mtimeMs(lockFile) > mtimeMs(marker) ? `${manager.lock} is newer than node_modules` : null
+  const lockFile = path.join(root, 'pnpm-lock.yaml')
+  const installed = path.join(modules, '.pnpm', 'lock.yaml')
+  if (!exists(installed)) return 'node_modules/.pnpm/lock.yaml is missing'
+  return sameContent(lockFile, installed) ? null : 'pnpm-lock.yaml changed since the last install'
 }
 
-function installCommand(manager) {
-  switch (manager.name) {
-    case 'pnpm':
-      return ['pnpm', ['install', '--frozen-lockfile']]
-    case 'yarn':
-      return ['yarn', ['install', '--frozen-lockfile']]
-    case 'bun':
-      return ['bun', ['install', '--frozen-lockfile']]
-    default:
-      return ['npm', [manager.lock ? 'ci' : 'install']]
+/**
+ * How to spawn pnpm. A Windows .cmd/.bat shim is not passed to a shell. Node 24
+ * warns DEP0190 for shell plus arguments, and an unquoted shim under
+ * `C:\Program Files` is split by cmd.exe. The shim's JavaScript entry runs
+ * under this process's node instead.
+ */
+function pnpmInvocation(shim, args, windows = IS_WINDOWS) {
+  if (!(windows && /\.(cmd|bat)$/i.test(shim))) return { command: shim, args }
+  const entry = pnpmJsEntry(shim)
+  if (!entry) {
+    throw new Error(
+      `pnpm shim ${shim} has no JavaScript entry; refusing to run a .cmd file through a shell`
+    )
   }
+  return { command: process.execPath, args: [entry, ...args] }
+}
+
+/** JavaScript file a Windows pnpm shim launches, or null when none exists. */
+function pnpmJsEntry(shimPath) {
+  let text = ''
+  try {
+    text = fs.readFileSync(shimPath, 'utf8')
+  } catch {
+    return null
+  }
+  const dir = path.dirname(shimPath)
+  for (const match of text.matchAll(/"([^"]+\.(?:js|cjs|mjs))"/gi)) {
+    const resolved = resolveShimToken(match[1], dir)
+    if (isFile(resolved)) return resolved
+  }
+  const candidates = [
+    path.join(dir, 'node_modules', 'corepack', 'dist', 'pnpm.js'),
+    path.join(dir, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'),
+    path.join(dir, 'pnpm.cjs'),
+    path.join(dir, 'pnpm.js')
+  ]
+  return candidates.find(isFile) ?? null
+}
+
+/** Expand `%dp0%` / `%~dp0` in a cmd shim to `dir` and normalize separators. */
+function resolveShimToken(token, dir) {
+  const normalized = token
+    .replaceAll(/%~dp0\\?/gi, `${dir}${path.sep}`)
+    .replaceAll(/%dp0%\\?/gi, `${dir}${path.sep}`)
+    .replaceAll('\\', path.sep)
+  return path.resolve(normalized)
+}
+
+function launchPnpm(args) {
+  const shim = resolveExecutable('pnpm')
+  if (!shim) throw new Error('pnpm is not on PATH')
+  return { ...pnpmInvocation(shim, args), display: `pnpm ${args.join(' ')}` }
 }
 
 function runVisible(command, args, cwd) {
-  log(`$ ${command} ${args.join(' ')}`)
-  const file = path.isAbsolute(command) ? command : resolveExecutable(command)
+  const launch =
+    command === 'pnpm'
+      ? launchPnpm(args)
+      : { command, args, display: `${command} ${args.join(' ')}` }
+  log(`$ ${launch.display}`)
+  const file = path.isAbsolute(launch.command) ? launch.command : resolveExecutable(launch.command)
   if (!file) throw new Error(`${command} is not on PATH`)
-  // Arguments here are fixed by this script (install and build commands), never user input.
-  const result = spawnSync(file, args, { cwd, stdio: 'inherit', shell: needsShell(file) })
+  const result = spawnSync(file, launch.args, { cwd, stdio: 'inherit', windowsHide: true })
   if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(' ')} failed with exit code ${result.status}`)
+    throw new Error(`${launch.display} failed with exit code ${result.status}`)
   }
 }
 
-function ensureDependencies(project, dir) {
-  if (project.type === 'node') {
-    const reason = nodeInstallIsStale(project.manager)
-    if (!reason) return log('dependencies are up to date')
-    log(`reinstalling dependencies: ${reason}`)
-    const [command, args] = installCommand(project.manager)
-    return runVisible(command, args, project.manager.lockDir)
+function ensureDependencies(root) {
+  const reason = nodeInstallIsStale(root)
+  if (!reason) {
+    log('dependencies are up to date')
+    return
   }
-  if (project.type === 'python' && exists(path.join(dir, 'requirements.txt'))) {
-    const venv = path.join(dir, '.venv')
-    const marker = path.join(venv, '.pane-installed')
-    if (exists(venv) && mtimeMs(path.join(dir, 'requirements.txt')) > mtimeMs(marker)) {
-      log('reinstalling Python requirements: requirements.txt changed')
-      runVisible(pythonIn(venv), ['-m', 'pip', 'install', '-r', 'requirements.txt'], dir)
-      fs.writeFileSync(marker, new Date().toISOString())
-    }
-  }
-  return undefined
-}
-
-function pythonIn(venv) {
-  return IS_WINDOWS ? path.join(venv, 'Scripts', 'python.exe') : path.join(venv, 'bin', 'python')
+  log(`reinstalling dependencies: ${reason}`)
+  runVisible('pnpm', PNPM_INSTALL_ARGS, root)
+  runVisible('pnpm', PNPM_REBUILD_ARGS, root)
 }
 
 // ---------------------------------------------------------------------------
@@ -568,19 +536,21 @@ function commandLinePaths(commandLine) {
     .filter(token => path.isAbsolute(token))
 }
 
-const DEV_SERVER_PATTERN = /\b(vite|next|node|tsx|webpack|astro|cargo|go|python[\d.]*|uvicorn)\b/i
+const DEV_SERVER_PATTERN = /\bvite\b/i
 
 /**
  * Decide whether `holder` is this target's own dev server. When the working
  * directory is known it must be inside the target directory. Without it
- * (Windows), the command line must be a dev-server binary that runs from this
- * checkout. Anything else is an unrelated process and is never killed.
+ * (Windows), the command line must name a path inside that same directory.
+ * A bare `node` process is not a match: every Node listener's command line
+ * contains node.exe, so matching it would kill another target's Vite or any
+ * other Node process from this checkout.
  */
 function isOwnDevServer(holder, context) {
   if (!holder.commandLine || !DEV_SERVER_PATTERN.test(holder.commandLine)) return false
   if (holder.cwd) return isOwnedPath(holder.cwd, context.targetDir, context.otherWorktrees)
   return commandLinePaths(holder.commandLine).some(file =>
-    isOwnedPath(file, context.root, context.otherWorktrees)
+    isOwnedPath(file, context.targetDir, context.otherWorktrees)
   )
 }
 
@@ -722,7 +692,7 @@ function removeStaleLocks(targetDir) {
       removed += 1
     }
   }
-  if (removed === 0) log('no stale framework locks')
+  if (removed === 0) log('no stale Vite locks')
 }
 
 // ---------------------------------------------------------------------------
@@ -736,38 +706,32 @@ function viteBin(targetDir) {
   return path.join(pkgDir, bin ?? 'bin/vite.js')
 }
 
-function devCommand(project, context, port, extraArgs) {
-  const { targetDir } = context
-  if (project.type === 'node' && project.framework === 'vite') {
-    // Run the Vite binary directly (not through pnpm) so that the process
-    // group, and the PID that holds the port, belong to this script.
-    // --strictPort makes Vite fail instead of silently moving to another port.
-    return {
-      command: process.execPath,
-      args: [viteBin(targetDir), '--port', String(port), '--strictPort', ...extraArgs]
-    }
+/**
+ * Vite arguments. `--root` is the target directory, which is also the working
+ * directory. Windows cannot report a process cwd, so the ownership check reads
+ * this path from the command line instead of treating every checkout path as
+ * this target.
+ */
+function viteDevArgs(bin, targetDir, port, extraArgs) {
+  return [
+    bin,
+    '--root',
+    path.resolve(targetDir),
+    '--port',
+    String(port),
+    '--strictPort',
+    ...extraArgs
+  ]
+}
+
+function devCommand(context, port, extraArgs) {
+  // Run the Vite binary directly (not through pnpm) so that the process
+  // group, and the PID that holds the port, belong to this script.
+  // --strictPort makes Vite fail instead of silently moving to another port.
+  return {
+    command: process.execPath,
+    args: viteDevArgs(viteBin(context.targetDir), context.targetDir, port, extraArgs)
   }
-  if (project.type === 'node' && project.framework === 'next') {
-    const nextBin = path.join(targetDir, 'node_modules', 'next', 'dist', 'bin', 'next')
-    return { command: process.execPath, args: [nextBin, 'dev', '-p', String(port), ...extraArgs] }
-  }
-  if (project.type === 'node') {
-    const script = project.pkg.scripts?.dev ? 'dev' : 'start'
-    const file = resolveExecutable(project.manager.name)
-    // A .cmd shim runs through cmd.exe, so user arguments are not forwarded there.
-    const forwarded = file && needsShell(file) ? [] : extraArgs
-    return { command: project.manager.name, args: ['run', script, ...forwarded] }
-  }
-  if (project.type === 'rust') return { command: 'cargo', args: ['run', ...extraArgs] }
-  if (project.type === 'go') return { command: 'go', args: ['run', '.', ...extraArgs] }
-  const venv = path.join(targetDir, '.venv')
-  let python = IS_WINDOWS ? 'python' : 'python3'
-  if (exists(venv)) python = pythonIn(venv)
-  if (project.framework === 'django') {
-    return { command: python, args: ['manage.py', 'runserver', `127.0.0.1:${port}`, ...extraArgs] }
-  }
-  const entry = ['main.py', 'app.py'].find(file => exists(path.join(targetDir, file)))
-  return { command: python, args: [entry ?? 'main.py', ...extraArgs] }
 }
 
 // ---------------------------------------------------------------------------
@@ -783,16 +747,11 @@ function parseArgs(argv) {
 
 function resolveTarget(target, checkout) {
   const known = KNOWN_TARGETS[target]
-  if (known) {
-    return { name: target, ...known, targetDir: path.join(checkout.root, known.dir) }
-  }
-  const targetDir = path.resolve(checkout.root, target)
-  if (!exists(targetDir)) {
+  if (!known) {
     const names = Object.keys(KNOWN_TARGETS).join(', ')
-    throw new Error(`unknown target "${target}". Use one of: ${names}, or a directory`)
+    throw new Error(`unknown target "${target}". Use one of: ${names}`)
   }
-  const name = path.relative(checkout.root, targetDir).replaceAll(/[\\/]/g, '__') || 'root'
-  return { name, dir: target, offset: 0, urlPath: '/', targetDir }
+  return { name: target, ...known, targetDir: path.join(checkout.root, known.dir) }
 }
 
 function startDevServer(command, context, port) {
@@ -806,8 +765,8 @@ function startDevServer(command, context, port) {
     env: { ...process.env, PORT: String(port) },
     // A separate process group lets one signal stop the whole tree on Unix.
     // On Windows a detached child would open a new console window.
+    // No shell option: a .cmd path with a space is split, and Node 24 warns DEP0190.
     detached: !IS_WINDOWS,
-    shell: needsShell(file),
     windowsHide: false
   })
   writeState(context, child.pid, port)
@@ -850,19 +809,17 @@ async function main() {
       (checkout.isWorktree ? ` (main: ${checkout.mainRoot})` : '')
   )
 
-  const project = detectProject(context.targetDir, checkout.root)
-  if (!project) throw new Error(`cannot detect a project type in ${context.targetDir}`)
-  log(`target ${context.name}: ${project.type}/${project.framework} in ${context.dir}`)
+  log(`target ${context.name}: vite in ${context.dir}`)
 
-  ensureDependencies(project, context.targetDir)
-  if (project.type === 'node') rebuildStaleWorkspaceDependencies(context)
+  ensureDependencies(context.root)
+  rebuildStaleWorkspaceDependencies(context)
   if (context.prepare) context.prepare(context)
 
   await stopPreviousRun(context)
   const { port, block, reclaimed } = await choosePort(context)
   removeStaleLocks(context.targetDir)
 
-  const command = devCommand(project, context, port, extraArgs)
+  const command = devCommand(context, port, extraArgs)
   const blockEnd = block.start + PORT_BLOCK_SIZE - 1
   log(
     `port ${port}${reclaimed ? ' (reclaimed)' : ''} from block ${block.start}-${blockEnd} (${block.source})`
@@ -879,9 +836,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  PNPM_INSTALL_ARGS,
+  PNPM_REBUILD_ARGS,
   candidatePorts,
   commandLinePaths,
-  detectProject,
   isOwnDevServer,
   isOwnedPath,
   isPortFree,
@@ -889,5 +847,9 @@ module.exports = {
   packageEntryFiles,
   parseNetstatPids,
   parseWorktreeList,
-  portBlock
+  pnpmInvocation,
+  pnpmJsEntry,
+  portBlock,
+  resolveTarget,
+  viteDevArgs
 }
