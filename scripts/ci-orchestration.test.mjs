@@ -142,8 +142,16 @@ test('repository health installs real locked wallet compiler dependencies before
     'run: pnpm install --frozen-lockfile --ignore-scripts --filter @bsv/ts-stack --filter @bsv/wallet-toolbox --filter @bsv/wallet-toolbox-mobile\n'
   )
   const rebuild = job.indexOf('run: pnpm rebuild esbuild')
-  const testControls = job.indexOf('run: node --test scripts/*.test.mjs')
+  const testControls = job.indexOf('node --test --experimental-test-coverage')
+  const coverageReport = job.indexOf(
+    '--test-reporter=lcov --test-reporter-destination=.coverage-output/repository-controls.lcov.info'
+  )
+  const testFiles = job.indexOf('scripts/*.test.mjs\n', testControls)
+  const coverageUpload = job.indexOf('path: .coverage-output/repository-controls.lcov.info')
   assert.ok(setup >= 0 && install > setup && rebuild > install && testControls > rebuild)
+  assert.ok(
+    coverageReport > testControls && testFiles > coverageReport && coverageUpload > testFiles
+  )
   assert.doesNotMatch(job, /continue-on-error/)
 })
 
