@@ -93,8 +93,11 @@ const sameVerdict = await verifier.verifySpend(spend, { consensus: true })
 `validateWith` applies the same adaptive policy as transaction verification.
 The Spend path serializes an ordinary transaction and supplies the active
 source output separately, so it does not construct or parse EF ancestry.
-Explicit `Spend.verifyFlags` are preserved; otherwise BDK calculates flags from
-the configured network and heights. Pass `{ consensus: true }` when validity is
+Flags in the verification context override `Spend.verifyFlags`. When neither
+provides flags, BDK calculates them from the configured network and heights. When comparing
+with the SDK's TypeScript interpreter, provide the same explicit flags to
+both backends, including flags for the source output's creation era. Pass
+`{ consensus: true }` when validity is
 being established and `{ consensus: false }` for policy checks; omitting the
 context preserves compatibility behavior only.
 
@@ -199,7 +202,7 @@ the SDK implementation. Worker scheduling and its internal table-snapshot ABI
 remain in the full ESM/worker artifact, so the classic path ships only the
 public typed verifier and cryptography APIs. The build rejects a complete
 classic-script payload over 300,000 bytes, counting both loaders and WASM; the
-current payload is 298,753 bytes. Exact-tarball browser checks additionally
+current payload is 294,978 bytes. Exact-tarball browser checks additionally
 enforce raw, gzip, and Brotli Vite, esbuild, and complete classic-payload
 budgets.
 
@@ -234,18 +237,21 @@ names throw rather than being ignored.
 
 ## Reproducibility and validation
 
-The bundled module is built from BDK 1.2.2 at `bitcoin-sv/bdk` commit
-`6d1e8092e8a9917d2544cddc9e20c6dc38242d93`, plus `bitcoin-sv` commit
-`879fc8b42168dd0e608dafd51b39c6dabad37d4d`, Emscripten 4.0.23, and Boost
+The bundled module is built from BDK 1.4.0 at `bitcoin-sv/bdk` commit
+`1031c948c0043de322fc817cd35bcc6ff67d8421`, with the upstream WASM build fix at
+`1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9`, plus Bitcoin SV Node v1.2.3
+commit `6504a3aff65ba97c0f6c80962b033e35ecbfed4b`, Emscripten 4.0.23, and Boost
 1.85.0. The verifier-only target does not link OpenSSL. The main and classic
 WASM binaries have SHA-256 hashes
-`35bb36ee9732ff0432ca3b194f69b132aa4d555ba81fc28c6d922b38cd914189` and
-`a840c115b4f9297d33423712983ee95e294adf1056a946dd27c94f93253ceb75`;
+`baf12858d1f2286085a9c1053e65347f8f7e25e5d00ffe0ebf34ce232a006b1c` and
+`4c86b7b60ca7ab0d057013476d01f1fa7365fc08f2945649350d89a309693228`;
 the build verifies every pinned generated artifact before copying it. BDK's
-`module/typesbdk/wasm/build.sh` verifies pinned inputs, performs a clean build,
-runs libsecp256k1's verified, non-verified, and exhaustive WASM tests, then
-validates the vector, typed, transaction-batch, Spend, and Spend-batch ABIs
-through all three loaders.
+`module/typesbdk/wasm/build.sh` performs the build from separate BDK and node
+source trees. The core and JavaScript binding use the same exception mode
+to preserve structured Script errors on existing runtimes. Run `ctest --output-on-failure` from the resulting
+`build-wasm` directory to check the optimized payload, libsecp256k1, and
+the Node ESM, browser ESM, full UMD, and slim UMD ABIs. This package ships
+the full Node and browser WASM and the slim classic-script WASM.
 
 ```bash
 pnpm --filter @bsv/verifast format:check

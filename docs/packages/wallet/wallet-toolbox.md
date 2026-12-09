@@ -4,9 +4,9 @@ title: '@bsv/wallet-toolbox'
 kind: package
 domain: wallet
 npm: '@bsv/wallet-toolbox'
-version: '2.18.0'
-last_updated: '2026-11-20'
-last_verified: '2026-11-20'
+version: '2.18.2'
+last_updated: '2026-11-21'
+last_verified: '2026-11-21'
 review_cadence_days: 30
 status: stable
 tags: ['wallet', 'brc100']
@@ -33,6 +33,13 @@ transaction connection reset. Such a transaction now stays queued for retry or
 fails over instead of being marked invalid with its inputs released. No API,
 wire, configuration or schema migration is required. Source is not publication
 or deployment.
+
+## sendMax from unproven change
+
+The 2.18.1 source candidate lets a sendMax (`maxPossibleSatoshis`) `createAction`
+be funded from unproven change when the wallet holds no confirmed coins, instead
+of failing with an invalid output amount. No API, wire or schema migration is
+required. Source is not publication or deployment.
 
 ## Certificate pagination
 
@@ -294,7 +301,18 @@ explicit operator endpoint. Remote header batches pass local serialization,
 hash, continuity, and genesis checks; source failures fall through in priority
 order; and synchronized trackers keep serving last-good local data.
 WhatsOnChain is an optional, rate-limited mainnet/testnet fallback; no key is
-required.
+required. Keyless ChainTracks requests and the keyless UTXO-status, header and
+chain-info lookups of wallet `Services` (which include the per-output lookups of
+a UTXO review) share one process-wide scheduler that starts at most one request
+every 350 ms. Other `Services` WhatsOnChain calls, such as broadcast, merkle-path
+and script-history lookups, are not paced by it. Requests with a configured
+WhatsOnChain API key do not wait on this scheduler; ChainTracks still applies
+its own `minRequestIntervalMsecs` spacing. A 429 is retried with the server's
+`Retry-After` when the HTTP client exposes it, otherwise with jittered
+exponential backoff. A UTXO review cancels a lookup at its deadline, so the
+lookup sends no further requests, and retries a timed-out or failed lookup once
+before it reports the output as unknown. Rate limiting is never evidence that an
+output is spent.
 
 The configured remote ChainTracks service is authoritative for chain view, but
 its response representation is still adversarially validated. HTTP reads have

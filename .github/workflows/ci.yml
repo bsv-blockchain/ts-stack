@@ -64,7 +64,20 @@ jobs:
         run: pnpm rebuild esbuild
 
       - name: Test repository health controls
-        run: node --test scripts/*.test.mjs
+        run: |
+          mkdir -p .coverage-output
+          node --test --experimental-test-coverage --test-coverage-include='scripts/**/*' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=.coverage-output/repository-controls.lcov.info \
+            scripts/*.test.mjs
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: coverage-repository-controls
+          path: .coverage-output/repository-controls.lcov.info
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
 
       - name: Enforce uniform contributor and agent policy
         run: node scripts/contributor-policy.mjs
@@ -74,6 +87,9 @@ jobs:
 
       - name: Enforce persistent dependency and release governance
         run: node scripts/dependency-release-governance.mjs check
+
+      - name: Verify third-party license evidence and notices
+        run: node scripts/third-party-license-policy.mjs
 
       - name: Report dependency review evidence
         if: github.event_name == 'pull_request'
@@ -125,6 +141,8 @@ jobs:
       direct-projects: ${{ steps.scope.outputs.direct-projects }}
       affected-projects: ${{ steps.scope.outputs.affected-projects }}
       build-projects: ${{ steps.scope.outputs.build-projects }}
+      frontend-matrix: ${{ steps.scope.outputs.frontend-matrix }}
+      has-frontends: ${{ steps.scope.outputs.has-frontends }}
       infra-matrix: ${{ steps.scope.outputs.infra-matrix }}
       has-infra: ${{ steps.scope.outputs.has-infra }}
       docs: ${{ steps.scope.outputs.docs }}
@@ -176,10 +194,15 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           PUSH_BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          REPOSITORY_SCAN: ${{ vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           BASE_SHA="$PR_BASE_SHA"
           if [ -z "$BASE_SHA" ]; then BASE_SHA="$PUSH_BASE_SHA"; fi
-          if [ -n "$BASE_SHA" ] &&
+          # The main-branch Sonar scan measures the whole tree. Affected-only
+          # LCOV would report unchanged packages as having zero coverage.
+          if [ "$REPOSITORY_SCAN" = true ]; then
+            SCOPE=$(node scripts/ci-affected-scope.mjs --all)
+          elif [ -n "$BASE_SHA" ] &&
              [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] &&
              git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             SCOPE=$(node scripts/ci-affected-scope.mjs --base "$BASE_SHA" --head "$HEAD_SHA")
@@ -189,6 +212,8 @@ jobs:
           echo "direct-projects=$(jq -c '.directProjects' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
           echo "affected-projects=$(jq -c '.affectedProjects' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
           echo "build-projects=$(jq -c '.buildProjects' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
+          echo "frontend-matrix=$(jq -c '.frontendMatrix' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
+          echo "has-frontends=$(jq -r '.frontendMatrix.include | length > 0' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
           echo "infra-matrix=$(jq -c '.infraMatrix' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
           echo "docs=$(jq -r '.docs' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
           echo "conformance=$(jq -r '.conformance' <<<"$SCOPE")" >> "$GITHUB_OUTPUT"
@@ -316,28 +341,75 @@ jobs:
             fi
           done
 
-  sonar-certified:
-    name: Sonar scan for a certified test run
-    needs: scope
+  sonar-scan:
+    name: Sonar scan of the exact commit
+    # CI analysis replaces SonarCloud Automatic Analysis; the two methods cannot
+    # run together. SONAR_EXACT_SCAN_ENABLED is true only while a Sonar organization
+    # admin keeps Automatic Analysis off. Fork and Dependabot pull requests
+    # receive no Actions secrets, so they get no scan here. A maintainer scans a
+    # fork pull request with sonar-fork-scan.yml; a Dependabot gate stays red
+    # until a maintainer pushes the branch to this repository.
+    # This job does not install or build the repository: the scanner reads
+    # source only, and no repository code runs with the credential.
     if: >-
-      needs.scope.outputs.local-ci-certified == 'true' && vars.SONAR_CI_ENABLED == 'true' &&
-      github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+      vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.actor != 'dependabot[bot]' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'merge_group')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
+
+      - name: Use Node.js 24.x
+        if: github.event_name == 'merge_group'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.22.1
+
+      # A queue commit has no pull request of its own. The protected
+      # controller opens a draft at the exact queue commit; report there.
+      - name: Find the controller draft of the exact queue commit
+        id: queue
+        if: github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/sonar-queue-scan.mjs
+
+      - name: Scan the pull request head
+        if: github.event_name == 'pull_request'
+        uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_SCANNER_JAVA_OPTS: -Xmx4g
+        with:
+          # This scan has no coverage report. Without this argument Sonar
+          # counts every new line as uncovered and fails the quality gate.
+          # Coverage is judged by the coverage jobs and the main-branch scan.
+          args: -Dsonar.coverage.exclusions=**/*
+
+      - name: Scan the exact queue commit
+        if: github.event_name == 'merge_group'
+        uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_SCANNER_JAVA_OPTS: -Xmx4g
+        with:
+          args: ${{ steps.queue.outputs.arguments }} -Dsonar.coverage.exclusions=**/*
 
   sonar-zero-findings:
     name: Quality gate — zero new Sonar findings
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    # Wait for the scan, then judge the analysis whatever the scan result is.
+    # A skipped or failed scan must end in a failed gate, never a skipped one:
+    # the gate itself requires an analysis of the exact commit.
+    needs: sonar-scan
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -469,6 +541,9 @@ jobs:
         run: |
           {
             find packages -type d \( -name dist -o -name out \) -prune -print0
+            for output in packages/ui/*/build packages/ui/*/frontend/build; do
+              if [[ -d "$output" ]]; then printf '%s\0' "$output"; fi
+            done
             find packages -type f -name '*.tsbuildinfo' -print0
             find apps -type d \( -name node_modules -o -name .stryker-tmp \) -prune -o -type d \( -name dist -o -name dist-server -o -name dist-proposals \) -print0 -prune
           } | tar --null --create --gzip --file build-outputs.tar.gz --files-from=-
@@ -1631,6 +1706,7 @@ jobs:
       always() && !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.coverage-required == 'true' &&
+      needs.repository-health.result == 'success' &&
       (needs.coverage-other.result == 'success' || needs.coverage-other.result == 'skipped') &&
       (needs.coverage-sdk.result == 'success' || needs.coverage-sdk.result == 'skipped') &&
       (needs.coverage-did.result == 'success' || needs.coverage-did.result == 'skipped') &&
@@ -1640,6 +1716,7 @@ jobs:
       (needs.coverage-verifast.result == 'success' || needs.coverage-verifast.result == 'skipped')
     needs:
       - prepare
+      - repository-health
       - coverage-sdk
       - coverage-did
       - coverage-wallet
@@ -1733,18 +1810,16 @@ jobs:
           --lcov-directory .coverage-artifacts
           --target 90
 
-      - name: SonarQube Cloud scan and quality gate
-        # SONAR_CI_ENABLED is flipped only after a Sonar organization admin
-        # disables Automatic Analysis; the two methods cannot run together.
-        # Dependabot changes are covered by audit + dependency review and do
-        # not receive Actions secrets.
-        # Queue analysis needs its own explicit Sonar branch/revision contract;
-        # never let an unrecognized event overwrite the main analysis.
-        # The result gate rejects the missing queue analysis until it is qualified.
-        if: vars.SONAR_CI_ENABLED == 'true' && github.actor != 'dependabot[bot]' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      - name: SonarQube Cloud scan of the branch with coverage
+        # The sonar-scan job analyzes pull requests and queue commits early
+        # and without coverage. This step keeps the main-branch analysis and
+        # its coverage data. It runs for a push to main only, so it cannot
+        # overwrite the analysis that the gate reads or analyze another ref.
+        if: vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_SCANNER_JAVA_OPTS: -Xmx4g
 
   coverage-report:
     name: Coverage / external reporting
@@ -2110,6 +2185,41 @@ jobs:
           fail-on-severity: high
           comment-summary-in-pr: never
 
+  frontend-images:
+    name: Frontend image / ${{ matrix.name }}
+    if: needs.scope.outputs.has-frontends == 'true'
+    needs: scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.scope.outputs.frontend-matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the release image from the workspace lockfile
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packages/ui/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          tags: ts-stack-frontend:contract
+          build-args: |
+            UI_WORKSPACE=${{ matrix.workspace }}
+            UI_PATH=${{ matrix.path }}
+          cache-from: type=gha,scope=frontend-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=frontend-${{ matrix.name }}
+      - name: Exercise the deployed HTTP contract
+        run: bash scripts/check-ui-image.sh ts-stack-frontend:contract
+
   merge-gate:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.id == 41898282 && startsWith(github.head_ref, 'codex/merge-queue-analysis/') && 'Auxiliary analysis PR gate' || 'merge-gate' }}
     if: always()
@@ -2138,6 +2248,7 @@ jobs:
       - sonar-zero-findings
       - build-and-test
       - infra
+      - frontend-images
       - docs-validate
       - conformance
       - dependency-review

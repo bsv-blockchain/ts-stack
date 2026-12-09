@@ -3,7 +3,7 @@ id: bsv-sdk
 title: '@bsv/sdk'
 kind: package
 domain: sdk
-version: '4.1.2'
+version: '4.2.2'
 npm: '@bsv/sdk'
 last_updated: '2026-11-22'
 last_verified: '2026-11-22'
@@ -14,6 +14,16 @@ repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/sdk'
 ---
 
 # @bsv/sdk
+
+## Plain HTTP 400 wallet errors
+
+`HTTPWalletJSON` keeps typed `isError` envelopes, including `WERR_REVIEW_ACTIONS`.
+An HTTP 400 JSON object without `isError` and with a string `message` of at most
+4096 UTF-8 bytes throws an `Error` that includes that message and `HTTP status 400`.
+A string `name` and `code` of at most 128 characters are copied onto the
+error. Blank, non-string, or oversized messages, and every
+non-400 status, keep the generic status error. No call or wire migration is
+required.
 
 ## Opt-in whole-BEEF overlay lookups
 
@@ -64,6 +74,15 @@ or poll the service. A bare 2xx, `OK` or any other body is unchanged. `ARC`
 reads `competingTxs: null`, which ARC sends when no transaction competes, as no
 competing transactions; it used to refuse that response with
 `ERR_INVALID_RESPONSE`. No code migration is required.
+
+## createAction unlockingScriptLength
+
+The next SDK patch release refuses a `createAction` input that omits
+`unlockingScript` and sets `unlockingScriptLength` to 0. BRC-100 and
+`CreateActionInput` type that field as `PositiveInteger` (minimum 1). An empty
+`unlockingScript` is still refused as a hexadecimal string, before the length
+check. Callers that already pass a script or a length of at least 1 are
+unchanged.
 
 ## Script ASM for data outputs
 
