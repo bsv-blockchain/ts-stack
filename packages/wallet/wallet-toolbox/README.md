@@ -626,6 +626,14 @@ binding.
 | **MockChain**      | In-memory blockchain for testing — mock mining, UTXO tracking, and merkle proof generation without a network                                     |
 | **Entropy**        | `EntropyCollector` gathers mouse/touch entropy for high-quality randomness in browser environments                                               |
 
+`SetupClient.createStorageIdb` uses `databaseName` as the wallet storage name.
+Its optional `dbName` selects the IndexedDB database; without it, wallets in
+the same origin and chain use `wallet-toolbox-${chain}net`. Give separate
+wallets distinct names when they must not share data. Changing `dbName` for an
+existing wallet opens an empty database until its data is migrated. Direct
+`StorageIdb` packed storage appends `-packed-v1` to a custom base name;
+isolated restore keeps its fixed profile namespace and rejects a custom name.
+
 Durable permission grants queue their internal token transaction for delayed
 broadcast, so permission approval does not inherit network-broadcast latency.
 The funding planner prefers settled change and uses queued permission ancestry

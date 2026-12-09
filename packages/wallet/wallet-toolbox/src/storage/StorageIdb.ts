@@ -118,6 +118,13 @@ import { IdbSnapshotSyncDestination } from './snapshot/IdbSnapshotSyncDestinatio
 import { readBrc38IdbProfileSelection, type Brc38IdbProfileSelectionOptions } from './portable/Brc38IdbProfileSelection'
 
 export interface StorageIdbOptions extends StorageProviderOptions {
+  /**
+   * Optional IndexedDB base name. Defaults to `wallet-toolbox-${chain}net`.
+   * Packed storage appends `-packed-v1`. Isolated restore uses its fixed
+   * profile namespace and cannot be combined with a custom name. Changing the
+   * name for an existing wallet opens an empty database until its data is moved.
+   */
+  dbName?: string
   /** Explicit new namespace/layout. Existing v6 array wallets are never
    * upgraded in place. Quotas measure retained logical data, not browser disk. */
   packed?: { maximumLogicalBytes?: number; maximumRecords?: number }
@@ -184,6 +191,13 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
       (options.packed === undefined || typeof restoreProfileId !== 'string' || !/^[0-9a-f]{32}$/.test(restoreProfileId))
     )
       throw new WERR_INVALID_PARAMETER('isolatedRestore', 'a new packed profile with a 128-bit identifier')
+    if (
+      options.dbName !== undefined &&
+      (typeof options.dbName !== 'string' || options.dbName.trim() === '' || options.dbName !== options.dbName.trim())
+    )
+      throw new WERR_INVALID_PARAMETER('dbName', 'a non-empty IndexedDB base name without surrounding whitespace')
+    if (options.dbName !== undefined && restoreProfileId !== undefined)
+      throw new WERR_INVALID_PARAMETER('dbName', 'not supported with isolatedRestore')
     this.restoreProfileId = restoreProfileId
     this.packedOptions =
       options.packed === undefined
@@ -192,7 +206,7 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
             maximumLogicalBytes: options.packed.maximumLogicalBytes ?? 17179869184,
             maximumRecords: options.packed.maximumRecords ?? 2000000000
           })
-    this.dbName = `wallet-toolbox-${this.chain}net${
+    this.dbName = `${options.dbName ?? `wallet-toolbox-${this.chain}net`}${
       restoreProfileId === undefined
         ? this.packedOptions === undefined
           ? ''
