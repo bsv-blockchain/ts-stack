@@ -59,21 +59,94 @@ describe('ActionBatchController input policy', () => {
     await expect(outside.plan(args())).resolves.toBeUndefined()
 
     const refused = controller()
-    ;(refused as unknown as { workspace: { references: () => boolean } }).workspace = { references: () => true }
     const recover = jest.spyOn(refused as unknown as { recover: () => Promise<unknown> }, 'recover')
+    const install = (): { abort: jest.Mock; commit: jest.Mock } => {
+      const workspace = {
+        references: () => true,
+        planned: new Map(),
+        actions: [{ txid: 'staged' }],
+        abort: jest.fn().mockResolvedValue(undefined),
+        commit: jest.fn().mockResolvedValue(undefined)
+      }
+      ;(refused as unknown as { workspace: typeof workspace }).workspace = workspace
+      return workspace
+    }
+    const settled = install()
     recover.mockRejectedValueOnce(new WERR_INVALID_PARAMETER('resolvedInputHook', 'legacy'))
+    await expect(refused.plan(args())).resolves.toBeUndefined()
+    expect(settled.commit).toHaveBeenCalledWith([], false)
+    expect((refused as unknown as { workspace?: unknown }).workspace).toBeUndefined()
+
+    const wrappedWorkspace = install()
     const wrapped = new Error('wrapped')
     Object.assign(wrapped, { code: 'WERR_INVALID_PARAMETER', parameter: 'resolvedInputHook' })
     recover.mockRejectedValueOnce(wrapped)
+    await expect(refused.plan(args())).resolves.toBeUndefined()
+    expect(wrappedWorkspace.commit).toHaveBeenCalledWith([], false)
+
+    const unsigned = {
+      references: () => true,
+      planned: new Map([['pending', {}]]),
+      actions: [],
+      abort: jest.fn().mockResolvedValue(undefined),
+      commit: jest.fn()
+    }
+    ;(refused as unknown as { workspace: typeof unsigned }).workspace = unsigned
+    recover.mockRejectedValueOnce(new WERR_INVALID_PARAMETER('resolvedInputHook', 'legacy'))
+    await expect(refused.plan(args())).resolves.toBeUndefined()
+    expect(unsigned.abort).toHaveBeenCalledTimes(1)
+    expect(unsigned.commit).not.toHaveBeenCalled()
+
+    install()
     recover.mockRejectedValueOnce('not-an-error')
     recover.mockRejectedValueOnce(null)
     recover.mockRejectedValueOnce(new WERR_INVALID_PARAMETER('firstAction', 'other'))
-    await expect(refused.plan(args())).resolves.toBeUndefined()
-    await expect(refused.plan(args())).resolves.toBeUndefined()
     await expect(refused.plan(args())).rejects.toBe('not-an-error')
     await expect(refused.plan(args())).rejects.toBeNull()
     await expect(refused.plan(args())).rejects.toMatchObject({ parameter: 'firstAction' })
     expect((refused as unknown as { workspace?: unknown }).workspace).toBeDefined()
+  })
+
+  test('settles a referenced workspace before an admin or hooked child leaves the batch', async () => {
+    const admin = controller()
+    const commit = jest.fn().mockResolvedValue(undefined)
+    const signed = {
+      references: () => true,
+      planned: new Map(),
+      actions: [{ txid: 'parent' }],
+      commit,
+      abort: jest.fn()
+    }
+    ;(admin as unknown as { workspace: typeof signed }).workspace = signed
+    await expect(admin.plan(args({ isAdminOriginator: true }))).resolves.toBeUndefined()
+    expect(commit).toHaveBeenCalledWith([], false)
+    expect((admin as unknown as { workspace?: unknown }).workspace).toBeUndefined()
+
+    const unrelated = controller()
+    const untouched = {
+      references: () => false,
+      planned: new Map(),
+      actions: [{ txid: 'parent' }],
+      commit: jest.fn(),
+      abort: jest.fn()
+    }
+    ;(unrelated as unknown as { workspace: typeof untouched }).workspace = untouched
+    await expect(unrelated.plan(args({ isAdminOriginator: true }))).resolves.toBeUndefined()
+    expect(untouched.commit).not.toHaveBeenCalled()
+    expect(untouched.abort).not.toHaveBeenCalled()
+    expect((unrelated as unknown as { workspace?: unknown }).workspace).toBe(untouched)
+
+    const hooked = controller({ hook: async () => undefined })
+    const hookedCommit = jest.fn().mockResolvedValue(undefined)
+    ;(hooked as unknown as { workspace: object }).workspace = {
+      references: () => true,
+      planned: new Map(),
+      actions: [{ txid: 'parent' }],
+      commit: hookedCommit,
+      abort: jest.fn()
+    }
+    await expect(hooked.plan(args({ inputs: [{}] }))).resolves.toBeUndefined()
+    expect(hookedCommit).toHaveBeenCalledWith([], false)
   })
 
   test('a first action that cannot be reserved keeps the legacy path and retires a failed plan', async () => {

@@ -7,6 +7,63 @@ import type { AdminValidCreateActionArgs } from '../../../src/utility/adminOrigi
 const ADMIN = 'admin.wallet.example'
 const APP = 'app.example'
 const LOCK = '76a914111111111111111111111111111111111111111188ac'
+const ANYONE_CAN_SPEND = '7551'
+
+let stagedParentBasket = 0
+
+async function spendStagedParent(
+  ctx: TestWalletNoSetup,
+  childOriginator: string
+): Promise<{
+  parent: { txid: string; basket: string }
+  child: { txid: string }
+  output: { spendable: boolean; spentBy?: number | null }
+}> {
+  const basket = `chain-parent-${stagedParentBasket++}`
+  const parent = await ctx.wallet.createAction(
+    {
+      description: 'stage a parent output',
+      outputs: [
+        {
+          satoshis: 10000,
+          lockingScript: ANYONE_CAN_SPEND,
+          outputDescription: 'parent',
+          basket
+        }
+      ],
+      options: { noSend: true, randomizeOutputs: false }
+    },
+    APP
+  )
+  const child = await ctx.wallet.createAction(
+    {
+      description: 'spend the staged parent output',
+      inputBEEF: parent.tx,
+      inputs: [
+        {
+          outpoint: `${parent.txid!}.0`,
+          unlockingScript: '00',
+          inputDescription: 'spend parent'
+        }
+      ],
+      outputs: [{ satoshis: 1000, lockingScript: ANYONE_CAN_SPEND, outputDescription: 'child' }],
+      options: { noSend: true, randomizeOutputs: false }
+    },
+    childOriginator
+  )
+  await ctx.wallet.createAction({
+    description: 'send the parent and child',
+    options: { sendWith: [parent.txid!, child.txid!] }
+  })
+  const [output] = await ctx.activeStorage.findOutputs({
+    partial: { userId: ctx.userId, txid: parent.txid, vout: 0 }
+  })
+  return {
+    parent: { txid: parent.txid!, basket },
+    child: { txid: child.txid! },
+    output
+  }
+}
 
 function signableInputCount(tx: number[] | Uint8Array): number {
   const beef = Beef.fromBinary(tx)
@@ -198,6 +255,35 @@ describe.each(['legacy', 'auto'] as const)('Wallet admin originator (%s)', mode 
     expect(signableInputCount(allowed.signableTransaction!.tx!)).toBeGreaterThan(0)
     expect(calls).toHaveLength(1)
     expect(calls[0].admin).toBe(true)
+  })
+
+  test('an admin child that spends a staged noSend output records spentBy', async () => {
+    const { parent, child, output } = await spendStagedParent(ctx, ADMIN)
+    expect(output.spendable).toBe(false)
+    const [spending] = await ctx.activeStorage.findTransactions({
+      partial: { transactionId: output.spentBy, userId: ctx.userId },
+      noRawTx: true
+    })
+    expect(spending.txid).toBe(child.txid)
+    const listed = await ctx.wallet.listOutputs({ basket: parent.basket, limit: 100 }, APP)
+    expect(listed.outputs.some(item => item.outpoint === `${parent.txid}.0`)).toBe(false)
+  })
+
+  test('a hooked child that spends a staged noSend output records spentBy', async () => {
+    const calls: Array<number | undefined> = []
+    ctx.activeStorage.validateResolvedActionInput = async (_vargs, input) => {
+      calls.push(input.output?.outputId)
+    }
+    const { parent, child, output } = await spendStagedParent(ctx, APP)
+    expect(calls.some(outputId => outputId != null && outputId > 0)).toBe(true)
+    expect(output.spendable).toBe(false)
+    const [spending] = await ctx.activeStorage.findTransactions({
+      partial: { transactionId: output.spentBy, userId: ctx.userId },
+      noRawTx: true
+    })
+    expect(spending.txid).toBe(child.txid)
+    const listed = await ctx.wallet.listOutputs({ basket: parent.basket, limit: 100 }, APP)
+    expect(listed.outputs.some(item => item.outpoint === `${parent.txid}.0`)).toBe(false)
   })
 })
 

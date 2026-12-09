@@ -107,7 +107,8 @@ function leavesBatchForInputPolicy(wallet: Wallet, args: ValidCreateActionArgs):
   // Admin actions stay on legacy createAction: that path keeps the minimal
   // funding plan and persists a noSend result before a later spend. Explicit
   // inputs also stay there when the host configured validateResolvedActionInput,
-  // so the hook still runs only after BEEF verification.
+  // so the hook still runs only after BEEF verification. A child of an open
+  // workspace is settled before it leaves.
   if (isAdminOriginatorAction(args)) return true
   return activeStorageHasResolvedInputHook(wallet) && args.inputs.length > 0
 }
@@ -1048,10 +1049,26 @@ export class ActionBatchController {
   }
 
   private async planExclusive(args: ValidCreateActionArgs): Promise<StorageCreateActionResult | undefined> {
-    if (!args.isNewTx || leavesBatchForInputPolicy(this.wallet, args)) return undefined
+    if (!args.isNewTx) return undefined
     const workspace = this.workspace
+    if (leavesBatchForInputPolicy(this.wallet, args)) {
+      if (workspace != null && workspace.references(args)) await this.settleWorkspace(workspace)
+      return undefined
+    }
     if (workspace != null) return await this.planJoinedAction(workspace, args)
     return await this.planFirstAction(args)
+  }
+
+  /**
+   * Persist a fully signed workspace, or abort one that still has unsigned
+   * plans, before an action that spends or sends its outputs leaves the batch.
+   * Leaving the workspace open lets a later commit insert the parent output
+   * as spendable after legacy createAction has already spent it.
+   */
+  private async settleWorkspace(workspace: ActionBatchWorkspace): Promise<void> {
+    if (workspace.planned.size === 0 && workspace.actions.length > 0) await workspace.commit([], false)
+    else await workspace.abort()
+    if (this.workspace === workspace) this.workspace = undefined
   }
 
   private async planJoinedAction(
@@ -1066,9 +1083,12 @@ export class ActionBatchController {
       return await this.recover(workspace, args)
     } catch (error) {
       // A later explicit input cannot be accepted on this batch while the
-      // host hook is set. Leave the workspace in place and use legacy
-      // createAction, which verifies BEEF before the hook.
-      if (isResolvedInputHookFallback(error)) return undefined
+      // host hook is set. Settle the workspace, then use legacy createAction,
+      // which verifies BEEF before the hook.
+      if (isResolvedInputHookFallback(error)) {
+        await this.settleWorkspace(workspace)
+        return undefined
+      }
       throw error
     }
   }

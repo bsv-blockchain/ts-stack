@@ -2,11 +2,11 @@ import { PrivateKey, PublicKey, SymmetricKey } from '../../primitives/index'
 import CachedKeyDeriver from '../../wallet/CachedKeyDeriver'
 import KeyDeriver from '../../wallet/KeyDeriver'
 
-function syncKeys(value: PrivateKey[] | Promise<PrivateKey[]>): PrivateKey[] {
-  if (typeof (value as Promise<PrivateKey[]>).then === 'function') {
+function syncKeys(value: PrivateKey[]): PrivateKey[] {
+  if (typeof (value as unknown as Promise<PrivateKey[]>).then === 'function') {
     throw new Error('expected synchronous private keys')
   }
-  return value as PrivateKey[]
+  return value
 }
 
 describe('CachedKeyDeriver', () => {
@@ -144,7 +144,7 @@ describe('CachedKeyDeriver', () => {
       expect(mockKeyDeriver.derivePrivateKeys).toHaveBeenLastCalledWith([third])
     })
 
-    it('awaits an asynchronous deriver and does not cache a rejection', async () => {
+    it('awaits derivePrivateKeysAsync and does not cache a rejection', async () => {
       const protocolID: [1, string] = [1, 'testprotocol']
       const first = { protocolID, keyID: 'async', counterparty: 'anyone' as const }
       const firstKey = new PrivateKey(21)
@@ -155,18 +155,34 @@ describe('CachedKeyDeriver', () => {
         >()
         .mockRejectedValueOnce(new Error('native failed'))
         .mockResolvedValueOnce([firstKey])
-      mockKeyDeriver.derivePrivateKeys = derive as unknown as KeyDeriver['derivePrivateKeys']
+      const sync = jest.fn()
+      Object.assign(mockKeyDeriver, { derivePrivateKeysAsync: derive, derivePrivateKeys: sync })
 
-      await expect(Promise.resolve(cachedKeyDeriver.derivePrivateKeys([first]))).rejects.toThrow(
+      await expect(cachedKeyDeriver.derivePrivateKeysAsync([first])).rejects.toThrow(
         'native failed'
       )
-      const resolved = await Promise.resolve(cachedKeyDeriver.derivePrivateKeys([first]))
+      const resolved = await cachedKeyDeriver.derivePrivateKeysAsync([first])
       expect(resolved[0]).toBe(firstKey)
       expect(derive).toHaveBeenCalledTimes(2)
+      expect(sync).not.toHaveBeenCalled()
 
-      const cached = syncKeys(cachedKeyDeriver.derivePrivateKeys([first]))
+      const cached = await cachedKeyDeriver.derivePrivateKeysAsync([first])
       expect(cached[0].toHex()).toBe(firstKey.toHex())
       expect(derive).toHaveBeenCalledTimes(2)
+    })
+
+    it('uses the synchronous batch when no asynchronous deriver is present', async () => {
+      const protocolID: [1, string] = [1, 'testprotocol']
+      const first = { protocolID, keyID: 'async-missing', counterparty: 'anyone' as const }
+      const firstKey = new PrivateKey(31)
+      const sync = jest.fn().mockReturnValue([firstKey])
+      Object.assign(mockKeyDeriver, { derivePrivateKeysAsync: undefined, derivePrivateKeys: sync })
+      const resolved = await cachedKeyDeriver.derivePrivateKeysAsync([first])
+      expect(resolved[0]).toBe(firstKey)
+      expect(sync).toHaveBeenCalledTimes(1)
+      const cached = syncKeys(cachedKeyDeriver.derivePrivateKeys([first]))
+      expect(cached[0].toHex()).toBe(firstKey.toHex())
+      expect(sync).toHaveBeenCalledTimes(1)
     })
 
     it('refuses a missing batch deriver and does not cache a bad result', async () => {

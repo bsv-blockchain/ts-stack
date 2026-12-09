@@ -92,14 +92,17 @@ export async function completeSignedTransaction(
       keyID: template.getKeyID(),
       counterparty: unlockerPubKey
     }))
-    // derivePrivateKeys may be asynchronous (a native or off-thread batch
-    // deriver): its result is awaited, and the signing guard runs again after.
-    // A synchronous array is unchanged by await.
+    // An off-thread deriver implements derivePrivateKeysAsync. The synchronous
+    // derivePrivateKeys contract stays PrivateKey[]. The signing guard runs
+    // again after an asynchronous result.
+    const deriveAsync = wallet.keyDeriver.derivePrivateKeysAsync
     const derivedPrivateKeys =
-      (await wallet.keyDeriver.derivePrivateKeys?.(derivations)) ??
-      derivations.map(derivation =>
-        wallet.keyDeriver.derivePrivateKey(derivation.protocolID, derivation.keyID, derivation.counterparty)
-      )
+      deriveAsync != null
+        ? await deriveAsync.call(wallet.keyDeriver, derivations)
+        : (wallet.keyDeriver.derivePrivateKeys?.(derivations) ??
+          derivations.map(derivation =>
+            wallet.keyDeriver.derivePrivateKey(derivation.protocolID, derivation.keyID, derivation.counterparty)
+          ))
     guard?.()
     for (let index = 0; index < prepared.length; index++) {
       const { pdi, template } = prepared[index]

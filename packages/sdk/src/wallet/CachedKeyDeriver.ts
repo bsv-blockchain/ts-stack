@@ -7,14 +7,6 @@ import { WalletProtocol } from './Wallet.interfaces.js'
 
 type CachedKeyValue = PublicKey | PrivateKey | SymmetricKey | Point | number[]
 
-function isThenable<T>(value: T | Promise<T>): value is Promise<T> {
-  return (
-    typeof value === 'object' &&
-    value != null &&
-    typeof (value as { then?: unknown }).then === 'function'
-  )
-}
-
 function cloneCachedKeyValue(value: CachedKeyValue): CachedKeyValue {
   if (value instanceof PublicKey) return new PublicKey(value)
   if (value instanceof PrivateKey) return new PrivateKey(value)
@@ -122,8 +114,15 @@ export default class CachedKeyDeriver implements KeyDeriverApi {
     const cachedValue = this.cacheGet(cacheKey)
     if (cachedValue !== undefined) return cachedValue as PublicKey
     const derivePublicKeyAsync = this.keyDeriver.derivePublicKeyAsync
-    if (derivePublicKeyAsync == null) throw new Error('key deriver does not implement derivePublicKeyAsync')
-    const result = await derivePublicKeyAsync.call(this.keyDeriver, protocolID, keyID, counterparty, forSelf)
+    if (derivePublicKeyAsync == null)
+      throw new Error('key deriver does not implement derivePublicKeyAsync')
+    const result = await derivePublicKeyAsync.call(
+      this.keyDeriver,
+      protocolID,
+      keyID,
+      counterparty,
+      forSelf
+    )
     this.cacheSet(cacheKey, result)
     return result
   }
@@ -155,9 +154,54 @@ export default class CachedKeyDeriver implements KeyDeriverApi {
     }
   }
 
-  derivePrivateKeys(
+  derivePrivateKeys(derivations: readonly PrivateKeyDerivation[]): PrivateKey[] {
+    const pending = this.partitionPrivateKeys(derivations)
+    if (pending.missing.length === 0) return pending.results
+    const derive = this.keyDeriver.derivePrivateKeys
+    if (derive == null) throw new Error('key deriver does not implement derivePrivateKeys')
+    return this.storeDerivedKeys(
+      derive.call(this.keyDeriver, pending.missing),
+      pending.missingIndexes,
+      pending.missingCacheKeys,
+      pending.results
+    )
+  }
+
+  async derivePrivateKeysAsync(
     derivations: readonly PrivateKeyDerivation[]
-  ): PrivateKey[] | Promise<PrivateKey[]> {
+  ): Promise<PrivateKey[]> {
+    const pending = this.partitionPrivateKeys(derivations)
+    if (pending.missing.length === 0) return pending.results
+    const deriveAsync = this.keyDeriver.derivePrivateKeysAsync
+    if (deriveAsync != null) {
+      // Cache only after fulfillment. A rejection must not be stored.
+      const keys = await deriveAsync.call(this.keyDeriver, pending.missing)
+      return this.storeDerivedKeys(
+        keys,
+        pending.missingIndexes,
+        pending.missingCacheKeys,
+        pending.results
+      )
+    }
+    // The concrete KeyDeriver keeps the synchronous contract. Signing can
+    // call this lane unconditionally; without an off-thread implementation
+    // the synchronous batch result is used and cached.
+    const derive = this.keyDeriver.derivePrivateKeys
+    if (derive == null) throw new Error('key deriver does not implement derivePrivateKeysAsync')
+    return this.storeDerivedKeys(
+      derive.call(this.keyDeriver, pending.missing),
+      pending.missingIndexes,
+      pending.missingCacheKeys,
+      pending.results
+    )
+  }
+
+  private partitionPrivateKeys(derivations: readonly PrivateKeyDerivation[]): {
+    results: PrivateKey[]
+    missing: PrivateKeyDerivation[]
+    missingIndexes: number[]
+    missingCacheKeys: string[]
+  } {
     const results: PrivateKey[] = []
     const missing: PrivateKeyDerivation[] = []
     const missingIndexes: number[] = []
@@ -179,17 +223,7 @@ export default class CachedKeyDeriver implements KeyDeriverApi {
         missingCacheKeys.push(cacheKey)
       }
     }
-    if (missing.length === 0) return results
-    const derive = this.keyDeriver.derivePrivateKeys
-    if (derive == null) throw new Error('key deriver does not implement derivePrivateKeys')
-    const derived = derive.call(this.keyDeriver, missing)
-    if (isThenable(derived)) {
-      // Cache only after fulfillment. A rejection must not be stored.
-      return derived.then(keys =>
-        this.storeDerivedKeys(keys, missingIndexes, missingCacheKeys, results)
-      )
-    }
-    return this.storeDerivedKeys(derived, missingIndexes, missingCacheKeys, results)
+    return { results, missing, missingIndexes, missingCacheKeys }
   }
 
   private storeDerivedKeys(
@@ -248,7 +282,12 @@ export default class CachedKeyDeriver implements KeyDeriverApi {
     if (deriveSymmetricKeyAsync == null) {
       throw new Error('key deriver does not implement deriveSymmetricKeyAsync')
     }
-    const result = await deriveSymmetricKeyAsync.call(this.keyDeriver, protocolID, keyID, counterparty)
+    const result = await deriveSymmetricKeyAsync.call(
+      this.keyDeriver,
+      protocolID,
+      keyID,
+      counterparty
+    )
     this.cacheSet(cacheKey, result)
     return result
   }

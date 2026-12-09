@@ -172,7 +172,7 @@ test.each([false, true])(
   }
 )
 
-test('awaits an asynchronous derivePrivateKeys and signs with its keys', async () => {
+test('awaits derivePrivateKeysAsync and signs with its keys', async () => {
   const root = new PrivateKey(11),
     keyDeriver = new KeyDeriver(root),
     publicKey = root.toPublicKey().toString(),
@@ -183,11 +183,12 @@ test('awaits an asynchronous derivePrivateKeys and signs with its keys', async (
     }),
     lockingScript = template.lock(root.toHex(), publicKey),
     source = new Transaction()
-  // A native or off-thread batch deriver answers with a Promise.
+  // A native or off-thread batch deriver answers on the additive async lane.
   const batch = jest.fn(async (derivations: Array<{ protocolID: any; keyID: string; counterparty: any }>) =>
     derivations.map(d => keyDeriver.derivePrivateKey(d.protocolID, d.keyID, d.counterparty))
   )
-  Object.defineProperty(keyDeriver, 'derivePrivateKeys', { value: batch })
+  const syncBatch = jest.spyOn(keyDeriver, 'derivePrivateKeys')
+  Object.defineProperty(keyDeriver, 'derivePrivateKeysAsync', { value: batch })
   source.addInput({
     sourceTXID: '00'.repeat(32),
     sourceOutputIndex: 0xffffffff,
@@ -218,6 +219,7 @@ test('awaits an asynchronous derivePrivateKeys and signs with its keys', async (
     authority = jest.fn(() => undefined)
   await expect(completeSignedTransaction(prior, {}, wallet, authority)).resolves.toBe(tx)
   expect(batch).toHaveBeenCalledTimes(1)
+  expect(syncBatch).not.toHaveBeenCalled()
   // The signing guard runs again after the asynchronous derivation.
   expect(authority.mock.calls.length).toBeGreaterThanOrEqual(2)
   const beef = new Beef()

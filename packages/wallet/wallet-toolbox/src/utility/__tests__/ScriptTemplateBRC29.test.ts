@@ -46,16 +46,13 @@ describe('ScriptTemplateBRC29', () => {
     const template = new ScriptTemplateBRC29({ ...params, keyDeriver: new CachedKeyDeriver(rootKey) })
     const stringKeyBytes = await sign(template.unlock(rootKey.toHex(), counterparty.toString()))
     const objectKeyBytes = await sign(template.unlock(rootKey, PublicKey.fromString(counterparty.toString())))
-    const batchKeys = await Promise.resolve(
-      template.params.keyDeriver.derivePrivateKeys?.([
-        {
-          protocolID: brc29ProtocolID,
-          keyID,
-          counterparty
-        }
-      ])
-    )
-    const batchDerived = batchKeys?.[0]
+    const batchDerived = template.params.keyDeriver.derivePrivateKeys?.([
+      {
+        protocolID: brc29ProtocolID,
+        keyID,
+        counterparty
+      }
+    ])?.[0]
     const batchBytes = await sign(
       template.unlockWithDerivedPrivateKey(batchDerived!, 2, source.outputs[0].lockingScript)
     )
