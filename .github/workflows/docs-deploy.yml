@@ -7,6 +7,7 @@ on:
       - 'docs/**'
       - 'docs-site/**'
       - 'specs/**'
+      - 'governance/docs-site-bundled-materials.json'
       - 'scripts/generate-asyncapi-html.mjs'
       - '.github/workflows/docs-deploy.yml'
   workflow_dispatch:
@@ -31,7 +32,7 @@ jobs:
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '24'
+          node-version: '24.22.1'
           cache: 'pnpm'
 
       - name: Install dependencies

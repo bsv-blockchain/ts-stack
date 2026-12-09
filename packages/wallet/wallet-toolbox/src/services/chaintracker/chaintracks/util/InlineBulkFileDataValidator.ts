@@ -1,3 +1,4 @@
+import { promiseFromSync } from '../../../../utility/promiseFromSync'
 import { sha256 } from '@bsv/sdk/primitives/Hash'
 import { WERR_INVALID_PARAMETER } from '../../../../sdk'
 import { asArray, asString } from '../../../../utility/utilityHelpers.noBuffer'
@@ -12,7 +13,7 @@ import { validateBufferOfHeaders, validateGenesisHeader } from './blockHeaderUti
 const MAX_HEADERS_PER_FILE = 100_000
 const HEX_32_BYTES = /^[0-9a-f]{64}$/
 const SAFE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,254}$/
-const SUPPORTED_CHAINS = new Set(['main', 'test', 'stn', 'ttn', 'tstn', 'mock'])
+const SUPPORTED_CHAINS = new Set(['main', 'test', 'stn', 'ttn', 'tstn', 'regtest', 'mock'])
 
 function canonicalSha256(value: unknown): value is string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(value)) return false
@@ -113,53 +114,56 @@ export function normalizeBulkFileDataValidationRequest(request: unknown): BulkFi
  * @public
  */
 export class InlineBulkFileDataValidator implements BulkFileDataValidatorApi {
-  async validate(request: BulkFileDataValidationRequest): Promise<BulkFileDataValidationResult> {
-    let rejectedData: Uint8Array | undefined
-    try {
-      request = normalizeBulkFileDataValidationRequest(request)
-      rejectedData = request.data
-      const expectedLength = request.count * 80
-      if (request.data.length !== expectedLength) {
-        throw new WERR_INVALID_PARAMETER(
-          'file.data',
-          `bulk file ${request.fileName} data length ${request.data.length} does not match expected count ${request.count}`
+  validate(request: BulkFileDataValidationRequest): Promise<BulkFileDataValidationResult> {
+    return promiseFromSync(() => {
+      let rejectedData: Uint8Array | undefined
+      try {
+        request = normalizeBulkFileDataValidationRequest(request)
+        rejectedData = request.data
+        const expectedLength = request.count * 80
+        if (request.data.length !== expectedLength) {
+          throw new WERR_INVALID_PARAMETER(
+            'file.data',
+            `bulk file ${request.fileName} data length ${request.data.length} does not match expected count ${request.count}`
+          )
+        }
+
+        const fileHash = asString(sha256(asArray(request.data)), 'base64')
+        if (request.fileHash != null && fileHash !== request.fileHash) {
+          throw new WERR_INVALID_PARAMETER('fileHash', `a match for retrieved data for ${request.fileName}`)
+        }
+
+        const { lastHeaderHash, lastChainWork } = validateBufferOfHeaders(
+          request.data,
+          request.prevHash,
+          0,
+          request.count,
+          request.prevChainWork,
+          request.chain ?? undefined
         )
-      }
 
-      const fileHash = asString(sha256(asArray(request.data)), 'base64')
-      if (request.fileHash != null && fileHash !== request.fileHash) {
-        throw new WERR_INVALID_PARAMETER('fileHash', `a match for retrieved data for ${request.fileName}`)
-      }
+        if (request.lastHash && request.lastHash !== lastHeaderHash) {
+          throw new WERR_INVALID_PARAMETER('file.lastHash', `expected ${request.lastHash} but got ${lastHeaderHash}`)
+        }
+        if (request.lastChainWork && request.lastChainWork !== lastChainWork) {
+          throw new WERR_INVALID_PARAMETER(
+            'file.lastChainWork',
+            `expected ${request.lastChainWork} but got ${lastChainWork}`
+          )
+        }
+        if (request.firstHeight === 0 && request.chain != null) validateGenesisHeader(request.data, request.chain)
 
-      const { lastHeaderHash, lastChainWork } = validateBufferOfHeaders(
-        request.data,
-        request.prevHash,
-        0,
-        request.count,
-        request.prevChainWork
-      )
-
-      if (request.lastHash && request.lastHash !== lastHeaderHash) {
-        throw new WERR_INVALID_PARAMETER('file.lastHash', `expected ${request.lastHash} but got ${lastHeaderHash}`)
+        return {
+          data: request.data,
+          fileHash,
+          lastHeaderHash,
+          lastChainWork: lastChainWork!
+        }
+      } catch (error) {
+        if (error instanceof BulkFileDataValidationError) throw error
+        const message = error instanceof Error ? error.message : String(error)
+        throw new BulkFileDataValidationError(message.slice(0, 4096), rejectedData)
       }
-      if (request.lastChainWork && request.lastChainWork !== lastChainWork) {
-        throw new WERR_INVALID_PARAMETER(
-          'file.lastChainWork',
-          `expected ${request.lastChainWork} but got ${lastChainWork}`
-        )
-      }
-      if (request.firstHeight === 0 && request.chain != null) validateGenesisHeader(request.data, request.chain)
-
-      return {
-        data: request.data,
-        fileHash,
-        lastHeaderHash,
-        lastChainWork: lastChainWork!
-      }
-    } catch (error) {
-      if (error instanceof BulkFileDataValidationError) throw error
-      const message = error instanceof Error ? error.message : String(error)
-      throw new BulkFileDataValidationError(message.slice(0, 4096), rejectedData)
-    }
+    })
   }
 }

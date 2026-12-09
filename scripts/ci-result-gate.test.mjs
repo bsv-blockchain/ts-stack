@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { evaluateTestGovernance } from './test-governance.mjs'
 import { validateCiResults } from './ci-result-gate.mjs'
 
 function evidence(selected = true) {
   const required = [
     'repository-health',
     'scope',
+    'build',
+    'policy',
     'prepare',
     'package-artifacts',
     'infra-scope',
-    'build-and-test',
-    'mutation-quality'
+    'build-and-test'
   ]
   const lanes = [
     'standard-tests',
@@ -19,14 +21,16 @@ function evidence(selected = true) {
     'wallet-browser-platform',
     'wallet-mobile-platform',
     'coverage-sdk',
+    'coverage-sdk-thresholds',
+    'sdk-browser-contract',
     'coverage-did',
     'coverage-wallet',
     'coverage-wallet-monitor',
     'coverage-verifast',
     'coverage-other',
     'coverage-upload',
-    'mutation-tests',
     'infra',
+    'frontend-images',
     'docs-validate',
     'conformance'
   ]
@@ -41,8 +45,7 @@ function evidence(selected = true) {
       'standard-packages',
       'dependent-test-packages',
       'browser-packages',
-      'coverage-other-packages',
-      'mutation-targets'
+      'coverage-other-packages'
     ].map(key => [key, selected ? '["selected"]' : '[]'])
   )
   Object.assign(
@@ -59,7 +62,12 @@ function evidence(selected = true) {
       ].map(key => [key, String(selected)])
     )
   )
-  needs.scope.outputs = { docs: String(selected), conformance: String(selected) }
+  needs.scope.outputs = {
+    docs: String(selected),
+    conformance: String(selected),
+    'has-frontends': String(selected),
+    'local-ci-certified': 'false'
+  }
   needs['infra-scope'].outputs = { 'has-infra': String(selected) }
   needs['sonar-zero-findings'] = { result: 'skipped' }
   needs['dependency-review'] = { result: 'skipped' }
@@ -110,26 +118,88 @@ test('PRs require real analysis and dependency review; out-of-scope failures sti
   assert.match(validateCiResults(needs, 'pull_request').join('\n'), /coverage-sdk/)
 })
 
-test('failed PR prerequisites cannot turn suppressed mutation into qualified scope skips', () => {
-  for (const result of ['failure', 'cancelled', 'skipped', undefined]) {
-    const needs = evidence()
-    needs['dependency-review'].result = 'success'
-    needs['sonar-zero-findings'].result = result
-    needs['mutation-tests'].result = 'skipped'
-    const errors = validateCiResults(needs, 'pull_request')
-    assert.ok(errors.some(error => error.startsWith('sonar-zero-findings:')))
-    assert.ok(errors.some(error => error.startsWith('mutation-tests:')))
+test('merge groups cannot inherit PR security successes or skipped analysis', () => {
+  const needs = evidence(false)
+  assert.deepEqual(validateCiResults(needs, 'merge_group'), [
+    'sonar-zero-findings: expected success, got skipped',
+    'dependency-review: expected success, got skipped'
+  ])
+  for (const name of ['sonar-zero-findings', 'dependency-review']) {
+    needs[name].result = 'success'
   }
+  assert.deepEqual(validateCiResults(needs, 'merge_group'), [])
+  for (const name of ['sonar-zero-findings', 'dependency-review']) {
+    for (const result of ['skipped', 'cancelled', 'failure', undefined]) {
+      const incomplete = structuredClone(needs)
+      incomplete[name].result = result
+      assert.ok(validateCiResults(incomplete, 'merge_group').some(error => error.startsWith(name)))
+    }
+  }
+  needs.scope.outputs['local-ci-certified'] = 'true'
+  assert.match(validateCiResults(needs, 'merge_group').join('\n'), /only to pull requests/)
 })
 
-test('successful diagnostic mutation never bypasses a failed required PR gate', () => {
+test('a verified PR certificate admits only selected test and coverage skips', () => {
+  const needs = evidence()
+  needs.scope.outputs['local-ci-certified'] = 'true'
+  needs['sonar-zero-findings'].result = 'success'
+  needs['dependency-review'].result = 'success'
+  const testLanes = [
+    'standard-tests',
+    'dependent-tests',
+    'browser-packages',
+    'wallet-browser-platform',
+    'wallet-mobile-platform',
+    'coverage-sdk',
+    'coverage-sdk-thresholds',
+    'sdk-browser-contract',
+    'coverage-did',
+    'coverage-wallet',
+    'coverage-wallet-monitor',
+    'coverage-verifast',
+    'coverage-other',
+    'coverage-upload'
+  ]
+  for (const lane of testLanes) needs[lane].result = 'skipped'
+  assert.deepEqual(validateCiResults(needs, 'pull_request'), [])
+  assert.ok(
+    validateCiResults(needs, 'push').includes('Local CI certificates apply only to pull requests')
+  )
+  for (const lane of [
+    'sonar-zero-findings',
+    'dependency-review',
+    'package-artifacts',
+    'infra',
+    'docs-validate',
+    'conformance'
+  ]) {
+    const failed = structuredClone(needs)
+    failed[lane].result = 'skipped'
+    assert.ok(validateCiResults(failed, 'pull_request').some(error => error.startsWith(`${lane}:`)))
+  }
+  needs.scope.outputs['local-ci-certified'] = undefined
+  assert.ok(
+    validateCiResults(needs, 'pull_request').some(error =>
+      error.startsWith('scope.local-ci-certified:')
+    )
+  )
+  assert.ok(
+    validateCiResults(needs, 'pull_request').some(error => error.startsWith('coverage-wallet:'))
+  )
+})
+
+test('background mutation failures, cancellations and missing results never enter admission', () => {
   for (const result of ['failure', 'cancelled', 'skipped', undefined]) {
     const needs = evidence()
-    needs['dependency-review'].result = 'success'
-    needs['sonar-zero-findings'].result = result
-    needs['mutation-tests'].result = 'success'
-    const errors = validateCiResults(needs, 'pull_request')
-    assert.ok(errors.some(error => error.startsWith('sonar-zero-findings:')))
+    needs['mutation-tests'] = { result }
+    needs['mutation-quality'] = { result }
+    assert.deepEqual(validateCiResults(needs, 'push'), [])
+    needs['sonar-zero-findings'].result = 'failure'
+    assert.ok(
+      validateCiResults(needs, 'pull_request').some(error =>
+        error.startsWith('sonar-zero-findings:')
+      )
+    )
   }
 })
 
@@ -155,4 +225,29 @@ test('deferred results form an honest complete partition and never impersonate r
   ]) {
     assert.ok(validateMutationClassification(value, ['changed'], targets, policy).length)
   }
+})
+
+test('expired test reviews cannot fail the PR aggregate; structural findings still do', () => {
+  const governance = evaluateTestGovernance({ today: '2099-01-01' })
+  assert.ok(governance.warnings.length > 0)
+  const needs = evidence()
+  needs['sonar-zero-findings'].result = 'success'
+  needs['dependency-review'].result = 'success'
+  needs['repository-health'].result = governance.errors.length === 0 ? 'success' : 'failure'
+  assert.deepEqual(validateCiResults(needs, 'pull_request'), [])
+
+  const malformed = evaluateTestGovernance({
+    today: '2099-01-01',
+    walletManualSuiteInventory: {
+      schemaVersion: 1,
+      owner: 'unregistered',
+      reviewBy: 'invalid',
+      suites: []
+    }
+  })
+  assert.ok(malformed.errors.length > 0)
+  needs['repository-health'].result = malformed.errors.length === 0 ? 'success' : 'failure'
+  assert.ok(
+    validateCiResults(needs, 'pull_request').some(item => item.startsWith('repository-health:'))
+  )
 })

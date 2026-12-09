@@ -1,3 +1,4 @@
+import { awaitVoidFromSync, promiseFromSync, mapAwaitFromSync } from '../../../../utility/promiseFromSync'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, Chain } from '../../../../sdk'
 import {
   InsertHeaderResult,
@@ -24,7 +25,7 @@ const MAX_BULK_HEADER_CANDIDATES = 100000
 const MAX_PUBLIC_HEADER_RANGE = 100000
 const MAX_STORAGE_LIMIT = 100000
 const MAX_STORAGE_TRAVERSAL = 100000
-const SUPPORTED_CHAINS = new Set<Chain>(['main', 'test', 'stn', 'ttn', 'tstn', 'mock'])
+const SUPPORTED_CHAINS = new Set<Chain>(['main', 'test', 'stn', 'ttn', 'tstn', 'regtest', 'mock'])
 
 /**
  * Required interface methods of a Chaintracks Storage Engine implementation.
@@ -93,7 +94,7 @@ export abstract class ChaintracksStorageBase implements ChaintracksStorageQueryA
 
   protected validateIncomingHeader(header: BlockHeader): BlockHeader {
     validateHeaderFormat(header)
-    validateHeaderProofOfWork(header)
+    validateHeaderProofOfWork(header, this.chain)
     validateAgainstDirtyHashes(header.hash)
     return {
       version: header.version,
@@ -208,17 +209,23 @@ export abstract class ChaintracksStorageBase implements ChaintracksStorageQueryA
     }
   }
 
-  async shutdown(): Promise<void> {
-    /* base class does notning */
+  shutdown(): Promise<void> {
+    return promiseFromSync(() => {
+      /* base class does notning */
+    })
   }
 
-  async makeAvailable(): Promise<void> {
-    if (this.isAvailable) return
-    this.isAvailable = true
+  makeAvailable(): Promise<void> {
+    return promiseFromSync(() => {
+      if (this.isAvailable) return
+      this.isAvailable = true
+    })
   }
 
-  async migrateLatest(): Promise<void> {
-    this.hasMigrated = true
+  migrateLatest(): Promise<void> {
+    return promiseFromSync(() => {
+      this.hasMigrated = true
+    })
   }
 
   async dropAllData(): Promise<void> {
@@ -296,14 +303,18 @@ export abstract class ChaintracksStorageBase implements ChaintracksStorageQueryA
     return data
   }
 
-  async getHeaders(height: number, count: number): Promise<BaseBlockHeader[]> {
-    const data = await this.getHeadersUint8Array(height, count)
-    const headers = deserializeBaseBlockHeaders(data)
-    return headers
+  getHeaders(height: number, count: number): Promise<BaseBlockHeader[]> {
+    return mapAwaitFromSync(
+      () => this.getHeadersUint8Array(height, count),
+      data => {
+        const headers = deserializeBaseBlockHeaders(data)
+        return headers
+      }
+    )
   }
 
-  async deleteBulkBlockHeaders(): Promise<void> {
-    await this.bulkManager.deleteBulkFiles()
+  deleteBulkBlockHeaders(): Promise<void> {
+    return awaitVoidFromSync(() => this.bulkManager.deleteBulkFiles())
   }
 
   async getAvailableHeightRanges(): Promise<{ bulk: HeightRange; live: HeightRange }> {
@@ -516,7 +527,7 @@ export abstract class ChaintracksStorageBase implements ChaintracksStorageQueryA
         hash: header.hash
       }
       validateHeaderFormat(candidate)
-      validateHeaderProofOfWork(candidate)
+      validateHeaderProofOfWork(candidate, this.chain)
       validateAgainstDirtyHashes(candidate.hash)
       return candidate
     })
@@ -571,7 +582,7 @@ export abstract class ChaintracksStorageBase implements ChaintracksStorageQueryA
     const duplicate = chains.some(chain => chain.headers.at(-1)!.hash === header.hash)
     if (duplicate) return
 
-    const headerWork = convertBitsToWork(header.bits)
+    const headerWork = convertBitsToWork(header.bits, this.chain)
     const extendedChain = chains.find(chain => {
       const tip = chain.headers.at(-1)!
       return tip.height + 1 === header.height && tip.hash === header.previousHash
@@ -593,7 +604,7 @@ export abstract class ChaintracksStorageBase implements ChaintracksStorageQueryA
     if (forkedChain != null) {
       const forkHeaders = forkedChain.headers.slice(0, -1)
       forkHeaders.push(header)
-      const replacedTipWork = convertBitsToWork(forkedChain.headers.at(-1)!.bits)
+      const replacedTipWork = convertBitsToWork(forkedChain.headers.at(-1)!.bits, this.chain)
       const forkWork = addWork(subWork(forkedChain.chainWork, replacedTipWork), headerWork)
       chains.push({
         headers: forkHeaders,
@@ -623,7 +634,7 @@ export abstract class ChaintracksStorageBase implements ChaintracksStorageQueryA
     if (liveHeaders.length === 0) return
     const lastChainWork = liveHeaders.at(-1)!.chainWork
     const firstHeader = liveHeaders[0]
-    const previousWork = subWork(firstHeader.chainWork, convertBitsToWork(liveHeaders[0].bits))
+    const previousWork = subWork(firstHeader.chainWork, convertBitsToWork(liveHeaders[0].bits, this.chain))
     const incrementalWork = subWork(lastChainWork, previousWork)
     await this.bulkManager.mergeIncrementalBlockHeaders(liveHeaders, incrementalWork)
   }

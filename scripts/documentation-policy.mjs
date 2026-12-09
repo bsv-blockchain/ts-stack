@@ -70,8 +70,13 @@ for (const project of publicPackages) {
   if (!/^## License\s*$/im.test(readme)) {
     failures.push(failure(project, 'needs a License section'))
   }
-  if (!readme.includes('LICENSE.txt')) {
-    failures.push(failure(project, 'must link its package-local LICENSE.txt'))
+  const licenseFile = policy.publicPackageReadme.requiredLicenseFile
+  if (
+    ![`(./${licenseFile})`, `(${licenseFile})`, `\`${licenseFile}\``].some(ref =>
+      readme.includes(ref)
+    )
+  ) {
+    failures.push(failure(project, `must link its package-local ${licenseFile}`))
   }
   await readFile(licensePath, 'utf8')
 }
@@ -154,14 +159,7 @@ for (const docPath of await walkMarkdown(join(ROOT, 'docs'))) {
   )
   const affected = documentationIsAffected(relativePath, sources, changedFiles)
   if (affected) affectedDocCount += 1
-  const report = documentationDateReport(
-    updated,
-    verified,
-    cadence,
-    today,
-    affected,
-    changedFiles === null
-  )
+  const report = documentationDateReport(updated, verified, cadence, today, affected)
   failures.push(...report.errors.map(finding => `${relativePath}: ${finding}`))
   warnings.push(...report.warnings.map(finding => `${relativePath}: ${finding}`))
 }

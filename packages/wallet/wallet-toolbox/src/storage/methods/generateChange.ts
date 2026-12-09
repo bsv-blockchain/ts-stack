@@ -1,3 +1,4 @@
+import { awaitFromSync, awaitVoidFromSync, promiseFromSync } from '../../utility/promiseFromSync'
 import { validateInteger, validateOptionalInteger, validateSatoshis } from '@bsv/sdk/wallet/validationHelpers'
 import { Random, Telemetry, TelemetrySpan, WalletLoggerInterface } from '@bsv/sdk'
 import { WalletError } from '../../sdk/WalletError'
@@ -166,7 +167,7 @@ interface ChangeRecaptureRequest extends SurplusChangeMaterializationRequest {
  */
 function materializeSurplusChangeOutput(request: SurplusChangeMaterializationRequest): void {
   const { params, result } = request
-  if (!params.surplusPoolShaping || result.changeOutputs.length > 0) return
+  if (!params.surplusPoolShaping || result.changeOutputs.length > 0 || params.surplusToFee === true) return
 
   const availableAfterOutputFee = request.feeExcess(0, 1)
   if (availableAfterOutputFee < request.dustFloor) return
@@ -187,6 +188,8 @@ async function requireViableChangeOrRetainBoundedFee(request: ChangeRecaptureReq
   const { params, result } = request
   const feeExcessNow = request.feeExcess()
   if (result.changeOutputs.length > 0 || feeExcessNow <= 0) return
+  // The caller sized its funding exactly and asked for any surplus as fee.
+  if (params.surplusToFee === true) return
 
   const hasOnlyUnreturnableShapingSurplus =
     params.surplusPoolShaping === true && request.feeExcess(0, 1) < request.dustFloor
@@ -262,24 +265,21 @@ export async function generateChangeSdk(
       }
     },
     async span => {
-      const allocate = async (
+      const allocate = (
         targetSatoshis: number,
         exactSatoshis?: number
       ): Promise<GenerateChangeSdkChangeInput | undefined> =>
-        await traceGenerateChangeStep(
-          telemetry,
-          span,
-          'wallet.storage.generate_change.allocate',
-          async () => await allocateChangeInput(targetSatoshis, exactSatoshis)
+        awaitFromSync(() =>
+          traceGenerateChangeStep(telemetry, span, 'wallet.storage.generate_change.allocate', () =>
+            awaitFromSync(() => allocateChangeInput(targetSatoshis, exactSatoshis))
+          )
         )
-      const release = async (outputId: number): Promise<void> => {
-        await traceGenerateChangeStep(
-          telemetry,
-          span,
-          'wallet.storage.generate_change.release',
-          async () => await releaseChangeInput(outputId)
+      const release = (outputId: number): Promise<void> =>
+        awaitVoidFromSync(() =>
+          traceGenerateChangeStep(telemetry, span, 'wallet.storage.generate_change.release', () =>
+            awaitFromSync(() => releaseChangeInput(outputId))
+          )
         )
-      }
       const result = await generateChangeSdkCore(params, allocate, release, logger)
       span.end({
         attributes: {
@@ -294,19 +294,21 @@ export async function generateChangeSdk(
   )
 }
 
-async function traceGenerateChangeStep<T>(
+function traceGenerateChangeStep<T>(
   telemetry: Telemetry,
   parent: TelemetrySpan,
   name: string,
   callback: () => Promise<T>
 ): Promise<T> {
-  return await telemetry.withSpan(
-    name,
-    {
-      component: 'wallet-storage',
-      parent: parent.context
-    },
-    callback
+  return awaitFromSync(() =>
+    telemetry.withSpan(
+      name,
+      {
+        component: 'wallet-storage',
+        parent: parent.context
+      },
+      callback
+    )
   )
 }
 
@@ -354,10 +356,12 @@ async function generateChangeSdkCore(
      * Applies the per-transaction limit so that the UTXO pool grows
      * gradually rather than all at once.
      */
-    const maxChangeOutputs =
+    let maxChangeOutputs =
       params.maxChangeOutputs === -1
         ? Number.MAX_SAFE_INTEGER
         : (params.maxChangeOutputs ?? maxChangeOutputsPerTransaction)
+    // No change output is ever added; surplus stays in the fee.
+    if (params.surplusToFee === true) maxChangeOutputs = 0
     const surplusPoolShaping = params.surplusPoolShaping === true
 
     const randomVals = [...(params.randomVals || [])]
@@ -598,7 +602,17 @@ async function generateChangeSdkCore(
       // Reduce the fixed output with satoshis of maxPossibleSatoshis to what will just fund the transaction...
       if (fixedOutputs[vgcpr.hasMaxPossibleOutput].satoshis !== maxPossibleSatoshis) throw new WERR_INTERNAL()
       const adjustment = feeExcess()
-      fixedOutputs[vgcpr.hasMaxPossibleOutput].satoshis += adjustment
+      const adjusted = fixedOutputs[vgcpr.hasMaxPossibleOutput].satoshis + adjustment
+      if (adjusted < 1) {
+        // The funding leaves nothing (or less) for the output after the fee. Refusing rather
+        // than planning a zero or negative output lets tiered callers try the next funding tier.
+        const werr = new WERR_INSUFFICIENT_FUNDS(spending() - maxPossibleSatoshis + 1 + feeTarget(), 1 - adjusted)
+        // An expected fallback between funding tiers, so log it without marking the request as failed.
+        logger?.log(`throwing WERR_INSUFFICIENT_FUNDS for sendMax moreSatoshisNeeded ${werr.moreSatoshisNeeded}`)
+        await releaseAllocatedChangeInputs()
+        throw werr
+      }
+      fixedOutputs[vgcpr.hasMaxPossibleOutput].satoshis = adjusted
       fixedSpending += adjustment
       r.maxPossibleSatoshisAdjustment = {
         fixedOutputIndex: vgcpr.hasMaxPossibleOutput,
@@ -741,7 +755,8 @@ export function validateGenerateChangeSdkResult(
     r.changeOutputs.length === 0 &&
     r.fee > feeRequired &&
     r.fee - feeWithChangeOutput < dustFloor
-  if (feeRequired !== r.fee && !isBoundedUnreturnableShapingSurplus) {
+  const isSurplusToFee = params.surplusToFee === true && r.changeOutputs.length === 0 && r.fee > feeRequired
+  if (feeRequired !== r.fee && !isBoundedUnreturnableShapingSurplus && !isSurplusToFee) {
     log += `required fee error ${feeRequired} !== ${r.fee};`
     ok = false
   }
@@ -805,6 +820,13 @@ export interface GenerateChangeSdkParams {
    * is preferred.
    */
   maxChangeOutputs?: number
+
+  /**
+   * When true, no change outputs are created and any surplus beyond the
+   * required fee is paid as fee. Set only by callers that have already sized
+   * their funding exactly, e.g. a BRC-177 protected action.
+   */
+  surplusToFee?: boolean
 
   /**
    * When true, targetNetCount shapes only genuine post-funding surplus. The
@@ -930,37 +952,39 @@ export function generateChangeSdkMakeStorage(availableChange: GenerateChangeSdkC
     return c
   }
 
-  const allocateChangeInput = async (
+  const allocateChangeInput = (
     targetSatoshis: number,
     exactSatoshis?: number
-  ): Promise<GenerateChangeSdkChangeInput | undefined> => {
-    log += `allocate target ${targetSatoshis} exact ${exactSatoshis}`
+  ): Promise<GenerateChangeSdkChangeInput | undefined> =>
+    promiseFromSync(() => {
+      log += `allocate target ${targetSatoshis} exact ${exactSatoshis}`
 
-    if (exactSatoshis !== undefined) {
-      const exact = change.find(c => c.spendable && c.satoshis === exactSatoshis)
-      if (exact != null) return allocate(exact)
-    }
-    const over = change.find(c => c.spendable && c.satoshis >= targetSatoshis)
-    if (over != null) return allocate(over)
-    let under: GenerateChangeSdkStorageChange | undefined
-    for (let i = change.length - 1; i >= 0; i--) {
-      if (change[i].spendable) {
-        under = change[i]
-        break
+      if (exactSatoshis !== undefined) {
+        const exact = change.find(c => c.spendable && c.satoshis === exactSatoshis)
+        if (exact != null) return allocate(exact)
       }
-    }
-    if (under != null) return allocate(under)
-    log += '\n'
-    return undefined
-  }
+      const over = change.find(c => c.spendable && c.satoshis >= targetSatoshis)
+      if (over != null) return allocate(over)
+      let under: GenerateChangeSdkStorageChange | undefined
+      for (let i = change.length - 1; i >= 0; i--) {
+        if (change[i].spendable) {
+          under = change[i]
+          break
+        }
+      }
+      if (under != null) return allocate(under)
+      log += '\n'
+      return undefined
+    })
 
-  const releaseChangeInput = async (outputId: number): Promise<void> => {
-    log += `release id ${outputId}\n`
-    const c = change.find(x => x.outputId === outputId)
-    if (c == null) throw new WERR_INTERNAL(`unknown outputId ${outputId}`)
-    if (c.spendable) throw new WERR_INTERNAL(`release of spendable outputId ${outputId}`)
-    c.spendable = true
-  }
+  const releaseChangeInput = (outputId: number): Promise<void> =>
+    promiseFromSync(() => {
+      log += `release id ${outputId}\n`
+      const c = change.find(x => x.outputId === outputId)
+      if (c == null) throw new WERR_INTERNAL(`unknown outputId ${outputId}`)
+      if (c.spendable) throw new WERR_INTERNAL(`release of spendable outputId ${outputId}`)
+      c.spendable = true
+    })
 
   return { allocateChangeInput, releaseChangeInput, getLog }
 }

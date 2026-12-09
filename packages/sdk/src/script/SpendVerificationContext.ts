@@ -13,6 +13,6 @@ export default interface SpendVerificationContext {
   blockHeight?: number
   /** Height at which the source output was mined. */
   utxoHeight?: number
-  /** Optional backend-specific script verification flags. */
+  /** Explicit Script flags override the Spend's flags on both verification paths. */
   verifyFlags?: string | string[]
 }

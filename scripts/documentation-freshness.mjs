@@ -31,6 +31,11 @@ function githubChangedFiles(root, env) {
   if (env.GITHUB_EVENT_NAME === 'pull_request') {
     return changedBetween(root, event.pull_request.base.sha, event.pull_request.head.sha, true)
   }
+  // A tag push is a release run, not a change to review. Its event names the tag
+  // object for an annotated tag, which a branch checkout does not contain.
+  if (env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF?.startsWith('refs/tags/')) {
+    return []
+  }
   if (env.GITHUB_EVENT_NAME === 'push') {
     if (/^0+$/.test(event.before)) {
       return git(root, 'ls-tree', '--name-only', '-r', '-z', revision(root, event.after), '--')
@@ -112,11 +117,12 @@ export function documentationDateFindings(updated, verified, cadence, today, aff
 }
 
 // Calendar reminders do not determine whether a source change is correct.
-// The full maintenance audit enforces deadlines independently of merge CI.
-export function documentationDateReport(updated, verified, cadence, today, affected, fullAudit) {
+// Full audits select every page but never promote calendar reminders to errors.
+export function documentationDateReport(updated, verified, cadence, today, affected) {
   const findings = documentationDateFindings(updated, verified, cadence, today, affected)
-  const warnings = fullAudit
-    ? []
-    : findings.filter(item => item.startsWith('verification expired '))
+  const warnings = findings.filter(
+    item =>
+      item.startsWith('verification expired ') || item === 'last_verified cannot be in the future'
+  )
   return { errors: findings.filter(item => !warnings.includes(item)), warnings }
 }

@@ -1,3 +1,4 @@
+import { promiseFromSync, mapAwaitFromSync } from '../../../../utility/promiseFromSync'
 // /* eslint-disable @typescript-eslint/no-empty-function */
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import { BulkStorageApi, BulkStorageBaseOptions } from '../Api/BulkStorageApi'
@@ -15,7 +16,7 @@ import { sha256 } from '@bsv/sdk/primitives/Hash'
 import { validateBufferOfHeaders, validateGenesisHeader } from '../util/blockHeaderUtilities'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../../../../sdk'
 
-const SUPPORTED_CHAINS = new Set<Chain>(['main', 'test', 'stn', 'ttn', 'tstn', 'mock'])
+const SUPPORTED_CHAINS = new Set<Chain>(['main', 'test', 'stn', 'ttn', 'tstn', 'regtest', 'mock'])
 const SAFE_EXPORT_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._~-]*\.json$/
 
 export abstract class BulkStorageBase implements BulkStorageApi {
@@ -43,8 +44,10 @@ export abstract class BulkStorageBase implements BulkStorageApi {
     this.fs = options.fs
   }
 
-  async shutdown(): Promise<void> {
-    /* intentional no-op: subclasses override when needed */
+  shutdown(): Promise<void> {
+    return promiseFromSync(() => {
+      /* intentional no-op: subclasses override when needed */
+    })
   }
 
   abstract appendHeaders(minHeight: number, count: number, newBulkHeaders: Uint8Array): Promise<void>
@@ -61,16 +64,22 @@ export abstract class BulkStorageBase implements BulkStorageApi {
     return header
   }
 
-  async getHeightRange(): Promise<HeightRange> {
-    const maxHeight = await this.getMaxHeight()
-    if (!Number.isSafeInteger(maxHeight) || maxHeight < -1 || maxHeight > 0x7fffffff) {
-      throw new WERR_INVALID_OPERATION('bulk storage returned an invalid maximum height')
-    }
-    return new HeightRange(0, maxHeight)
+  getHeightRange(): Promise<HeightRange> {
+    return mapAwaitFromSync(
+      () => this.getMaxHeight(),
+      maxHeight => {
+        if (!Number.isSafeInteger(maxHeight) || maxHeight < -1 || maxHeight > 0x7fffffff) {
+          throw new WERR_INVALID_OPERATION('bulk storage returned an invalid maximum height')
+        }
+        return new HeightRange(0, maxHeight)
+      }
+    )
   }
 
-  async setStorage(storage: ChaintracksStorageBase, log: (...args: any[]) => void): Promise<void> {
-    /* intentional no-op: subclasses override when needed */
+  setStorage(storage: ChaintracksStorageBase, log: (...args: any[]) => void): Promise<void> {
+    return promiseFromSync(() => {
+      /* intentional no-op: subclasses override when needed */
+    })
   }
 
   async exportBulkHeaders(rootFolder: string, jsonFilename: string, maxPerFile: number): Promise<void> {
@@ -121,7 +130,7 @@ export abstract class BulkStorageBase implements BulkStorageApi {
           `bulk storage returned ${buffer?.length ?? 'non-binary'} bytes for ${count} headers at height ${height}`
         )
       }
-      const validation = validateBufferOfHeaders(buffer, prevHash, 0, count, prevChainWork)
+      const validation = validateBufferOfHeaders(buffer, prevHash, 0, count, prevChainWork, this.chain)
       if (height === 0) validateGenesisHeader(buffer, this.chain)
       file.fileHash = asString(sha256(asArray(buffer)), 'base64')
       file.lastHash = validation.lastHeaderHash

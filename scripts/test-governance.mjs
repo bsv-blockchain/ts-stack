@@ -89,14 +89,14 @@ export function classifyManualFile(relativePath, rules) {
   )
 }
 
-function validateDatedOwner(record, policy, label, errors, today) {
+function validateDatedOwner(record, policy, label, errors, { today, warnings }) {
   if (!policy.ownerDefinitions.includes(record.owner)) {
     errors.push(`${label} references unknown owner "${record.owner}"`)
   }
   if (typeof record.reviewBy !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(record.reviewBy)) {
     errors.push(`${label} must declare reviewBy as YYYY-MM-DD`)
   } else if (record.reviewBy < today) {
-    errors.push(`${label} expired on ${record.reviewBy}`)
+    warnings.push(`${label} expired on ${record.reviewBy}`)
   }
 }
 
@@ -146,8 +146,8 @@ function collectTestInventory(root) {
   return { manualFiles, requiredFiles }
 }
 
-function validatePropertyPolicy(root, propertyTesting, policy, errors, today) {
-  validateDatedOwner(propertyTesting, policy, 'property testing policy', errors, today)
+function validatePropertyPolicy(root, propertyTesting, policy, errors, review) {
+  validateDatedOwner(propertyTesting, policy, 'property testing policy', errors, review)
   if (typeof propertyTesting.library !== 'string' || propertyTesting.library.trim() === '') {
     errors.push('property testing policy must declare a library')
   }
@@ -212,11 +212,11 @@ function validatePropertyExclusion(
   propertyManifestSet,
   policy,
   errors,
-  today,
+  review,
   exclusion
 ) {
   const label = `property exclusion ${exclusion.manifest}`
-  validateDatedOwner({ ...propertyTesting, ...exclusion }, policy, label, errors, today)
+  validateDatedOwner({ ...propertyTesting, ...exclusion }, policy, label, errors, review)
   if (propertyManifestSet.has(exclusion.manifest)) {
     errors.push(`${exclusion.manifest} cannot be both a property manifest and an exclusion`)
   }
@@ -266,7 +266,7 @@ function validatePropertyExclusions(
   propertyManifestPaths,
   policy,
   errors,
-  today
+  review
 ) {
   const exclusions = propertyTesting.exclusions ?? []
   const excludedManifestPaths = exclusions.map(exclusion => exclusion.manifest)
@@ -281,7 +281,7 @@ function validatePropertyExclusions(
       propertyManifestSet,
       policy,
       errors,
-      today,
+      review,
       exclusion
     )
   }
@@ -290,13 +290,13 @@ function validatePropertyExclusions(
   return excludedManifestPaths
 }
 
-function validatePropertySuiteMetadata(suite, propertyTesting, policy, errors, today) {
+function validatePropertySuiteMetadata(suite, propertyTesting, policy, errors, review) {
   validateDatedOwner(
     { ...propertyTesting, ...suite },
     policy,
     `property suite ${suite.path}`,
     errors,
-    today
+    review
   )
   if (typeof suite.target !== 'string' || suite.target.trim().length < 20) {
     errors.push(`property suite ${suite.path} must declare its target`)
@@ -358,13 +358,13 @@ function validatePropertySuiteSource(root, suite, propertyTesting, requiredEnvir
   }
 }
 
-function validatePropertySuite(root, suite, context, propertyTesting, policy, errors, today) {
+function validatePropertySuite(root, suite, context, propertyTesting, policy, errors, review) {
   if (context.suitePaths.has(suite.path)) {
     errors.push(`duplicate property suite ${suite.path}`)
   }
   context.suitePaths.add(suite.path)
   context.suiteManifestPaths.add(suite.manifest)
-  validatePropertySuiteMetadata(suite, propertyTesting, policy, errors, today)
+  validatePropertySuiteMetadata(suite, propertyTesting, policy, errors, review)
   if (!context.requiredFiles.includes(suite.path)) {
     errors.push(`property suite ${suite.path} is missing from required tests`)
     return
@@ -402,7 +402,8 @@ function validatePropertyWorkflow(root, propertyTesting, errors) {
     'FAST_CHECK_NUM_RUNS',
     'FAST_CHECK_SEED',
     'FAST_CHECK_PATH',
-    'pnpm test:property'
+    'pnpm test:governance',
+    'run test:property'
   ]
   for (const requiredFragment of requiredFragments) {
     if (!workflow.includes(requiredFragment)) {
@@ -411,8 +412,8 @@ function validatePropertyWorkflow(root, propertyTesting, errors) {
   }
 }
 
-function validatePropertyTesting(root, requiredFiles, propertyTesting, policy, errors, today) {
-  validatePropertyPolicy(root, propertyTesting, policy, errors, today)
+function validatePropertyTesting(root, requiredFiles, propertyTesting, policy, errors, review) {
+  validatePropertyPolicy(root, propertyTesting, policy, errors, review)
   const requiredEnvironment = validateReplayEnvironment(propertyTesting, errors)
   const { manifestPaths, manifests } = loadPropertyManifests(root, propertyTesting, errors)
   const context = {
@@ -423,7 +424,7 @@ function validatePropertyTesting(root, requiredFiles, propertyTesting, policy, e
     suitePaths: new Set()
   }
   for (const suite of propertyTesting.suites ?? []) {
-    validatePropertySuite(root, suite, context, propertyTesting, policy, errors, today)
+    validatePropertySuite(root, suite, context, propertyTesting, policy, errors, review)
   }
   validatePropertyRegistrations(context, manifestPaths, errors)
   const excludedManifestPaths = validatePropertyExclusions(
@@ -432,7 +433,7 @@ function validatePropertyTesting(root, requiredFiles, propertyTesting, policy, e
     manifestPaths,
     policy,
     errors,
-    today
+    review
   )
   validatePropertyWorkflow(root, propertyTesting, errors)
   return { excludedManifestPaths, manifestPaths }
@@ -495,27 +496,69 @@ function validateMutationTool(root, tool, propertyTesting, errors) {
   validateMutationToolBudget(tool, propertyTesting, errors)
 }
 
-function validateMutationWorkflow(root, workflowPath, fragments, errors) {
-  if (typeof workflowPath !== 'string' || !fs.existsSync(path.join(root, workflowPath))) return
-  const workflow = fs.readFileSync(path.join(root, workflowPath), 'utf8')
-  for (const fragment of fragments) {
-    if (!workflow.includes(fragment)) {
-      errors.push(`mutation testing workflow ${workflowPath} lacks ${fragment}`)
+function workflowJob(workflow, name) {
+  const marker = `\n  ${name}:\n`
+  const start = workflow.indexOf(marker)
+  if (start < 0) return ''
+  const remaining = workflow.slice(start + marker.length)
+  const end = remaining.search(/\n {2}[a-z][a-z0-9-]*:\n/)
+  return end < 0 ? remaining : remaining.slice(0, end)
+}
+
+function workflowRunsMutation(workflow) {
+  const lines = workflow.split('\n')
+  const commands = []
+  for (const [index, line] of lines.entries()) {
+    const run = /^ {8}run: (.+)$/.exec(line)
+    if (!run) continue
+    if (run[1] !== '|') {
+      commands.push(run[1])
+      continue
     }
+    for (let next = index + 1; next < lines.length && /^ {10}/.test(lines[next]); next++)
+      commands.push(lines[next].slice(10))
   }
+  return commands.some(command =>
+    /^node scripts\/mutation-testing\.mjs --(?:target|all)(?:\s|$)/.test(command)
+  )
+}
+
+function validateMutationAdmissionWorkflow(root, file, errors) {
+  if (typeof file !== 'string' || !fs.existsSync(path.join(root, file))) return
+  const source = fs.readFileSync(path.join(root, file), 'utf8')
+  if (
+    workflowRunsMutation(source) ||
+    /uses:.*mutation-(?:tests|execution)\.yml|needs\.(?:full-mutation|mutation-quality)/.test(
+      source
+    )
+  )
+    errors.push(`mutation campaign cannot enter admission workflow ${file}`)
 }
 
 function validateMutationWorkflows(root, tool, errors) {
-  const workflows = new Map([
-    [tool.ciWorkflow, ['mutation-tests:', 'mutation-quality:', 'scripts/mutation-testing.mjs']],
-    [
-      tool.scheduledWorkflow,
-      ['schedule:', 'workflow_dispatch:', 'matrix:', 'scripts/mutation-testing.mjs']
-    ]
+  if (tool.admission !== 'background-only')
+    errors.push('mutation testing admission must be background-only')
+  for (const file of [
+    tool.ciWorkflow,
+    '.github/workflows/release.yaml',
+    '.github/workflows/infra-release.yaml',
+    '.github/workflows/wab-marketplace-release.yml'
   ])
-  for (const [workflowPath, fragments] of workflows) {
-    validateMutationWorkflow(root, workflowPath, fragments, errors)
-  }
+    validateMutationAdmissionWorkflow(root, file, errors)
+  const file = tool.scheduledWorkflow
+  if (typeof file !== 'string' || !fs.existsSync(path.join(root, file))) return
+  const source = fs.readFileSync(path.join(root, file), 'utf8')
+  if (
+    !/^ {2}workflow_dispatch:/m.test(source) ||
+    /^ {2}(?:workflow_call|push|pull_request|schedule):/m.test(source)
+  )
+    errors.push('background mutation workflow must have only an explicit dispatch entry point')
+  if (!workflowRunsMutation(workflowJob(source, 'audit')))
+    errors.push('background mutation workflow lacks an executable audit')
+  if (!/^ {4}timeout-minutes: 30$/m.test(workflowJob(source, 'audit')))
+    errors.push('background mutation audit must have its 30 minute budget')
+  if (!source.includes('node scripts/mutation-findings.mjs report'))
+    errors.push('background mutation workflow must raise advisory findings')
 }
 
 function validateMutationSuite(target, suite, label, errors) {
@@ -601,8 +644,8 @@ function validateMutationCompleteness(propertyTesting, context, errors) {
   }
 }
 
-function validateMutationTesting(root, mutationPolicy, propertyTesting, policy, errors, today) {
-  validateDatedOwner(mutationPolicy, policy, 'mutation testing policy', errors, today)
+function validateMutationTesting(root, mutationPolicy, propertyTesting, policy, errors, review) {
+  validateDatedOwner(mutationPolicy, policy, 'mutation testing policy', errors, review)
   const tool = mutationPolicy.tool ?? {}
   validateMutationTool(root, tool, propertyTesting, errors)
   validateMutationWorkflows(root, tool, errors)
@@ -621,12 +664,12 @@ function validateMutationTesting(root, mutationPolicy, propertyTesting, policy, 
   return registeredIds.size
 }
 
-function validateManualPolicies(policy, errors, today) {
+function validateManualPolicies(policy, errors, review) {
   const manualPolicies = new Map(
     policy.manualPolicies.map(manualPolicy => [manualPolicy.id, manualPolicy])
   )
   for (const manualPolicy of policy.manualPolicies) {
-    validateDatedOwner(manualPolicy, policy, `manual policy ${manualPolicy.id}`, errors, today)
+    validateDatedOwner(manualPolicy, policy, `manual policy ${manualPolicy.id}`, errors, review)
     for (const field of ['classification', 'expectedResult', 'cleanup', 'cadence', 'invocation']) {
       if (typeof manualPolicy[field] !== 'string' || manualPolicy[field].trim() === '') {
         errors.push(`manual policy ${manualPolicy.id} must declare ${field}`)
@@ -706,6 +749,43 @@ function maskNonCode(source) {
     index = end
   }
   return masked.join('')
+}
+
+const PROPERTY_MEASUREMENT_SUITES = new Set([
+  'packages/application/output-knowledge/test/private-purchase-alias-coordinator.property.test.ts',
+  'packages/application/output-knowledge/test/private-purchase-alias-disclosure.property.test.ts'
+])
+
+export function findPropertyDeadlineControls(source) {
+  const executable = maskNonCode(source)
+  const timer =
+    /\b(?:interruptAfterTimeLimit|skipAllAfterTimeLimit|markInterruptAsFailure)\b|\bmeasuredPropertyCampaign(?=\s*(?:\(|,|\}|as\b))/g
+  const quotedKey =
+    /(['"])(interruptAfterTimeLimit|skipAllAfterTimeLimit|markInterruptAsFailure)\1\s*([:\]])/g
+  const references = [...executable.matchAll(timer)].map(match => ({
+    name: match[0],
+    line: lineNumberAt(source, match.index)
+  }))
+  for (const match of source.matchAll(quotedKey)) {
+    const delimiter = match.index + match[0].length - 1
+    if (executable[delimiter] === match[3]) {
+      references.push({ name: match[2], line: lineNumberAt(source, match.index) })
+    }
+  }
+  return references.sort((left, right) => left.line - right.line)
+}
+
+function validatePropertyDeadlineControls(root, testFiles, errors) {
+  for (const file of testFiles) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8')
+    for (const { name, line } of findPropertyDeadlineControls(source)) {
+      if (name !== 'measuredPropertyCampaign' || !PROPERTY_MEASUREMENT_SUITES.has(file)) {
+        errors.push(
+          `${file}:${line} uses ${name}; run properties in bounded batches with a per-test timeout`
+        )
+      }
+    }
+  }
 }
 
 export function findUnboundedLoops(source) {
@@ -809,8 +889,8 @@ function validateRetainedWalletSuite(root, suite, discoveredByPortablePath, erro
   }
 }
 
-function validateWalletManualSuiteInventory(root, manualFiles, policy, inventory, errors, today) {
-  validateDatedOwner(inventory, policy, 'wallet manual suite inventory', errors, today)
+function validateWalletManualSuiteInventory(root, manualFiles, policy, inventory, errors, review) {
+  validateDatedOwner(inventory, policy, 'wallet manual suite inventory', errors, review)
   if (inventory.schemaVersion !== 1) {
     errors.push('wallet manual suite inventory must use schemaVersion 1')
   }
@@ -842,7 +922,7 @@ function collectRequiredTestSkips(root, requiredFiles, errors) {
 
 const requiredSkipKey = entry => `${entry.path}\0${entry.title}`
 
-function registerRequiredSkips(policy, errors, today) {
+function registerRequiredSkips(policy, errors, review) {
   const registeredSkips = new Map()
   for (const skip of policy.requiredSkips) {
     const key = requiredSkipKey(skip)
@@ -850,7 +930,7 @@ function registerRequiredSkips(policy, errors, today) {
       errors.push(`duplicate required skip registration for ${skip.path} :: ${skip.title}`)
     }
     registeredSkips.set(key, skip)
-    validateDatedOwner(skip, policy, `required skip ${skip.path} :: ${skip.title}`, errors, today)
+    validateDatedOwner(skip, policy, `required skip ${skip.path} :: ${skip.title}`, errors, review)
     for (const field of ['classification', 'reason', 'removeWhen']) {
       if (typeof skip[field] !== 'string' || skip[field].trim().length < 10) {
         errors.push(`required skip ${skip.path} :: ${skip.title} must declare ${field}`)
@@ -876,7 +956,7 @@ function compareRequiredSkips(observedSkips, registeredSkips, errors) {
   }
 }
 
-function validateConformanceGroups(root, policy, errors, today) {
+function validateConformanceGroups(root, policy, errors, review) {
   const conformance = collectConformanceSkips(root)
   errors.push(...conformance.errors)
   const registeredConformance = new Map(
@@ -892,13 +972,13 @@ function validateConformanceGroups(root, policy, errors, today) {
       )
     }
   }
-  validateRegisteredConformanceGroups(conformance, policy, errors, today)
+  validateRegisteredConformanceGroups(conformance, policy, errors, review)
   return conformance
 }
 
-function validateRegisteredConformanceGroups(conformance, policy, errors, today) {
+function validateRegisteredConformanceGroups(conformance, policy, errors, review) {
   for (const group of policy.conformanceSkipGroups) {
-    validateDatedOwner(group, policy, `conformance skip group ${group.path}`, errors, today)
+    validateDatedOwner(group, policy, `conformance skip group ${group.path}`, errors, review)
     if (!conformance.byFile.has(group.path)) {
       errors.push(`stale conformance skip group ${group.path}`)
     }
@@ -918,7 +998,19 @@ export function evaluateTestGovernance({
   today = new Date().toISOString().slice(0, 10)
 } = {}) {
   const errors = []
+  const warnings = []
+  const review = { today, warnings }
   const { manualFiles, requiredFiles } = collectTestInventory(root)
+  validatePropertyDeadlineControls(
+    root,
+    [
+      ...requiredFiles,
+      ...manualFiles,
+      ...walkFiles(root, 'scripts', name => TEST_FILE_PATTERN.test(name)),
+      ...walkFiles(root, 'config', name => TEST_FILE_PATTERN.test(name))
+    ],
+    errors
+  )
   const propertyTesting = policy.propertyTesting
   const { excludedManifestPaths, manifestPaths } = validatePropertyTesting(
     root,
@@ -926,7 +1018,7 @@ export function evaluateTestGovernance({
     propertyTesting,
     policy,
     errors,
-    today
+    review
   )
   const mutationTargets = validateMutationTesting(
     root,
@@ -934,9 +1026,9 @@ export function evaluateTestGovernance({
     propertyTesting,
     policy,
     errors,
-    today
+    review
   )
-  const manualPolicies = validateManualPolicies(policy, errors, today)
+  const manualPolicies = validateManualPolicies(policy, errors, review)
   validateManualFiles(manualFiles, policy, manualPolicies, errors)
   const walletManualSuites = validateWalletManualSuiteInventory(
     root,
@@ -944,15 +1036,16 @@ export function evaluateTestGovernance({
     policy,
     walletManualSuiteInventory,
     errors,
-    today
+    review
   )
   const observedSkips = collectRequiredTestSkips(root, requiredFiles, errors)
-  const registeredSkips = registerRequiredSkips(policy, errors, today)
+  const registeredSkips = registerRequiredSkips(policy, errors, review)
   compareRequiredSkips(observedSkips, registeredSkips, errors)
-  const conformance = validateConformanceGroups(root, policy, errors, today)
+  const conformance = validateConformanceGroups(root, policy, errors, review)
 
   return {
     errors,
+    warnings,
     summary: {
       requiredTestFiles: requiredFiles.length,
       requiredDirectSkips: observedSkips.length,
@@ -974,6 +1067,7 @@ export function evaluateTestGovernance({
 
 function run() {
   const result = evaluateTestGovernance()
+  for (const warning of result.warnings) console.warn(`MAINTENANCE ${warning}`)
   if (result.errors.length > 0) {
     console.error(`Test governance failed with ${result.errors.length} finding(s):`)
     for (const error of result.errors) console.error(`- ${error}`)

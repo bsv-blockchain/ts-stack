@@ -1,3 +1,4 @@
+import { promiseFromSync, mapAwaitFromSync } from '../../../../utility/promiseFromSync'
 import {
   ChaintracksStorageBaseOptions,
   ChaintracksStorageBulkFileApi,
@@ -67,8 +68,10 @@ export class ChaintracksStorageIdb extends ChaintracksStorageBase implements Cha
     await super.migrateLatest()
   }
 
-  override async destroy(): Promise<void> {
-    /* intentional no-op: IDB cleanup handled by openDB */
+  override destroy(): Promise<void> {
+    return promiseFromSync(() => {
+      /* intentional no-op: IDB cleanup handled by openDB */
+    })
   }
 
   override async deleteLiveBlockHeaders(): Promise<void> {
@@ -120,10 +123,14 @@ export class ChaintracksStorageIdb extends ChaintracksStorageBase implements Cha
    * @returns the active chain tip header
    * @throws an error if there is no tip.
    */
-  override async findChainTipHeader(): Promise<LiveBlockHeader> {
-    const header = await this.findChainTipHeaderOrUndefined()
-    if (header == null) throw new Error('Database contains no active chain tip header.')
-    return header
+  override findChainTipHeader(): Promise<LiveBlockHeader> {
+    return mapAwaitFromSync(
+      () => this.findChainTipHeaderOrUndefined(),
+      header => {
+        if (header == null) throw new Error('Database contains no active chain tip header.')
+        return header
+      }
+    )
   }
 
   /**
@@ -291,7 +298,7 @@ export class ChaintracksStorageIdb extends ChaintracksStorageBase implements Cha
       ...header,
       headerId: 0,
       previousHeaderId: null,
-      chainWork: addWork(lastBulkFile.lastChainWork, convertBitsToWork(header.bits)),
+      chainWork: addWork(lastBulkFile.lastChainWork, convertBitsToWork(header.bits, this.chain)),
       isChainTip: true,
       isActive: true
     }
@@ -457,7 +464,7 @@ export class ChaintracksStorageIdb extends ChaintracksStorageBase implements Cha
 
       // We have an acceptable new live header...and live headers has an active chain tip.
 
-      const chainWork = addWork(oneBack.chainWork, convertBitsToWork(header.bits))
+      const chainWork = addWork(oneBack.chainWork, convertBitsToWork(header.bits, this.chain))
 
       r.isActiveTip = isMoreWork(chainWork, r.priorTip.chainWork)
 

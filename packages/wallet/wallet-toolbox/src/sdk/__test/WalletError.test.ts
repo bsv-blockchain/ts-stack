@@ -9,6 +9,7 @@ import {
   WERR_INSUFFICIENT_FUNDS,
   WERR_BROADCAST_UNAVAILABLE,
   WERR_NETWORK_CHAIN,
+  WERR_INVALID_MERKLE_ROOT,
   WERR_INVALID_OPERATION,
   WERR_MISSING_PARAMETER,
   WERR_BAD_REQUEST,
@@ -37,6 +38,9 @@ const mockWalletStorage = {
     )
   })
 }
+
+const sparseProof: number[] = []
+sparseProof.length = 1
 
 describe('WalletError tests', () => {
   jest.setTimeout(99999999)
@@ -116,6 +120,66 @@ describe('WalletError tests', () => {
         sendWithResults: []
       })
     ).toThrow('Invalid remote wallet error reviewActionResults')
+  })
+
+  test('preserves a pre-construction double-spend review without inventing a transaction ID', () => {
+    const result = {
+      txid: '',
+      status: 'doubleSpend' as const,
+      competingTxs: ['ab'.repeat(32)],
+      competingBeef: [0, 1, 2]
+    }
+    const error = new WERR_REVIEW_ACTIONS([result], [])
+    const restored = WalletErrorFromJson(JSON.parse(WalletError.unknownToJson(error))) as WERR_REVIEW_ACTIONS
+    expect(restored).toBeInstanceOf(WERR_REVIEW_ACTIONS)
+    expect(restored.reviewActionResults).toEqual([result])
+    expect(restored.sendWithResults).toEqual([])
+    expect(restored.txid).toBeUndefined()
+    expect(restored.tx).toBeUndefined()
+    result.competingBeef[0] = 255
+    expect(restored.reviewActionResults[0].competingBeef).toEqual([0, 1, 2])
+  })
+
+  test.each([
+    { status: 'success' },
+    { status: 'serviceError' },
+    { status: 'invalidTx' },
+    { competingTxs: [] },
+    { competingTxs: undefined },
+    { competingTxs: ['short'] },
+    { competingTxs: ['ab'.repeat(32), 'AB'.repeat(32)] },
+    { competingBeef: [] },
+    { competingBeef: undefined },
+    { competingBeef: [256] },
+    { competingBeef: sparseProof }
+  ])('rejects an incomplete pre-construction review %#', change => {
+    expect(() =>
+      WalletErrorFromJson({
+        name: 'WERR_REVIEW_ACTIONS',
+        reviewActionResults: [
+          { txid: '', status: 'doubleSpend', competingTxs: ['ab'.repeat(32)], competingBeef: [0, 1, 2], ...change }
+        ],
+        sendWithResults: []
+      })
+    ).toThrow(WERR_INTERNAL)
+  })
+
+  test.each([
+    { txid: 'ab'.repeat(32) },
+    { tx: [1] },
+    { noSendChange: [] },
+    { sendWithResults: [{ txid: 'ab'.repeat(32), status: 'failed' }] }
+  ])('rejects constructed-action fields in a pre-construction review %#', change => {
+    expect(() =>
+      WalletErrorFromJson({
+        name: 'WERR_REVIEW_ACTIONS',
+        reviewActionResults: [
+          { txid: '', status: 'doubleSpend', competingTxs: ['ab'.repeat(32)], competingBeef: [0, 1, 2] }
+        ],
+        sendWithResults: [],
+        ...change
+      })
+    ).toThrow(WERR_INTERNAL)
   })
 
   test('action batch lifecycle state survives JSON transport', () => {
@@ -223,11 +287,13 @@ describe('WalletError tests', () => {
 
   test('6 - WERR_NETWORK_CHAIN test', async () => {
     const werr = new WERR_NETWORK_CHAIN('Chain mismatch')
+    expect(werr).toBeInstanceOf(WERR_NETWORK_CHAIN)
     expect(werr.name).toBe('WERR_NETWORK_CHAIN')
     expect(werr.message).toBe('Chain mismatch')
 
     const json = WalletError.unknownToJson(werr)
     const werr2 = WalletErrorFromJson(JSON.parse(json))
+    expect(werr2).toBeInstanceOf(WERR_NETWORK_CHAIN)
     expect(werr2.name).toBe('WERR_NETWORK_CHAIN')
     expect(werr2.message).toBe('Chain mismatch')
   })
@@ -435,4 +501,27 @@ describe('WalletError tests', () => {
       unknown: 2
     })
   })
+})
+
+test('preserves typed proof failure and recovery context across remote JSON', () => {
+  const error = new WERR_INVALID_MERKLE_ROOT('11'.repeat(32), 100, '22'.repeat(32), '33'.repeat(32))
+  error.message += ' Retry canonical recovery.'
+  const result = WalletErrorFromJson(JSON.parse(error.toJson()))
+  expect(result).toBeInstanceOf(WERR_INVALID_MERKLE_ROOT)
+  expect(WalletError.unknownToJson(result)).toEqual(error.toJson())
+  for (const changes of [
+    { blockHeight: -1 },
+    { blockHeight: NaN },
+    { blockHeight: 1.5 },
+    { blockHash: {} },
+    { merkleRoot: 'x'.repeat(65) },
+    { txid: [] },
+    { message: 'x'.repeat(4097) }
+  ]) {
+    expect(() => WalletErrorFromJson({ ...JSON.parse(error.toJson()), ...changes })).toThrow(
+      'Invalid remote wallet error'
+    )
+  }
+  const noTxid = new WERR_INVALID_MERKLE_ROOT('11'.repeat(32), 0, '22'.repeat(32))
+  expect(WalletError.unknownToJson(WalletErrorFromJson(JSON.parse(noTxid.toJson())))).toBe(noTxid.toJson())
 })

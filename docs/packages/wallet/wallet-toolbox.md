@@ -4,9 +4,9 @@ title: '@bsv/wallet-toolbox'
 kind: package
 domain: wallet
 npm: '@bsv/wallet-toolbox'
-version: '2.14.6'
-last_updated: '2026-10-05'
-last_verified: '2026-10-05'
+version: '2.18.2'
+last_updated: '2026-11-21'
+last_verified: '2026-11-21'
 review_cadence_days: 30
 status: stable
 tags: ['wallet', 'brc100']
@@ -15,9 +15,121 @@ repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/wallet/wall
 
 # @bsv/wallet-toolbox
 
+## nLockTime finality
+
+The 2.18.1 source candidate makes `nLockTimeIsFinal` apply the node's rule for the
+next block: a height lock time below tip + 1 and a time lock time below the
+median time past of the last eleven headers (BIP113), instead of the tip height
+and the wall clock. Inputs with an omitted sequence count as final. No API, wire
+or schema migration is required. Source is not publication or deployment.
+
+## Broadcaster service errors
+
+The 2.18.1 source candidate scores broadcaster answers that judge nothing about
+the transaction as service errors: ARC HTTP 401 and 403 (a keyless request to
+the default arc.taal.com, or a refused key), WhatsOnChain 401, 403, 408,
+exhausted 429 and 5xx answers that relay no node refusal, and a Bitails per-
+transaction connection reset. Such a transaction now stays queued for retry or
+fails over instead of being marked invalid with its inputs released. No API,
+wire, configuration or schema migration is required. Source is not publication
+or deployment.
+
+## sendMax from unproven change
+
+The 2.18.1 source candidate lets a sendMax (`maxPossibleSatoshis`) `createAction`
+be funded from unproven change when the wallet holds no confirmed coins, instead
+of failing with an invalid output amount. No API, wire or schema migration is
+required. Source is not publication or deployment.
+
+## Certificate pagination
+
+The 2.17.0 source candidate reports `listCertificates` `totalCertificates` as
+the size of the matching set at every offset, including full and empty later
+pages in IndexedDB. Non-empty final pages use the skipped rows plus the page;
+other pages count without a page window. User, deletion, type and certifier
+filters and returned certificate fields are unchanged. Upgrade the affected
+local storage package or remote Storage service to receive corrected totals.
+No API, wire or schema migration is required.
+
+## Permission-module spending authorization
+
+Spending authorization accounts for the inputs and outputs that permission
+modules pass to the wallet, including token funding and change. Caller input
+descriptions remain attached to their outpoints when a module reorders inputs.
+Output descriptions follow the metadata retained by copied or reordered outputs,
+including outputs with identical scripts and amounts. New module entries with no
+caller description use the existing description fallback. Requested-output
+verification, exact wallet-spend checks and storage service-charge accounting
+remain enforced. No API, wire or stored-data migration is required.
+
+## Setup factory action batching
+
+The 2.17.0 source candidate adds optional `actionBatchMode` to the `Setup` and
+`SetupClient` factory arguments. Select `legacy` when your application broadcasts
+its own `noSend` transactions and needs the existing per-action storage path:
+
+```ts
+import { SetupClient, type SetupClientWalletArgs } from '@bsv/wallet-toolbox'
+
+declare const options: SetupClientWalletArgs
+const { wallet } = await SetupClient.createWallet({ ...options, actionBatchMode: 'legacy' })
+```
+
+The browser client exposes the same `SetupClient` option. Omission keeps `auto`,
+including its existing storage-capability negotiation and fallback. When batching
+is available, related signed `noSend` actions can remain staged until a subsequent
+batch commit. The new option does not recover previously discarded batches or
+change signing, BRC-100 calls or database schemas. Existing consumers need no
+migration; package publication and consumer upgrades are separate steps.
+
+The 2.15.3 source candidate restores ordinary import of exactly framed legacy
+AtomicBEEF with surplus unrelated branches. It retains the declared payment and
+its dependencies, reruns strict SDK argument validation, and preserves native
+proof, ownership and receipt checks. Truncated, trailing and incomplete inputs
+remain rejected. No API, wire or schema migration is required. Upgrade the host
+and remote Storage separately; reconcile and retry the original import instead
+of creating or broadcasting a replacement payment. Source is not publication or
+deployment.
+
+The candidate now captures immutable journal field artifacts with a distinct metadata/extent encoding and version-four binding. The actual pinned source hashes every field, stores repeated content once, rehashes its replay and captures streamed notification identities in bounded profile-filtered batches. Content-index metadata enters the artifact hash chain, and READY waits for physical source closure. The existing archive quotas, row/version-three APIs and HTTP advertisements remain unchanged. Remote field transport, destination cache/semantic promotion and primary handoff still require integration and full qualification.
+
+The held #569 candidate adds an internal bounded logical journal-field source and verified native content-staging connection. Client/mobile journal artifact capability and packet encoding remain unchanged; remote field transfer/promotion and remote primary handoff still need implementation. Exact leading U+FEFF, NUL and astral SQL text survives the existing journal frame format. This component does not establish complete large-field sync or production readiness.
+
+The unpublished 2.15 candidate adds `syncFromReaderResumable`, fair foreground scheduling, network/error preflight and canonical proof recovery. See the [sync contract and rollout guide](../../guides/wallet-sync-reliability.md). Existing sync methods and BRC-38/39/40 formats remain supported.
+
 `@bsv/wallet-toolbox` is the reference toolkit for building BRC-100 wallets. It connects `@bsv/sdk` primitives to wallet storage, key derivation, signing, services, monitoring, permissions, and authentication flows.
 
 Use this package when you are building a wallet product, a wallet-like service, or another implementation that must match BRC-100 behavior.
+
+## Optional local transaction recovery
+
+The 2.15.0 source candidate adds separate deep-import SQLite action and funding
+recovery controllers. They retain exact noSend preparation/signing state or
+atomically reconcile BRC-29 wallet ownership with a durable receipt. Ordinary
+BRC-100 APIs and SDK peer compatibility remain unchanged; the optional funding
+capability requires SDK 3.3.0 and explicit same-wallet schema installation.
+
+Read [local action recovery](../../guides/local-action-recovery.md) and
+[local funding recovery](../../guides/local-funding-recovery.md) before adopting
+them. Retain a consistent whole database plus keys and reopen existing auxiliary
+state after restart. Legacy entity sync/export, IndexedDB, remote providers and
+browser/mobile wrappers do not carry this state. Stop new use and reconcile
+outstanding operations before rollback. These local receipts do not establish
+settlement, quote-time service capacity or protected delivery.
+
+Broadcast result completion in the 2.14.9 source candidate preserves an already
+`unmined` or `completed` request while returning the actual provider outcome.
+A successful first receipt without a mining proof therefore no longer fails
+with an internal unknown-status error on shared storage or after concurrent
+storage-worker progress. Negative provider outcomes still reject that receipt;
+repeat successful receipt remains idempotent. Upgrade the implementation
+performing broadcast/internalization after protected publication. No public
+API or wire migration is required. SQL storage adds a durable user/TXID receipt
+claim table while preserving historical transaction and output rows. Back up
+and preflight the database, then coordinate the rollout across every serving storage instance;
+older instances do not honor the claim. Local IndexedDB does not use the SQL
+claim. This candidate does not deploy hosted storage or repair older partial
+receipts automatically.
 
 ## Optional registry descriptions
 
@@ -43,6 +155,11 @@ then use [BRC-38/39 integration](../../guides/wallet-data-portability.md), the
 [agent implementation brief](../../guides/wallet-recovery-agent-brief.md).
 The integration guide documents concrete-provider requirements, explicit
 restore/merge modes and the limits of the current in-memory export helpers.
+
+BRC-177 anchors cover both the delivery and an economic reclaim. When the
+reclaim floor is larger, the protected action pays the bounded surplus as
+miner fee while retaining no wallet change. Upgrade the active storage
+implementation to receive this funding fix; no wire or database migration is required.
 
 ## Current capabilities
 
@@ -82,6 +199,43 @@ only as a generic signal. Monitor and daemon startup await retryable ChainTracks
 subscriptions, teardown closes SSE/subscriptions before storage, persisted
 diagnostics are bounded, and monitor operational logging requires the additive
 `MonitorOptions.logging` callback.
+
+For fenced SQLite and MySQL stores, the multi-user Monitor reviews status and
+confirmed spends in physical keyset pages. It can correct an output only while
+its store holds the user's primary epoch. Passive copies follow their primary
+through normal synchronization. Recovery reopens an unchanged output only after
+a reorg invalidates its recorded spender and the canonical funding proof and
+positive outpoint check both pass. The receipt belongs to its SQL store. A
+handoff does not give another store authority to reopen the output from the flag
+alone.
+
+The normal Knex migration adds `monitor_checkpoints` and
+`monitor_confirmed_spends`. Each checkpoint replaces one row and each output
+has at most one live spend receipt. The Monitor reads earlier cursor events and
+imports receipts still eligible for recovery in bounded pages. Keep the legacy
+`ConfirmedOutputSpend` records through that import. Diagnostic log retention
+can then run separately from Monitor state. Keep both new tables for an
+application rollback and for whole-store backups.
+
+The default page sizes are 1,024 transaction rows and 32 proof rows. Tune
+`MonitorOptions.statusReviewPageSize` from 1 to 2,048 or
+`MonitorOptions.confirmedSpendReviewPageSize` from 1 to 128 for a store's
+capacity. At a five-second scheduler interval, a million proofs take about
+43 hours to sweep at 32 proofs per page before accounting for slow database
+work or unusually large transactions. Time budgets limit when a page starts
+another operation. The Monitor still waits for an operation already in progress
+and resumes from the durable cursor on the next tick.
+
+The default Arcade cursor is scoped to its endpoint and callback feed. A token
+change selects a fresh feed and starts from its beginning. Hosts that can prove
+feed continuity across a rotation can supply both cursor persistence hooks.
+
+An Arcade endpoint that requires an API key takes it as the `arcadeApiKey`
+argument of `createDefaultWalletServicesOptions` (or `arcadeConfig.apiKey`); it
+is sent as `Authorization: Bearer <key>` on broadcast, lookup and SSE requests.
+A refused key (HTTP 401 or 403) is a service error, like a 429 or 5xx: the
+wallet fails over to the next broadcaster or retries, and never marks the
+transaction invalid because of it.
 
 Spending approvals apply to one operation per prompt and are never cached or
 coalesced. Spending-token accounting reads every action page before authorizing
@@ -147,7 +301,18 @@ explicit operator endpoint. Remote header batches pass local serialization,
 hash, continuity, and genesis checks; source failures fall through in priority
 order; and synchronized trackers keep serving last-good local data.
 WhatsOnChain is an optional, rate-limited mainnet/testnet fallback; no key is
-required.
+required. Keyless ChainTracks requests and the keyless UTXO-status, header and
+chain-info lookups of wallet `Services` (which include the per-output lookups of
+a UTXO review) share one process-wide scheduler that starts at most one request
+every 350 ms. Other `Services` WhatsOnChain calls, such as broadcast, merkle-path
+and script-history lookups, are not paced by it. Requests with a configured
+WhatsOnChain API key do not wait on this scheduler; ChainTracks still applies
+its own `minRequestIntervalMsecs` spacing. A 429 is retried with the server's
+`Retry-After` when the HTTP client exposes it, otherwise with jittered
+exponential backoff. A UTXO review cancels a lookup at its deadline, so the
+lookup sends no further requests, and retries a timed-out or failed lookup once
+before it reports the output as unknown. Rate limiting is never evidence that an
+output is spent.
 
 The configured remote ChainTracks service is authoritative for chain view, but
 its response representation is still adversarially validated. HTTP reads have
@@ -300,6 +465,9 @@ if it needs the underlying wallet operation, `next` is guarded to one call.
 The separate [@bsv/ecpm-permission-module](./ecpm-permission-module.md) uses
 this hook to implement point multiplication under `p ecpm` while keeping
 `getPublicKey` as the public wallet method.
+[@bsv/sigma-permission-module](./sigma-permission-module.md) uses it to
+return statement points and zero-knowledge proofs under `p sigma` through
+`encrypt`.
 
 ## Action Flow
 
@@ -410,3 +578,13 @@ applies; SDK2 consumers need an additive backport or that migration. Serialized
 wallet results do not carry local authority. The fee fix does not change signup
 persistence or interrupted-funding reconciliation. See the package README and
 [release and migration ledger](../../reference/package-api-migrations.md).
+
+## Existing certificate compatibility
+
+The source candidate restores bounded historical types through existing BRC-100
+listing, proof, discovery and relinquishment APIs; SDK verification and BRC-103
+requests retain the original type. New signing and acquisition require exactly
+32 decoded bytes. Legacy binary use needs upgraded adapters on both ends.
+Listing and proof need no storage protocol or schema change; servers enforcing
+strict relinquishment must upgrade their SDK reference validator. See the
+[wire profile and rollout contract](https://github.com/bsv-blockchain/ts-stack/blob/main/specs/wallet/legacy-certificate-wire.md).

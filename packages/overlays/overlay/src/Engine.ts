@@ -25,6 +25,7 @@ import {
   BroadcastResponse,
   BroadcastFailure
 } from '@bsv/sdk'
+import type { BdkVerifierInterface } from '@bsv/sdk'
 import { AdvertisementData, Advertiser } from './Advertiser.js'
 import type { Advertisement } from './Advertisement.js'
 import { GASP, GASPInitialRequest, GASPInitialResponse, GASPNode } from '@bsv/gasp'
@@ -44,6 +45,7 @@ import {
   type TopicAnchorRangeResponse,
   type TopicAnchorTip,
   type TopicBlockAnchor,
+  type MerkleProofMetadata,
   computeBasmRoot,
   computeTac,
   extractMerkleProofMetadata
@@ -306,6 +308,60 @@ type StaleOutput = {
 
 type SubmissionMode = 'historical-tx' | 'current-tx' | 'historical-tx-no-spv'
 
+/** What one stored output's BEEF shows about a newly proven transaction. */
+type MerkleProofEvidence = {
+  output: Output
+  transaction: Transaction
+  /** The BEEF carries the proven transaction, whose proof is now set in it. */
+  found: boolean
+  /** Lowercase IDs of transactions that proven transactions reached in the BEEF spend. */
+  provenSpends: Set<string>
+  /** An unproven transaction in the BEEF names a source transaction it does not carry. */
+  incomplete: boolean
+}
+
+/** Adds the lowercase IDs of the transactions a proven transaction spends. */
+function addProvenSpends(proven: Transaction, spends: Set<string>): void {
+  for (const input of proven.inputs) {
+    const source = input.sourceTXID ?? input.sourceTransaction?.id('hex')
+    if (source !== undefined) spends.add(source.toLowerCase())
+  }
+}
+
+/**
+ * Queues the linked source transactions of an unproven transaction for the
+ * proof walk and returns whether any input names a source it does not link.
+ */
+function queueLinkedSources(tx: Transaction, pending: Transaction[]): boolean {
+  let unlinked = false
+  for (const input of tx.inputs) {
+    if (input.sourceTransaction === undefined) unlinked = true
+    if (typeof input.sourceTransaction === 'object') {
+      if (pending.length >= MAX_PROOF_UPDATE_OUTPUTS) {
+        throw new RangeError('Merkle-proof source traversal exceeded its work budget')
+      }
+      pending.push(input.sourceTransaction)
+    }
+  }
+  return unlinked
+}
+
+/**
+ * Receives each per-topic validation failure that `Engine.submit` records in
+ * `failedTopics`. The Engine swallows those errors by design and reports the
+ * topic as `{ outputsToAdmit: [], coinsToRetain: [] }`, which is the same STEAK
+ * shape as a duplicate or an empty admission. This callback lets a host tell
+ * the three apart without parsing log output.
+ *
+ * The Engine invokes it inside its own try/catch, so a throwing reporter
+ * cannot turn a per-topic rejection into a whole-submission failure.
+ */
+export type TopicFailureReporter = (
+  topic: string,
+  error: unknown,
+  context: { txid: string; mode: SubmissionMode }
+) => void
+
 type TopicSubmissionContext = {
   tx: Transaction
   txid: string
@@ -366,6 +422,14 @@ function requireBASMDefined<T>(value: T | undefined, aligned: boolean, message: 
  * An engine for running BSV Overlay Services (topic managers and lookup services).
  */
 export class Engine {
+  /**
+   * Optional reporter for per-topic validation failures during `submit`.
+   * Unset by default; the Engine's behavior is unchanged when it is unset.
+   * A field rather than a constructor parameter, so the positional constructor
+   * signature stays as it is.
+   */
+  onTopicFailed?: TopicFailureReporter
+
   private submissionTail: Promise<void> = Promise.resolve()
   private basmFetchImpl?: typeof fetch
 
@@ -391,6 +455,7 @@ export class Engine {
    * @param {boolean} basmSyncEnabled - Whether BASM sync should run automatically.
    * @param {number} unprovenEvictionBlocks - Default block age for opt-in unproven state eviction.
    * @param {number} maxLookupResults - Maximum lookup formulas hydrated per request. Use -1 to opt out.
+   * @param {BdkVerifierInterface} [scriptVerifier] - Optional script backend for SPV verification of submitted and GASP-synced transactions, for example a preloaded `BdkVerifier` from `@bsv/verifast`. When omitted, the SDK's JavaScript interpreter verifies scripts.
    */
   constructor(
     public managers: { [key: string]: TopicManager },
@@ -412,7 +477,8 @@ export class Engine {
     public topicAnchorHeaderResolver?: TopicAnchorHeaderResolver,
     public basmSyncEnabled = false,
     public unprovenEvictionBlocks = 144,
-    public maxLookupResults = 1000
+    public maxLookupResults = 1000,
+    public scriptVerifier?: BdkVerifierInterface
   ) {
     if (
       maxLookupResults !== -1 &&
@@ -1134,6 +1200,7 @@ export class Engine {
         `Error validating topic during submit: topic=${serializeLogValue(topic)} error=${serializeErrorForLog(error)}`
       )
       failedTopics.add(topic)
+      this.reportTopicFailure(topic, error, { txid, mode })
       return {
         topic,
         isDupe: false,
@@ -1141,6 +1208,22 @@ export class Engine {
         previousOutputs: [],
         admissibleOutputs: { outputsToAdmit: [], coinsToRetain: [] }
       }
+    }
+  }
+
+  private reportTopicFailure(
+    topic: string,
+    error: unknown,
+    context: { txid: string; mode: SubmissionMode }
+  ): void {
+    if (this.onTopicFailed === undefined) return
+    try {
+      this.onTopicFailed(topic, error, context)
+    } catch (reporterError) {
+      // An observability hook must never change admission behavior.
+      this.logger.error(
+        `Error in onTopicFailed reporter: topic=${serializeLogValue(topic)} error=${serializeErrorForLog(reporterError)}`
+      )
     }
   }
 
@@ -1718,7 +1801,7 @@ export class Engine {
     // public submission mode, so it keeps the full SPV check.
     if (mode !== 'historical-tx-no-spv') {
       this.startTime(`chainTracker_${txid.substring(0, 10)}`)
-      const txValid = await tx.verify(this.chainTracker)
+      const txValid = await tx.verify(this.chainTracker, undefined, undefined, this.scriptVerifier)
       if (!txValid) throw new Error('Unable to verify SPV information.')
       this.endTime(`chainTracker_${txid.substring(0, 10)}`)
     }
@@ -3987,16 +4070,26 @@ export class Engine {
   /**
    * Given a new transaction proof (txid, proof),
    * update tx.merklePath if appropriate,
-   * and if not, recurse through all input sourceTransactions.
+   * and if not, recurse through the linked inputs of unproven transactions,
+   * stopping at proven ones.
    *
    * @param tx transaction which may benefit from new proof.
    * @param txid BE hex string double hash of transaction proven by proof.
    * @param proof for txid
+   * @returns whether txid was reached, the transactions spent by the proven
+   * transactions reached (a proven one is not walked further: its BEEF ends
+   * at its proof), and whether an unproven one names a source it does not link.
    */
-  private updateInputProofs(tx: Transaction, txid: string, proof: MerklePath): boolean {
+  private updateInputProofs(
+    tx: Transaction,
+    txid: string,
+    proof: MerklePath
+  ): Pick<MerkleProofEvidence, 'found' | 'provenSpends' | 'incomplete'> {
     const pending: Transaction[] = [tx]
     const visited = new WeakSet<object>()
     let found = false
+    const provenSpends = new Set<string>()
+    let incomplete = false
     for (let cursor = 0; cursor < pending.length; cursor++) {
       if (pending.length > MAX_PROOF_UPDATE_OUTPUTS) {
         throw new RangeError('Merkle-proof source traversal exceeded its work budget')
@@ -4011,20 +4104,20 @@ export class Engine {
       }
       // A mined transaction's source graph is no longer part of its BEEF. Do
       // not replace an unrelated transaction's proof with an ancestor proof.
-      if (current.merklePath !== undefined) continue
-      for (const input of current.inputs) {
-        if (typeof input.sourceTransaction === 'object') {
-          if (pending.length >= MAX_PROOF_UPDATE_OUTPUTS) {
-            throw new RangeError('Merkle-proof source traversal exceeded its work budget')
-          }
-          pending.push(input.sourceTransaction)
-        }
+      if (current.merklePath !== undefined) {
+        addProvenSpends(current, provenSpends)
+        continue
       }
+      if (queueLinkedSources(current, pending)) incomplete = true
     }
-    return found
+    return { found, provenSpends, incomplete }
   }
 
-  private prepareMerkleProofUpdate(output: Output, txid: string, proof: MerklePath): number[] {
+  private prepareMerkleProofUpdate(
+    output: Output,
+    txid: string,
+    proof: MerklePath
+  ): MerkleProofEvidence {
     this.assertStoredOutputRelations(output, 'Merkle-proof output')
     if (
       !Array.isArray(output.beef) ||
@@ -4041,10 +4134,45 @@ export class Engine {
     if (output.outputIndex >= tx.outputs.length) {
       throw new TypeError('Stored Merkle-proof output index is outside its transaction')
     }
-    if (!this.updateInputProofs(tx, txid, proof)) {
-      throw new TypeError('Stored descendant BEEF does not contain the proven transaction')
+    return { output, transaction: tx, ...this.updateInputProofs(tx, txid, proof) }
+  }
+
+  /**
+   * The lowercase IDs of txid and of every transaction whose own stored BEEF
+   * descends from it: the BEEF carries txid, or a proven transaction in it
+   * spends a transaction already bound. A descendant proven before txid's
+   * proof arrived ends its BEEF at that proof, so a chain such as A -> B ->
+   * C, with C proven first, is bound only through B's BEEF. Storage relation
+   * records bind nothing on their own. The least fixed point, so the result
+   * does not depend on the order in which storage returned the outputs.
+   */
+  private bindMerkleProofDescendants(txid: string, evidence: MerkleProofEvidence[]): Set<string> {
+    const bound = new Set<string>()
+    const queue: string[] = []
+    const bind = (id: string): void => {
+      if (bound.has(id)) return
+      bound.add(id)
+      queue.push(id)
     }
-    return tx.toBEEF()
+    const spenders = new Map<string, string[]>()
+    bind(txid.toLowerCase())
+    for (const item of evidence) {
+      const id = item.output.txid.toLowerCase()
+      if (item.found) {
+        bind(id)
+        continue
+      }
+      for (const spent of item.provenSpends) {
+        const waiting = spenders.get(spent)
+        if (waiting === undefined) spenders.set(spent, [id])
+        else waiting.push(id)
+      }
+    }
+    // `bind` appends to `queue`, and an array iterator visits appended items.
+    for (const spent of queue) {
+      for (const id of spenders.get(spent) ?? []) bind(id)
+    }
+    return bound
   }
 
   private async collectMerkleProofOutputs(initialOutputs: Output[]): Promise<Output[]> {
@@ -4131,11 +4259,7 @@ export class Engine {
       MAX_PROOF_UPDATE_OUTPUTS + 1
     )
 
-    if (
-      !Array.isArray(outputs) ||
-      outputs.length === 0 ||
-      outputs.length > MAX_PROOF_UPDATE_OUTPUTS
-    ) {
+    if (!Array.isArray(outputs) || outputs.length > MAX_PROOF_UPDATE_OUTPUTS) {
       throw new Error('Could not find matching transaction outputs for proof ingest!')
     }
     for (const output of outputs) {
@@ -4144,12 +4268,31 @@ export class Engine {
         throw new TypeError('Storage returned an unbound Merkle-proof root output')
       }
     }
+    const appliedTopicsWithoutOutputs = await this.findAppliedTopicsWithoutOutputs(
+      txid,
+      new Set(outputs.map(output => output.topic))
+    )
+    if (outputs.length === 0 && appliedTopicsWithoutOutputs.length === 0) {
+      throw new Error('Could not find matching transaction outputs for proof ingest!')
+    }
 
     const graphOutputs = await this.collectMerkleProofOutputs(outputs)
-    const preparedUpdates = graphOutputs.map(output => ({
-      output,
-      beef: this.prepareMerkleProofUpdate(output, txid, proof)
-    }))
+    const evidence = graphOutputs.map(output => this.prepareMerkleProofUpdate(output, txid, proof))
+    const bound = this.bindMerkleProofDescendants(txid, evidence)
+    const preparedUpdates: Array<{ output: Output; beef: number[] }> = []
+    for (const item of evidence) {
+      if (item.found) {
+        preparedUpdates.push({ output: item.output, beef: item.transaction.toBEEF() })
+        continue
+      }
+      // A BEEF that ends at a proven spender of a bound transaction needs no
+      // update, unless an unproven transaction in it lacks a source: that BEEF
+      // is incomplete, whatever a proven branch elsewhere in it shows.
+      const behindProof = [...item.provenSpends].some(id => bound.has(id))
+      if (!behindProof || item.incomplete) {
+        throw new TypeError('Stored descendant BEEF does not contain the proven transaction')
+      }
+    }
     for (const update of preparedUpdates) {
       await this.storage.updateTransactionBEEF(update.output.txid, update.beef)
       update.output.beef = update.beef
@@ -4193,6 +4336,85 @@ export class Engine {
         await this.recomputeTopicBlockAnchor(output.topic, resolvedBlockHeight, resolvedBlockHash)
       }
     }
+
+    if (appliedTopicsWithoutOutputs.length === 0) return
+    if (outputs.length === 0) {
+      await this.recordProofForTransactionWithoutOutputs(
+        txid,
+        proof,
+        proofMetadata,
+        resolvedBlockHash
+      )
+    }
+    await Promise.all(
+      appliedTopicsWithoutOutputs.map(async topic => {
+        await this.storage.updateAppliedTransactionProof?.({
+          txid,
+          topic,
+          blockHeight: resolvedBlockHeight,
+          blockHash: resolvedBlockHash,
+          blockIndex: proofMetadata.blockIndex,
+          merkleRoot: proofMetadata.merkleRoot
+        })
+        if (resolvedBlockHash !== undefined) {
+          await this.recomputeTopicBlockAnchor(topic, resolvedBlockHeight, resolvedBlockHash)
+        }
+      })
+    )
+  }
+
+  /**
+   * Topics that applied the transaction but hold none of its outputs: the topic accepted it
+   * only for the coins it consumed, or its outputs were spent and not retained. BRC-136
+   * counts these applied rows, so a proof must still mark them proven.
+   */
+  private async findAppliedTopicsWithoutOutputs(
+    txid: string,
+    outputTopics: Set<string>
+  ): Promise<string[]> {
+    // A storage that cannot record an applied proof keeps the previous refusal.
+    if (typeof this.storage.updateAppliedTransactionProof !== 'function') return []
+    const candidates = Object.keys(this.managers).filter(topic => !outputTopics.has(topic))
+    const verdicts = await Promise.all(
+      candidates.map(async topic => await this.storage.doesAppliedTransactionExist({ txid, topic }))
+    )
+    if (verdicts.some(applied => typeof applied !== 'boolean')) {
+      throw new TypeError('Storage returned an invalid applied-transaction verdict')
+    }
+    return candidates.filter((_, index) => verdicts[index])
+  }
+
+  /** Stores the proof on the transaction record so BASM can serve it for the applied rows. */
+  private async recordProofForTransactionWithoutOutputs(
+    txid: string,
+    proof: MerklePath,
+    metadata: MerkleProofMetadata,
+    blockHash?: string
+  ): Promise<void> {
+    if (typeof this.storage.upsertTransactionRecord !== 'function') return
+    const stored = await this.storage.findRawTransactions?.([txid])
+    if (stored !== undefined && !Array.isArray(stored)) {
+      throw new TypeError('Storage returned an invalid raw-transaction set')
+    }
+    const rawTx = stored?.find(record => record.txid.toLowerCase() === txid.toLowerCase())?.rawTx
+    if (rawTx !== undefined) {
+      const tx = Transaction.fromHex(rawTx)
+      if (tx.id('hex') !== txid.toLowerCase()) {
+        throw new TypeError('Stored raw transaction does not match its transaction ID')
+      }
+      tx.merklePath = proof
+      await this.recordTransactionData(tx, tx.toBEEF(), blockHash)
+      return
+    }
+    // The transaction record went with its last output; keep the proof for BASM.
+    await this.storage.upsertTransactionRecord({
+      txid,
+      merklePath: proof.toBinary(),
+      blockHeight: metadata.blockHeight,
+      blockHash,
+      blockIndex: metadata.blockIndex,
+      merkleRoot: metadata.merkleRoot
+    })
   }
 
   /**

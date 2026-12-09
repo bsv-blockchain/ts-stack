@@ -32,7 +32,9 @@ function flatten(report) {
 
 async function readReports(directory) {
   const reports = new Map()
-  for (const file of (await fs.readdir(directory)).filter(file => file.endsWith('.json')).sort()) {
+  for (const file of (await fs.readdir(directory))
+    .filter(file => file.endsWith('.json'))
+    .sort(compareCodeUnits)) {
     const report = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'))
     if (typeof report.package !== 'string' || report.package === '') {
       throw new Error(`${file} does not identify a package`)

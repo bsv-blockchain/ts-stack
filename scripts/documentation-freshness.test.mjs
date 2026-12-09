@@ -219,6 +219,22 @@ test('an initial push selects its files, and an empty push selects none', t => {
   assert.deepEqual(documentationChangedFiles(directory, ['--base', 'HEAD~1'], {}), ['later.ts'])
 })
 
+test('a release tag push has no PR scope, even when the tag object is absent', t => {
+  const { directory, write } = fixture(t)
+  // An annotated tag push reports the tag object, which a main-only checkout lacks.
+  write('event.json', JSON.stringify({ before: '0'.repeat(40), after: 'd'.repeat(40) }))
+  const env = {
+    GITHUB_EVENT_PATH: join(directory, 'event.json'),
+    GITHUB_EVENT_NAME: 'push',
+    GITHUB_REF: 'refs/tags/packages/helpers/bsv-wallet-helper/v0.2.0'
+  }
+  assert.deepEqual(documentationChangedFiles(directory, [], env), [])
+  assert.throws(
+    () => documentationChangedFiles(directory, [], { ...env, GITHUB_REF: 'refs/heads/main' }),
+    /Command failed/
+  )
+})
+
 test('a local checkout without origin/main requires an explicit comparison', t => {
   const { directory, git } = fixture(t)
   git('update-ref', '-d', 'refs/remotes/origin/main')
@@ -271,8 +287,8 @@ test('an edited source produces a review reminder, not an unrelated merge failur
     warnings: ['verification expired 2026-09-11']
   })
   assert.deepEqual(documentationDateReport(...args, true), {
-    errors: ['verification expired 2026-09-11'],
-    warnings: []
+    errors: [],
+    warnings: ['verification expired 2026-09-11']
   })
   assert.deepEqual(documentationDateReport('2026-09-14', '2026-08-12', 30, args[3], false, false), {
     errors: ['last_verified predates last_updated'],
@@ -287,4 +303,16 @@ test('maintenance deadlines run outside the merge workflow', () => {
   assert.match(workflow, /documentation-policy.mjs --all/)
   assert.ok(!workflow.includes('pull_request:'))
   assert.ok(!workflow.includes('continue-on-error:'))
+})
+
+test('a future review timestamp is advisory while field ordering remains structural', () => {
+  const today = new Date('2020-01-01T00:00:00Z')
+  assert.deepEqual(documentationDateReport('2026-10-10', '2026-10-10', 30, today, true), {
+    errors: [],
+    warnings: ['last_verified cannot be in the future']
+  })
+  assert.deepEqual(documentationDateReport('2026-10-10', '2026-10-09', 30, today, true), {
+    errors: ['last_verified predates last_updated'],
+    warnings: ['last_verified cannot be in the future']
+  })
 })

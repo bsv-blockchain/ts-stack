@@ -2,6 +2,10 @@ import { GraphNode, OverlayGASPStorage } from '../GASP/OverlayGASPStorage'
 import { Transaction, MerklePath, Script, UnlockingScript } from '@bsv/sdk'
 import { GASPNode } from '@bsv/gasp'
 
+function spend(sourceTransaction: Transaction, sourceOutputIndex: number) {
+  return { sourceTransaction, sourceOutputIndex, unlockingScript: new UnlockingScript() }
+}
+
 describe('OverlayGASPStorage', () => {
   let overlayStorage: OverlayGASPStorage
   let mockEngine: any
@@ -336,6 +340,82 @@ describe('OverlayGASPStorage', () => {
   })
 
   describe('hydrateGASPNode', () => {
+    it('requires an explicit historical port, pins it and leaves the ordinary read path unchanged', async () => {
+      expect(
+        () =>
+          new OverlayGASPStorage('test-topic', mockEngine, undefined, undefined, {
+            historicalOutputs: true
+          })
+      ).toThrow('historical output reader unavailable')
+      const tx = new Transaction(
+          1,
+          [],
+          [{ satoshis: 1, lockingScript: Script.fromASM('OP_TRUE') }],
+          0
+        ),
+        txid = tx.id('hex'),
+        owner = mockEngine.storage,
+        read = jest.fn(async function (this: unknown) {
+          expect(this).toBe(owner)
+          return { txid, outputIndex: 0, topic: 'test-topic', spent: true, beef: tx.toBEEF() }
+        })
+      owner.findHistoricalOutput = read
+      const history = new OverlayGASPStorage('test-topic', mockEngine, undefined, undefined, {
+        historicalOutputs: true
+      })
+      await expect(history.hydrateGASPNode(`${txid}.0`, txid, 0, true)).resolves.toEqual({
+        graphID: `${txid}.0`,
+        outputIndex: 0,
+        rawTx: tx.toHex()
+      })
+      expect(read).toHaveBeenCalledWith(txid, 0, 'test-topic', true)
+      expect(owner.findOutput).not.toHaveBeenCalled()
+      // Merely supplying a historical method never opts an ordinary reader in.
+      await expect(overlayStorage.hydrateGASPNode(`${txid}.0`, txid, 0, true)).rejects.toThrow(
+        'No matching output'
+      )
+      expect(read).toHaveBeenCalledTimes(1)
+      owner.findHistoricalOutput = jest.fn()
+      await expect(history.hydrateGASPNode(`${txid}.0`, txid, 0, true)).rejects.toThrow(
+        'reader changed'
+      )
+      owner.findHistoricalOutput = read
+      mockEngine.storage = { ...owner }
+      await expect(history.hydrateGASPNode(`${txid}.0`, txid, 0, true)).rejects.toThrow(
+        'reader changed'
+      )
+    })
+
+    it.each(['missing', 'topic', 'raw', 'index'])(
+      'retains binding checks on the historical %s cut',
+      async cut => {
+        const tx = new Transaction(
+            1,
+            [],
+            [{ satoshis: 1, lockingScript: Script.fromASM('OP_TRUE') }],
+            0
+          ),
+          txid = cut === 'raw' ? '88'.repeat(32) : tx.id('hex'),
+          index = cut === 'index' ? 1 : 0
+        mockEngine.storage.findHistoricalOutput = jest.fn(async () =>
+          cut === 'missing'
+            ? null
+            : {
+                txid,
+                outputIndex: index,
+                topic: cut === 'topic' ? 'wrong-topic' : 'test-topic',
+                beef: tx.toBEEF()
+              }
+        )
+        const history = new OverlayGASPStorage('test-topic', mockEngine, undefined, undefined, {
+          historicalOutputs: true
+        })
+        await expect(
+          history.hydrateGASPNode(`${txid}.${index}`, txid, index, true)
+        ).rejects.toThrow()
+        expect(mockEngine.storage.findOutput).not.toHaveBeenCalled()
+      }
+    )
     it('should throw an error if no output is found', async () => {
       const txid = '11'.repeat(32)
       await expect(overlayStorage.hydrateGASPNode(`${txid}.0`, txid, 0, false)).rejects.toThrow(
@@ -529,6 +609,31 @@ describe('OverlayGASPStorage', () => {
       jest.restoreAllMocks()
     })
 
+    it('verifies the graph anchor with the engine script verifier', async () => {
+      overlayStorage.temporaryGraphNodeRefs[rootGraphID] = rootNode
+      const verify = jest.fn().mockResolvedValue(true)
+      const rootTx = { inputs: [], outputs: [{}], id: jest.fn().mockReturnValue('root-txid') }
+      jest
+        .spyOn(Transaction, 'fromBEEF')
+        .mockReturnValueOnce({ verify } as unknown as Transaction)
+        .mockReturnValueOnce(rootTx as unknown as Transaction)
+      jest.spyOn(overlayStorage as any, 'getBEEFForNode').mockReturnValue([9])
+      jest.spyOn(overlayStorage as any, 'computeOrderedBEEFsForGraph').mockReturnValue([[2]])
+      mockEngine.managers['test-topic'] = {
+        identifyAdmissibleOutputs: jest.fn().mockResolvedValue({ outputsToAdmit: [0], coinsToRetain: [] })
+      }
+      mockEngine.chainTracker = { name: 'test-chain-tracker' }
+      const scriptVerifier = { verifyScripts: jest.fn() }
+      mockEngine.scriptVerifier = scriptVerifier
+      try {
+        await expect(overlayStorage.validateGraphAnchor(rootGraphID)).resolves.toBeUndefined()
+      } finally {
+        delete mockEngine.scriptVerifier
+      }
+
+      expect(verify).toHaveBeenCalledWith(mockEngine.chainTracker, undefined, undefined, scriptVerifier)
+    })
+
     it('submits historical transactions in order with admitted previous-coin indexes', async () => {
       overlayStorage.temporaryGraphNodeRefs[rootGraphID] = rootNode
       const anchorBEEF = [9]
@@ -563,7 +668,7 @@ describe('OverlayGASPStorage', () => {
 
       await expect(overlayStorage.validateGraphAnchor(rootGraphID)).resolves.toBeUndefined()
 
-      expect(verify).toHaveBeenCalledWith(mockEngine.chainTracker)
+      expect(verify).toHaveBeenCalledWith(mockEngine.chainTracker, undefined, undefined, undefined)
       expect(identifyAdmissibleOutputs).toHaveBeenNthCalledWith(
         1,
         parentBEEF,
@@ -621,6 +726,61 @@ describe('OverlayGASPStorage', () => {
       await expect(overlayStorage.validateGraphAnchor(rootGraphID)).rejects.toThrow(
         'This graph did not result in topical admittance of the root node. Rejecting.'
       )
+    })
+
+    it('replays a transaction once when both its outputs fund the same spender', async () => {
+      const output = (satoshis: number) => ({ satoshis, lockingScript: Script.fromASM('OP_TRUE') })
+      const funding = [1, 2].map(lockTime => new Transaction(1, [], [output(5)], lockTime))
+      const parent = new Transaction(
+        1,
+        funding.map(tx => spend(tx, 0)),
+        [output(4), output(4)],
+        0
+      )
+      const tip = new Transaction(1, [spend(parent, 0), spend(parent, 1)], [output(7)], 0)
+      const graphID = `${tip.id('hex')}.0`
+      const node = (tx: Transaction, outputIndex: number) => ({
+        graphID,
+        rawTx: tx.toHex(),
+        outputIndex,
+        proof: tx.merklePath?.toHex()
+      })
+      await overlayStorage.appendToGraph(node(tip, 0))
+      for (const [index, tx] of funding.entries()) {
+        tx.merklePath = new MerklePath(100 + index, [
+          [{ offset: 0, hash: tx.id('hex'), txid: true }]
+        ])
+        await overlayStorage.appendToGraph(node(parent, index), graphID)
+        // Each output node carries a different part of the parent's history.
+        await overlayStorage.appendToGraph(node(tx, 0), `${parent.id('hex')}.${index}`)
+      }
+      mockEngine.chainTracker = {
+        currentHeight: async () => 300,
+        isValidRootForHeight: async (root: string, height: number) =>
+          root === funding[height - 100]?.id('hex')
+      }
+      const admitted: string[] = []
+      const admittedInputs: number[][] = []
+      const submitted: string[] = []
+      mockEngine.managers['test-topic'] = {
+        identifyAdmissibleOutputs: async (beef: number[], previousCoins: number[]) => {
+          const tx = Transaction.fromBEEF(beef)
+          admitted.push(tx.id('hex'))
+          admittedInputs.push(previousCoins)
+          return { outputsToAdmit: tx.outputs.map((_, index) => index), coinsToRetain: [] }
+        }
+      }
+      mockEngine.submit = async ({ beef }: { beef: number[] }) => {
+        submitted.push(Transaction.fromBEEF(beef).id('hex'))
+      }
+
+      await overlayStorage.validateGraphAnchor(graphID)
+      await overlayStorage.finalizeGraph(graphID)
+
+      expect(admitted.slice(0, 2).sort()).toEqual(funding.map(tx => tx.id('hex')).sort())
+      expect(admitted.slice(2)).toEqual([parent.id('hex'), tip.id('hex')])
+      expect(admittedInputs).toEqual([[], [], [0, 1], [0, 1]])
+      expect(submitted).toEqual(admitted)
     })
 
     it('rejects conflicting spends within one historical graph', async () => {
@@ -702,6 +862,33 @@ describe('OverlayGASPStorage', () => {
   })
 
   describe('finalizeGraph', () => {
+    it('submits a proven input first when its other output was fetched on a separate branch', async () => {
+      const output = { satoshis: 1, lockingScript: Script.fromASM('OP_TRUE') }
+      const funding = new Transaction(1, [], [output, output], 0)
+      const parent = new Transaction(1, [spend(funding, 0)], [output], 0)
+      const tip = new Transaction(1, [spend(parent, 0), spend(funding, 1)], [output], 0)
+      const graphID = `${tip.id('hex')}.0`
+      await overlayStorage.appendToGraph({ graphID, rawTx: tip.toHex(), outputIndex: 0 })
+      for (const [tx, outputIndex, height] of [
+        [parent, 0, 101],
+        [funding, 1, 100]
+      ] as const) {
+        const proof = new MerklePath(height, [[{ offset: 0, hash: tx.id('hex'), txid: true }]])
+        await overlayStorage.appendToGraph(
+          { graphID, rawTx: tx.toHex(), outputIndex, proof: proof.toHex() },
+          graphID
+        )
+      }
+      const submitted: string[] = []
+      mockEngine.submit = async ({ beef }: { beef: number[] }) => {
+        submitted.push(Transaction.fromBEEF(beef).id('hex'))
+      }
+
+      await overlayStorage.finalizeGraph(graphID)
+
+      expect(submitted).toEqual([funding.id('hex'), parent.id('hex'), tip.id('hex')])
+    })
+
     it('releases temporary graph state after successful finalization', async () => {
       const graphID = '11'.repeat(32) + '.0'
       const root: GraphNode = {
