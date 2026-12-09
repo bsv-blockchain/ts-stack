@@ -324,7 +324,8 @@ server.configureChaintracks('https://arcade-v2-us-1.bsvblockchain.tech', {
   `BsvBroadcasterMerkleProof` and `BsvBroadcasterProvider.ts`. The provider name
   reported in broadcast results (`Arcade`), the `arcade*` instance fields, the
   public `arcade-*` hostnames and the `ARCADE_*` environment variables used in
-  these examples are unchanged.
+  these examples are unchanged. The old config and proof types remain interfaces
+  on the `ArcadeProvider.ts` import path, including support for module augmentation.
 - `configureArcApiKey` registers the standard Arc broadcaster as fallback.
 - `configureArcCallbackToken` is required to enable `/arc-ingest`; inbound
   callbacks must present the expected token as `Authorization: Bearer ...` or

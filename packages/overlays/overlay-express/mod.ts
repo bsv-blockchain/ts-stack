@@ -43,11 +43,10 @@ export {
   ArcadeProvider,
   BsvBroadcasterProvider,
   isTerminalArcStatus,
-  type ArcadeMerkleProof,
-  type ArcadeProviderConfig,
   type BsvBroadcasterMerkleProof,
   type BsvBroadcasterProviderConfig
 } from './src/BsvBroadcasterProvider.js'
+export { type ArcadeMerkleProof, type ArcadeProviderConfig } from './src/ArcadeProvider.js'
 export { ProviderChainBroadcaster, type NamedBroadcaster } from './src/ProviderChainBroadcaster.js'
 export {
   ChaintracksProvider,

@@ -1,5 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals'
 import * as mod from '../../mod.js'
+import type { ArcadeProviderConfig as RootArcadeProviderConfig } from '../../mod.js'
 import OverlayExpress from '../OverlayExpress.js'
 import {
   ArcadeProvider,
@@ -8,6 +9,16 @@ import {
   type ArcadeProviderConfig,
   type BsvBroadcasterMerkleProof
 } from '../ArcadeProvider.js'
+
+declare module '../ArcadeProvider.js' {
+  interface ArcadeProviderConfig {
+    legacyExtension?: string
+  }
+
+  interface ArcadeMerkleProof {
+    legacyProofExtension?: string
+  }
+}
 
 /**
  * Arcade was renamed to BSV Broadcaster. ArcadeProvider, its types, the `ArcadeProvider.ts`
@@ -31,8 +42,11 @@ describe('deprecated Arcade aliases', () => {
     )
     const config: ArcadeProviderConfig = {
       apiKey: 'secret',
+      legacyExtension: 'compatible',
       fetch: fetcher as unknown as typeof fetch
     }
+    const rootConfig: RootArcadeProviderConfig = { legacyExtension: 'compatible' }
+    expect(rootConfig.legacyExtension).toBe('compatible')
     const provider: ArcadeProvider = new ArcadeProvider('https://arcade.example/', config)
 
     expect(provider).toBeInstanceOf(BsvBroadcasterProvider)

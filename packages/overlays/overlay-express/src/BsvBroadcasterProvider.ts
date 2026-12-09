@@ -446,6 +446,6 @@ export const ArcadeProvider = BsvBroadcasterProvider
 /** @deprecated Use BsvBroadcasterProvider. Arcade was renamed to BSV Broadcaster. */
 export type ArcadeProvider = BsvBroadcasterProvider
 /** @deprecated Use BsvBroadcasterProviderConfig. Arcade was renamed to BSV Broadcaster. */
-export type ArcadeProviderConfig = BsvBroadcasterProviderConfig
+export interface ArcadeProviderConfig extends BsvBroadcasterProviderConfig {}
 /** @deprecated Use BsvBroadcasterMerkleProof. Arcade was renamed to BSV Broadcaster. */
-export type ArcadeMerkleProof = BsvBroadcasterMerkleProof
+export interface ArcadeMerkleProof extends BsvBroadcasterMerkleProof {}
