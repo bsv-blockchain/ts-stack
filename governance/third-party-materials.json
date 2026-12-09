@@ -3,8 +3,8 @@
   "lastReviewed": "2026-08-27",
   "owner": "ts-stack-maintainers",
   "policy": {
-    "firstPartyLicense": "LicenseRef-Open-BSV-License-6",
-    "canonicalLicenseFile": "LICENSE.txt",
+    "firstPartyLicense": "Apache-2.0",
+    "canonicalLicenseFile": "LICENSE",
     "noticeFile": "THIRD_PARTY_NOTICES.md",
     "licensesDirectory": "LICENSES",
     "releaseRequiresAllClearances": true,
@@ -26,7 +26,7 @@
     {
       "id": "docs-site-bundled-materials",
       "path": "governance/docs-site-bundled-materials.json",
-      "sha256": "afe1bacd45b0bda408a1db3b19e1783805071938023d384a7ad1b071a0808e4a"
+      "sha256": "f3797c28e5c262850c665500d5fccb226620e2b923419bb632a1e10062d60239"
     },
     {
       "id": "license-continuity",
@@ -79,7 +79,7 @@
       "id": "bdk-1.2.2",
       "path": "LICENSES/bdk-1.2.2.txt",
       "sha256": "f60e7b9abd7deb2b9ba55923ceaa190cecd06a8effa111a148175a3bc6d22d47",
-      "source": "https://github.com/bitcoin-sv/bdk/blob/6d1e8092e8a9917d2544cddc9e20c6dc38242d93/LICENCE.txt"
+      "source": "https://github.com/bitcoin-sv/bdk/blob/1031c948c0043de322fc817cd35bcc6ff67d8421/LICENCE.txt"
     },
     {
       "id": "bitcoin-sv-879fc8b4",
@@ -509,33 +509,33 @@
     {
       "id": "bdk-wasm",
       "name": "Bitcoin Development Kit (BDK)",
-      "version": "1.2.2 at 6d1e8092e8a9917d2544cddc9e20c6dc38242d93",
+      "version": "1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix 1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9",
       "licenseExpression": "LicenseRef-Open-BSV-License-Legacy AND MIT",
       "licenseText": "bdk-1.2.2",
       "copyright": ["Copyright holders listed in the accompanying BDK license"],
-      "source": "https://github.com/bitcoin-sv/bdk/tree/6d1e8092e8a9917d2544cddc9e20c6dc38242d93",
+      "source": "https://github.com/ty-everett/bdk/tree/1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9",
       "incorporation": "compiled into bundled JavaScript and WebAssembly",
       "paths": ["packages/verifast/src/wasm"]
     },
     {
       "id": "bitcoin-sv-wasm",
       "name": "bitcoin-sv node",
-      "version": "879fc8b42168dd0e608dafd51b39c6dabad37d4d",
+      "version": "6504a3aff65ba97c0f6c80962b033e35ecbfed4b",
       "licenseExpression": "LicenseRef-Open-BSV-License-5 AND MIT",
       "licenseText": "bitcoin-sv-879fc8b4",
       "copyright": ["Copyright holders listed in the accompanying bitcoin-sv license"],
-      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d",
+      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b",
       "incorporation": "compiled into bundled WebAssembly",
       "paths": ["packages/verifast/src/wasm"]
     },
     {
       "id": "libsecp256k1-wasm",
       "name": "libsecp256k1",
-      "version": "bitcoin-sv vendored snapshot at 879fc8b42168dd0e608dafd51b39c6dabad37d4d",
+      "version": "bitcoin-sv vendored snapshot at 6504a3aff65ba97c0f6c80962b033e35ecbfed4b",
       "licenseExpression": "MIT",
       "licenseText": "libsecp256k1-MIT",
       "copyright": ["Copyright (c) 2013 Pieter Wuille"],
-      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d/src/secp256k1",
+      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b/src/secp256k1",
       "incorporation": "compiled into bundled WebAssembly",
       "paths": ["packages/verifast/src/wasm"]
     },
@@ -807,6 +807,11 @@
       "reason": "The deployable browser bundle incorporates @bsv/sdk and must carry its scoped notice archive."
     },
     {
+      "path": "apps/output-knowledge-reference",
+      "inherits": "packages/sdk",
+      "reason": "The deployable browser bundle incorporates @bsv/sdk and must carry its scoped notice archive."
+    },
+    {
       "path": "packages/messaging/authsocket-client",
       "packageName": "@bsv/authsocket-client",
       "inherits": "packages/sdk",
@@ -963,6 +968,17 @@
     },
     {
       "path": "infra/wallet-infra",
+      "materials": "all",
+      "reason": "container distribution notice bundle"
+    },
+    {
+      "path": "packages/application/output-knowledge",
+      "packageName": "@bsv/output-knowledge",
+      "materials": [],
+      "reason": "New first-party implementation with peer dependencies but no incorporated third-party source; retain an explicit scoped notice."
+    },
+    {
+      "path": "infra/webrtpay-relay",
       "materials": "all",
       "reason": "container distribution notice bundle"
     }

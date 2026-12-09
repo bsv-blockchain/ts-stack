@@ -7,7 +7,11 @@ import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { createCommandRunner } from './lib/command-runner.mjs'
-import { governedWorkspacePackages, workspaceRuntimeClosure } from './lib/workspace-packages.mjs'
+import {
+  governedWorkspacePackages,
+  reactHostDependencies,
+  workspaceRuntimeClosure
+} from './lib/workspace-packages.mjs'
 import { expectedThirdPartyFilesForPackage } from './third-party-license-policy.mjs'
 
 export { workspaceRuntimeClosure }
@@ -61,7 +65,9 @@ function isDeclarationFile(file) {
 function requiredFileErrors(files, packageName) {
   const requiredFiles = [
     'package.json',
-    'LICENSE.txt',
+    'LICENSE',
+    'NOTICE',
+    'PATENTS',
     ...expectedThirdPartyFilesForPackage(packageName)
   ]
   return requiredFiles.flatMap(requiredFile =>
@@ -552,6 +558,21 @@ function packageSpecifier(packageName, subpath) {
   return subpath === '.' ? packageName : `${packageName}/${subpath.slice(2)}`
 }
 
+// Resolve every specifier and report each failure, exiting non-zero if any fail.
+export function resolutionProbe(resolver, specifiers) {
+  return [
+    `const resolve = ${resolver}`,
+    `const failures = []`,
+    `for (const specifier of ${JSON.stringify(specifiers)}) {`,
+    `  try { resolve(specifier) } catch (error) { failures.push(\`\${specifier}: \${error.message}\`) }`,
+    `}`,
+    `if (failures.length > 0) {`,
+    String.raw`  console.error(failures.join('\n'))`,
+    `  process.exit(1)`,
+    `}`
+  ].join('\n')
+}
+
 async function checkConsumer({
   tarballPath,
   manifest,
@@ -580,6 +601,9 @@ async function checkConsumer({
         '--package-lock=false',
         '--omit=dev',
         tarballPath,
+        ...reactHostDependencies(manifest).filter(
+          dependency => !consumerDependencies.includes(dependency.split('@')[0])
+        ),
         ...consumerDependencies,
         ...localConsumerDependencyTarballs
       ],
@@ -609,24 +633,37 @@ async function checkConsumer({
         )
       }
     }
-    for (const subpath of publicEntrypoints) {
-      const specifier = packageSpecifier(manifest.name, subpath)
-      if (modes.includes('esm')) {
-        await run(
-          'node',
-          [
-            '--input-type=module',
-            '--eval',
-            `await import.meta.resolve(${JSON.stringify(specifier)})`
-          ],
-          { cwd: consumerDirectory }
-        )
-      }
-      if (modes.includes('cjs') && !esmOnlyEntrypoints.includes(subpath)) {
-        await run('node', ['--eval', `require.resolve(${JSON.stringify(specifier)})`], {
-          cwd: consumerDirectory
-        })
-      }
+    // Resolution runs no package code, so one process per module system checks
+    // every public entrypoint; a process per entrypoint cost about two minutes
+    // for the SDK's 459 entrypoints.
+    if (modes.includes('esm')) {
+      await run(
+        'node',
+        [
+          '--input-type=module',
+          '--eval',
+          resolutionProbe(
+            'specifier => import.meta.resolve(specifier)',
+            publicEntrypoints.map(subpath => packageSpecifier(manifest.name, subpath))
+          )
+        ],
+        { cwd: consumerDirectory }
+      )
+    }
+    if (modes.includes('cjs')) {
+      await run(
+        'node',
+        [
+          '--eval',
+          resolutionProbe(
+            'specifier => require.resolve(specifier)',
+            publicEntrypoints
+              .filter(subpath => !esmOnlyEntrypoints.includes(subpath))
+              .map(subpath => packageSpecifier(manifest.name, subpath))
+          )
+        ],
+        { cwd: consumerDirectory }
+      )
     }
     await checkInstalledBin(consumerDirectory, manifest, binName, binArguments)
   } finally {

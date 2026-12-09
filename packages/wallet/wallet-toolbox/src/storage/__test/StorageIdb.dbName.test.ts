@@ -29,6 +29,22 @@ describe('StorageIdb database name', () => {
   test('refuses a blank name instead of opening an unnamed database', () => {
     expect(() => new StorageIdb(options(''))).toThrow('dbName')
     expect(() => new StorageIdb(options('  '))).toThrow('dbName')
+    expect(() => new StorageIdb(options('named '))).toThrow('dbName')
+    expect(() => new StorageIdb(options(' named'))).toThrow('dbName')
+  })
+
+  test('keeps custom packed storage apart from the regular database', () => {
+    expect(new StorageIdb({ ...options('named'), packed: {} }).dbName).toBe('named-packed-v1')
+    expect(new StorageIdb(options('named')).dbName).toBe('named')
+    expect(new StorageIdb({ ...options(), packed: {} }).dbName).toBe('wallet-toolbox-testnet-packed-v1')
+  })
+
+  test('does not alter the fixed isolated restore namespace', () => {
+    const isolatedRestore = { profileId: 'a'.repeat(32) }
+    expect(new StorageIdb({ ...options(), packed: {}, isolatedRestore }).dbName).toBe(
+      `wallet-toolbox-testnet-restore-v1-${isolatedRestore.profileId}`
+    )
+    expect(() => new StorageIdb({ ...options('named'), packed: {}, isolatedRestore })).toThrow('dbName')
   })
 
   test('named stores keep their users apart', async () => {

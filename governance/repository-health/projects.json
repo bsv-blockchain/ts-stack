@@ -256,6 +256,24 @@
       "requiresReadme": true,
       "requiresLicenseFile": true
     },
+    "legacy-browser-library": {
+      "description": "Published browser library that preserves its established deep imports and unrestricted Node engine field",
+      "requiredScripts": [
+        "build",
+        "format:check",
+        "lint",
+        "pack:check",
+        "test",
+        "test:browser",
+        "test:coverage",
+        "typecheck"
+      ],
+      "requiresExports": false,
+      "requiresNodeEngine": false,
+      "requiresTypes": true,
+      "requiresReadme": true,
+      "requiresLicenseFile": true
+    },
     "react-native-library": {
       "description": "Published React Native/mobile library",
       "requiredScripts": [
@@ -332,6 +350,11 @@
       "description": "Private examples or test applications",
       "requiredScripts": ["build", "format:check", "lint", "test", "typecheck"],
       "requiresReadme": true
+    },
+    "deployment-project": {
+      "description": "Private development entry point for a browser application published as an image",
+      "requiredScripts": ["format:check", "start"],
+      "requiresReadme": true
     }
   },
   "projects": [
@@ -348,6 +371,16 @@
     {
       "path": "apps/lch-reference",
       "name": "lch-reference-app",
+      "owner": "ts-stack-maintainers",
+      "area": "examples",
+      "profile": "examples",
+      "criticality": "tier-2",
+      "runtimeTargets": ["browser", "node"],
+      "release": "none"
+    },
+    {
+      "path": "apps/output-knowledge-reference",
+      "name": "output-knowledge-reference-app",
       "owner": "ts-stack-maintainers",
       "area": "examples",
       "profile": "examples",
@@ -507,6 +540,17 @@
       "release": "npm-oidc"
     },
     {
+      "path": "packages/messaging/group-messaging",
+      "name": "@bsv/group-messaging",
+      "owner": "ts-stack-maintainers",
+      "area": "messaging",
+      "profile": "node-library",
+      "consumerProfiles": ["node-cjs", "node-esm"],
+      "criticality": "tier-2",
+      "runtimeTargets": ["node"],
+      "release": "npm-oidc"
+    },
+    {
       "path": "packages/messaging/message-box-client",
       "name": "@bsv/message-box-client",
       "owner": "ts-stack-maintainers",
@@ -539,6 +583,17 @@
       "criticality": "tier-3",
       "runtimeTargets": ["browser", "node"],
       "release": "none"
+    },
+    {
+      "path": "packages/messaging/webrtpay",
+      "name": "@bsv/webrtpay",
+      "owner": "ts-stack-maintainers",
+      "area": "messaging",
+      "profile": "browser-library",
+      "consumerProfiles": ["browser-bundler", "browser-esm", "cli", "node-esm"],
+      "criticality": "tier-1",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc"
     },
     {
       "path": "packages/middleware/402-pay",
@@ -619,6 +674,17 @@
       "criticality": "tier-1",
       "runtimeTargets": ["node"],
       "release": "none"
+    },
+    {
+      "path": "packages/overlays/eqc",
+      "name": "@bsv/eqc",
+      "owner": "ts-stack-maintainers",
+      "area": "overlays",
+      "profile": "browser-library",
+      "consumerProfiles": ["browser-bundler", "browser-esm", "node-cjs", "node-esm"],
+      "criticality": "tier-1",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc"
     },
     {
       "path": "packages/overlays/gasp-core",
@@ -706,6 +772,142 @@
       "release": "npm-oidc"
     },
     {
+      "path": "packages/ui/amountinator-react",
+      "name": "@bsv/amountinator-react",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "legacy-browser-library",
+      "criticality": "tier-2",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc",
+      "consumerProfiles": ["browser-bundler", "node-cjs"]
+    },
+    {
+      "path": "packages/ui/brc100-ui-react",
+      "name": "@bsv/brc100-ui-react-components",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "browser-library",
+      "criticality": "tier-2",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc",
+      "consumerProfiles": ["browser-bundler", "node-cjs"]
+    },
+    {
+      "path": "packages/ui/btms-frontend",
+      "name": "@bsv/btms-frontend",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "examples",
+      "criticality": "tier-3",
+      "runtimeTargets": ["browser"],
+      "release": "none"
+    },
+    {
+      "path": "packages/ui/btms-permission-module-ui",
+      "name": "@bsv/btms-permission-module-ui",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "browser-library",
+      "criticality": "tier-2",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc",
+      "consumerProfiles": ["browser-bundler", "node-cjs", "node-esm"]
+    },
+    {
+      "path": "packages/ui/identity-react",
+      "name": "@bsv/identity-react",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "browser-library",
+      "criticality": "tier-2",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc",
+      "consumerProfiles": ["browser-bundler", "node-esm"]
+    },
+    {
+      "path": "packages/ui/metanet-apps",
+      "name": "metanet-apps",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "browser-library",
+      "criticality": "tier-2",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc",
+      "consumerProfiles": ["browser-bundler", "node-cjs", "node-esm"]
+    },
+    {
+      "path": "packages/ui/registrant/frontend",
+      "name": "registrant",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "examples",
+      "criticality": "tier-3",
+      "runtimeTargets": ["browser"],
+      "release": "none"
+    },
+    {
+      "path": "packages/ui/uhrp-react",
+      "name": "@bsv/uhrp-react",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "browser-library",
+      "criticality": "tier-2",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc",
+      "consumerProfiles": ["browser-bundler", "node-cjs"]
+    },
+    {
+      "path": "packages/ui/uhrp-react/example",
+      "name": "uhrp-react-example",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "examples",
+      "criticality": "tier-3",
+      "runtimeTargets": ["browser"],
+      "release": "none"
+    },
+    {
+      "path": "packages/ui/uhrp-ui",
+      "name": "@bsv/uhrp-ui",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "deployment-project",
+      "criticality": "tier-3",
+      "runtimeTargets": ["browser"],
+      "release": "none"
+    },
+    {
+      "path": "packages/ui/uhrp-ui/frontend",
+      "name": "uhrp-example-ui",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "examples",
+      "criticality": "tier-3",
+      "runtimeTargets": ["browser"],
+      "release": "none"
+    },
+    {
+      "path": "packages/ui/wui",
+      "name": "@bsv/wui",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "deployment-project",
+      "criticality": "tier-3",
+      "runtimeTargets": ["browser"],
+      "release": "none"
+    },
+    {
+      "path": "packages/ui/wui/frontend",
+      "name": "@bsv/wui-frontend",
+      "owner": "ts-stack-maintainers",
+      "area": "ui",
+      "profile": "examples",
+      "criticality": "tier-3",
+      "runtimeTargets": ["browser"],
+      "release": "none"
+    },
+    {
       "path": "packages/wallet/btms",
       "name": "@bsv/btms",
       "owner": "ts-stack-maintainers",
@@ -728,8 +930,30 @@
       "release": "npm-oidc"
     },
     {
+      "path": "packages/wallet/color-permission-module",
+      "name": "@bsv/color-permission-module",
+      "owner": "ts-stack-maintainers",
+      "area": "wallet",
+      "profile": "browser-library",
+      "consumerProfiles": ["browser-bundler", "browser-esm", "node-esm"],
+      "criticality": "tier-1",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc"
+    },
+    {
       "path": "packages/wallet/ecpm-permission-module",
       "name": "@bsv/ecpm-permission-module",
+      "owner": "ts-stack-maintainers",
+      "area": "wallet",
+      "profile": "browser-library",
+      "consumerProfiles": ["browser-bundler", "browser-esm", "node-esm"],
+      "criticality": "tier-1",
+      "runtimeTargets": ["browser", "node"],
+      "release": "npm-oidc"
+    },
+    {
+      "path": "packages/wallet/sigma-permission-module",
+      "name": "@bsv/sigma-permission-module",
       "owner": "ts-stack-maintainers",
       "area": "wallet",
       "profile": "browser-library",
@@ -795,6 +1019,17 @@
       "consumerProfiles": ["react-native-metro"],
       "criticality": "tier-1",
       "runtimeTargets": ["react-native"],
+      "release": "npm-oidc"
+    },
+    {
+      "path": "packages/application/output-knowledge",
+      "name": "@bsv/output-knowledge",
+      "owner": "ts-stack-maintainers",
+      "area": "application",
+      "profile": "browser-library",
+      "consumerProfiles": ["browser-bundler", "browser-esm", "node-esm"],
+      "criticality": "tier-1",
+      "runtimeTargets": ["browser", "node"],
       "release": "npm-oidc"
     }
   ]

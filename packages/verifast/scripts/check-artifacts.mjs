@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
 const expected = new Map([
-  ['bdk-core.mjs', 'ed62862f3f35a8c010b96bc8a8f24397d96901e1679757d99d77ce7a55291692'],
-  ['bdk-core.wasm', '35bb36ee9732ff0432ca3b194f69b132aa4d555ba81fc28c6d922b38cd914189'],
-  ['bdk-core.browser.mjs', 'a4e40bf259a4f22582c5e03af17a72b601f4dec5e922def3399eb1b4a1687018'],
-  ['bdk-core.umd.js', '38f4e152490b43ae16cf60bb592602a761518a3f772e6072c80327dcd8813a77'],
-  ['bdk-core.umd.wasm', 'a840c115b4f9297d33423712983ee95e294adf1056a946dd27c94f93253ceb75']
+  ['bdk-core.mjs', '4aa385c0ee5759c92cc00b2f10a2cb6b047bc4b27d2d0013539a281388fef92e'],
+  ['bdk-core.wasm', 'baf12858d1f2286085a9c1053e65347f8f7e25e5d00ffe0ebf34ce232a006b1c'],
+  ['bdk-core.browser.mjs', '9a0f67471f91fb1a11face22b062899ff1f8e3be2d7a0ea7fbf3392928487fb9'],
+  ['bdk-core.umd.js', '1d06845278af686feb19f56a4caf99f32a504d0f53beb7e47d928024eb7ef464'],
+  ['bdk-core.umd.wasm', '4c86b7b60ca7ab0d057013476d01f1fa7365fc08f2945649350d89a309693228']
 ])
 
 for (const [file, expectedHash] of expected) {

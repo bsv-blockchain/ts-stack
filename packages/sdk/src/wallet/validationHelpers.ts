@@ -1,3 +1,4 @@
+import { existingCertificateTypeBytes } from './CertificateType.js'
 /* eslint-disable @typescript-eslint/strict-boolean-expressions */
 import {
   AbortActionArgs,
@@ -475,6 +476,18 @@ function validateDecodedBase64Length(
   }
 }
 
+/** Validate an existing certificate reference without weakening new issuance. */
+export function validateExistingCertificateType(value: string, name: string): string {
+  try {
+    // Preserve reference-argument normalization without rewriting signed types.
+    if (typeof value === 'string') value = value.trim()
+    existingCertificateTypeBytes(value)
+    return value
+  } catch {
+    throw new WERR_INVALID_PARAMETER(name, 'canonical base64 encoding 1 to 128 bytes')
+  }
+}
+
 /**
  * Validate a Base64 string (structure and decoded size).
  *
@@ -579,6 +592,8 @@ export interface ValidCreateActionInput {
  *
  * Ensures either unlockingScript or unlockingScriptLength is provided and consistent,
  * validates outpoint, description length, and sequence number.
+ * A supplied or derived unlockingScriptLength must be a positive integer (at least 1).
+ * An empty unlockingScript is refused as a hexadecimal string before that length check.
  *
  * @param i - CreateActionInput to validate
  * @returns ValidCreateActionInput
@@ -595,7 +610,7 @@ export function validateCreateActionInput(i: CreateActionInput): ValidCreateActi
   const unlockingScript = validateOptionalHexString(i.unlockingScript, 'unlockingScript')
   const unlockingScriptLength =
     i.unlockingScriptLength ?? (unlockingScript == null ? 0 : unlockingScript.length / 2)
-  validateInteger(unlockingScriptLength, 'unlockingScriptLength', undefined, 0)
+  validateInteger(unlockingScriptLength, 'unlockingScriptLength', undefined, 1)
   if (unlockingScript && unlockingScriptLength !== unlockingScript.length / 2) {
     throw new WERR_INVALID_PARAMETER(
       'unlockingScriptLength',
@@ -1155,7 +1170,7 @@ export function validateRelinquishCertificateArgs(
 ): ValidRelinquishCertificateArgs {
   validateRecord(args, 'args')
   const vargs: ValidRelinquishCertificateArgs = {
-    type: validateBase64String(args.type, 'type', 32, 32),
+    type: validateExistingCertificateType(args.type, 'type'),
     serialNumber: validateBase64String(args.serialNumber, 'serialNumber', 32, 32),
     certifier: validatePublicKey(args.certifier, 'certifier')
   }
@@ -1195,7 +1210,7 @@ export function validateListCertificatesArgs(
     certifiers: validateArray(args.certifiers, 'certifiers').map(c =>
       validatePublicKey(c, 'certifiers')
     ),
-    types: validateArray(args.types, 'types').map(t => validateBase64String(t, 'types', 32, 32)),
+    types: validateArray(args.types, 'types').map(t => validateExistingCertificateType(t, 'types')),
     limit: validateInteger(args.limit, 'limit', 10, 1, 10000),
     offset: validateInteger(args.offset, 'offset', 0, 0),
     privileged: defaultFalse(args.privileged, 'privileged'),
@@ -1480,7 +1495,10 @@ export function validateProveCertificateArgs(
   }
 
   const vargs: ValidProveCertificateArgs = {
-    type: validateOptionalBase64String(args.certificate.type, 'certificate.type', 32, 32),
+    type:
+      args.certificate.type === undefined
+        ? undefined
+        : validateExistingCertificateType(args.certificate.type, 'certificate.type'),
     serialNumber: validateOptionalBase64String(
       args.certificate.serialNumber,
       'certificate.serialNumber',

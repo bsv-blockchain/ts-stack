@@ -1,4 +1,6 @@
-import { AuthId } from '../../sdk/WalletStorage.interfaces'
+import { awaitFromSync } from '../../utility/promiseFromSync'
+import type { StorageActiveWrite, StorageWriterAdmission } from '../StorageActiveWrite'
+import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, WERR_UTXO_REVIEW_INCONCLUSIVE } from '../../sdk/WERR_errors'
 import {
   classifyOutputUtxo,
@@ -129,13 +131,60 @@ function auditDetails(
   })
 }
 
+/**
+ * Unknown verdicts from local preconditions: a retry cannot change them, so the
+ * second pass skips them.
+ */
+const LOCAL_PRECONDITION_PROVIDERS: ReadonlySet<string> = new Set([
+  '<script-validation-error>',
+  '<no-locking-script>',
+  '<invalid-outpoint>'
+])
+
+type ClassificationServices = ReturnType<StorageProvider['getServices']>
+
+async function classifyWithDeadline(
+  services: ClassificationServices,
+  output: TableOutput
+): Promise<OutputUtxoClassification> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  // The deadline also cancels the lookup, so an abandoned lookup starts no
+  // further requests, retries or public-rate waits behind the review.
+  const cancel = new AbortController()
+  const providerCall = classifyOutputUtxo(services, output, cancel.signal)
+  const timedClassification = new Promise<OutputUtxoClassification>(resolve => {
+    timeout = setTimeout(() => {
+      const error = new Error(`UTXO classification exceeded ${UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}ms`)
+      resolve({ verdict: 'unknown', provider: '<review-timeout>', error })
+      cancel.abort(error)
+    }, UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+  })
+  try {
+    return await Promise.race([providerCall, timedClassification])
+  } finally {
+    if (timeout != null) clearTimeout(timeout)
+    void providerCall.catch(() => undefined)
+  }
+}
+
+/**
+ * Classify every candidate in two passes. The first pass runs each lookup under
+ * {@link UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}. A candidate whose provider lookup
+ * timed out or failed (typically rate limiting: a 429, its backoff and a slow
+ * retry can outlast the deadline) is retried once in a second pass, after the
+ * first pass has drained, under the same deadline and concurrency. The second
+ * pass covers only the first pass's unknowns, so the whole review takes at most
+ * twice the single-pass bound. A retry can only replace an unknown verdict with
+ * a provider's conclusive answer; it never manufactures spent evidence. When
+ * the retry is still unknown, the first pass's status and error remain.
+ */
 async function classifyCandidates(
   storage: StorageProvider,
   outputs: TableOutput[]
 ): Promise<UtxoReviewClassification[]> {
   const services = storage.getServices()
   const candidates = outputs.filter(output => output.basketId != null)
-  return await mapWithConcurrency(candidates, UTXO_PROVIDER_MAX_CONCURRENCY, async output => {
+  const classifications = await mapWithConcurrency(candidates, UTXO_PROVIDER_MAX_CONCURRENCY, async output => {
     try {
       await storage.validateOutputScript(output)
     } catch (error: unknown) {
@@ -148,40 +197,32 @@ async function classifyCandidates(
         }
       }
     }
-    let timeout: ReturnType<typeof setTimeout> | undefined
-    const providerCall = classifyOutputUtxo(services, output)
-    const timedClassification = new Promise<OutputUtxoClassification>(resolve => {
-      timeout = setTimeout(
-        () =>
-          resolve({
-            verdict: 'unknown',
-            provider: '<review-timeout>',
-            error: new Error(`UTXO classification exceeded ${UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}ms`)
-          }),
-        UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
-      )
-    })
-    try {
-      return {
-        output,
-        status: await Promise.race([providerCall, timedClassification])
-      }
-    } finally {
-      if (timeout != null) clearTimeout(timeout)
-      void providerCall.catch(() => undefined)
-    }
+    return { output, status: await classifyWithDeadline(services, output) }
   })
+  const retryIndexes = classifications.flatMap((result, index) =>
+    result.status.verdict === 'unknown' && !LOCAL_PRECONDITION_PROVIDERS.has(result.status.provider) ? [index] : []
+  )
+  await mapWithConcurrency(retryIndexes, UTXO_PROVIDER_MAX_CONCURRENCY, async index => {
+    const { output } = classifications[index]
+    const status = await classifyWithDeadline(services, output)
+    // Keep the first pass's cause (for example, a provider's rate-limit error)
+    // unless the retry gives a conclusive answer.
+    if (status.verdict !== 'unknown') classifications[index] = { output, status }
+  })
+  return classifications
 }
 
 async function releaseConfirmedSpent(
   storage: StorageProvider,
   auth: AuthId,
   classifications: UtxoReviewClassification[],
-  releaseMode: Exclude<UtxoReviewReleaseMode, 'none'>
+  releaseMode: Exclude<UtxoReviewReleaseMode, 'none'>,
+  write?: StorageActiveWrite,
+  admission?: StorageWriterAdmission
 ): Promise<Set<number>> {
   const confirmedSpent = classifications.filter(result => result.status.verdict === 'spent')
   const releasedOutputIds = new Set<number>()
-  await storage.transaction(async trx => {
+  const release = async (trx: TrxToken): Promise<void> => {
     for (const { output } of confirmedSpent) {
       const current = await storage.findOutputById(output.outputId, trx, true)
       if (current == null || current.userId !== auth.userId) {
@@ -221,7 +262,10 @@ async function releaseConfirmedSpent(
       },
       trx
     )
-  })
+  }
+  const commit = () => awaitFromSync(() => (write == null ? storage.transaction(release) : write.transaction(release)))
+  if (admission != null && write?.prepareOutsideManager === true) await admission(commit)
+  else await commit()
   return releasedOutputIds
 }
 
@@ -236,9 +280,16 @@ export async function reviewUtxoOutputs(
   storage: StorageProvider,
   auth: AuthId,
   outputs: TableOutput[],
-  releaseMode: UtxoReviewReleaseMode = 'none'
+  releaseMode: UtxoReviewReleaseMode = 'none',
+  admission?: StorageWriterAdmission
 ): Promise<ReviewUtxoOutputsResult> {
   validateCandidates(auth, outputs)
+  // Capture the actual role before script validation or external UTXO work.
+  // Read-only reviews need no primary; old duck adapters retain their path.
+  const write =
+    releaseMode !== 'none' && typeof storage.activeWriteTransaction === 'function'
+      ? await storage.activeWriteTransaction(auth)
+      : undefined
   const classifications = await classifyCandidates(storage, outputs)
   const confirmedSpentOutputs = classifications
     .filter(result => result.status.verdict === 'spent')
@@ -263,7 +314,7 @@ export async function reviewUtxoOutputs(
   const releasedOutputIds =
     releaseMode === 'none'
       ? new Set<number>()
-      : await releaseConfirmedSpent(storage, auth, classifications, releaseMode)
+      : await releaseConfirmedSpent(storage, auth, classifications, releaseMode, write, admission)
   for (const output of confirmedSpentOutputs) {
     if (releasedOutputIds.has(output.outputId)) output.spendable = false
   }

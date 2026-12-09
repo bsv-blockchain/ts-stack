@@ -3,10 +3,10 @@ id: pkg-amountinator
 title: '@bsv/amountinator'
 kind: package
 domain: helpers
-version: '2.1.7'
+version: '2.1.11'
 source_repo: 'bsv-blockchain/ts-stack'
-last_updated: '2026-08-26'
-last_verified: '2026-08-26'
+last_updated: '2026-11-22'
+last_verified: '2026-11-22'
 review_cadence_days: 30
 npm: 'https://www.npmjs.com/package/@bsv/amountinator'
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/helpers/amountinator'
@@ -16,7 +16,7 @@ tags: [helpers, amounts, satoshis]
 
 # @bsv/amountinator
 
-This source candidate declares SDK peer `^2.1.6 || ^3.0.0`. SDK3 remains
+This source candidate declares SDK peer `^2.1.6 || ^3.0.0 || ^4.0.1`. SDK3 remains
 a coordinated proposal; see the [qualification and migration limits](../../guides/identity-did-vc-migration.md)
 before adopting it.
 
@@ -49,12 +49,12 @@ converter.dispose()
 
 - **CurrencyConverter** — Main class for conversions with auto-refresh
 - **Multi-currency support** — 15+ fiat currencies (USD, GBP, EUR, JPY, CNY, INR, etc.)
-- **Crypto conversion** — SATS ↔ BSV ↔ Fiat via USD
-- **Exchange rate caching** — Configurable auto-refresh interval (default: 5 min)
+- **Crypto conversion** — SATS ↔ BSV directly, with exchange rates for fiat
+- **Exchange rate caching** — Configurable auto-refresh interval (default: 5 min). Partial provider responses retain available currencies. Converting an unavailable currency raises an error instead of quoting it.
 - **Auto-detection** — Parse "100" (SATS), "0.1" (BSV), or "10 USD" from user input
 - **Settings integration** — Read/write preferred currency to wallet settings
 - **Formatted output** — Display string with symbol, decimals, and hover text
-- **Satoshi rounding** — `convertToSatoshis()` rounds up to ensure sufficient payment
+- **Satoshi rounding** — `convertToSatoshis()` preserves whole satoshis and rounds up fractional satoshis
 
 ## Runtime and package compatibility
 
@@ -158,3 +158,7 @@ const amount = await staticConverter.convertAmount('100')
 - [API reference (TypeDoc)](https://bsv-blockchain.github.io/ts-stack/api/amountinator/)
 - [Source on GitHub](https://github.com/bsv-blockchain/ts-stack/tree/main/packages/helpers/amountinator)
 - [npm](https://www.npmjs.com/package/@bsv/amountinator)
+
+The SDK4 peer alternative now requires `@bsv/sdk ^4.0.1` for the numeric wallet
+result and legacy wire hotfix. Existing SDK2/3 alternatives and lower bounds
+remain unchanged. No wire or data migration is required.
