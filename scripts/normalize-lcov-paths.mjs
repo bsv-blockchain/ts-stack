@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs'
-import { isAbsolute, relative } from 'node:path'
+import { isAbsolute, posix, relative } from 'node:path'
 
 const [lcovPath, sourcePrefix] = process.argv.slice(2)
 
@@ -28,20 +28,19 @@ const content = readFileSync(lcovPath, 'utf8')
 const cwd = process.cwd()
 
 const normalizePath = filePath => {
-  let normalized = slashify(filePath)
-
+  const normalized = slashify(filePath)
   if (isAbsolute(normalized)) {
     const relativePath = slashify(relative(cwd, normalized))
-    if (!relativePath.startsWith('..')) {
-      normalized = relativePath
+    if (relativePath === '..' || relativePath.startsWith('../') || isAbsolute(relativePath)) {
+      return normalized
     }
+    return relativePath
   }
-
-  if (isAbsolute(normalized) || normalized === prefix || normalized.startsWith(`${prefix}/`)) {
-    return normalized
+  if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+    return posix.normalize(normalized)
   }
-
-  return `${prefix}/${trimLeadingSlashes(normalized)}`
+  // Workspace packages can instrument sources from a sibling package.
+  return posix.join(prefix, trimLeadingSlashes(normalized))
 }
 
 const normalized = content

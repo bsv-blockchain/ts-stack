@@ -64,7 +64,20 @@ jobs:
         run: pnpm rebuild esbuild
 
       - name: Test repository health controls
-        run: node --test scripts/*.test.mjs
+        run: |
+          mkdir -p .coverage-output
+          node --test --experimental-test-coverage --test-coverage-include='scripts/**/*' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=.coverage-output/repository-controls.lcov.info \
+            scripts/*.test.mjs
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: coverage-repository-controls
+          path: .coverage-output/repository-controls.lcov.info
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
 
       - name: Enforce uniform contributor and agent policy
         run: node scripts/contributor-policy.mjs
@@ -74,6 +87,9 @@ jobs:
 
       - name: Enforce persistent dependency and release governance
         run: node scripts/dependency-release-governance.mjs check
+
+      - name: Verify third-party license evidence and notices
+        run: node scripts/third-party-license-policy.mjs
 
       - name: Report dependency review evidence
         if: github.event_name == 'pull_request'
@@ -1689,6 +1705,7 @@ jobs:
       always() && !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.coverage-required == 'true' &&
+      needs.repository-health.result == 'success' &&
       (needs.coverage-other.result == 'success' || needs.coverage-other.result == 'skipped') &&
       (needs.coverage-sdk.result == 'success' || needs.coverage-sdk.result == 'skipped') &&
       (needs.coverage-did.result == 'success' || needs.coverage-did.result == 'skipped') &&
@@ -1698,6 +1715,7 @@ jobs:
       (needs.coverage-verifast.result == 'success' || needs.coverage-verifast.result == 'skipped')
     needs:
       - prepare
+      - repository-health
       - coverage-sdk
       - coverage-did
       - coverage-wallet
