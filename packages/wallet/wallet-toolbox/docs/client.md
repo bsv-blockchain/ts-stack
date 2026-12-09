@@ -6414,6 +6414,7 @@ export interface PermissionRequest {
   reason?: string
   renewal?: boolean
   previousToken?: PermissionToken
+  actionReference?: string
 }
 ```
 
@@ -22049,7 +22050,6 @@ export class WalletPermissionsManager implements WalletInterface {
     allowRecentGrant?: boolean
     excludeAction?: {
       reference?: string
-      txid?: string
     }
   }): Promise<boolean>
   public async ensureLabelAccess({
@@ -22065,10 +22065,7 @@ export class WalletPermissionsManager implements WalletInterface {
     seekPermission?: boolean
     usageType: 'apply' | 'list'
   }): Promise<boolean>
-  public async querySpentSince(
-    token: PermissionToken,
-    excludeAction?: { reference?: string; txid?: string }
-  ): Promise<number>
+  public async querySpentSince(token: PermissionToken, excludeReference?: string): Promise<number>
   public async listProtocolPermissions({
     originator,
     privileged,
@@ -22335,7 +22332,6 @@ public async ensureSpendingAuthorization({ originator, satoshis, lineItems, reas
     allowRecentGrant?: boolean;
     excludeAction?: {
         reference?: string;
-        txid?: string;
     };
 }): Promise<boolean>
 ```
@@ -22543,13 +22539,10 @@ See also: [PermissionToken](./client.md#interface-permissiontoken)
 
 Returns spending for an originator in the current calendar month.
 
-`excludeAction` omits one already-stored action. createAction writes that action before authorization, so the monthly check would otherwise count it twice. Every other labeled action still counts, including other unsigned actions. A call made while exactly one authorization is in progress, including `querySpentSince(previousToken)` from the renewal callback, omits that same action when `excludeAction` is omitted. Overlapping authorizations are not guessed.
+`excludeReference` omits one already-stored action, read by its BRC-153 reference. createAction writes that action before authorization, so the monthly check would otherwise count it twice. Every other labeled action still counts, including other unsigned actions. A call that does not pass `excludeReference` counts every labeled action, including one another check is authorizing. The spending request's `actionReference` is that value when the caller needs to pass it explicitly.
 
 ```ts
-public async querySpentSince(token: PermissionToken, excludeAction?: {
-    reference?: string;
-    txid?: string;
-}): Promise<number>
+public async querySpentSince(token: PermissionToken, excludeReference?: string): Promise<number>
 ```
 
 See also: [PermissionToken](./client.md#interface-permissiontoken)

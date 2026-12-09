@@ -7,4 +7,4 @@ Spending authorization no longer counts the action being checked twice. A spend 
 
 ## Migration
 
-No consumer migration is required. `ensureSpendingAuthorization` and `querySpentSince` accept an optional action reference or txid to omit one stored action from the monthly sum. Existing calls keep working. During a spending renewal, `querySpentSince(previousToken)` omits the action being authorized when it is the only authorization in progress.
+No consumer migration is required. `ensureSpendingAuthorization` and `querySpentSince` accept an optional action reference to omit one stored action from the monthly sum. Existing calls keep working. A spending request includes `actionReference` when a stored action is being authorized; pass that reference to `querySpentSince` to omit it. A query that does not pass the reference counts every labeled action.

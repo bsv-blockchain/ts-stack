@@ -1,6 +1,6 @@
 import { mockUnderlyingWallet, MockedBSV_SDK } from './WalletPermissionsManager.fixtures'
 import { WalletPermissionsManager, type PermissionToken } from '../WalletPermissionsManager'
-import { applyBrc153ReferenceLabel } from '../utility/brc153ReferenceLabels'
+import { applyBrc153ReferenceLabel, parseBrc153ReferenceLabel } from '../utility/brc153ReferenceLabels'
 
 jest.mock('@bsv/sdk', () => MockedBSV_SDK)
 
@@ -67,7 +67,13 @@ function trackMonthlyActions(underlying: ReturnType<typeof mockUnderlyingWallet>
 
   underlying.listActions.mockImplementation(async (args: { labels?: string[]; includeLabels?: boolean }) => {
     const required = args.labels ?? []
-    const matched = actions.filter(action => required.every(label => action.labels.includes(label)))
+    expect(args.includeLabels).toBeUndefined()
+    const matched = actions.filter(action =>
+      required.every(label => {
+        const reference = parseBrc153ReferenceLabel(label)
+        return reference != null ? reference === action.reference : action.labels.includes(label)
+      })
+    )
     return {
       totalActions: matched.length,
       actions: matched.map(action => ({
@@ -77,9 +83,7 @@ function trackMonthlyActions(underlying: ReturnType<typeof mockUnderlyingWallet>
         isOutgoing: true,
         description: '',
         version: 1,
-        lockTime: 0,
-        labels:
-          args.includeLabels === true ? applyBrc153ReferenceLabel([...action.labels], action.reference) : undefined
+        lockTime: 0
       }))
     }
   })
@@ -208,14 +212,53 @@ describe('WalletPermissionsManager spending self-count', () => {
     const renewals: number[] = []
     manager.bindCallback('onSpendingAuthorizationRequested', async request => {
       expect(request.previousToken).toBeDefined()
-      renewals.push(await manager.querySpentSince(request.previousToken!))
+      expect(request.actionReference).toEqual(expect.any(String))
+      // A bare query still counts the action under review. Passing the
+      // reference from the request omits only that action.
+      renewals.push(
+        await manager.querySpentSince(request.previousToken!),
+        await manager.querySpentSince(request.previousToken!, request.actionReference)
+      )
       await manager.denyPermission(request.requestID)
     })
 
     await expect(manager.createAction(spend(600_000), originator)).rejects.toThrow(/Permission denied/)
-    // 400_000 completed + 50_000 other unsigned. The 600_000 action under
-    // review is not part of this figure, and the other unsigned action is.
-    expect(renewals).toEqual([450_000])
+    expect(renewals).toEqual([1_050_000, 450_000])
+  })
+
+  it('counts a pending action in a bare check while another authorization is in progress', async () => {
+    const underlying = mockUnderlyingWallet()
+    trackMonthlyActions(underlying)
+    const manager = new WalletPermissionsManager(underlying, 'admin.example.com', {
+      seekGroupedPermission: false
+    })
+    jest.spyOn(manager as any, 'findSpendingToken').mockResolvedValue({
+      ...spendingToken(),
+      authorizedAmount: 500_000
+    })
+    let releaseRenewal: () => void = () => {}
+    const renewalOpen = new Promise<void>(resolve => {
+      releaseRenewal = resolve
+    })
+    let bareAllowsSmallerSpend: boolean | undefined
+    manager.bindCallback('onSpendingAuthorizationRequested', async request => {
+      bareAllowsSmallerSpend = await manager.hasSpendingAuthorization({ originator, satoshis: 400_000 })
+      await renewalOpen
+      await manager.denyPermission(request.requestID)
+    })
+
+    const pending = manager.createAction(spend(600_000), originator)
+    try {
+      for (let attempt = 0; attempt < 50 && bareAllowsSmallerSpend === undefined; attempt += 1) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      // 600_000 is already stored. Omitting it would make 400_000 look allowed
+      // against the 500_000 limit.
+      expect(bareAllowsSmallerSpend).toBe(false)
+    } finally {
+      releaseRenewal()
+    }
+    await expect(pending).rejects.toThrow(/Permission denied/)
   })
 
   it('keeps both unsigned spends in a bare renewal query when two authorizations overlap', async () => {
@@ -224,22 +267,24 @@ describe('WalletPermissionsManager spending self-count', () => {
     const firstReference = Buffer.from('overlap-a').toString('base64')
     const secondReference = Buffer.from('overlap-b').toString('base64')
     const monthLabels = [`admin originator ${originator}`, `admin month ${currentMonthYearUTC()}`]
-    underlying.listActions.mockResolvedValue({
-      totalActions: 2,
-      actions: [
-        {
-          txid: '',
-          satoshis: -600_000,
-          status: 'unsigned',
-          labels: applyBrc153ReferenceLabel([...monthLabels], firstReference)
-        },
-        {
-          txid: '',
-          satoshis: -500_000,
-          status: 'unsigned',
-          labels: applyBrc153ReferenceLabel([...monthLabels], secondReference)
-        }
-      ]
+    const rows = [
+      {
+        txid: '',
+        satoshis: -600_000,
+        status: 'unsigned',
+        labels: applyBrc153ReferenceLabel([...monthLabels], firstReference)
+      },
+      {
+        txid: '',
+        satoshis: -500_000,
+        status: 'unsigned',
+        labels: applyBrc153ReferenceLabel([...monthLabels], secondReference)
+      }
+    ]
+    underlying.listActions.mockImplementation(async (args: { labels?: string[] }) => {
+      const required = args.labels ?? []
+      const matched = rows.filter(action => required.every(label => action.labels.includes(label)))
+      return { totalActions: matched.length, actions: matched }
     })
 
     let releaseOverlappingRenewals: () => void = () => {}
@@ -278,37 +323,31 @@ describe('WalletPermissionsManager spending self-count', () => {
     await expect(second).rejects.toThrow(/Permission denied/)
   })
 
-  it('omits only the referenced action and never every empty txid', async () => {
+  it('omits only the referenced action and counts every action when no reference is passed', async () => {
     const underlying = mockUnderlyingWallet()
+    const actions = trackMonthlyActions(underlying)
     const manager = new WalletPermissionsManager(underlying, 'admin.example.com')
     const monthLabels = [`admin originator ${originator}`, `admin month ${currentMonthYearUTC()}`]
     const referenced = Buffer.from('this-spend').toString('base64')
-    const other = Buffer.from('other-unsigned').toString('base64')
-    let listed = 0
-    underlying.listActions.mockImplementation(async (args: { includeLabels?: boolean }) => {
-      listed += 1
-      expect(args.includeLabels).toBe(listed === 1 ? true : undefined)
-      return {
-        totalActions: 2,
-        actions: [
-          {
-            txid: '',
-            satoshis: -400_000,
-            status: 'unsigned',
-            labels: applyBrc153ReferenceLabel([...monthLabels], referenced)
-          },
-          {
-            txid: '',
-            satoshis: -300_000,
-            status: 'unsigned',
-            labels: applyBrc153ReferenceLabel([...monthLabels], other)
-          }
-        ]
+    actions.push(
+      {
+        reference: referenced,
+        satoshis: -400_000,
+        labels: [...monthLabels],
+        status: 'unsigned',
+        txid: ''
+      },
+      {
+        reference: Buffer.from('other-unsigned').toString('base64'),
+        satoshis: -300_000,
+        labels: [...monthLabels],
+        status: 'unsigned',
+        txid: ''
       }
-    })
+    )
 
     const token = spendingToken()
-    await expect(manager.querySpentSince(token, { reference: referenced })).resolves.toBe(300_000)
-    await expect(manager.querySpentSince(token, { txid: '' })).resolves.toBe(700_000)
+    await expect(manager.querySpentSince(token, referenced)).resolves.toBe(300_000)
+    await expect(manager.querySpentSince(token)).resolves.toBe(700_000)
   })
 })
