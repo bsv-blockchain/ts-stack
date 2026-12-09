@@ -1,6 +1,5 @@
 import { knex as makeKnex, type Knex } from 'knex'
 import { StorageKnex } from '../StorageKnex'
-import type { TableSettings } from '../schema/tables'
 
 describe('StorageKnex paged queries order by key', () => {
   let knex: Knex
@@ -45,6 +44,51 @@ describe('StorageKnex paged queries order by key', () => {
   })
 })
 
+describe('StorageKnex counts filtered rows independently of pagination', () => {
+  let knex: Knex
+  let storage: StorageKnex
+
+  beforeEach(async () => {
+    knex = makeKnex({
+      client: 'better-sqlite3',
+      connection: { filename: ':memory:' },
+      useNullAsDefault: true
+    })
+    storage = new StorageKnex({ ...StorageKnex.defaultOptions(), chain: 'ttn', knex })
+    await knex.schema.createTable('certificates', table => {
+      table.increments('certificateId')
+      table.integer('userId')
+      table.string('certifier')
+      table.string('type')
+    })
+    await knex('certificates').insert([
+      ...Array.from({ length: 5 }, () => ({ userId: 1, certifier: 'owned', type: 'credential' })),
+      { userId: 2, certifier: 'owned', type: 'credential' },
+      { userId: 1, certifier: 'other', type: 'credential' },
+      { userId: 1, certifier: 'owned', type: 'other' }
+    ])
+  })
+
+  afterEach(async () => {
+    await knex.destroy()
+  })
+
+  test.each([0, 2, 5, 100])('counts all matching certificates at offset %i', async offset => {
+    const query = storage.findCertificatesQuery({
+      partial: { userId: 1 },
+      certifiers: ['owned'],
+      types: ['credential'],
+      paged: { limit: 2, offset }
+    })
+    expect(await storage.getCount(query)).toBe(5)
+  })
+
+  test('counts an empty filtered result beyond its last page', async () => {
+    const query = storage.findCertificatesQuery({ partial: { userId: 3 }, paged: { limit: 2, offset: 100 } })
+    expect(await storage.getCount(query)).toBe(0)
+  })
+})
+
 describe('StorageKnex MySQL pages outputs and transactions by key first', () => {
   let knex: Knex
   let storage: StorageKnex
@@ -65,14 +109,16 @@ describe('StorageKnex MySQL pages outputs and transactions by key first', () => 
   ] as const)('reads only the requested page of %s rows', (table, key) => {
     const since = new Date('2026-01-01T00:00:00.000Z')
     const args = { partial: { userId: 1 }, since, paged: { limit: 80, offset: 160 } }
-    const query = table === 'outputs'
-      ? storage.findOutputsQuery({ ...args, noScript: true, txStatus: ['completed'] })
-      : storage.findTransactionsQuery({ ...args, noRawTx: true, status: ['completed'] })
+    const query =
+      table === 'outputs'
+        ? storage.findOutputsQuery({ ...args, noScript: true, txStatus: ['completed'] })
+        : storage.findTransactionsQuery({ ...args, noRawTx: true, status: ['completed'] })
     const { sql, bindings } = query.toSQL()
-    const page =
-      `select \`${table}\`.\`${key}\` from \`${table}\` where \`userId\` = ? and \`updated_at\` >= ? and `
+    const page = `select \`${table}\`.\`${key}\` from \`${table}\` where \`userId\` = ? and \`updated_at\` >= ? and `
     expect(sql).toContain(`where \`${table}\`.\`${key}\` in (select \`${key}\` from (${page}`)
-    expect(sql).toContain(`order by \`${table}\`.\`${key}\` asc limit ? offset ?) as \`page\`) order by \`${table}\`.\`${key}\` asc`)
+    expect(sql).toContain(
+      `order by \`${table}\`.\`${key}\` asc limit ? offset ?) as \`page\`) order by \`${table}\`.\`${key}\` asc`
+    )
     expect(sql.endsWith('asc')).toBe(true)
     expect(sql).not.toContain('lockingScript')
     expect(sql.startsWith('select *')).toBe(false)
@@ -91,9 +137,9 @@ describe('StorageKnex MySQL pages outputs and transactions by key first', () => 
     expect(storage.findTransactionsQuery({ partial: { userId: 1 } }).toSQL().sql).toBe(
       'select * from `transactions` where `userId` = ?'
     )
-    expect(
-      storage.findOutputsQuery({ partial: { userId: 1 }, paged, orderDescending: true }).toSQL().sql
-    ).toBe('select * from `outputs` where `userId` = ? order by `outputId` desc limit ? offset ?')
+    expect(storage.findOutputsQuery({ partial: { userId: 1 }, paged, orderDescending: true }).toSQL().sql).toBe(
+      'select * from `outputs` where `userId` = ? order by `outputId` desc limit ? offset ?'
+    )
   })
 
   test('other databases keep a single paged query', () => {

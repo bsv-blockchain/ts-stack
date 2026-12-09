@@ -1,3 +1,4 @@
+import { awaitFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import {
   Transaction as BsvTransaction,
   Beef,
@@ -9,7 +10,8 @@ import {
 import { Writer, toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { ServiceCollection, ServiceToCall } from './ServiceCollection'
 import { createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
-import { WhatsOnChain } from './providers/WhatsOnChain'
+import { WalletToolboxWhatsOnChainConfig, WhatsOnChain } from './providers/WhatsOnChain'
+import { waitForWhatsOnChainPublicRate, waitOrAbort } from './providers/whatsOnChainPublicRate'
 import { updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
 import { ARC } from './providers/ARC'
 import { Arcade } from './providers/Arcade'
@@ -42,7 +44,7 @@ import { Chain } from '../sdk/types'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
 import { ChaintracksChainTracker } from './chaintracker/ChaintracksChainTracker'
 import { WalletError } from '../sdk/WalletError'
-import { doubleSha256BE, sha256Hash, wait } from '../utility/utilityHelpers'
+import { doubleSha256BE, sha256Hash } from '../utility/utilityHelpers'
 import { TableOutput } from '../storage/schema/tables/TableOutput'
 import { asArray, asString } from '../utility/utilityHelpers.noBuffer'
 import { classifyOutputUtxo, requireConclusiveUtxo } from './classifyOutputUtxo'
@@ -53,6 +55,7 @@ import {
   validateMerklePathResult,
   ValidatedMerklePathResult
 } from './validateMerklePathResult'
+import { getMedianTimePast } from './getMedianTimePast'
 import { validateStatusForTxidsResult } from './validateStatusForTxidsResult'
 import { MAX_RAW_TRANSACTION_BYTES, validateRawTxResult } from './validateRawTxResult'
 import { normalizeWalletOutpoint, validateUtxoStatusResult } from './validateUtxoStatusResult'
@@ -122,13 +125,24 @@ export class Services implements WalletServices {
     this.options = typeof optionsOrChain === 'string' ? Services.createDefaultOptions(this.chain) : optionsOrChain
     this.telemetry = new Telemetry(this.options.telemetry)
 
-    this.whatsonchain = new WhatsOnChain(this.chain, { apiKey: this.options.whatsOnChainApiKey }, this)
+    this.whatsonchain = new WhatsOnChain(this.chain, this.whatsOnChainConfig(), this)
 
     this.arcTaal = new ARC(this.options.arcUrl, this.options.arcConfig, 'arcTaal')
     const { hasBitails, hasWhatsOnChain } = this.configureOptionalProviders()
     this.initializeReadServices(hasBitails, hasWhatsOnChain)
     this.initializePostBeefServices(hasBitails, hasWhatsOnChain)
     this.initializeFiatRateServices()
+  }
+
+  /**
+   * Keyless WhatsOnChain traffic shares the process-wide public-rate scheduler
+   * with ChainTracks, so per-output lookups (UTXO review) stay within the
+   * public allowance. A configured API key is not paced.
+   */
+  private whatsOnChainConfig(): WalletToolboxWhatsOnChainConfig {
+    const apiKey = this.options.whatsOnChainApiKey
+    if (typeof apiKey === 'string' && apiKey.trim() !== '') return { apiKey }
+    return { apiKey, requestGate: async signal => await waitForWhatsOnChainPublicRate(signal) }
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {
@@ -466,12 +480,17 @@ export class Services implements WalletServices {
     return requireConclusiveUtxo(await classifyOutputUtxo(this, output))
   }
 
+  /**
+   * @param signal optional cancellation. After it aborts, no further provider,
+   * retry round or retry wait starts, and the last result (an error) returns.
+   */
   async getUtxoStatus(
     output: string,
     outputFormat?: GetUtxoStatusOutputFormat,
     outpoint?: string,
     useNext?: boolean,
-    logger?: WalletLoggerInterface
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
   ): Promise<GetUtxoStatusResult> {
     validateScriptHash(output, outputFormat)
     const normalizedOutput = output.toLowerCase()
@@ -487,11 +506,22 @@ export class Services implements WalletServices {
     }
 
     logger?.group('services getUtxoStatus')
-    for (let retry = 0; retry < 2; retry++) {
+    for (let retry = 0; retry < 2 && signal?.aborted !== true; retry++) {
       r0 =
-        (await this.tryUtxoStatusProviders(services, normalizedOutput, outputFormat, normalizedOutpoint, logger)) ?? r0
+        (await this.tryUtxoStatusProviders(
+          services,
+          normalizedOutput,
+          outputFormat,
+          normalizedOutpoint,
+          logger,
+          signal
+        )) ?? r0
       if (r0.status === 'success') break
-      await wait(2000)
+      try {
+        await waitOrAbort(2000, signal)
+      } catch {
+        break
+      }
     }
     logger?.groupEnd()
     return r0
@@ -502,13 +532,16 @@ export class Services implements WalletServices {
     output: string,
     outputFormat: GetUtxoStatusOutputFormat | undefined,
     outpoint: string | undefined,
-    logger?: WalletLoggerInterface
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
   ): Promise<GetUtxoStatusResult | undefined> {
-    for (let tries = 0; tries < services.count; tries++) {
+    for (let tries = 0; tries < services.count && signal?.aborted !== true; tries++) {
       const stc = services.serviceToCall
       try {
         const r = validateUtxoStatusResult(
-          await stc.service(output, outputFormat, outpoint),
+          signal === undefined
+            ? await stc.service(output, outputFormat, outpoint)
+            : await stc.service(output, outputFormat, outpoint, signal),
           outpoint,
           stc.providerName
         )
@@ -614,10 +647,14 @@ export class Services implements WalletServices {
         break
       case 'PromiseAll':
         rs = await Promise.all(
-          stcs.map(async stc => {
-            const r = await callService(stc)
-            return r
-          })
+          stcs.map(stc =>
+            mapAwaitFromSync(
+              () => callService(stc),
+              r => {
+                return r
+              }
+            )
+          )
         )
         break
     }
@@ -626,7 +663,7 @@ export class Services implements WalletServices {
 
     async function callService(stc: ServiceToCall<PostBeefService>, timeoutMs?: number): Promise<PostBeefResult> {
       const callPromise = Promise.resolve()
-        .then(async () => await stc.service(Beef.fromBinaryStrict(request.beefBytes), [...request.txids]))
+        .then(() => awaitFromSync(() => stc.service(Beef.fromBinaryStrict(request.beefBytes), [...request.txids])))
         .then(result => validatePostBeefResult(result, request.txids, stc.providerName))
         .catch(() => makePostBeefServiceError(stc.providerName, request.txids, 'postBeefServiceError'))
       let r: PostBeefResult
@@ -744,7 +781,7 @@ export class Services implements WalletServices {
           'chaintracks.operation': operation
         }
       },
-      async span => await this.invokeChaintracksWithRetryCore(method, span)
+      span => awaitFromSync(() => this.invokeChaintracksWithRetryCore(method, span))
     )
   }
 
@@ -775,22 +812,25 @@ export class Services implements WalletServices {
     throw new WERR_INVALID_OPERATION('hashToHeader service unavailable')
   }
 
-  async getHeaderForHeight(height: number): Promise<number[]> {
-    const method = async (): Promise<number[]> => {
-      const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
-      const header = await chaintracks.findHeaderForHeight(height)
-      if (header == null)
-        throw new WERR_INVALID_PARAMETER('hash', `valid height '${height}' on mined chain ${this.chain}`)
-      return toBinaryBaseBlockHeader(header)
-    }
-    return await this.invokeChaintracksWithRetry(method, 'find_header_for_height')
+  getHeaderForHeight(height: number): Promise<number[]> {
+    return awaitFromSync(() => {
+      const method = async (): Promise<number[]> => {
+        const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
+        const header = await chaintracks.findHeaderForHeight(height)
+        if (header == null)
+          throw new WERR_INVALID_PARAMETER('hash', `valid height '${height}' on mined chain ${this.chain}`)
+        return toBinaryBaseBlockHeader(header)
+      }
+      return this.invokeChaintracksWithRetry(method, 'find_header_for_height')
+    })
   }
 
   async getHeight(): Promise<number> {
-    const method = async (): Promise<number> => {
-      const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
-      return await chaintracks.currentHeight()
-    }
+    const method = (): Promise<number> =>
+      awaitFromSync(() => {
+        const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
+        return chaintracks.currentHeight()
+      })
     try {
       return await this.invokeChaintracksWithRetry(method, 'current_height')
     } catch (error_: unknown) {
@@ -1094,7 +1134,7 @@ export class Services implements WalletServices {
       }
 
       if (tx instanceof BsvTransaction) {
-        if (tx.inputs.every(i => i.sequence === MAXINT)) {
+        if (tx.inputs.every(i => (i.sequence ?? MAXINT) === MAXINT)) {
           return true
         }
         nLockTime = tx.lockTime
@@ -1103,18 +1143,25 @@ export class Services implements WalletServices {
       }
     }
 
+    if (nLockTime === 0) return true
+
     if (nLockTime >= BLOCK_LIMIT) {
-      const limit = Math.floor(Date.now() / 1000)
-      return nLockTime < limit
+      // The network compares time locks with median time past, not the wall clock.
+      return nLockTime < (await getMedianTimePast(this))
     }
 
+    // The transaction can be mined once nLockTime is below the next block's height.
     const height = await this.getHeight()
-    return nLockTime < height
+    return nLockTime < height + 1
   }
 
-  async getBeefForTxid(txid: string): Promise<Beef> {
-    const beef = await getBeefForTxid(this, txid)
-    return beef
+  getBeefForTxid(txid: string): Promise<Beef> {
+    return mapAwaitFromSync(
+      () => getBeefForTxid(this, txid),
+      beef => {
+        return beef
+      }
+    )
   }
 }
 

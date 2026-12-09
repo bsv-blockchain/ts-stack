@@ -7,6 +7,7 @@ on:
       - 'docs/**'
       - 'docs-site/**'
       - 'specs/**'
+      - 'governance/docs-site-bundled-materials.json'
       - 'scripts/generate-asyncapi-html.mjs'
       - '.github/workflows/docs-deploy.yml'
   workflow_dispatch:

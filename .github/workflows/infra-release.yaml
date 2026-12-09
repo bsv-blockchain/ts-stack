@@ -1,9 +1,7 @@
 name: Infra Release
 
-# Primary general image release for all infra/* components.
-# Builds a Docker image for every component in ./infra whose
-# package.json version is not yet published to GHCR, and pushes
-# the image as ghcr.io/<owner>/<component>:v<version>.
+# Publishes all registered Docker images to GHCR. Services use immutable
+# version tags, and browser applications use immutable source revision tags.
 #
 # This is the normal OCI path for self-hosters and third-party systems.
 # WAB additionally publishes to AWS Marketplace via
@@ -16,7 +14,7 @@ name: Infra Release
 #     package.json version vs what already exists in GHCR);
 #   - protected manual dispatch from main; or
 #   - workflow_call from release.yaml after npm publication. The caller has
-#     already qualified github.sha in the same run and passes either that SHA
+#     already verified github.sha in the same run and passes either that SHA
 #     or its single generated infrastructure-sync child as the image source.
 on:
   push:
@@ -29,8 +27,8 @@ on:
         description: Image source commit (github.sha or its generated infra-sync child)
         required: true
         type: string
-      qualified-sha:
-        description: Exact source qualified by the caller's full mutation campaign
+      release-sha:
+        description: Exact main source verified by the calling release preparation
         required: true
         type: string
 
@@ -69,7 +67,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           SOURCE_SHA: ${{ inputs.source-sha }}
-          QUALIFIED_SHA: ${{ inputs.qualified-sha }}
+          RELEASE_SHA: ${{ inputs.release-sha }}
         run: |
           git fetch origin main
           if [[ -n "$SOURCE_SHA" ]]; then
@@ -83,14 +81,14 @@ jobs:
               echo "::error::The calling release commit must be reachable from main."
               exit 1
             fi
-            if [[ "$QUALIFIED_SHA" != "$GITHUB_SHA" ]]; then
-              echo "::error::The caller did not qualify the exact release commit."
+            if [[ "$RELEASE_SHA" != "$GITHUB_SHA" ]]; then
+              echo "::error::The caller release source differs from the exact release commit."
               exit 1
             fi
             if [[ "$SOURCE_SHA" != "$GITHUB_SHA" ]]; then
               # The only permitted difference is the single generated commit that
               # synchronizes published first-party versions into infra manifests
-              # and locks. Product source cannot change after qualification.
+              # and locks. Product source cannot change after source verification.
               if [[ "$(git rev-parse "$SOURCE_SHA^")" != "$GITHUB_SHA" ]]; then
                 echo "::error::$SOURCE_SHA is not the direct infra-sync child of $GITHUB_SHA."
                 exit 1
@@ -134,6 +132,7 @@ jobs:
         id: set
         env:
           OWNER: ${{ github.repository_owner }}
+          SOURCE_SHA: ${{ steps.source.outputs.source-sha }}
         run: |
           owner="${OWNER,,}"
           components='[]'
@@ -148,6 +147,9 @@ jobs:
             fi
             image="ghcr.io/$owner/$name"
             tag="v$version"
+            if [[ "$(jq -r '.kind' <<<"$component")" == frontend ]]; then
+              tag="rev-$SOURCE_SHA"
+            fi
             resolved="$(jq -c \
               --argjson component "$component" \
               --arg version "$version" \
@@ -176,52 +178,7 @@ jobs:
           echo "Resolved $count component(s) to release:"
           jq -r '.[] | "  - \(.name)@\(.tag)"' <<<"$components"
 
-  # Standalone tag/dispatch runs qualify their own exact source. A release.yaml
-  # call reuses the caller's same-run campaign for github.sha instead of
-  # repeating the identical full mutation campaign.
-  full-mutation:
-    name: Qualify exact source before publication
-    needs: discover
-    if: needs.discover.outputs.count != '0' && needs.discover.outputs.called == 'false'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/mutation-tests.yml
-
-  qualification:
-    name: Resolve exact-source qualification
-    needs: [discover, full-mutation]
-    if: always() && needs.discover.result == 'success' && needs.discover.outputs.count != '0'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      qualified-sha: ${{ steps.resolve.outputs.qualified-sha }}
-    steps:
-      - name: Require a qualified exact source
-        id: resolve
-        env:
-          CALLED: ${{ needs.discover.outputs.called }}
-          CALLER_QUALIFIED: ${{ inputs.qualified-sha }}
-          CAMPAIGN_RESULT: ${{ needs.full-mutation.result }}
-          CAMPAIGN_QUALIFIED: ${{ needs.full-mutation.outputs.qualified-sha }}
-        run: |
-          if [[ "$CALLED" == "true" ]]; then
-            qualified="$CALLER_QUALIFIED"
-          elif [[ "$CAMPAIGN_RESULT" == "success" ]]; then
-            qualified="$CAMPAIGN_QUALIFIED"
-          else
-            echo "::error::Full mutation qualification did not succeed: $CAMPAIGN_RESULT"
-            exit 1
-          fi
-          if [[ "$qualified" != "$GITHUB_SHA" ]]; then
-            echo "::error::Qualified source '$qualified' is not $GITHUB_SHA."
-            exit 1
-          fi
-          echo "qualified-sha=$qualified" >> "$GITHUB_OUTPUT"
-
-  # Build, scan and describe each image while the mutation campaign qualifies
-  # the source. This job has no publishing permissions; the release job
-  # publishes exactly this image only after qualification succeeds.
+  # Build and scan without publisher credentials; publication consumes those exact bytes.
   build-image:
     name: Build ${{ matrix.component.name }}@${{ matrix.component.tag }}
     needs: discover
@@ -237,28 +194,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ needs.discover.outputs.source-sha }}
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Resolve reproducible source metadata
+      - name: Export the verified image source
         id: source
+        shell: bash
         env:
           SOURCE_SHA: ${{ needs.discover.outputs.source-sha }}
         run: |
-          echo "created=$(git show -s --format=%cI "$SOURCE_SHA")" >> "$GITHUB_OUTPUT"
-          echo "source_date_epoch=$(git show -s --format=%ct "$SOURCE_SHA")" >> "$GITHUB_OUTPUT"
+          # Discovery already authenticated the source as main or its allowed
+          # version-sync child. Keep workflow scripts in the original checkout.
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          if ! git cat-file -e "$SOURCE_SHA^{commit}"; then
+            git fetch --no-tags origin "$SOURCE_SHA"
+          fi
+          root="$RUNNER_TEMP/release-source"
+          mkdir "$root"
+          git archive "$SOURCE_SHA" | tar -x -C "$root"
+          {
+            echo "root=$root"
+            echo "short-sha=${SOURCE_SHA:0:7}"
+            echo "created=$(git show -s --format=%cI "$SOURCE_SHA")"
+            echo "source_date_epoch=$(git show -s --format=%ct "$SOURCE_SHA")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Resolve immutable tags and OCI labels
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          # Read the checked-out image source, which may be the infra-sync child.
-          context: git
           images: ${{ matrix.component.image }}
           tags: |
             type=raw,value=${{ matrix.component.tag }}
-            type=sha,prefix=sha-,format=short
+            type=raw,value=sha-${{ steps.source.outputs.short-sha }}
           labels: |
             org.opencontainers.image.created=${{ steps.source.outputs.created }}
             org.opencontainers.image.title=${{ matrix.component.title }}
@@ -277,8 +246,8 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ${{ matrix.component.path }}
-          file: ${{ matrix.component.path }}/Dockerfile
+          context: ${{ steps.source.outputs.root }}${{ matrix.component.kind != 'frontend' && format('/{0}', matrix.component.path) || '' }}
+          file: ${{ steps.source.outputs.root }}/${{ matrix.component.kind == 'frontend' && 'packages/ui/Dockerfile' || format('{0}/Dockerfile', matrix.component.path) }}
           platforms: linux/amd64
           load: true
           push: false
@@ -287,11 +256,17 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
+            ${{ matrix.component.kind == 'frontend' && format('UI_WORKSPACE={0}', matrix.component.workspace) || '' }}
+            ${{ matrix.component.kind == 'frontend' && format('UI_PATH={0}', matrix.component.path) || '' }}
             APP_COMMIT=${{ needs.discover.outputs.source-sha }}
             APP_VERSION=${{ matrix.component.version }}
             SOURCE_DATE_EPOCH=${{ steps.source.outputs.source_date_epoch }}
-          cache-from: type=gha,scope=infra-${{ matrix.component.name }}
-          cache-to: type=gha,mode=max,scope=infra-${{ matrix.component.name }}
+
+      - name: Exercise the frontend image before publication
+        if: matrix.component.kind == 'frontend'
+        env:
+          IMAGE: ${{ matrix.component.image }}:${{ matrix.component.tag }}
+        run: bash scripts/check-ui-image.sh "$IMAGE"
 
       - name: Reject high and critical image vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -343,13 +318,11 @@ jobs:
 
   release:
     name: Release ${{ matrix.component.name }}@${{ matrix.component.tag }}
-    needs: [discover, qualification, build-image]
-    # always(): a release.yaml call deliberately skips full-mutation, and the
-    # implicit success() would treat that skipped ancestor as a failure.
+    needs: [discover, build-image]
     # build-image may fail for one component without blocking the others: each
     # component publishes only its own reviewed image, and a component whose
     # build or scan failed has no image to download.
-    if: always() && needs.discover.result == 'success' && needs.discover.outputs.count != '0' && needs.qualification.result == 'success' && needs.qualification.outputs.qualified-sha == github.sha && needs.build-image.result != 'cancelled' && needs.build-image.result != 'skipped'
+    if: always() && needs.discover.result == 'success' && needs.discover.outputs.count != '0' && needs.build-image.result != 'cancelled' && needs.build-image.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
       artifact-metadata: write

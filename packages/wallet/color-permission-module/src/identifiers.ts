@@ -1,5 +1,5 @@
 import { PublicKey, type WalletProtocol } from '@bsv/sdk'
-import { sha256 } from '@bsv/sdk/primitives/Hash'
+import Random from '@bsv/sdk/primitives/Random'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 
 /** Asset selector for a deploy output's key derivation before its asset ID exists. */
@@ -14,6 +14,13 @@ export const ASSETS_SELECTOR = 'p color assets'
 /** Basket namespace of the per-asset value and authority baskets. */
 export const COLOR_BASKET_NAMESPACE = 'p color'
 
+/**
+ * Output tag of a token whose overlay acceptance is still pending: a receipt a required profile's
+ * `admitReceipt` credited as `pending`, or the token change of a plain-noSend hand-over. Views hide
+ * it once the host calls `markSettled` for the output's transaction.
+ */
+export const COLOR_OFFLINE_TAG = 'color_offline'
+
 export type TokenRole = 'value' | 'authority'
 
 const ASSET_ID = /^([0-9a-f]{64})_(0|[1-9]\d{0,9})$/
@@ -24,7 +31,6 @@ const IDENTITY_KEY = /^0[23][0-9a-f]{64}$/
 const WHITESPACE = /\s/u
 const UINT32_MAX = 0xffffffff
 const MAX_PROTOCOL_NAME_LENGTH = 280
-// Stryker disable next-line StringLiteral: TextDecoder('') throws ERR_ENCODING_NOT_SUPPORTED at module load, so the mutant can only be a RuntimeError, never a behavior change a test could observe
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export interface Outpoint {
@@ -194,12 +200,11 @@ export const DISCOVERY_TOPIC = 'tm_color'
 const SUFFIX_TAG = /^p color [0-9a-f]{64}$/
 
 /**
- * The tag filed on a managed output: `p color ` and the lowercase hex of the SHA-256 of the UTF-8
- * bytes of its custody's derivation suffix. It has a fixed length whatever the suffix, and storage
- * keeps nothing of the suffix itself.
+ * The tag filed on a managed output: `p color ` and 32 random bytes as lowercase hex, drawn for
+ * each output the module files. The module lists the output's transaction by it.
  */
-export function derivationSuffixTag(derivationSuffix: string): string {
-  return `${COLOR_BASKET_NAMESPACE} ${toHex(sha256(toArray(derivationSuffix, 'utf8')))}`
+export function derivationSuffixTag(): string {
+  return `${COLOR_BASKET_NAMESPACE} ${toHex(Random(32))}`
 }
 
 /** Whether a tag is a derivation suffix tag. */
