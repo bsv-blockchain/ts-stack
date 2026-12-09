@@ -137,6 +137,31 @@ const WALLET_SYNC_PAGING_INDEXES = [
   }
 ]
 
+async function migrateWalletSyncPagingSqliteIndexes(
+  knex: Knex,
+  indexes: typeof WALLET_SYNC_PAGING_INDEXES,
+  direction: 'up' | 'down'
+): Promise<void> {
+  await knex.transaction(async trx => {
+    const apply = async (): Promise<void> => {
+      for (const index of indexes) {
+        await trx.raw(direction === 'up' ? index.sql : `DROP INDEX ${index.indexName}`)
+      }
+    }
+    const updateSource = direction === 'up' ? addSnapshotSqliteSourceIndexes : removeSnapshotSqliteSourceIndexes
+    await migrateSnapshotJournalSqliteSourceAddition(
+      trx,
+      async () =>
+        await updateSource(
+          trx,
+          indexes.map(index => index.sql),
+          apply
+        ),
+      trx.client.config.migrations
+    )
+  })
+}
+
 interface Migration {
   up: (knex: Knex) => Promise<void>
   down?: (knex: Knex) => Promise<void>
@@ -215,23 +240,7 @@ export class KnexMigrations implements MigrationSource<string> {
         const missing = WALLET_SYNC_PAGING_INDEXES.filter((_, i) => !present[i])
         if (missing.length === 0) return
         if (dbtype === 'SQLite') {
-          await knex.transaction(
-            async trx =>
-              await migrateSnapshotJournalSqliteSourceAddition(
-                trx,
-                async () =>
-                  await addSnapshotSqliteSourceIndexes(
-                    trx,
-                    missing.map(index => index.sql),
-                    async () =>
-                      await missing.reduce(async (previous, index) => {
-                        await previous
-                        await trx.raw(index.sql)
-                      }, Promise.resolve())
-                  ),
-                trx.client.config.migrations
-              )
-          )
+          await migrateWalletSyncPagingSqliteIndexes(knex, missing, 'up')
         } else {
           await missing.reduce(async (previous, { tableName, columns, indexName }) => {
             await previous
@@ -253,23 +262,7 @@ export class KnexMigrations implements MigrationSource<string> {
         const installed = WALLET_SYNC_PAGING_INDEXES.filter((_, i) => present[i])
         if (installed.length === 0) return
         if (dbtype === 'SQLite') {
-          await knex.transaction(
-            async trx =>
-              await migrateSnapshotJournalSqliteSourceAddition(
-                trx,
-                async () =>
-                  await removeSnapshotSqliteSourceIndexes(
-                    trx,
-                    installed.map(index => index.sql),
-                    async () =>
-                      await installed.reduce(async (previous, index) => {
-                        await previous
-                        await trx.raw(`DROP INDEX ${index.indexName}`)
-                      }, Promise.resolve())
-                  ),
-                trx.client.config.migrations
-              )
-          )
+          await migrateWalletSyncPagingSqliteIndexes(knex, installed, 'down')
         } else {
           await installed.reduce(async (previous, { tableName, columns, indexName }) => {
             await previous
