@@ -102,6 +102,11 @@ async function enrichActionInputs(
   }
 }
 
+function storedLabelsCannotMatch(requireAll: boolean, storedLabelCount: number, requestedLabelCount: number): boolean {
+  if (requireAll && storedLabelCount < requestedLabelCount) return true
+  return !requireAll && storedLabelCount === 0 && requestedLabelCount > 0
+}
+
 export async function listActions(
   storage: StorageKnex,
   auth: AuthId,
@@ -150,17 +155,8 @@ export async function listActions(
   }
 
   const isQueryModeAll = vargs.labelQueryMode === 'all'
-  if (isQueryModeAll && labelIds.length < labels.length)
-  // all the required labels don't exist, impossible to satisfy.
-  {
-    return r
-  }
-
-  if (!isQueryModeAll && labelIds.length === 0 && labels.length > 0)
-  // any and only non-existing labels, impossible to satisfy.
-  {
-    return r
-  }
+  // Missing required labels cannot match, whether every label or any label is required.
+  if (storedLabelsCannotMatch(isQueryModeAll, labelIds.length, labels.length)) return r
 
   const columns: string[] = [
     'created_at',

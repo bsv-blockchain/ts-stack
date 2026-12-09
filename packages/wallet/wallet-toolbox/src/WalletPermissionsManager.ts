@@ -1992,48 +1992,64 @@ export class WalletPermissionsManager implements WalletInterface {
       // We skip spending permission entirely
       return true
     }
-    const actionReference =
-      typeof excludeAction?.reference === 'string' && excludeAction.reference !== ''
-        ? excludeAction.reference
-        : undefined
+    const actionReference = this.spendingActionReference(excludeAction)
     const token = await this.findSpendingToken(originator, lookupValues)
     if (token?.authorizedAmount) {
       // The stored action is already in the labeled history. Omit that one
       // action, then add this request's amount once.
       const spentSoFar = await this.querySpentSince(token, actionReference)
-      if (spentSoFar + satoshis <= token.authorizedAmount) {
-        return true
-      } else {
-        // Renew if possible
-        if (!seekPermission) {
-          throw new Error(
-            `Spending authorization insufficient for ${satoshis}, no user consent (seekPermission=false).`
-          )
-        }
-        return await this.requestPermissionFlow({
-          type: 'spending',
-          originator,
-          spending: { satoshis, lineItems },
-          reason,
-          renewal: true,
-          previousToken: token,
-          ...(actionReference == null ? {} : { actionReference })
-        })
-      }
-    } else {
-      // no token
-      if (!seekPermission) {
-        throw new Error('No spending authorization found, (seekPermission=false).')
-      }
-      return await this.requestPermissionFlow({
-        type: 'spending',
+      if (spentSoFar + satoshis <= token.authorizedAmount) return true
+      return await this.requestSpendingAuthorization({
         originator,
-        spending: { satoshis, lineItems },
+        satoshis,
+        lineItems,
         reason,
-        renewal: false,
-        ...(actionReference == null ? {} : { actionReference })
+        seekPermission,
+        renewal: true,
+        previousToken: token,
+        actionReference,
+        missingConsent: `Spending authorization insufficient for ${satoshis}, no user consent (seekPermission=false).`
       })
     }
+    return await this.requestSpendingAuthorization({
+      originator,
+      satoshis,
+      lineItems,
+      reason,
+      seekPermission,
+      renewal: false,
+      actionReference,
+      missingConsent: 'No spending authorization found, (seekPermission=false).'
+    })
+  }
+
+  private spendingActionReference(excludeAction: { reference?: string } | undefined): string | undefined {
+    const reference = excludeAction?.reference
+    if (typeof reference !== 'string' || reference === '') return undefined
+    return reference
+  }
+
+  private async requestSpendingAuthorization(params: {
+    originator: string
+    satoshis: number
+    lineItems?: Array<{ type: LineItemType; description: string; satoshis: number }>
+    reason?: string
+    seekPermission: boolean
+    renewal: boolean
+    previousToken?: PermissionToken
+    actionReference?: string
+    missingConsent: string
+  }): Promise<boolean> {
+    if (!params.seekPermission) throw new Error(params.missingConsent)
+    return await this.requestPermissionFlow({
+      type: 'spending',
+      originator: params.originator,
+      spending: { satoshis: params.satoshis, lineItems: params.lineItems },
+      reason: params.reason,
+      renewal: params.renewal,
+      ...(params.previousToken == null ? {} : { previousToken: params.previousToken }),
+      ...(params.actionReference == null ? {} : { actionReference: params.actionReference })
+    })
   }
 
   /**
