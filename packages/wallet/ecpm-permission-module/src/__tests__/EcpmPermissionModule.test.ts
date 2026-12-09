@@ -1,6 +1,7 @@
 import {
   BigNumber,
   CachedKeyDeriver,
+  KeyDeriver,
   Curve,
   Hash,
   Point,
@@ -927,7 +928,7 @@ describe('EcpmPermissionModule', () => {
       () =>
         new EcpmPermissionModule({
           keyDeriver: new CachedKeyDeriver(new PrivateKey(101)),
-          authorizationTTL: 0
+          authorizationTTL: -1
         })
     ).toThrow(/authorizationTTL/)
     expect(
@@ -1013,5 +1014,109 @@ describe('EcpmPermissionModule', () => {
     await expect(
       execute(pendingModule, authorizedArgs, 'getPublicKey', 'pending-overflow.example')
     ).rejects.toThrow('authorization queue is full')
+  })
+})
+
+describe('external authorization lifecycle', () => {
+  const point = new PrivateKey(31).toPublicKey().toString()
+  const request = {
+    method: 'getPublicKey',
+    originator: 'poker.example',
+    args: {
+      protocolID: [2, `p ecpm apply ${point} poker cards`],
+      keyID: 'one',
+      counterparty: 'self',
+      seekPermission: false
+    }
+  }
+
+  it('never calls a legacy prompting handler for a no-prompt probe', async () => {
+    const authorize = jest.fn(async () => true)
+    const module = new EcpmPermissionModule({
+      keyDeriver: new KeyDeriver(new PrivateKey(17)),
+      authorizationTTL: 0,
+      authorize
+    })
+    await expect(module.handleRequest(request, async () => ({}))).rejects.toThrow(
+      /seekPermission is false/
+    )
+    expect(authorize).not.toHaveBeenCalled()
+  })
+
+  it('checks a separate trusted host grant on every no-prompt call', async () => {
+    let allowed = true
+    const authorize = jest.fn(async () => true)
+    const checkAuthorized = jest.fn(async () => allowed)
+    const module = new EcpmPermissionModule({
+      keyDeriver: new KeyDeriver(new PrivateKey(17)),
+      authorizationTTL: 0,
+      authorize,
+      checkAuthorized
+    })
+    await module.handleRequest(request, async () => ({}))
+    allowed = false
+    await expect(module.handleRequest(request, async () => ({}))).rejects.toThrow(/denied/)
+    expect(checkAuthorized).toHaveBeenCalledTimes(2)
+    expect(authorize).not.toHaveBeenCalled()
+    await module.handleRequest(
+      { ...request, args: { ...request.args, seekPermission: true } },
+      async () => ({})
+    )
+    expect(authorize).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks the host separately for concurrent interactive payloads with a host-owned lifetime', async () => {
+    const answers: Array<(value: boolean) => void> = []
+    const authorize = jest.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          answers.push(resolve)
+        })
+    )
+    const module = new EcpmPermissionModule({
+      keyDeriver: new KeyDeriver(new PrivateKey(17)),
+      authorizationTTL: 0,
+      authorize
+    })
+    const first = module.handleRequest(
+      { ...request, args: { ...request.args, keyID: 'one', seekPermission: true } },
+      async () => ({})
+    )
+    const second = module.handleRequest(
+      { ...request, args: { ...request.args, keyID: 'two', seekPermission: true } },
+      async () => ({})
+    )
+    await Promise.resolve()
+    expect(authorize).toHaveBeenCalledTimes(2)
+    answers[0](true)
+    answers[1](true)
+    await Promise.all([first, second])
+  })
+
+  it('does not join a pending consent when a no-prompt probe arrives', async () => {
+    let answer!: (value: boolean) => void
+    const authorize = jest.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          answer = resolve
+        })
+    )
+    const checkAuthorized = jest.fn(async () => false)
+    const module = new EcpmPermissionModule({
+      keyDeriver: new KeyDeriver(new PrivateKey(17)),
+      authorizationTTL: 0,
+      authorize,
+      checkAuthorized
+    })
+    const pending = module.handleRequest(
+      { ...request, args: { ...request.args, seekPermission: true } },
+      async () => ({})
+    )
+    await Promise.resolve()
+    await expect(module.handleRequest(request, async () => ({}))).rejects.toThrow(/denied/)
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(checkAuthorized).toHaveBeenCalledTimes(1)
+    answer(true)
+    await pending
   })
 })

@@ -3088,3 +3088,48 @@ The PR569 archive packet-label downgrade guard returns a rejected Promise and
 requires forward recovery to preserve stored artifacts. The November 11 follow-up
 preserves that contract while removing an unnecessary async wrapper; it requires
 no additional data migration.
+
+## Explicit session consent and Action Label presentation
+
+Hosts can opt into `differentiateActionLabelOperations` and
+`preferAppPermissionGroups`. Both default to `false`, preserving existing
+permission behavior and manifest ordering. Explicit complete app groups may
+contain self and anyone scopes together; an unchecked triggering capability is
+denied instead of immediately re-prompting individually.
+
+`grantPermission({requestID, sessionDurationMs: 1_800_000})` and
+`grantGroupedPermission({requestID, granted, sessionDurationMs: 1_800_000})`
+authorize only the reviewed protocol, basket and certificate scopes in memory.
+The duration must be an integer from 1 millisecond through 30 minutes.
+Session grants require `differentiatePrivilegedOperations: true` (the default);
+spending and privileged keys require separate consent. Level-2 grouped session
+grants require an explicit counterparty. `ephemeral: true` still allows only
+the pending request; omitting a lifetime retains the on-chain token flow.
+Hosts must distinguish these choices and disclose token transaction/service fees.
+
+Display `listSessionPermissions()` in app access settings and call
+`revokeSessionPermissions(originator?)` on revocation, lock or logout.
+Revocation rejects matching pending requests and clears that originator's
+lookup caches; `revokeAllForOriginator` also clears memory-only grants when no
+on-chain token exists. Recreate the manager on profile or network change so
+identity-bound wallet and manifest caches cannot carry across profiles.
+Remembered on-chain grants remain independently valid until revoked. Never use
+the token lookup cache or a module's private cache as session consent.
+
+Action Labels use DPACP internally. With operation differentiation enabled,
+applying and listing a label have separate wallet-internal scopes. Existing
+`[1,"action label <label>"]` records remain broad grants for both operations.
+The display helper `utility/actionLabelPermission` recognizes all three forms;
+its output is presentation metadata, never authorization. Show the exact label,
+operation and originator in requests, grant inventories, details and revocation.
+A history grant can reveal matching transactions from other applications. Keep
+every distinct grant outpoint when grouping records; one counterparty can have
+multiple label grants. Internal `admin label` scopes are not callable key
+protocols and must not be advertised as ordinary app derivation namespaces.
+
+ECPM hosts can forward `moduleDetails` to the prompt while authorizing the
+canonical `[level,"p ecpm <logical protocol>"]` scope. Keep points and key IDs
+in technical details; make clear that a session/remembered grant covers all of
+them in that exact protocol/counterparty scope. Module parsing and cryptographic
+validation still belong to the installed semantic module. Registry descriptions
+and manifest purposes are optional attributed display data, never grant authority.
