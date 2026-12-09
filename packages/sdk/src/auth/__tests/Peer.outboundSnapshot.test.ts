@@ -5,9 +5,8 @@ import { PrivateKey } from '../../primitives/index.js'
 import { CompletedProtoWallet } from '../certificates/__tests/CompletedProtoWallet.js'
 
 /**
- * toPeer copies and checks the payload once; the outbound snapshot reuses that
- * private copy instead of checking every byte again. These tests pin what the
- * transport receives and the limits that still apply.
+ * toPeer checks the payload again after the wallet can change it. These tests
+ * pin what the transport receives and the limits that still apply.
  */
 function linkedPeers(
   options?: { maxGeneralPayloadBytes?: number | null },
@@ -141,6 +140,38 @@ describe('Peer outbound general message snapshot', () => {
       else await expect(sent).rejects.toThrow(error)
       expect(received).toEqual(expected)
       expect(transported.map(message => message.payload)).toEqual(expectedSent)
+    }
+  )
+
+  test.each([undefined, { maxGeneralPayloadBytes: 1024 }])(
+    'rejects a wallet-installed payload getter without invoking it (%p)',
+    async options => {
+      const wallet = new CompletedProtoWallet(new PrivateKey(45))
+      const sign = wallet.createSignature.bind(wallet)
+      let addGetter = false
+      let getterCalls = 0
+      wallet.createSignature = async (args, originator) => {
+        const result = await sign(args, originator)
+        if (addGetter) {
+          Object.defineProperty(args.data, '0', {
+            configurable: true,
+            get: () => {
+              getterCalls++
+              return 1
+            }
+          })
+        }
+        return result
+      }
+      const { sender, sent } = linkedPeers(options, wallet)
+      await sender.toPeer([1])
+      const priorSent = sent.length
+      addGetter = true
+      await expect(sender.toPeer([1, 2, 3])).rejects.toThrow(
+        'Authentication messages must not contain sparse arrays.'
+      )
+      expect(getterCalls).toBe(0)
+      expect(sent).toHaveLength(priorSent)
     }
   )
 

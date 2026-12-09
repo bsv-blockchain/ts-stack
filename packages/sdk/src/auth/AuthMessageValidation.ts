@@ -191,8 +191,6 @@ interface AuthDataWalk {
   maxGeneralPayloadBytes?: number | null
   seen: WeakSet<object>
   pending: AuthDataFrame[]
-  /** Dense byte arrays the caller created and has not shared; their bytes need no per-element check. */
-  ownedByteArrays?: ReadonlySet<unknown>
   /** Snapshot arrays already verified as dense bytes during this walk. */
   verifiedByteArrays: WeakSet<object>
 }
@@ -217,22 +215,6 @@ function authArrayLength(
     throw new Error('Authentication message array exceeds its limit.')
   }
   return { length, separatePayload }
-}
-
-/** Copies a byte array the caller owns; see {@link snapshotOutboundAuthMessage}. */
-function visitOwnedByteArray(
-  candidate: unknown[],
-  current: AuthDataFrame,
-  context: AuthDataWalk,
-  retain: RetainAuthData
-): number {
-  const { length, separatePayload } = authArrayLength(candidate, current, context)
-  if (context.snapshot) {
-    const copy = candidate.slice()
-    context.verifiedByteArrays.add(copy)
-    retain(copy)
-  }
-  return separatePayload ? 0 : length * 4 + 2
 }
 
 function visitAuthArray(
@@ -333,18 +315,15 @@ function visitAuthValue(
   if (context.seen.has(candidate))
     throw new Error('Authentication messages must not contain cycles.')
   context.seen.add(candidate)
-  if (!Array.isArray(candidate)) return visitAuthObject(candidate, current, context, retain)
-  if (context.ownedByteArrays?.has(candidate) === true) {
-    return visitOwnedByteArray(candidate, current, context, retain)
-  }
-  return visitAuthArray(candidate, current, context, retain)
+  return Array.isArray(candidate)
+    ? visitAuthArray(candidate, current, context, retain)
+    : visitAuthObject(candidate, current, context, retain)
 }
 
 function walkAuthData<T>(
   value: T,
   snapshot: boolean,
   maxGeneralPayloadBytes?: number | null,
-  ownedByteArrays?: ReadonlySet<unknown>,
   verifiedByteArrays = new WeakSet<object>()
 ): T {
   const context: AuthDataWalk = {
@@ -352,7 +331,6 @@ function walkAuthData<T>(
     maxGeneralPayloadBytes,
     seen: new WeakSet<object>(),
     pending: [{ value, depth: 0 }],
-    ownedByteArrays,
     verifiedByteArrays
   }
   let result: unknown = value
@@ -515,33 +493,6 @@ export function snapshotAuthMessage(
   value: unknown,
   options: AuthMessageValidationOptions = {}
 ): AuthMessage {
-  return ownAuthMessage(value, options)
-}
-
-/**
- * @internal Snapshot a message built locally. `ownedByteArrays` must be dense
- * byte arrays returned by {@link copyAuthByteArray} that nothing else can
- * reach; they are copied without a per-element check, so any other array in
- * the set is trusted unchecked. Under that contract the result and every error
- * are the same as {@link snapshotBoundedAuthData} (when `maxGeneralPayloadBytes`
- * is undefined) or {@link snapshotAuthMessage}.
- */
-export function snapshotOutboundAuthMessage<T>(
-  value: T,
-  ownedByteArrays: ReadonlySet<unknown>,
-  maxGeneralPayloadBytes?: number | null
-): T {
-  if (maxGeneralPayloadBytes === undefined) {
-    return walkAuthData(value, true, undefined, ownedByteArrays)
-  }
-  return ownAuthMessage(value, { maxGeneralPayloadBytes }, ownedByteArrays) as T
-}
-
-function ownAuthMessage(
-  value: unknown,
-  options: AuthMessageValidationOptions,
-  ownedByteArrays?: ReadonlySet<unknown>
-): AuthMessage {
   const maxGeneralPayloadBytes = options.maxGeneralPayloadBytes
   assertGeneralPayloadByteLimit(maxGeneralPayloadBytes)
   // Capture top-level descriptors once before selecting the local policy. A
@@ -565,7 +516,7 @@ function ownAuthMessage(
     Object.getOwnPropertyDescriptor(candidate, 'messageType')?.value === 'general'
   const payloadBudget = isGeneral ? maxGeneralPayloadBytes : undefined
   const verifiedByteArrays = new WeakSet<object>()
-  const snapshot = walkAuthData(candidate, true, payloadBudget, ownedByteArrays, verifiedByteArrays)
+  const snapshot = walkAuthData(candidate, true, payloadBudget, verifiedByteArrays)
   assertValidAuthMessageShape(snapshot, payloadBudget, verifiedByteArrays)
   return snapshot
 }

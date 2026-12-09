@@ -1,5 +1,7 @@
 # Overlay Express
 
+Release candidate `2.9.0`. Adds optional script verifier configuration and accepts Arcade SEEN_MULTIPLE_NODES and STUMP_PROCESSING as successful rebroadcast states. Existing deployments retain JavaScript verification. Operators may configure a preloaded verifier; no wire or data migration is required.
+
 BSV BLOCKCHAIN | Overlay Express
 
 An opinionated but configurable Overlay Services deployment system:
@@ -270,6 +272,28 @@ overlay state unless at least one provider accepts it or returns an already-know
 success. Set it to `false` only for deliberate offline/dev workflows where local
 overlay admission may proceed without current network propagation.
 
+### Faster Script Verification
+
+By default the engine verifies submitted and GASP-synced transactions with the
+SDK's JavaScript script interpreter. To verify input scripts with the BSV BDK
+engine compiled to WebAssembly instead (about 11x less CPU per input), install
+`@bsv/verifast` and configure a preloaded verifier before `configureEngine()`:
+
+```typescript
+import { BdkVerifier } from '@bsv/verifast'
+
+const verifier = new BdkVerifier()
+await verifier.preload()
+server.configureScriptVerifier(verifier)
+```
+
+Preload it before serving traffic: in its default adaptive mode the verifier
+keeps using the JavaScript interpreter until the WebAssembly module has loaded,
+and `configureScriptVerifier()` logs a warning when given a verifier that is not
+ready. Transactions are admitted or rejected the same way with either engine;
+only the rejection message differs (`Script verification failed for
+transaction …` instead of `Unable to verify SPV information.`).
+
 ### Transaction Propagation Providers
 
 Overlay Express can compose multiple transaction propagation and proof sources:
@@ -309,7 +333,11 @@ terminal invalid statuses remove the affected transaction from the admitted
 overlay state so the lookup layer does not keep serving data that the network has
 rejected. Proof callbacks are accepted only when the Merkle path contains the
 claimed transaction, agrees with the claimed height, and verifies affirmatively
-against the configured chain tracker.
+against the configured chain tracker. A `MINED` or `IMMUTABLE` callback that
+arrives without a Merkle path is answered `503` so the provider retries it;
+Arcade re-attaches the stored path, when available, on each retry (10 attempts
+by default). Other non-terminal statuses without a path are acknowledged with
+`202`.
 
 The reorg SSE adapter treats each event as state-critical: a malformed event or
 handler failure closes the stream, reconnects, and runs catch-up revalidation
@@ -499,13 +527,20 @@ coverage.
 
 ## License
 
-Current TS Stack changes are licensed under the Open BSV License Version 6; see
-[LICENSE.txt](./LICENSE.txt). This package also retains pre-uniformization code
+Current TS Stack changes are licensed under the Apache License 2.0; see
+[LICENSE](./LICENSE). This package also retains pre-uniformization code
 under the Open BSV License Version 4. Redistributors must preserve
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and the applicable text in
 [`LICENSES/`](./LICENSES/).
 
 Thank you for being a part of the BSV Blockchain Overlay Express Project. Let's build the future of BSV Blockchain together!
+
+## Next dependency release candidate
+
+This candidate refreshes the packed first-party dependency ranges for the next
+wallet interoperability release. It adds no independent API or wire-format
+change. Adopt after the new dependency graph is published; current wallet
+releases retain their existing published pins.
 
 ## Optional progressive and live lookup
 

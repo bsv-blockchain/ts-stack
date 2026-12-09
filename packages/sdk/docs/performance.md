@@ -1,32 +1,17 @@
 # Performance Benchmarks
 
-## BRC-103 general message checks (October 2026)
+## BRC-103 message validation and reputation tracker (December 2026)
 
-Measured on Node 26.9, Apple Silicon, `BENCH_SAMPLES=5`, same machine before
-and after:
+The received message shape check reuses byte arrays verified by the snapshot
+walk. `Peer.toPeer` still checks the outbound payload after the wallet signs it,
+because a wallet can change the array or install an accessor. The outbound
+snapshot rejects those accessors without invoking them. The byte limits,
+accepted inputs, errors and sent message remain unchanged.
 
-| Benchmark                                         | Before   | After    |
-| ------------------------------------------------- | -------- | -------- |
-| `Peer.toPeer` round trip, 1 MiB payload           | 212 ms   | 159 ms   |
-| `Peer.toPeer` round trip, 1 KiB payload           | 3.59 ms  | 3.50 ms  |
-| `snapshotAuthMessage`, 1 MiB general payload      | 64.5 ms  | 58.8 ms  |
-
-- Checking a byte array reads every element's property descriptor (about
-  60 ms per MiB), so that accessors, holes and proxies are rejected exactly.
-  `Peer.toPeer` checked the payload once when copying it and again when
-  snapshotting the outbound message. It now keeps a private copy of the checked
-  bytes; when sending, if the array it gave the wallet to sign still holds the
-  same bytes, it sends that copy without checking each byte again. If the
-  wallet changed the array, it is checked in full as before.
-- The received message's shape check no longer re-reads payload and signature
-  arrays that the snapshot has just verified as bytes.
-- Which inputs are accepted or rejected, the error messages, the byte limits
-  and the message sent are unchanged. The exception is a wallet that installs a
-  getter on the array it was asked to sign: the comparison reads it once, so a
-  getter returning the original byte lets the checked bytes be sent instead of
-  the array being rejected, and a getter that throws surfaces its own error.
-
-Reproduce with `node benchmarks/auth-peer-bench.js`.
+The global overlay host reputation tracker is created on first use, avoiding a
+`localStorage` read when importing the SDK. Run
+`node benchmarks/auth-peer-bench.js` against built SDK artifacts to compare
+performance on the target runtime and hardware.
 
 ## Public-key reuse, verifier memory and legacy byte paths (October 2026)
 
@@ -114,17 +99,17 @@ CHAIN_DEPTH=10 SCRIPT_BYTES=1 WIDE_INPUTS=1000 BENCH_SAMPLES=3 \
   node benchmarks/transaction-pipeline-bench.js
 ```
 
-| Workload (median) | `main` | Optimized | Improvement |
-| --- | ---: | ---: | ---: |
-| 4.17 MB cold Atomic BEEF serialize | 150.80 ms | 16.11 ms | 89.3% faster |
-| 4.17 MB warm Atomic BEEF serialize | 132.47 ms | 1.46 ms | 98.9% faster |
-| 4.17 MB copy-safe structural parse | 3.77 ms | 0.95 ms | 74.8% faster |
-| 4.17 MB zero-copy structural parse | unavailable | 0.51 ms | 86.4% faster than baseline copy-safe parse |
-| 4.17 MB linked Atomic BEEF parse | 13.60 ms | 12.62 ms | 7.2% faster |
-| 1,000-link spend-chain verification | 1.82 ms | 0.73 ms | 60.0% faster |
-| 4.17 MB parse and topological sort | 12.40 ms | 5.71 ms | 54.0% faster |
-| 1,000-input P2PKH sign | 1,266.19 ms | 1,161.64 ms | 8.3% faster |
-| 1,000-input P2PKH verify | 2,090.32 ms | 1,213.03 ms | 42.0% faster |
+| Workload (median)                   |      `main` |   Optimized |                                Improvement |
+| ----------------------------------- | ----------: | ----------: | -----------------------------------------: |
+| 4.17 MB cold Atomic BEEF serialize  |   150.80 ms |    16.11 ms |                               89.3% faster |
+| 4.17 MB warm Atomic BEEF serialize  |   132.47 ms |     1.46 ms |                               98.9% faster |
+| 4.17 MB copy-safe structural parse  |     3.77 ms |     0.95 ms |                               74.8% faster |
+| 4.17 MB zero-copy structural parse  | unavailable |     0.51 ms | 86.4% faster than baseline copy-safe parse |
+| 4.17 MB linked Atomic BEEF parse    |    13.60 ms |    12.62 ms |                                7.2% faster |
+| 1,000-link spend-chain verification |     1.82 ms |     0.73 ms |                               60.0% faster |
+| 4.17 MB parse and topological sort  |    12.40 ms |     5.71 ms |                               54.0% faster |
+| 1,000-input P2PKH sign              | 1,266.19 ms | 1,161.64 ms |                                8.3% faster |
+| 1,000-input P2PKH verify            | 2,090.32 ms | 1,213.03 ms |                               42.0% faster |
 
 The default 2,000-link, 4.24 MB workload completes cold serialization, zero-copy structural parsing, linked parsing, verification, and sorting in roughly 69 ms of measured median/one-shot work on the optimized build. The same workload overflows the JavaScript stack on `main`; the iterative implementation is also regression-tested at 3,000 links.
 
@@ -139,21 +124,21 @@ WALLET_BENCH_BYTES=8388608 BENCH_SAMPLES=7 \
   node benchmarks/large-data-wallet-bench.js
 ```
 
-| Workload (median) | Baseline | Optimized | Improvement |
-| --- | ---: | ---: | ---: |
-| 8 MiB direct `Script.fromHex` | 171.49 ms | 23.52 ms | 86.3% faster |
-| 8 MiB warm `Beef.toUint8ArrayAtomic` | 1.701 ms | 0.0067 ms | 99.6% faster |
-| 8 MiB Wallet Wire `internalizeAction` round trip | 68.88 ms | 1.41 ms | 98.0% faster |
+| Workload (median)                                |  Baseline | Optimized |  Improvement |
+| ------------------------------------------------ | --------: | --------: | -----------: |
+| 8 MiB direct `Script.fromHex`                    | 171.49 ms |  23.52 ms | 86.3% faster |
+| 8 MiB warm `Beef.toUint8ArrayAtomic`             |  1.701 ms | 0.0067 ms | 99.6% faster |
+| 8 MiB Wallet Wire `internalizeAction` round trip |  68.88 ms |   1.41 ms | 98.0% faster |
 
 The subsequent zero-copy Wallet Wire pass was measured separately against its
 immediate branch base (`af70681d9`) with nine samples on the same host. It
 pre-sizes the request/response writers and hands their written views directly
 to the compact-byte transport:
 
-| 8 MiB Wallet Wire workload (median) | Immediate base | Zero-copy handoff | Improvement |
-| --- | ---: | ---: | ---: |
-| `internalizeAction` round trip | 1.407 ms | 0.471 ms | 66.5% faster |
-| `createAction` BEEF request plus signable BEEF response | 2.905 ms | 0.712 ms | 75.5% faster |
+| 8 MiB Wallet Wire workload (median)                     | Immediate base | Zero-copy handoff |  Improvement |
+| ------------------------------------------------------- | -------------: | ----------------: | -----------: |
+| `internalizeAction` round trip                          |       1.407 ms |          0.471 ms | 66.5% faster |
+| `createAction` BEEF request plus signable BEEF response |       2.905 ms |          0.712 ms | 75.5% faster |
 
 The benchmark accepts `SDK_DIST_ROOT` to run the exact same code against
 another built SDK. Atomic BEEF caching is mutation-aware, so graph changes
@@ -169,14 +154,14 @@ protocols change.
 Large binary values therefore follow the cheapest representation supported by
 each existing substrate:
 
-| Wallet client substrate | Large-data behavior |
-| --- | --- |
-| Cicada / HTTP Wallet Wire | Compact `Uint8Array` frames end to end; legacy `number[]` implementations remain compatible. |
-| Direct Wallet Wire processor | Compact `Uint8Array` frames with no transport serialization. |
-| XDM | Browser structured clone carries `Uint8Array` values without SDK-side JSON conversion or boxing. |
-| `window.CWI` | Direct BRC-100 delegation; arguments and results are not reserialized by the SDK. |
-| HTTP JSON | Existing JSON wire representation is preserved. |
-| React Native WebView | Existing stringified native-bridge representation is preserved. |
+| Wallet client substrate      | Large-data behavior                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| Cicada / HTTP Wallet Wire    | Compact `Uint8Array` frames end to end; legacy `number[]` implementations remain compatible.     |
+| Direct Wallet Wire processor | Compact `Uint8Array` frames with no transport serialization.                                     |
+| XDM                          | Browser structured clone carries `Uint8Array` values without SDK-side JSON conversion or boxing. |
+| `window.CWI`                 | Direct BRC-100 delegation; arguments and results are not reserialized by the SDK.                |
+| HTTP JSON                    | Existing JSON wire representation is preserved.                                                  |
+| React Native WebView         | Existing stringified native-bridge representation is preserved.                                  |
 
 XDM does not transfer ownership of caller buffers because doing so would detach
 application-owned BRC-100 arguments. The JSON and native-bridge substrates do
@@ -208,10 +193,10 @@ Command:
 node benchmarks/bignumber-bench.js 200000 1 1
 ```
 
-| Branch | mul large numbers | add large numbers |
-| --- | --- | --- |
-| master (pre-May-2025) | 6364.11ms | 13.04ms |
-| fix-mem (May-2025) | 13.60ms | 2.64ms |
+| Branch                | mul large numbers | add large numbers |
+| --------------------- | ----------------- | ----------------- |
+| master (pre-May-2025) | 6364.11ms         | 13.04ms           |
+| fix-mem (May-2025)    | 13.60ms           | 2.64ms            |
 
 ## Serialization
 
@@ -221,10 +206,10 @@ Command:
 node benchmarks/serialization-bench.js 200000 1
 ```
 
-| Branch | toSm big | toSm little | fromSm big | fromSm little | fromScriptNum |
-| --- | --- | --- | --- | --- | --- |
-| master (pre-May-2025) | 6.12ms | 10.11ms | 6.35ms | 12.56ms | 3.39ms |
-| fix-mem (May-2025) | 8.46ms | 8.12ms | 27.77ms | 11.16ms | 10.31ms |
+| Branch                | toSm big | toSm little | fromSm big | fromSm little | fromScriptNum |
+| --------------------- | -------- | ----------- | ---------- | ------------- | ------------- |
+| master (pre-May-2025) | 6.12ms   | 10.11ms     | 6.35ms     | 12.56ms       | 3.39ms        |
+| fix-mem (May-2025)    | 8.46ms   | 8.12ms      | 27.77ms    | 11.16ms       | 10.31ms       |
 
 ## Transaction Verification
 
@@ -234,9 +219,9 @@ Command:
 node benchmarks/transaction-bench.js
 ```
 
-| Branch | deep chain verify | wide transaction verify | large tx verify | nested inputs verify |
-| --- | --- | --- | --- | --- |
-| fix-mem (May-2025) | 3335.76ms | 2930.86ms | 1534.36ms | 1198.08ms |
+| Branch             | deep chain verify | wide transaction verify | large tx verify | nested inputs verify |
+| ------------------ | ----------------- | ----------------------- | --------------- | -------------------- |
+| fix-mem (May-2025) | 3335.76ms         | 2930.86ms               | 1534.36ms       | 1198.08ms            |
 
 ## SymmetricKey Encryption/Decryption
 
@@ -246,11 +231,11 @@ Command:
 node benchmarks/symmetric-key-bench.js
 ```
 
-| Branch | encrypt large 2MB | decrypt large 2MB | encrypt 50 small | decrypt 50 small | encrypt 200 medium | decrypt 200 medium |
-| --- | --- | --- | --- | --- | --- | --- |
-| fix-mem baseline | 8609.78ms | 8372.23ms | 34.02ms | 48.58ms | 859.38ms | 960.16ms |
-| optimized AESGCM (round 1) | 7678.65ms | 7619.82ms | 60.23ms | 35.21ms | 871.89ms | 763.13ms |
-| optimized AESGCM (round 2) | 2026.89ms | 1793.35ms | 15.01ms | 7.88ms | 213.35ms | 169.37ms |
+| Branch                     | encrypt large 2MB | decrypt large 2MB | encrypt 50 small | decrypt 50 small | encrypt 200 medium | decrypt 200 medium |
+| -------------------------- | ----------------- | ----------------- | ---------------- | ---------------- | ------------------ | ------------------ |
+| fix-mem baseline           | 8609.78ms         | 8372.23ms         | 34.02ms          | 48.58ms          | 859.38ms           | 960.16ms           |
+| optimized AESGCM (round 1) | 7678.65ms         | 7619.82ms         | 60.23ms          | 35.21ms          | 871.89ms           | 763.13ms           |
+| optimized AESGCM (round 2) | 2026.89ms         | 1793.35ms         | 15.01ms          | 7.88ms           | 213.35ms           | 169.37ms           |
 
 ## Reader/Writer Operations
 
@@ -260,7 +245,7 @@ Command:
 node benchmarks/reader-writer-bench.js
 ```
 
-| Branch | mixed ops | large payloads | 3000 small payloads | 400 medium payloads |
-| --- | --- | --- | --- | --- |
-| fix-mem baseline | 9.93ms | 127.49ms | 27.86ms | 41.71ms |
-| optimized utils.ts | 5.02ms | 91.93ms | 19.04ms | 53.80ms |
+| Branch             | mixed ops | large payloads | 3000 small payloads | 400 medium payloads |
+| ------------------ | --------- | -------------- | ------------------- | ------------------- |
+| fix-mem baseline   | 9.93ms    | 127.49ms       | 27.86ms             | 41.71ms             |
+| optimized utils.ts | 5.02ms    | 91.93ms        | 19.04ms             | 53.80ms             |

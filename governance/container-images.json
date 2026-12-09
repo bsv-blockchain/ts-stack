@@ -5,8 +5,8 @@
   "baseImages": [
     {
       "name": "Node.js",
-      "version": "24.22.1-alpine3.24",
-      "digest": "sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53",
+      "version": "24.22.3-alpine3.24",
+      "digest": "sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5",
       "discoveryReference": "node",
       "references": ["node", "public.ecr.aws/docker/library/node"],
       "refreshOwner": "dependabot-docker",
@@ -14,13 +14,28 @@
       "runtimePackagePins": [
         {
           "name": "libcrypto3",
-          "version": "3.5.9-r0",
-          "reason": "CVE-2026-84782"
+          "version": "3.5.10-r0",
+          "reason": "CVE-2026-121482"
         },
         {
           "name": "libssl3",
-          "version": "3.5.9-r0",
-          "reason": "CVE-2026-84782"
+          "version": "3.5.10-r0",
+          "reason": "CVE-2026-121482"
+        },
+        {
+          "name": "busybox",
+          "version": "1.37.0-r32",
+          "reason": "CVE-2026-140044"
+        },
+        {
+          "name": "busybox-binsh",
+          "version": "1.37.0-r32",
+          "reason": "CVE-2026-140044"
+        },
+        {
+          "name": "ssl_client",
+          "version": "1.37.0-r32",
+          "reason": "CVE-2026-140044"
         }
       ]
     }
@@ -31,7 +46,7 @@
       "path": "infra/chaintracks-server",
       "title": "BSV Chaintracks Server",
       "description": "Chaintracks service and bulk-header API for BSV applications",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/chaintracks-server",
       "release": "ghcr-keyless"
@@ -41,7 +56,7 @@
       "path": "infra/message-box-server",
       "title": "BSV Message Box Server",
       "description": "Authenticated message-box and payment service for BSV applications",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/message-box-server",
       "release": "ghcr-keyless"
@@ -51,7 +66,7 @@
       "path": "infra/overlay-server",
       "title": "BSV Overlay Server",
       "description": "Reference overlay-services deployment for distributed BSV applications",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/overlay-server",
       "release": "ghcr-keyless"
@@ -61,7 +76,7 @@
       "path": "infra/uhrp-server-basic",
       "title": "BSV UHRP Basic Server",
       "description": "Filesystem-backed UHRP content service",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/uhrp-server-basic",
       "release": "ghcr-keyless"
@@ -71,7 +86,7 @@
       "path": "infra/uhrp-server-cloud-bucket",
       "title": "BSV UHRP Cloud Bucket Server",
       "description": "Cloud-bucket-backed UHRP storage service",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/uhrp-server-cloud-bucket",
       "release": "ghcr-keyless"
@@ -81,7 +96,7 @@
       "path": "infra/wab",
       "title": "Wallet Authentication Backend",
       "description": "Multi-factor authentication backend for BSV wallets",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/wab",
       "release": "ghcr-and-aws-marketplace-keyless"
@@ -91,7 +106,7 @@
       "path": "infra/wallet-infra",
       "title": "BSV Wallet Infrastructure",
       "description": "Wallet storage and management service for BSV applications",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/wallet-infra",
       "release": "ghcr-keyless"
@@ -101,9 +116,57 @@
       "path": "infra/webrtpay-relay",
       "title": "BSV WebRTPay Signalling Relay",
       "description": "Signalling relay and TURN credential issuer for direct WebRTC payments between BSV wallets",
-      "license": "LicenseRef-Open-BSV-License-6",
+      "license": "Apache-2.0",
       "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
       "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/infra/webrtpay-relay",
+      "release": "ghcr-keyless"
+    },
+    {
+      "name": "btms-frontend",
+      "path": "packages/ui/btms-frontend",
+      "kind": "frontend",
+      "workspace": "@bsv/btms-frontend",
+      "title": "BTMS",
+      "description": "Manage, issue and transfer fungible BSV tokens",
+      "license": "Apache-2.0",
+      "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
+      "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/btms-frontend",
+      "release": "ghcr-keyless"
+    },
+    {
+      "name": "registrant",
+      "path": "packages/ui/registrant/frontend",
+      "kind": "frontend",
+      "workspace": "registrant",
+      "title": "Registrant",
+      "description": "Register protocol, basket and certificate definitions",
+      "license": "Apache-2.0",
+      "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
+      "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/registrant/frontend",
+      "release": "ghcr-keyless"
+    },
+    {
+      "name": "uhrp-ui",
+      "path": "packages/ui/uhrp-ui/frontend",
+      "kind": "frontend",
+      "workspace": "uhrp-example-ui",
+      "title": "UHRP UI",
+      "description": "Upload and retrieve UHRP content",
+      "license": "Apache-2.0",
+      "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
+      "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/uhrp-ui/frontend",
+      "release": "ghcr-keyless"
+    },
+    {
+      "name": "wui",
+      "path": "packages/ui/wui/frontend",
+      "kind": "frontend",
+      "workspace": "@bsv/wui-frontend",
+      "title": "Wallet UI",
+      "description": "Access and manage a BRC-100 wallet",
+      "license": "Apache-2.0",
+      "licenseNoticePath": "/usr/share/licenses/ts-stack/THIRD_PARTY_NOTICES.md",
+      "documentation": "https://github.com/bsv-blockchain/ts-stack/tree/main/packages/ui/wui/frontend",
       "release": "ghcr-keyless"
     }
   ]
