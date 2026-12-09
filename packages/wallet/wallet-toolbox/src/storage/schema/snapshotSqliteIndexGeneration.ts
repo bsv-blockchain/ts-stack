@@ -504,7 +504,7 @@ export async function addSnapshotSqliteSourceIndexes(
   const recorded = (await k(metadata).where('id', 0).first('source')) as { source: string }
   const allowed = new Map(
     statements.map(sql => {
-      const match = /^CREATE INDEX ([A-Za-z_][A-Za-z_0-9]*) ON ([A-Za-z_][A-Za-z_0-9]*) \(([^)]+)\)$/.exec(sql)
+      const match = /^CREATE INDEX ([A-Za-z_]\w*) ON ([A-Za-z_]\w*) \(([^)]+)\)$/.exec(sql)
       if (match === null) throw new WERR_INVALID_OPERATION('Invalid owned additive source index')
       return [match[1], { type: 'index', name: match[1], tbl_name: match[2], sql }]
     })
@@ -567,7 +567,7 @@ export async function removeSnapshotSqliteSourceIndexes(
   const recorded = (await k(metadata).where('id', 0).first('source')) as { source: string }
   const removed = new Map(
     definitions.map(sql => {
-      const match = /^CREATE INDEX ([A-Za-z_][A-Za-z_0-9]*) ON ([A-Za-z_][A-Za-z_0-9]*) \(([^)]+)\)$/.exec(sql)
+      const match = /^CREATE INDEX ([A-Za-z_]\w*) ON ([A-Za-z_]\w*) \(([^)]+)\)$/.exec(sql)
       if (match === null) throw new WERR_INVALID_OPERATION('Invalid owned source index removal')
       return [match[1], { type: 'index', name: match[1], tbl_name: match[2], sql }]
     })

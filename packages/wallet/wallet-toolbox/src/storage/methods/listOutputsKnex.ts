@@ -226,6 +226,25 @@ interface KnexOutputPage {
   scriptsReadInView: boolean
 }
 
+async function mergeKnexOutputTransaction(
+  storage: StorageKnex,
+  txid: string,
+  vargs: ValidListOutputsArgs,
+  page: KnexOutputPage,
+  trx?: TrxToken
+): Promise<void> {
+  const proven = page.provenTxs.get(txid)
+  if (proven == null) {
+    await storage.getValidBeefForKnownTxid(txid, page.beef, undefined, vargs.knownTxids, trx)
+    return
+  }
+  // What getValidBeefForKnownTxid does for a proven transaction when no
+  // trustSelf, proof level or chain tracker applies.
+  const merklePath = new EntityProvenTx(proven).getMerklePath()
+  page.beef.mergeRawTx(proven.rawTx)
+  page.beef.mergeBump(merklePath)
+}
+
 async function hydrateKnexWalletOutput(
   storage: StorageKnex,
   output: TableOutput,
@@ -233,7 +252,7 @@ async function hydrateKnexWalletOutput(
   page: KnexOutputPage,
   trx?: TrxToken
 ): Promise<WalletOutput> {
-  const { labelsByTransactionId, tagsByOutputId, beef, provenTxs, scriptsReadInView } = page
+  const { labelsByTransactionId, tagsByOutputId, beef, scriptsReadInView } = page
   const walletOutput: WalletOutput = {
     satoshis: Number(output.satoshis),
     spendable: !!output.spendable,
@@ -255,16 +274,7 @@ async function hydrateKnexWalletOutput(
     }
   }
   if (vargs.includeTransactions && output.txid != null && beef.findTxid(output.txid) == null) {
-    const proven = provenTxs.get(output.txid)
-    if (proven != null) {
-      // What getValidBeefForKnownTxid does for a proven transaction when no
-      // trustSelf, proof level or chain tracker applies.
-      const merklePath = new EntityProvenTx(proven).getMerklePath()
-      beef.mergeRawTx(proven.rawTx)
-      beef.mergeBump(merklePath)
-    } else {
-      await storage.getValidBeefForKnownTxid(output.txid, beef, undefined, vargs.knownTxids, trx)
-    }
+    await mergeKnexOutputTransaction(storage, output.txid, vargs, page, trx)
   }
   return walletOutput
 }
