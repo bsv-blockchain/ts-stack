@@ -226,8 +226,8 @@ describe('main before install', () => {
   test('a report shown before install is not repeated in the summary', async () => {
     const { code, out } = await mainWith('succeeds')
     expect(code).toBe(0)
-    expect(out.split('Also adding wallet-connect').length).toBe(2)
-    expect(out.split('Dependency ranges:').length).toBe(2)
+    expect(out.split('Also adding wallet-connect')).toHaveLength(2)
+    expect(out.split('Dependency ranges:')).toHaveLength(2)
   })
 })
 
