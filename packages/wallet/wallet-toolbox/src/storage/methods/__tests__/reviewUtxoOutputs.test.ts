@@ -352,7 +352,8 @@ describe('reviewUtxoOutputs', () => {
     test('a lookup past its review deadline stops and sends no more requests', async () => {
       jest.useFakeTimers()
       // A real keyless Services: WhatsOnChain retries, Services rounds and the shared public-rate gate.
-      const services = new Services('main')
+      // WhatsOnChain is an explicit legacy selection.
+      const services = new Services({ ...Services.createDefaultOptions('main'), legacyExplorers: { whatsOnChain: true } })
       let requests = 0
       const httpClient: HttpClient = {
         async request<T>(): Promise<HttpClientResponse<T>> {
@@ -363,13 +364,19 @@ describe('reviewUtxoOutputs', () => {
       Object.defineProperty(services.whatsonchain, 'httpClient', { value: httpClient })
       const outputs = [output(26), output(27)]
       const h = harness(outputs, () => undefined)
-      h.storage.getServices = () => services as any
+      // The review uses the script lookup only for services without exact-outpoint queries.
+      h.storage.getServices = () =>
+        ({
+          hashOutputScript: services.hashOutputScript.bind(services),
+          getUtxoStatus: services.getUtxoStatus.bind(services)
+        }) as any
 
       const pending = reviewUtxoOutputs(h.storage as any, auth, outputs)
       await jest.advanceTimersByTimeAsync(2 * UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
       await expect(pending).resolves.toMatchObject({ diagnostics: { checked: 2, unknown: 2, confirmedSpent: 0 } })
 
       const requestsAtSettle = requests
+      expect(requestsAtSettle).toBeGreaterThan(0)
       await jest.advanceTimersByTimeAsync(60_000)
       expect(requests).toBe(requestsAtSettle)
     })
