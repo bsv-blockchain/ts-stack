@@ -118,6 +118,13 @@
       "splittingDisposition": "The client package is already separated from Message Box service code. The reviewed security candidate remains one chunk: Vite 934283/231083/184536 raw/gzip/Brotli bytes across 155 modules and eight packages, esbuild 723214/209929/172056 across 155 modules, and UMD 728215/205027/167457 across 154 modules. Controlled builds attribute most of the UMD increase to required SDK wallet-result validation; deferring it would weaken the trust boundary or change synchronous behavior. The rounded limits retain roughly 12-14% headroom for maintenance of the approved validators without immediately reopening the growth decision."
     },
     {
+      "name": "@bsv/epic",
+      "path": "packages/application/epic",
+      "budget": "packages/application/epic/browser-budget.json",
+      "entry": ".",
+      "splittingDisposition": "The portable core is a separate entry (Vite 81906/23907/20764 and esbuild 78262/26040/22884 raw/gzip/Brotli bytes). The full wallet entry measures 1742620/439049/344225 and 1385097/408283/329205 respectively, including protected payment construction and independent validation. Overlay, protocol and covenant entries have individual budgets. Rounding each measured artifact up with about 12% maintenance headroom preserves the small codec entry and keeps SQLite in Node-only subpaths."
+    },
+    {
       "name": "@bsv/output-knowledge",
       "path": "packages/application/output-knowledge",
       "budget": "packages/application/output-knowledge/browser-budget.json",
