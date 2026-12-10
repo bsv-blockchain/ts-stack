@@ -15,6 +15,8 @@ import {
 const DEFAULT_MAX_NODES_IN_GRAPH = 2048
 const MAX_CONFIGURED_NODES_IN_GRAPH = 100_000
 const DEFAULT_MAX_BYTES_IN_GRAPH = 64 * 1024 * 1024
+const KNOWN_INPUT_LOOKUP_CONCURRENCY = 8
+const TXID_HEX = /^[0-9a-fA-F]{64}$/
 
 /**
  * Represents a node in the temporary graph.
@@ -51,6 +53,8 @@ export class OverlayGASPStorage implements GASPStorage {
   >
   private readonly graphNodeCounts = new Map<string, number>()
   private readonly graphByteCounts = new Map<string, number>()
+  /** Inputs verified for a graph, reused when that graph is finalized. */
+  private readonly validatedKnownInputs = new Map<string, Map<string, KnownInput>>()
   private static activeAnchorValidations = 0
   private static readonly anchorValidationQueue: Array<() => void> = []
   private static activeFinalizations = 0
@@ -484,21 +488,16 @@ export class OverlayGASPStorage implements GASPStorage {
       // stripAlreadyKnownInputs, so they are not graph nodes; read them from storage.
       const known = await this.loadKnownInputs(rootNode)
 
-      // Check that the root node is Bitcoin-valid.
+      // Check that the root node is Bitcoin-valid. A proven root's BEEF stops at
+      // its merkle proof, so an unproven spender completed from storage is checked
+      // on its own before it can be finalized without SPV.
       const beef = this.getBEEFForNode(rootNode, known)
       const spvTx = Transaction.fromBEEF(beef)
-      const isBitcoinValid = await spvTx.verify(
-        this.engine.chainTracker,
-        undefined,
-        undefined,
-        this.engine.scriptVerifier
-      )
-      if (!isBitcoinValid) {
-        throw new Error('The graph is not well-anchored according to the rules of Bitcoin.')
-      }
+      await this.assertBitcoinValid(spvTx)
 
       // Then, ensure the node is Overlay-valid.
       const beefs = this.computeOrderedBEEFsForGraph(graphID, known)
+      await this.assertUncoveredStoredInputs(spvTx, beefs, known)
 
       // coins: a Set of all historical coins to retain (no need to remove them), used to emulate topical admittance of previous inputs over time.
       // As in Engine.submit, an unspent output already stored for this topic is a previous coin.
@@ -521,6 +520,7 @@ export class OverlayGASPStorage implements GASPStorage {
           'This graph did not result in topical admittance of the root node. Rejecting.'
         )
       }
+      this.validatedKnownInputs.set(graphID, known)
     } finally {
       OverlayGASPStorage.releaseAnchorValidationSlot()
     }
@@ -540,6 +540,7 @@ export class OverlayGASPStorage implements GASPStorage {
     }
     this.graphNodeCounts.delete(graphID)
     this.graphByteCounts.delete(graphID)
+    this.validatedKnownInputs.delete(graphID)
   }
 
   /**
@@ -550,11 +551,14 @@ export class OverlayGASPStorage implements GASPStorage {
     await OverlayGASPStorage.acquireFinalizationSlot()
     try {
       const rootNode = this.graphNode(graphID, graphID)
+      const verified = this.validatedKnownInputs.get(graphID)
       const known =
-        rootNode === undefined
+        verified ??
+        (rootNode === undefined
           ? new Map<string, KnownInput>()
-          : await this.loadKnownInputs(rootNode)
+          : await this.loadKnownInputs(rootNode))
       const beefs = this.computeOrderedBEEFsForGraph(graphID, known)
+      if (verified === undefined) await this.assertStoredInputBeefs(beefs, known)
 
       // Submit all historical BEEFs in order, finalizing the graph for the current UTXO.
       // We skip SPV verification here because validateGraphAnchor has already done it.
@@ -643,49 +647,196 @@ export class OverlayGASPStorage implements GASPStorage {
    * proven. stripAlreadyKnownInputs drops such inputs from the request sent to the peer, so they never
    * become graph nodes; without them, an unproven output whose parent this host already stores (for
    * example because the parent transaction's other outputs were synced first) cannot be serialized.
-   * A stored BEEF is used only if it contains the named transaction.
+   * The stored row must be the requested outpoint in this topic, and its BEEF must contain that
+   * transaction. Containing the txid is not enough: a BEEF can embed other transactions.
    * @param root The root node of the graph.
    * @returns Stored inputs, with their ancestry and proofs, keyed by `txid.outputIndex`.
    */
   private async loadKnownInputs(root: GraphNode): Promise<Map<string, KnownInput>> {
     const known = new Map<string, KnownInput>()
+    await this.readStoredInputs(this.unknownInputLookups(root), known)
+    return known
+  }
+
+  private unknownInputLookups(
+    root: GraphNode
+  ): Array<{ txid: string; outputIndex: number; key: string }> {
+    const lookups: Array<{ txid: string; outputIndex: number; key: string }> = []
+    const seen = new Set<string>()
+    for (const node of this.graphNodes(root)) {
+      if (node.proof != null && node.proof !== '') continue
+      const inputs = this.nodeInputs(node)
+      if (inputs === undefined) continue
+      for (const input of inputs) {
+        const txid = input.sourceTXID
+        const key = this.inputOutpoint(input)
+        if (
+          txid === undefined ||
+          key === undefined ||
+          seen.has(key) ||
+          this.graphNode(node.graphID, key) !== undefined
+        ) {
+          continue
+        }
+        seen.add(key)
+        lookups.push({ txid: txid.toLowerCase(), outputIndex: input.sourceOutputIndex, key })
+      }
+    }
+    return lookups
+  }
+
+  private *graphNodes(root: GraphNode): Generator<GraphNode> {
     const seen = new Set<GraphNode>()
     const pending = [root]
     while (pending.length > 0) {
-      const node = pending.pop()!
-      if (seen.has(node)) continue
+      const node = pending.pop()
+      if (node === undefined || seen.has(node)) continue
       seen.add(node)
+      yield node
       for (const child of node.children) pending.push(child)
-      if (node.proof != null && node.proof !== '') continue
-      let inputs: Transaction['inputs']
-      try {
-        inputs = Transaction.fromHex(node.rawTx).inputs
-      } catch {
-        continue // getBEEFForNode reports a malformed node
-      }
-      for (const input of inputs) {
-        const txid = input.sourceTXID ?? ''
-        const key = `${txid}.${input.sourceOutputIndex}`
-        if (known.has(key) || this.graphNode(node.graphID, key) !== undefined) continue
-        const output = await this.engine.storage.findOutput(
-          txid,
-          input.sourceOutputIndex,
-          this.topic,
-          undefined,
-          true
-        )
-        if (output?.beef === undefined) continue
-        let transaction: Transaction
-        try {
-          transaction = Transaction.fromBEEF(output.beef, txid)
-        } catch {
-          continue // a stored BEEF without the named transaction is not a known input
+    }
+  }
+
+  /** Malformed nodes fail later in getBEEFForNode; they are not stored inputs. */
+  private nodeInputs(node: GraphNode): Transaction['inputs'] | undefined {
+    try {
+      return Transaction.fromHex(node.rawTx).inputs
+    } catch {
+      return undefined
+    }
+  }
+
+  private inputOutpoint(input: Transaction['inputs'][number]): string | undefined {
+    const txid = input.sourceTXID
+    const outputIndex = input.sourceOutputIndex
+    if (typeof txid !== 'string' || !TXID_HEX.test(txid)) return undefined
+    if (!Number.isSafeInteger(outputIndex) || outputIndex < 0 || outputIndex > 0xffffffff) {
+      return undefined
+    }
+    return `${txid.toLowerCase()}.${outputIndex}`
+  }
+
+  private async readStoredInputs(
+    lookups: Array<{ txid: string; outputIndex: number; key: string }>,
+    known: Map<string, KnownInput>
+  ): Promise<void> {
+    let cursor = 0
+    const workers = Array.from(
+      { length: Math.min(KNOWN_INPUT_LOOKUP_CONCURRENCY, lookups.length) },
+      async () => {
+        while (cursor < lookups.length) {
+          const lookup = lookups[cursor]
+          cursor += 1
+          const stored = await this.readStoredInput(lookup.txid, lookup.outputIndex)
+          if (stored !== undefined) known.set(lookup.key, stored)
         }
-        if (transaction.id('hex') !== txid) continue
-        known.set(key, { transaction, spent: output.spent !== false })
+      }
+    )
+    await Promise.all(workers)
+  }
+
+  private async readStoredInput(
+    txid: string,
+    outputIndex: number
+  ): Promise<KnownInput | undefined> {
+    const output = await this.engine.storage.findOutput(
+      txid,
+      outputIndex,
+      this.topic,
+      undefined,
+      true
+    )
+    if (output == null || output.beef === undefined) return undefined
+    if (
+      output.txid.toLowerCase() !== txid.toLowerCase() ||
+      output.outputIndex !== outputIndex ||
+      output.topic !== this.topic
+    ) {
+      throw new TypeError('Stored GASP input does not match the requested outpoint and topic')
+    }
+    const transaction = this.parseStoredBeef(output.beef, txid)
+    if (transaction === undefined) return undefined
+    // Engine.submit counts only an unspent stored output as a previous coin.
+    return { transaction, spent: output.spent !== false }
+  }
+
+  private parseStoredBeef(beef: number[], txid: string): Transaction | undefined {
+    try {
+      const transaction = Transaction.fromBEEF(beef, txid)
+      return transaction.id('hex') === txid.toLowerCase() ? transaction : undefined
+    } catch {
+      // The named transaction is not in this BEEF, so the input is not known.
+      return undefined
+    }
+  }
+
+  private async assertBitcoinValid(tx: Transaction): Promise<void> {
+    const isBitcoinValid = await tx.verify(
+      this.engine.chainTracker,
+      undefined,
+      undefined,
+      this.engine.scriptVerifier
+    )
+    if (!isBitcoinValid) {
+      throw new Error('The graph is not well-anchored according to the rules of Bitcoin.')
+    }
+  }
+
+  /**
+   * The root verification walks source transactions only until a merkle proof.
+   * A proven root therefore does not cover an earlier unproven spender whose
+   * parent was supplied from storage. That spender is submitted later with SPV
+   * skipped, so it has to be checked here.
+   */
+  private async assertUncoveredStoredInputs(
+    anchored: Transaction,
+    beefs: number[][],
+    known: Map<string, KnownInput>
+  ): Promise<void> {
+    if (known.size === 0) return
+    const covered = this.txidsAnchoredBy(anchored)
+    for (const beef of beefs) {
+      const tx = Transaction.fromBEEF(beef)
+      if (covered.has(tx.id('hex')) || !this.spendsKnownInput(tx, known)) continue
+      await this.assertBitcoinValid(tx)
+    }
+  }
+
+  /** Used when finalization did not follow a successful validation of the same inputs. */
+  private async assertStoredInputBeefs(
+    beefs: number[][],
+    known: Map<string, KnownInput>
+  ): Promise<void> {
+    if (known.size === 0) return
+    for (const beef of beefs) {
+      const tx = Transaction.fromBEEF(beef)
+      if (!this.spendsKnownInput(tx, known)) continue
+      await this.assertBitcoinValid(tx)
+    }
+  }
+
+  private txidsAnchoredBy(tx: Transaction): Set<string> {
+    const covered = new Set<string>()
+    const seen = new Set<Transaction>()
+    const pending = [tx]
+    while (pending.length > 0) {
+      const current = pending.pop()
+      if (current === undefined || seen.has(current)) continue
+      seen.add(current)
+      covered.add(current.id('hex'))
+      if (typeof current.merklePath === 'object') continue
+      for (const input of current.inputs) {
+        if (input.sourceTransaction !== undefined) pending.push(input.sourceTransaction)
       }
     }
-    return known
+    return covered
+  }
+
+  private spendsKnownInput(tx: Transaction, known: Map<string, KnownInput>): boolean {
+    return tx.inputs.some(input => {
+      const outpoint = this.inputOutpoint(input)
+      return outpoint !== undefined && known.has(outpoint)
+    })
   }
 
   /**
@@ -704,12 +855,11 @@ export class OverlayGASPStorage implements GASPStorage {
       }
       // For each input, look it up and recurse.
       for (const [inputIndex, input] of tx.inputs.entries()) {
-        const foundNode = this.graphNode(
-          node.graphID,
-          `${input.sourceTXID ?? ''}.${input.sourceOutputIndex}`
-        )
+        const outpoint = this.inputOutpoint(input)
+        const foundNode =
+          outpoint === undefined ? undefined : this.graphNode(node.graphID, outpoint)
         if (foundNode == null) {
-          const stored = known.get(`${input.sourceTXID ?? ''}.${input.sourceOutputIndex}`)
+          const stored = outpoint === undefined ? undefined : known.get(outpoint)
           if (stored !== undefined) {
             tx.inputs[inputIndex].sourceTransaction = stored.transaction
             continue

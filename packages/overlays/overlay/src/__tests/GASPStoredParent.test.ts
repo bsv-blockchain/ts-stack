@@ -151,10 +151,19 @@ describe('OverlayGASPStorage inputs this host already stores', () => {
   const storageWith = (findOutput: jest.Mock): any =>
     new OverlayGASPStorage(TOPIC, { storage: { findOutput }, managers: {} } as any)
 
+  const storedParent = (parent: Transaction, overrides: Record<string, unknown> = {}) => ({
+    txid: parent.id('hex'),
+    outputIndex: 1,
+    topic: TOPIC,
+    beef: parent.toBEEF(),
+    spent: false,
+    ...overrides
+  })
+
   it('reads a stripped parent from storage by outpoint, with its BEEF and spent state', async () => {
     const { parent } = fixtures()
     const node = nodeFor(spend(parent.id('hex')))
-    const findOutput = jest.fn(async () => ({ beef: parent.toBEEF(), spent: false }))
+    const findOutput = jest.fn(async () => storedParent(parent))
     const storage = storageWith(findOutput)
 
     const known = await storage.loadKnownInputs(node)
@@ -163,6 +172,26 @@ describe('OverlayGASPStorage inputs this host already stores', () => {
     expect(known.get(`${parent.id('hex')}.1`)?.spent).toBe(false)
     const tx = Transaction.fromBEEF(storage.getBEEFForNode(node, known))
     expect(tx.inputs[0].sourceTransaction?.id('hex')).toBe(parent.id('hex'))
+  })
+
+  it('reads one stored outpoint once when several inputs spend it', async () => {
+    const { parent } = fixtures()
+    const tx = new Transaction(
+      1,
+      [1, 2].map(() => ({
+        sourceTXID: parent.id('hex'),
+        sourceOutputIndex: 1,
+        unlockingScript: new UnlockingScript([]),
+        sequence: 0
+      })),
+      [out()],
+      0
+    )
+    const findOutput = jest.fn(async () => storedParent(parent))
+
+    await storageWith(findOutput).loadKnownInputs(nodeFor(tx))
+
+    expect(findOutput).toHaveBeenCalledTimes(1)
   })
 
   it('still refuses a parent that is neither in the graph nor stored', async () => {
@@ -179,11 +208,33 @@ describe('OverlayGASPStorage inputs this host already stores', () => {
 
   it('ignores a stored BEEF that does not contain the named transaction', async () => {
     const { parent } = fixtures()
-    const node = nodeFor(spend('66'.repeat(32)))
-    const storage = storageWith(jest.fn(async () => ({ beef: parent.toBEEF(), spent: false })))
+    const missing = '66'.repeat(32)
+    const node = nodeFor(spend(missing))
+    const storage = storageWith(
+      jest.fn(async () =>
+        storedParent(parent, { txid: missing, beef: parent.toBEEF(), outputIndex: 1 })
+      )
+    )
 
     expect((await storage.loadKnownInputs(node)).size).toBe(0)
   })
+
+  it.each([
+    ['topic', { topic: 'tm_other' }],
+    ['txid', { txid: 'ab'.repeat(32) }],
+    ['output index', { outputIndex: 0 }]
+  ])(
+    'refuses a stored %s that is not the requested outpoint, even when the BEEF contains the transaction',
+    async (_label, override) => {
+      const { parent } = fixtures()
+      const node = nodeFor(spend(parent.id('hex')))
+      const storage = storageWith(jest.fn(async () => storedParent(parent, override)))
+
+      await expect(storage.loadKnownInputs(node)).rejects.toThrow(
+        'Stored GASP input does not match the requested outpoint and topic'
+      )
+    }
+  )
 
   it('does not look up the inputs of a proven node', async () => {
     const { parent } = fixtures()
@@ -192,5 +243,118 @@ describe('OverlayGASPStorage inputs this host already stores', () => {
     await storageWith(findOutput).loadKnownInputs({ ...nodeFor(parent), proof: 'aa' })
 
     expect(findOutput).not.toHaveBeenCalled()
+  })
+})
+
+describe('a proven GASP root whose unproven input spends a stored output', () => {
+  function anchor(tx: Transaction, height: number): void {
+    tx.merklePath = new MerklePath(height, [[{ offset: 0, hash: tx.id('hex'), txid: true }]])
+  }
+
+  async function graph(acceptParentAnchor: boolean): Promise<{
+    storage: OverlayGASPStorage
+    engine: ReturnType<typeof receiverEngine>
+    parent: Transaction
+    child: Transaction
+    graphID: string
+    findOutput: jest.Mock
+  }> {
+    const parent = new Transaction(1, [], [out()], 0)
+    anchor(parent, 800)
+    const child = new Transaction(
+      1,
+      [
+        {
+          sourceTXID: parent.id('hex'),
+          sourceOutputIndex: 0,
+          unlockingScript: new UnlockingScript([]),
+          sequence: 0
+        }
+      ],
+      [out()],
+      0
+    )
+    const root = new Transaction(
+      1,
+      [
+        {
+          sourceTXID: child.id('hex'),
+          sourceOutputIndex: 0,
+          unlockingScript: new UnlockingScript([]),
+          sequence: 0
+        }
+      ],
+      [out()],
+      0
+    )
+    anchor(root, 900)
+    const graphID = `${root.id('hex')}.0`
+    const findOutput = jest.fn(async (txid: string) =>
+      txid === parent.id('hex')
+        ? {
+            txid,
+            outputIndex: 0,
+            topic: TOPIC,
+            spent: false,
+            beef: parent.toBEEF()
+          }
+        : null
+    )
+    const engine = receiverEngine(parent, 'unspent')
+    engine.storage.findOutput = findOutput
+    engine.chainTracker = {
+      isValidRootForHeight: async (merkleRoot: string) =>
+        acceptParentAnchor ? true : merkleRoot === root.id('hex'),
+      currentHeight: async () => 2000
+    }
+    const storage = new OverlayGASPStorage(TOPIC, engine)
+    const node = (tx: Transaction) => ({
+      graphID,
+      rawTx: tx.toHex(),
+      outputIndex: 0,
+      proof: tx.merklePath?.toHex()
+    })
+    await storage.appendToGraph(node(root))
+    await storage.appendToGraph(node(child), graphID)
+    return { storage, engine, parent, child, graphID, findOutput }
+  }
+
+  it('checks an uncached stored parent again when finalization did not follow validation', async () => {
+    const { storage, engine, parent, graphID } = await graph(false)
+
+    await expect(storage.finalizeGraph(graphID)).rejects.toThrow(
+      `Invalid merkle path for transaction ${parent.id('hex')}`
+    )
+    expect(engine.submit).not.toHaveBeenCalled()
+  })
+
+  it('rejects the graph when the stored parent is not anchored', async () => {
+    const { storage, engine, parent, graphID } = await graph(false)
+
+    await expect(storage.validateGraphAnchor(graphID)).rejects.toThrow(
+      `Invalid merkle path for transaction ${parent.id('hex')}`
+    )
+    expect(engine.managers[TOPIC].identifyAdmissibleOutputs).not.toHaveBeenCalled()
+    expect(engine.submit).not.toHaveBeenCalled()
+  })
+
+  it('admits the unproven input when the stored parent is anchored, and finalizes that checked parent', async () => {
+    const { storage, engine, parent, child, graphID, findOutput } = await graph(true)
+
+    await storage.validateGraphAnchor(graphID)
+    const lookupsDuringValidation = findOutput.mock.calls.length
+    findOutput.mockResolvedValue(null)
+
+    await storage.finalizeGraph(graphID)
+
+    expect(findOutput).toHaveBeenCalledTimes(lookupsDuringValidation)
+    const submitted = engine.submit.mock.calls
+      .map((call: any[]) => Transaction.fromBEEF(call[0].beef))
+      .find((tx: Transaction) => tx.id('hex') === child.id('hex'))
+    expect(submitted?.inputs[0].sourceTransaction?.id('hex')).toBe(parent.id('hex'))
+    const replay = engine.managers[TOPIC].identifyAdmissibleOutputs.mock.calls.find(
+      (call: any[]) => Transaction.fromBEEF(call[0]).id('hex') === child.id('hex')
+    )
+    expect(replay?.[1]).toEqual([0])
   })
 })
