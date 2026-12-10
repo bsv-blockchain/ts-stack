@@ -1965,6 +1965,31 @@ describe('wallet result trust boundary', () => {
     ).toThrow('request.inputBEEF')
   })
 
+  it('snapshots internalizeAction transaction bytes before the caller reuses the request', () => {
+    const tx = [...ATOMIC_BEEF]
+    const request = { tx, description: 'hello world' }
+    const snapshot = snapshotWalletResultRequest('internalizeAction', request) as { tx: number[] }
+
+    tx[0] = tx[0] === 0 ? 1 : 0
+    request.tx = [1, 2, 3]
+
+    expect(snapshot.tx).toEqual(ATOMIC_BEEF)
+    expect(snapshot.tx).not.toBe(tx)
+    expect(
+      snapshotWalletResultRequest('internalizeAction', snapshot) as { tx: number[] }
+    ).toMatchObject({ tx: ATOMIC_BEEF })
+
+    const typed = Uint8Array.from(ATOMIC_BEEF)
+    const typedRequest = { tx: typed }
+    const typedSnapshot = snapshotWalletResultRequest('internalizeAction', typedRequest) as {
+      tx: Uint8Array
+    }
+    typed[0] = typed[0] === 0 ? 1 : 0
+
+    expect(Array.from(typedSnapshot.tx)).toEqual(ATOMIC_BEEF)
+    expect(typedSnapshot.tx).not.toBe(typed)
+  })
+
   it('snapshots mutable result-binding fields before an asynchronous call', () => {
     const request = {
       inputs: [{ outpoint: `${TRANSACTION_ID}.0`, unlockingScript: '51', sequenceNumber: 1 }],
