@@ -4,7 +4,7 @@ title: '@bsv/overlay'
 kind: package
 domain: overlays
 npm: '@bsv/overlay'
-version: '2.8.2'
+version: '2.8.3'
 last_updated: '2026-11-20'
 last_verified: '2026-11-20'
 review_cadence_days: 30
