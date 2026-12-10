@@ -695,7 +695,9 @@ export interface BlockHeader extends BaseBlockHeader {
 export type GetUtxoStatusService = (
   output: string,
   outputFormat?: GetUtxoStatusOutputFormat,
-  outpoint?: string
+  outpoint?: string,
+  /** Optional cancellation; a provider may ignore it. */
+  signal?: AbortSignal
 ) => Promise<GetUtxoStatusResult>
 
 export type GetStatusForTxidsService = (txids: string[]) => Promise<GetStatusForTxidsResult>

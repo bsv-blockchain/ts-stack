@@ -133,6 +133,91 @@ function auditDetails(
   })
 }
 
+/**
+ * Unknown verdicts from local preconditions: a retry cannot change them, so the
+ * second pass skips them.
+ */
+const LOCAL_PRECONDITION_PROVIDERS: ReadonlySet<string> = new Set([
+  '<script-validation-error>',
+  '<no-locking-script>',
+  '<invalid-outpoint>'
+])
+
+type ClassificationServices = ReturnType<StorageProvider['getServices']>
+
+async function classifyWithDeadline(
+  services: ClassificationServices,
+  output: TableOutput
+): Promise<OutputUtxoClassification> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  // The deadline also cancels the lookup, so an abandoned lookup starts no
+  // further requests, retries or public-rate waits behind the review.
+  const cancel = new AbortController()
+  const providerCall = classifyOutputUtxo(services, output, cancel.signal)
+  const timedClassification = new Promise<OutputUtxoClassification>(resolve => {
+    timeout = setTimeout(() => {
+      const error = new Error(`UTXO classification exceeded ${UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}ms`)
+      resolve({ verdict: 'unknown', provider: '<review-timeout>', error })
+      cancel.abort(error)
+    }, UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+  })
+  try {
+    return await Promise.race([providerCall, timedClassification])
+  } finally {
+    if (timeout != null) clearTimeout(timeout)
+    void providerCall.catch(() => undefined)
+  }
+}
+
+/**
+ * Classify candidates through the script lookup in two passes. The first pass
+ * runs each lookup under {@link UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}. A candidate
+ * whose provider lookup timed out or failed (typically rate limiting: a 429, its
+ * backoff and a slow retry can outlast the deadline) is retried once in a second
+ * pass, after the first pass has drained, under the same deadline and
+ * concurrency. The second pass covers only the first pass's unknowns, so the
+ * whole review takes at most twice the single-pass bound. A retry can only
+ * replace an unknown verdict with a provider's conclusive answer; it never
+ * manufactures spent evidence. When the retry is still unknown, the first pass's
+ * status and error remain.
+ */
+async function classifyByScriptLookup(
+  storage: StorageProvider,
+  services: ClassificationServices,
+  candidates: TableOutput[]
+): Promise<UtxoReviewClassification[]> {
+  const classifications = await mapWithConcurrency(candidates, UTXO_PROVIDER_MAX_CONCURRENCY, async output => {
+    try {
+      await storage.validateOutputScript(output)
+    } catch (error: unknown) {
+      return {
+        output,
+        status: {
+          verdict: 'unknown' as const,
+          provider: '<script-validation-error>',
+          error
+        }
+      }
+    }
+    return { output, status: await classifyWithDeadline(services, output) }
+  })
+  const retryIndexes = classifications.flatMap((result, index) =>
+    result.status.verdict === 'unknown' && !LOCAL_PRECONDITION_PROVIDERS.has(result.status.provider) ? [index] : []
+  )
+  await mapWithConcurrency(retryIndexes, UTXO_PROVIDER_MAX_CONCURRENCY, async index => {
+    const { output } = classifications[index]
+    const status = await classifyWithDeadline(services, output)
+    // Keep the first pass's cause (for example, a provider's rate-limit error)
+    // unless the retry gives a conclusive answer.
+    if (status.verdict !== 'unknown') classifications[index] = { output, status }
+  })
+  return classifications
+}
+
+/**
+ * Exact-outpoint providers answer every candidate in bounded batches. Wallets
+ * without one keep the two-pass script lookup.
+ */
 function classifyCandidates(
   storage: StorageProvider,
   outputs: TableOutput[],
@@ -147,42 +232,7 @@ function classifyCandidates(
         candidates,
         UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
       ).then(statuses => candidates.map((output, index) => ({ output, status: statuses[index] })))
-    return mapWithConcurrency(candidates, UTXO_PROVIDER_MAX_CONCURRENCY, async output => {
-      try {
-        await storage.validateOutputScript(output)
-      } catch (error: unknown) {
-        return {
-          output,
-          status: {
-            verdict: 'unknown' as const,
-            provider: '<script-validation-error>',
-            error
-          }
-        }
-      }
-      let timeout: ReturnType<typeof setTimeout> | undefined
-      const providerCall = classifyOutputUtxo(services, output)
-      const timedClassification = new Promise<OutputUtxoClassification>(resolve => {
-        timeout = setTimeout(
-          () =>
-            resolve({
-              verdict: 'unknown',
-              provider: '<review-timeout>',
-              error: new Error(`UTXO classification exceeded ${UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}ms`)
-            }),
-          UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
-        )
-      })
-      try {
-        return {
-          output,
-          status: await Promise.race([providerCall, timedClassification])
-        }
-      } finally {
-        if (timeout != null) clearTimeout(timeout)
-        void providerCall.catch(() => undefined)
-      }
-    })
+    return classifyByScriptLookup(storage, services, candidates)
   })
 }
 

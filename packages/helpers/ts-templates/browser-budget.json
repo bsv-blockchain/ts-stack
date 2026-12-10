@@ -61,6 +61,53 @@
           "brotli": 59200
         }
       }
+    },
+    {
+      "entry": "./PostQuantumWallet.ts",
+      "requiredExports": [
+        "PostQuantumWallet",
+        "WOTS_PLUS_SIGNATURE_LENGTH",
+        "wotsPlusPublicKey",
+        "wotsPlusSign",
+        "wotsPlusVerify"
+      ],
+      "prohibitedExports": [],
+      "maximumBytes": {
+        "vite": {
+          "raw": 196000,
+          "gzip": 58000,
+          "brotli": 49000
+        },
+        "esbuild": {
+          "raw": 157000,
+          "gzip": 55000,
+          "brotli": 47000
+        }
+      }
+    },
+    {
+      "entry": "./SPHINCSWallet.ts",
+      "requiredExports": [
+        "SLHDSA_PUBLIC_KEY_LENGTH",
+        "SLHDSA_SIGNATURE_LENGTH",
+        "SPHINCSWallet",
+        "slhDsaKeyPair",
+        "slhDsaSign",
+        "slhDsaVerify"
+      ],
+      "prohibitedExports": [],
+      "maximumBytes": {
+        "vite": {
+          "raw": 447000,
+          "gzip": 69500,
+          "brotli": 53700
+        },
+        "esbuild": {
+          "raw": 399000,
+          "gzip": 64300,
+          "brotli": 51400
+        }
+      }
     }
   ]
 }
