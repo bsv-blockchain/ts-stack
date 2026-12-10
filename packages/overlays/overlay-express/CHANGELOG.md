@@ -109,6 +109,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.9.2] - 2026-12-10
+
+- Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.
+
+  Migration: No application migration is required. Deployments should rebuild from the updated lockfile to receive the patched driver; the public API and storage format are unchanged.
+
 ## [2.9.1] - 2026-11-26
 
 - /arc-ingest answers 503 instead of 202 to a MINED or IMMUTABLE callback that carries no Merkle path, so Arcade retries it with the stored path instead of treating the callback as delivered and leaving the transaction unproven.
