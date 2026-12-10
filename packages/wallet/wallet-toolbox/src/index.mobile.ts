@@ -7,6 +7,7 @@ export * from './services/chaintracker/LocalChainTracker'
 
 export * from './CWIStyleWalletManager'
 export * from './monitor/Monitor'
+export * from './monitor/transactionDispute'
 export * from './sdk/PrivilegedKeyManager'
 export * from './services/Services'
 export * from './services/createDefaultWalletServicesOptions'

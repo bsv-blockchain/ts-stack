@@ -1,4 +1,6 @@
 import { registerUMPActionReceiptReader, umpUpdateActionLabel } from './utility/umpActionReceipt'
+import { transactionDisputeFromReq } from './monitor/transactionDispute'
+import type { TransactionDispute } from './sdk/types'
 import { verifyUnlockScripts } from './signer/methods/verifyUnlockScripts'
 import { validateInternalizeActionArgs } from './utility/validateInternalizeActionArgs'
 import { promiseFromSync } from './utility/promiseFromSync'
@@ -1643,6 +1645,42 @@ export class Wallet implements WalletInterface, ProtoWallet {
     if (unfail) vargs.labels.push('unfail')
     const r = await this.storage.listActions(vargs)
     return r
+  }
+
+  /**
+   * Returns why failed actions of this wallet were rejected by the network, from durable storage.
+   *
+   * Use it after a restart to warn the user of a double spend or another terminal rejection
+   * that arrived while the application did not listen to the Monitor `onTransactionDisputed` callback.
+   *
+   * The reason and the competing transaction ids are complete for verdicts that the Monitor
+   * recorded from an Arcade status event or from its status poll. For a rejection recorded at
+   * broadcast time, the result has the reason from the request status and no competing transaction ids.
+   *
+   * Pages over `listFailedActions`. A failed action with no rejected broadcast request
+   * (for example an aborted action) yields no dispute, so a page can hold fewer disputes than `limit`.
+   *
+   * @param args.limit Number of failed actions to examine. Defaults to 100. Maximum 1000.
+   * @param args.offset Number of failed actions to skip. Defaults to 0.
+   * @returns the disputes of the examined page, and the total number of failed actions.
+   */
+  async listTransactionDisputes(
+    args: { limit?: number; offset?: number } = {}
+  ): Promise<{ disputes: TransactionDispute[]; totalFailedActions: number }> {
+    const limit = Math.min(1000, Math.max(1, Math.floor(args.limit ?? 100)))
+    const offset = Math.max(0, Math.floor(args.offset ?? 0))
+    const failed = await this.listFailedActions({ labels: [], limit, offset })
+    const txids = failed.actions.map(action => action.txid).filter(txid => typeof txid === 'string' && txid !== '')
+    if (txids.length === 0) return { disputes: [], totalFailedActions: failed.totalActions }
+    const reqs = await this.storage.findProvenTxReqs({ partial: {}, txids })
+    const byTxid = new Map(reqs.map(req => [req.txid, req]))
+    const disputes: TransactionDispute[] = []
+    for (const txid of txids) {
+      const req = byTxid.get(txid)
+      const dispute = req == null ? undefined : transactionDisputeFromReq(req)
+      if (dispute != null) disputes.push(dispute)
+    }
+    return { disputes, totalFailedActions: failed.totalActions }
   }
 }
 

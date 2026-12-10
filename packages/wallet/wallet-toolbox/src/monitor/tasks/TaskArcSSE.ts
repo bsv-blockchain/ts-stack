@@ -4,7 +4,8 @@ import { promiseFromSync, awaitFromSync, awaitVoidFromSync } from '../../utility
 import { WalletError } from '../../sdk/WalletError'
 import { WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { StorageReqWrite } from '../../storage/StorageReqWrite'
-import { ProvenTxReqTerminalStatus, ReqHistoryNote } from '../../sdk/types'
+import { ProvenTxReqTerminalStatus, ReqHistoryNote, TransactionDispute } from '../../sdk/types'
+import { competingTxidsFromRejection } from '../transactionDispute'
 import { EntityProvenTx } from '../../storage/schema/entities'
 import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxReq'
 import { ArcSSEClient, ArcSSEEvent } from '../../services/providers/ArcSSEClient'
@@ -28,6 +29,8 @@ interface ArcadeStatusNote extends ReqHistoryNote {
   arcTimestamp?: string
   statusCode?: number
   extraInfo?: string
+  /** Comma-separated txids of the transactions that spend the same inputs. */
+  competingTxs?: string
 }
 
 /**
@@ -224,13 +227,15 @@ export class TaskArcadeSSE extends WalletMonitorTask {
         continue
       }
 
-      const note = {
+      const competingTxs = competingTxidsFromRejection(event.competingTxs, event.extraInfo)
+      const note: ArcadeStatusNote = {
         when: new Date().toISOString(),
         what: 'arcSSE',
         arcStatus: event.txStatus,
         ...(event.timestamp !== '' ? { arcTimestamp: event.timestamp } : {}),
         ...(event.status != null ? { statusCode: event.status } : {}),
-        ...(event.extraInfo != null && event.extraInfo !== '' ? { extraInfo: event.extraInfo.slice(0, 512) } : {})
+        ...(event.extraInfo != null && event.extraInfo !== '' ? { extraInfo: event.extraInfo.slice(0, 512) } : {}),
+        ...(competingTxs.length > 0 ? { competingTxs: competingTxs.join(',') } : {})
       }
 
       try {
@@ -410,7 +415,7 @@ export class TaskArcadeSSE extends WalletMonitorTask {
           })
         })
       const descendants = await failCapturedPendingDescendants([req.txid], provider, writes)
-      for (const txid of descendants) this.monitor.callOnTransactionStatusChanged(txid, 'REJECTED')
+      this.reportDisputes(req.txid, note, classification, descendants)
       return `  req ${req.id} => ${req.status}; quarantined ${quarantined.staleConfirmed} local input copy/copies\n`
     }
 
@@ -442,11 +447,44 @@ export class TaskArcadeSSE extends WalletMonitorTask {
         descendants = await failPendingDescendants([req.txid], sp, trx)
       })
     })
-    for (const txid of descendants) this.monitor.callOnTransactionStatusChanged(txid, 'REJECTED')
+    this.reportDisputes(req.txid, note, classification, descendants)
     return (
       `  req ${req.id} => ${classification.reqStatus}; quarantined ${quarantined.staleConfirmed} local input copy/copies\n` +
       (descendants.length > 0 ? `  failed ${descendants.length} pending descendant(s): ${descendants.join(',')}\n` : '')
     )
+  }
+
+  /**
+   * Tell the application that a transaction, and each pending transaction that
+   * spends it, is terminally rejected.
+   */
+  private reportDisputes(
+    txid: string,
+    note: ArcadeStatusNote,
+    classification: ArcadeRejectionClassification,
+    descendants: string[]
+  ): void {
+    const dispute: TransactionDispute = {
+      txid,
+      reason: classification.reqStatus,
+      source: 'arcSSE',
+      ...(note.statusCode == null ? {} : { statusCode: note.statusCode }),
+      competingTxs: note.competingTxs == null ? [] : note.competingTxs.split(','),
+      ...(note.extraInfo == null ? {} : { detail: note.extraInfo }),
+      when: note.when
+    }
+    this.monitor.callOnTransactionDisputed(dispute)
+    for (const descendant of descendants) {
+      this.monitor.callOnTransactionStatusChanged(descendant, 'REJECTED')
+      this.monitor.callOnTransactionDisputed({
+        txid: descendant,
+        reason: 'ancestorFailed',
+        source: 'arcSSE',
+        competingTxs: [],
+        ancestorTxid: txid,
+        when: note.when
+      })
+    }
   }
 
   /**

@@ -138,6 +138,49 @@ export interface ProvenTransactionStatus {
 }
 
 /**
+ * Why a transaction is terminally rejected.
+ *
+ * - `doubleSpend`: the network reports that another transaction spends one or more of the same inputs.
+ * - `invalid`: the network rejected the transaction for another reason.
+ * - `ancestorFailed`: an unconfirmed parent transaction failed, so this transaction cannot confirm.
+ */
+export type TransactionDisputeReason = 'doubleSpend' | 'invalid' | 'ancestorFailed'
+
+/**
+ * Where the wallet learned of the rejection.
+ *
+ * - `arcSSE`: a pushed status event from the broadcast service.
+ * - `reconcile`: a status poll by the monitor.
+ * - `storage`: the durable request state, with no record of the delivery path.
+ */
+export type TransactionDisputeSource = 'arcSSE' | 'reconcile' | 'storage'
+
+/**
+ * A terminal rejection of a transaction that the wallet sent or received.
+ *
+ * The Monitor `onTransactionDisputed` callback delivers it when the verdict arrives.
+ * `Wallet.listTransactionDisputes` returns the same data from storage.
+ */
+export interface TransactionDispute {
+  txid: string
+  reason: TransactionDisputeReason
+  source: TransactionDisputeSource
+  /** The ARC status code of the rejection, when the broadcast service supplied one. 466 is an input conflict. */
+  statusCode?: number
+  /**
+   * The transactions that spend the same inputs, when the network named them.
+   * An empty array does not mean that no competing transaction exists.
+   */
+  competingTxs: string[]
+  /** The rejection detail from the network. Diagnostic text; do not parse it. */
+  detail?: string
+  /** For `ancestorFailed`: a failed parent transaction. */
+  ancestorTxid?: string
+  /** ISO 8601 time at which the wallet recorded the verdict. */
+  when?: string
+}
+
+/**
  * `listOutputs` special operation basket name value.
  *
  * Returns wallet's current change balance in the `totalOutputs` result property.

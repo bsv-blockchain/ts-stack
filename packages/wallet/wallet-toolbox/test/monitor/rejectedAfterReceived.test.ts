@@ -4,6 +4,9 @@ import { StorageProvider, WalletStorageManager } from '../../src/index.all'
 import { TaskArcadeSSE } from '../../src/monitor/tasks/TaskArcSSE'
 import { TaskReconcilePendingTransactions } from '../../src/monitor/tasks/TaskReconcilePendingTransactions'
 import { failPendingDescendants } from '../../src/storage/methods/reconcileFailedTransactionInputs'
+import { transactionDisputeFromReq } from '../../src/monitor/transactionDispute'
+import { specOpFailedActions } from '../../src/sdk/types'
+import { Wallet } from '../../src/Wallet'
 import type { TableOutput, TableTransaction, TableUser } from '../../src/storage/schema/tables'
 
 setLogging(false)
@@ -207,6 +210,47 @@ async function expectChainState(jam: Jam): Promise<void> {
   expect(await changeBalance(jam)).toBe(3253 + 8404)
 }
 
+/**
+ * The dispute the application is told of, the dispute a later read of storage
+ * returns, and the wallet query must name the same reason for R and for C.
+ */
+async function expectDisputes(jam: Jam, monitor: any, source: 'arcSSE' | 'reconcile'): Promise<void> {
+  const { R, C, M } = jam.txids
+  const expected = [
+    { txid: R, reason: 'doubleSpend', source, statusCode: 466, competingTxs: [M] },
+    { txid: C, reason: 'ancestorFailed', competingTxs: [], ancestorTxid: R }
+  ]
+  expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(2)
+  for (const dispute of expected) {
+    expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(expect.objectContaining(dispute))
+  }
+
+  const reqs = await jam.manager.findProvenTxReqs({ partial: {}, txids: [R, C] })
+  const stored = [R, C].map(txid => transactionDisputeFromReq(reqs.find(req => req.txid === txid)!))
+  expect(stored).toEqual(expected.map(dispute => expect.objectContaining(dispute)))
+
+  const wallet: any = {
+    storage: jam.manager,
+    listFailedActions: async (args: { limit: number; offset: number }) =>
+      await jam.manager.listActions({
+        ...args,
+        labels: [specOpFailedActions],
+        labelQueryMode: 'any',
+        includeLabels: false,
+        includeInputs: false,
+        includeInputSourceLockingScripts: false,
+        includeInputUnlockingScripts: false,
+        includeOutputs: false,
+        includeOutputLockingScripts: false,
+        seekPermission: false
+      } as any)
+  }
+  const listed = await Wallet.prototype.listTransactionDisputes.call(wallet)
+  expect(listed.totalFailedActions).toBe(2)
+  expect(listed.disputes).toHaveLength(2)
+  expect(listed.disputes).toEqual(expect.arrayContaining(expected.map(dispute => expect.objectContaining(dispute))))
+}
+
 describe('a REJECTED answer after RECEIVED', () => {
   jest.setTimeout(60_000)
 
@@ -230,7 +274,8 @@ describe('a REJECTED answer after RECEIVED', () => {
       services: { options: { arcadeUrl: 'https://arcade.example' } },
       storage: jam.manager,
       logEvent: jest.fn(async () => {}),
-      callOnTransactionStatusChanged: jest.fn()
+      callOnTransactionStatusChanged: jest.fn(),
+      callOnTransactionDisputed: jest.fn()
     }
     const task = new TaskArcadeSSE(monitor)
     await task.asyncSetup()
@@ -248,6 +293,7 @@ describe('a REJECTED answer after RECEIVED', () => {
 
     await expectChainState(jam)
     expect(monitor.callOnTransactionStatusChanged).toHaveBeenCalledWith(jam.txids.C, 'REJECTED')
+    await expectDisputes(jam, monitor, 'arcSSE')
   })
 
   test("the reconcile poll's terminal verdict does the same when the event was missed", async () => {
@@ -275,13 +321,15 @@ describe('a REJECTED answer after RECEIVED', () => {
           ]
         }))
       },
-      callOnTransactionStatusChanged: jest.fn()
+      callOnTransactionStatusChanged: jest.fn(),
+      callOnTransactionDisputed: jest.fn()
     }
     const task = new TaskReconcilePendingTransactions(monitor, 0, 100, 60, 1)
 
     await task.runTask()
 
     await expectChainState(jam)
+    await expectDisputes(jam, monitor, 'reconcile')
   })
 
   test('a rejection that names no input of the action still quarantines every local input', async () => {
@@ -292,7 +340,8 @@ describe('a REJECTED answer after RECEIVED', () => {
       services: { options: { arcadeUrl: 'https://arcade.example' } },
       storage: jam.manager,
       logEvent: jest.fn(async () => {}),
-      callOnTransactionStatusChanged: jest.fn()
+      callOnTransactionStatusChanged: jest.fn(),
+      callOnTransactionDisputed: jest.fn()
     }
     const task = new TaskArcadeSSE(monitor)
     await task.asyncSetup()

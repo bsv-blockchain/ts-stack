@@ -66,7 +66,8 @@ function makeMonitor(reqs: any[], statusResult: any) {
       services: {
         getStatusForTxids: jest.fn().mockResolvedValue(statusResult)
       },
-      callOnTransactionStatusChanged: jest.fn()
+      callOnTransactionStatusChanged: jest.fn(),
+      callOnTransactionDisputed: jest.fn()
     },
     current,
     findProvenTxReqs,
@@ -108,6 +109,14 @@ describe('TaskReconcilePendingTransactions', () => {
     expect(harness.sp.updateTransactionsStatus).toHaveBeenCalledWith([7], 'failed', { kind: 'trx' })
     expect(harness.sp.updateOutput).toHaveBeenCalledWith(10, { spendable: false }, { kind: 'trx' })
     expect(harness.monitor.callOnTransactionStatusChanged).toHaveBeenCalledWith(req.txid, 'SEEN_IN_ORPHAN_MEMPOOL')
+    expect(harness.monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(1)
+    expect(harness.monitor.callOnTransactionDisputed).toHaveBeenCalledWith({
+      txid: req.txid,
+      reason: 'doubleSpend',
+      source: 'reconcile',
+      competingTxs: ['33'.repeat(32)],
+      when: expect.any(String)
+    })
     expect(log).toContain('"reconciled":1')
     expect(log).toContain('SEEN_IN_ORPHAN_MEMPOOL => doubleSpend')
   })
@@ -204,6 +213,7 @@ describe('TaskReconcilePendingTransactions', () => {
     expect(harness.current.get(1).status).toBe('unmined')
     expect(harness.sp.updateTransactionsStatus).not.toHaveBeenCalled()
     expect(harness.monitor.callOnTransactionStatusChanged).not.toHaveBeenCalled()
+    expect(harness.monitor.callOnTransactionDisputed).not.toHaveBeenCalled()
   })
 
   test('honors the quick trigger interval and disables a zero interval', () => {
