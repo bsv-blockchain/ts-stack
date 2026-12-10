@@ -1,9 +1,16 @@
-import { AtomicBEEF, OutpointString, ReviewActionResult, SendWithResult, TXIDHexString } from './Wallet.interfaces.js'
+import {
+  AtomicBEEF,
+  OutpointString,
+  ReviewActionResult,
+  SendWithResult,
+  TXIDHexString
+} from './Wallet.interfaces.js'
 
 /**
- * When a `createAction` or `signAction` is completed in undelayed mode (`acceptDelayedBroadcast`: false),
- * any unsuccessful result will return the results by way of this exception to ensure attention is
- * paid to processing errors.
+ * When `createAction`, `signAction`, or `internalizeAction` finishes an undelayed broadcast
+ * unsuccessfully, the results are returned by this exception so the caller reviews them.
+ * An `internalizeAction` review identifies the submitted transaction and does not include `tx`
+ * or `noSendChange`.
  */
 export class WERR_REVIEW_ACTIONS extends Error {
   code: number
@@ -14,7 +21,7 @@ export class WERR_REVIEW_ACTIONS extends Error {
    * with the exception of `reviewActionResults`;
    * which contains more details, particularly for double spend results.
    */
-  constructor (
+  constructor(
     public reviewActionResults: ReviewActionResult[],
     public sendWithResults: SendWithResult[],
     public txid?: TXIDHexString,
