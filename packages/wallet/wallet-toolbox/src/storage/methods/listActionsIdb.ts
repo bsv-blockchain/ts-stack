@@ -14,7 +14,7 @@ import { TransactionStatus } from '../../sdk/types'
 import { TableOutputX } from '../schema/tables/TableOutput'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { makeBrc114ActionTimeLabel, parseBrc114ActionTimeLabels } from '../../utility/brc114ActionTimeLabels'
-import { applyBrc153ReferenceLabel } from '../../utility/brc153ReferenceLabels'
+import { applyBrc153ReferenceLabel, partitionBrc153ReferenceLabels } from '../../utility/brc153ReferenceLabels'
 
 async function enrichIdbActionLabels(
   storage: StorageIdb,
@@ -114,7 +114,11 @@ export async function listActionsIdb(
   const createdAtFrom = actionTimeFrom === undefined ? undefined : new Date(actionTimeFrom)
   const createdAtTo = actionTimeTo === undefined ? undefined : new Date(actionTimeTo)
 
-  const { specOp, specOpLabels, labels } = partitionActionLabels(ordinaryLabelsPreSpecOp)
+  const { specOp, specOpLabels, labels: specOpRemainingLabels } = partitionActionLabels(ordinaryLabelsPreSpecOp)
+  const referenceFilter = partitionBrc153ReferenceLabels(specOpRemainingLabels)
+  // Two different reference labels cannot name one transaction.
+  if (referenceFilter.conflict) return r
+  const labels = referenceFilter.labels
 
   const labelIds: number[] = []
   if (labels.length > 0) {
@@ -143,9 +147,13 @@ export async function listActionsIdb(
       ? ['completed', 'unprocessed', 'sending', 'unproven', 'unsigned', 'nosend', 'nonfinal']
       : specOp.setStatusFilter()
 
+  const partial = {
+    userId: auth.userId,
+    ...(referenceFilter.reference == null ? {} : { reference: referenceFilter.reference })
+  }
   const txs = await storage.findTransactions(
     {
-      partial: { userId: auth.userId },
+      partial,
       status: stati,
       from: createdAtFrom,
       to: createdAtTo,
@@ -157,7 +165,7 @@ export async function listActionsIdb(
   )
   if (txs.length === vargs.limit) {
     r.totalActions = await storage.countTransactions(
-      { partial: { userId: auth.userId }, status: stati, from: createdAtFrom, to: createdAtTo },
+      { partial, status: stati, from: createdAtFrom, to: createdAtTo },
       labelIds,
       isQueryModeAll
     )
