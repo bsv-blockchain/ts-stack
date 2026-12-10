@@ -37,8 +37,11 @@ export interface WalletServices {
   ) => WalletServices
   /** False if no exact-outpoint source has been configured. */
   readonly hasOutpointProvider?: boolean
-  /** Resolve a bounded batch of exact outpoints using configured sources and canonical proofs. */
-  getOutpointStatuses?: (points: readonly KnownOutpoint[]) => Promise<OutpointStatus[]>
+  /**
+   * Resolve a bounded batch of exact outpoints using configured sources and canonical proofs.
+   * After the optional `signal` aborts, an implementation starts no further source request or payment.
+   */
+  getOutpointStatuses?: (points: readonly KnownOutpoint[], signal?: AbortSignal) => Promise<OutpointStatus[]>
 
   /**
    * The chain being serviced.

@@ -209,7 +209,8 @@ async function readSource(
 export async function queryOutpointStatuses(
   services: WalletServices,
   providers: readonly OutpointProvider[],
-  requested: readonly KnownOutpoint[]
+  requested: readonly KnownOutpoint[],
+  cancel?: AbortSignal
 ): Promise<OutpointStatus[]> {
   const normalized = normalizeKnownOutpoints(requested)
   const key = (point: KnownOutpoint) => point.txid + ':' + point.vout
@@ -267,7 +268,7 @@ export async function queryOutpointStatuses(
     )
   }
   try {
-    return inRequestOrder(await withDeadline(deadlineMsecs, query))
+    return inRequestOrder(await withDeadline(deadlineMsecs, query, cancel))
   } catch {
     return inRequestOrder(unknown(source))
   }

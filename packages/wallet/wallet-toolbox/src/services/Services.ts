@@ -572,17 +572,26 @@ export class Services implements WalletServices {
     return Object.create(this, {
       hasOutpointProvider: { get: () => true },
       getOutpointStatuses: {
-        value: async (points: readonly KnownOutpoint[]) => {
+        value: async (points: readonly KnownOutpoint[], cancel?: AbortSignal) => {
           const ordinary = this.options.outpointProviders ?? []
-          if (active || signal?.aborted) return await queryOutpointStatuses(this, ordinary, points)
+          if (active || signal?.aborted) return await queryOutpointStatuses(this, ordinary, points, cancel)
           active = true
+          // The payer stops with the wallet's lifetime or with this one call, whichever ends first.
+          const stop = new AbortController()
+          const abort = (): void => stop.abort()
+          signal?.addEventListener('abort', abort, { once: true })
+          cancel?.addEventListener('abort', abort, { once: true })
+          if (cancel?.aborted) abort()
           try {
             return await queryOutpointStatuses(
               this,
-              [...ordinary, ...paidOutpointProviders(sources, wallet, limits, signal)],
-              points
+              [...ordinary, ...paidOutpointProviders(sources, wallet, limits, stop.signal)],
+              points,
+              cancel
             )
           } finally {
+            signal?.removeEventListener('abort', abort)
+            cancel?.removeEventListener('abort', abort)
             active = false
           }
         }
@@ -594,8 +603,8 @@ export class Services implements WalletServices {
     return (this.options.outpointProviders?.length ?? 0) > 0
   }
 
-  async getOutpointStatuses(points: readonly KnownOutpoint[]): Promise<OutpointStatus[]> {
-    return await queryOutpointStatuses(this, this.options.outpointProviders ?? [], points)
+  async getOutpointStatuses(points: readonly KnownOutpoint[], cancel?: AbortSignal): Promise<OutpointStatus[]> {
+    return await queryOutpointStatuses(this, this.options.outpointProviders ?? [], points, cancel)
   }
 
   /** @deprecated Use getOutpointStatuses for explicit unknown results and chain context. */

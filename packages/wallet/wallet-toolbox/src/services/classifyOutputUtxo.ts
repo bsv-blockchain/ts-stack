@@ -68,11 +68,18 @@ export async function classifyKnownOutputs(
   await runInSeries(outpointBatches(outputs), async batch => {
     const points = batch.map(({ txid, vout }) => ({ txid: txid ?? '', vout }))
     let timer: ReturnType<typeof setTimeout> | undefined
+    // The deadline also cancels the query, so an abandoned query starts no
+    // further source request or payment behind the caller.
+    const cancel = new AbortController()
     try {
       const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Exact-outpoint provider timed out')), timeoutMsecs)
+        timer = setTimeout(() => {
+          const error = new Error('Exact-outpoint provider timed out')
+          reject(error)
+          cancel.abort(error)
+        }, timeoutMsecs)
       })
-      const rows = await Promise.race([getStatuses(points), deadline])
+      const rows = await Promise.race([getStatuses(points, cancel.signal), deadline])
       if (rows.length !== points.length) throw new Error('Incomplete outpoint response')
       const page = points.map((p, index): OutputUtxoClassification => {
         const row = rows[index]
