@@ -59,6 +59,61 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
+function latestNote(notes: ReqHistoryNote[], matches: (note: ReqHistoryNote) => boolean): ReqHistoryNote | undefined {
+  for (let i = notes.length - 1; i >= 0; i--) {
+    if (matches(notes[i])) return notes[i]
+  }
+  return undefined
+}
+
+function optionalWhen(note: ReqHistoryNote): { when?: string } {
+  const when = text(note.when)
+  return when == null ? {} : { when }
+}
+
+/**
+ * The note that names the failed parents of a request, or undefined when the
+ * terminal note does not report a failed ancestor.
+ *
+ * The storage cascade names the parents in its own note. The reconcile task
+ * fails a request whose local parent is terminal with a verdict note; the
+ * parent txids are in the quarantine note that follows.
+ */
+function failedAncestorNote(note: ReqHistoryNote, notes: ReqHistoryNote[]): { parents?: ReqHistoryNote } | undefined {
+  if (note.what === 'failedParentCascade') return { parents: note }
+  if (note.what !== 'proactiveTerminalReconciliation' || note.providerStatus !== LOCAL_PARENT_FAILED) return undefined
+  return { parents: latestNote(notes, candidate => candidate.what === 'proactiveFailedParentQuarantine') }
+}
+
+function ancestorDispute(
+  txid: string,
+  note: ReqHistoryNote,
+  parentNote: ReqHistoryNote | undefined
+): TransactionDispute {
+  const parents = normalizeCompetingTxids(text(parentNote?.parentTxids)?.split(','))
+  return {
+    txid,
+    reason: 'ancestorFailed',
+    source: TERMINAL_NOTE_SOURCES[note.what],
+    competingTxs: [],
+    ...(parents.length > 0 ? { ancestorTxid: parents[0] } : {}),
+    ...optionalWhen(note)
+  }
+}
+
+function rejectionDispute(txid: string, reason: 'doubleSpend' | 'invalid', note: ReqHistoryNote): TransactionDispute {
+  const detail = text(note.extraInfo) ?? text(note.description)
+  return {
+    txid,
+    reason,
+    source: TERMINAL_NOTE_SOURCES[note.what],
+    ...(typeof note.statusCode === 'number' ? { statusCode: note.statusCode } : {}),
+    competingTxs: competingTxidsFromRejection(text(note.competingTxs)?.split(','), detail),
+    ...(detail == null ? {} : { detail }),
+    ...optionalWhen(note)
+  }
+}
+
 /**
  * Describe why a broadcast request is terminally rejected, from its durable
  * state. Returns undefined unless the request status is `doubleSpend` or
@@ -74,44 +129,9 @@ export function transactionDisputeFromReq(req: {
 }): TransactionDispute | undefined {
   if (req.status !== 'doubleSpend' && req.status !== 'invalid') return undefined
   const notes = parseNotes(req.history)
-  let note: ReqHistoryNote | undefined
-  for (let i = notes.length - 1; i >= 0 && note == null; i--) {
-    if (TERMINAL_NOTE_SOURCES[notes[i].what] != null) note = notes[i]
-  }
+  const note = latestNote(notes, candidate => TERMINAL_NOTE_SOURCES[candidate.what] != null)
   if (note == null) return { txid: req.txid, reason: req.status, source: 'storage', competingTxs: [] }
-
-  const when = text(note.when)
-  // The reconcile task fails a request whose local parent is terminal with its
-  // own verdict note; the parent txids are in the quarantine note that follows.
-  const localParentVerdict =
-    note.what === 'proactiveTerminalReconciliation' && note.providerStatus === LOCAL_PARENT_FAILED
-  if (note.what === 'failedParentCascade' || localParentVerdict) {
-    let parentNote: ReqHistoryNote | undefined = note
-    if (localParentVerdict) {
-      parentNote = undefined
-      for (let i = notes.length - 1; i >= 0 && parentNote == null; i--) {
-        if (notes[i].what === 'proactiveFailedParentQuarantine') parentNote = notes[i]
-      }
-    }
-    const parents = normalizeCompetingTxids(text(parentNote?.parentTxids)?.split(','))
-    return {
-      txid: req.txid,
-      reason: 'ancestorFailed',
-      source: TERMINAL_NOTE_SOURCES[note.what],
-      competingTxs: [],
-      ...(parents.length > 0 ? { ancestorTxid: parents[0] } : {}),
-      ...(when == null ? {} : { when })
-    }
-  }
-
-  const detail = text(note.extraInfo) ?? text(note.description)
-  return {
-    txid: req.txid,
-    reason: req.status,
-    source: TERMINAL_NOTE_SOURCES[note.what],
-    ...(typeof note.statusCode === 'number' ? { statusCode: note.statusCode } : {}),
-    competingTxs: competingTxidsFromRejection(text(note.competingTxs)?.split(','), detail),
-    ...(detail == null ? {} : { detail }),
-    ...(when == null ? {} : { when })
-  }
+  const ancestor = failedAncestorNote(note, notes)
+  if (ancestor != null) return ancestorDispute(req.txid, note, ancestor.parents)
+  return rejectionDispute(req.txid, req.status, note)
 }

@@ -28,6 +28,11 @@ import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 
 const REVIEW_STATUSES = ['callback', 'unmined', 'sending', 'unknown', 'unconfirmed'] as const
 
+/** The failed local parents behind a verdict. A terminal provider result needs none. */
+function verdictParents(providerResult: StatusForTxidResult | undefined, failedParentTxids: string[]): string[] {
+  return providerResult?.terminal === true ? [] : failedParentTxids
+}
+
 interface ReconcilePendingCheckpoint {
   reviewed: number
   reconciled: number
@@ -284,7 +289,7 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
         }
         applied = {
           result,
-          parents: providerResult?.terminal === true ? [] : failedParentTxids,
+          parents: verdictParents(providerResult, failedParentTxids),
           descendants: await failPendingDescendants([req.txid], sp, trx)
         }
       })
@@ -360,9 +365,9 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
       })
     this.monitor.callOnTransactionStatusChanged(reqApi.txid, result.providerStatus ?? 'REJECTED')
     const descendants = await failCapturedPendingDescendants([req.txid], provider, writes)
-    const verdictParents = providerResult?.terminal === true ? [] : parents
-    this.reportDisputes(reqApi.txid, result, verdictParents, descendants)
-    return { result, parents: verdictParents, descendants }
+    const disputeParents = verdictParents(providerResult, parents)
+    this.reportDisputes(reqApi.txid, result, disputeParents, descendants)
+    return { result, parents: disputeParents, descendants }
   }
 
   private async findFailedLocalParentTxids(

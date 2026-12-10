@@ -1,4 +1,11 @@
-import { transactionDisputeFromReq } from '../transactionDispute'
+import { Monitor } from '../Monitor'
+import { TransactionDispute } from '../../sdk/types'
+import {
+  LOCAL_PARENT_FAILED,
+  competingTxidsFromRejection,
+  normalizeCompetingTxids,
+  transactionDisputeFromReq
+} from '../transactionDispute'
 
 const TXID = 'aa'.repeat(32)
 const WINNER = 'bb'.repeat(32)
@@ -139,5 +146,100 @@ describe('transactionDisputeFromReq', () => {
       req('doubleSpend', [{ what: 'arcSSETerminalRejection', competingTxs: `${WINNER},nothex,${WINNER}` }])
     )
     expect(dispute?.competingTxs).toEqual([WINNER])
+  })
+})
+
+describe('transactionDisputeFromReq with incomplete history', () => {
+  test.each([
+    ['history that is not JSON', '{not json'],
+    ['history without notes', JSON.stringify({})],
+    ['history with notes that are not a list', JSON.stringify({ notes: 'x' })],
+    ['history that is null', null],
+    ['notes that are not note objects', JSON.stringify({ notes: [null, 7, { what: 9 }] })]
+  ])('falls back to the request status for %s', (_name, history) => {
+    expect(transactionDisputeFromReq({ txid: TXID, status: 'invalid', history })).toEqual({
+      txid: TXID,
+      reason: 'invalid',
+      source: 'storage',
+      competingTxs: []
+    })
+  })
+
+  test('reads a parsed history object and a note without optional fields', () => {
+    const dispute = transactionDisputeFromReq({
+      txid: TXID,
+      status: 'invalid',
+      history: { notes: [{ what: 'arcSSETerminalRejection', when: '', statusCode: '461' }] }
+    })
+    expect(dispute).toEqual({ txid: TXID, reason: 'invalid', source: 'arcSSE', competingTxs: [] })
+  })
+
+  test('reports a failed ancestor without a txid when no note names the parent', () => {
+    expect(transactionDisputeFromReq(req('invalid', [{ what: 'failedParentCascade' }]))).toEqual({
+      txid: TXID,
+      reason: 'ancestorFailed',
+      source: 'storage',
+      competingTxs: []
+    })
+    expect(
+      transactionDisputeFromReq(
+        req('invalid', [{ what: 'proactiveTerminalReconciliation', providerStatus: LOCAL_PARENT_FAILED }])
+      )
+    ).toEqual({ txid: TXID, reason: 'ancestorFailed', source: 'reconcile', competingTxs: [] })
+  })
+})
+
+describe('competing txid helpers', () => {
+  test('normalizeCompetingTxids drops values that are not txids and stops at the limit', () => {
+    expect(normalizeCompetingTxids(undefined)).toEqual([])
+    expect(normalizeCompetingTxids([7, null, 'zz', ` ${WINNER.toUpperCase()} `, WINNER])).toEqual([WINNER])
+    const many = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(64, '0'))
+    expect(normalizeCompetingTxids(many)).toHaveLength(24)
+  })
+
+  test('competingTxidsFromRejection uses the list first, then the detail text', () => {
+    expect(competingTxidsFromRejection([WINNER], `already spent by tx ${PARENT}`)).toEqual([WINNER])
+    expect(competingTxidsFromRejection([], `already spent by tx ${PARENT}`)).toEqual([PARENT])
+    expect(competingTxidsFromRejection(undefined)).toEqual([])
+  })
+})
+
+describe('Monitor.callOnTransactionDisputed', () => {
+  const dispute: TransactionDispute = { txid: TXID, reason: 'doubleSpend', source: 'arcSSE', competingTxs: [WINNER] }
+
+  function fakeMonitor(onTransactionDisputed?: (d: TransactionDispute) => Promise<void>): any {
+    return Object.assign(Object.create(Monitor.prototype), {
+      onTransactionDisputed,
+      logEvent: jest.fn().mockResolvedValue(undefined)
+    })
+  }
+
+  test('does nothing when the application supplied no callback', async () => {
+    const monitor = fakeMonitor()
+    expect(() => monitor.callOnTransactionDisputed(dispute)).not.toThrow()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(monitor.logEvent).not.toHaveBeenCalled()
+  })
+
+  test('gives the application its own copy of the dispute', async () => {
+    const seen: TransactionDispute[] = []
+    const monitor = fakeMonitor(async d => {
+      seen.push(d)
+      d.competingTxs.push('mutated')
+    })
+    monitor.callOnTransactionDisputed(dispute)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ txid: TXID, reason: 'doubleSpend' })
+    expect(dispute.competingTxs).toEqual([WINNER])
+  })
+
+  test('logs a callback failure and does not throw', async () => {
+    const monitor = fakeMonitor(async () => {
+      throw new Error('application failure')
+    })
+    monitor.callOnTransactionDisputed(dispute)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(monitor.logEvent).toHaveBeenCalledWith('error1', expect.stringContaining('onTransactionDisputed'))
   })
 })
