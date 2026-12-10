@@ -214,6 +214,65 @@ test('owned source index removal rebinds exactly one index and rejects unrelated
   }
 })
 
+test('source index removal rejects a non-writer, a bad definition, and a moved generation', async () => {
+  await expect(
+    removeSnapshotSqliteSourceIndexes(
+      { isTransaction: true, client: { config: { client: 'mysql2' } } } as unknown as Knex,
+      ['CREATE INDEX a ON b (c)'],
+      async () => {}
+    )
+  ).rejects.toThrow('SQLite writer transaction')
+
+  const { k, source } = fixture()
+  try {
+    let applied = false
+    await k.transaction(async trx => {
+      await removeSnapshotSqliteSourceIndexes(trx, ['not sql'], async () => {
+        applied = true
+      })
+    })
+    expect(applied).toBe(true)
+    await expect(removeSnapshotSqliteSourceIndexes(k, ['CREATE INDEX a ON b (c)'], async () => {})).rejects.toThrow(
+      'SQLite writer transaction'
+    )
+
+    await source.migrate('removal-guards', 'synthetic-removal-guards')
+    const definition = 'CREATE INDEX test_source_removable ON tx_labels (label)'
+    await k.transaction(async trx => {
+      await expect(removeSnapshotSqliteSourceIndexes(trx, ['CREATE INDEX bad'], async () => {})).rejects.toThrow(
+        'Invalid owned source index removal'
+      )
+      await expect(removeSnapshotSqliteSourceIndexes(trx, [definition, definition], async () => {})).rejects.toThrow(
+        'Duplicate owned source index removal'
+      )
+      await expect(
+        removeSnapshotSqliteSourceIndexes(trx, ['CREATE INDEX not_installed ON tx_labels (label)'], async () => {})
+      ).rejects.toThrow('does not match installed source')
+    })
+    await k.transaction(async trx => {
+      await addSnapshotSqliteSourceIndexes(trx, [definition], async () => {
+        await trx.raw(definition)
+      })
+    })
+    await expect(
+      k.transaction(async trx => await removeSnapshotSqliteSourceIndexes(trx, [definition], async () => {}))
+    ).rejects.toThrow('left an index installed')
+    await expect(
+      k.transaction(async trx => {
+        await removeSnapshotSqliteSourceIndexes(trx, [definition], async () => {
+          await trx.raw('DROP INDEX test_source_removable')
+          await trx(metadata).where({ id: 0 }).update({ source: 'changed-during-removal' })
+        })
+      })
+    ).rejects.toThrow('Source index generation changed during migration')
+    expect(
+      JSON.parse((await readPlan(k)).source).some((row: { name: string }) => row.name === 'test_source_removable')
+    ).toBe(true)
+  } finally {
+    await source.destroy()
+  }
+})
+
 test.each(['wrong auxiliary definition', 'unlisted source index', 'removed existing source index'] as const)(
   'additive source migration refuses %s and rolls back every change',
   async fault => {

@@ -319,6 +319,9 @@ describe('KnexMigrations tests', () => {
 
       await migration.down?.(knex)
       expect(await indexNames()).toEqual([])
+      // A second rollback is a no-op so a partial down can be retried.
+      await migration.down?.(knex)
+      expect(await indexNames()).toEqual([])
     } finally {
       await knex.destroy()
     }
@@ -530,6 +533,38 @@ describe('KnexMigrations tests', () => {
       ['SHOW INDEX FROM ?? WHERE Key_name = ?', ['outputs', 'idx_outputs_user_outputid']]
     ])
     expect(index.mock.calls).toEqual([['outputs', ['userId', 'outputId'], 'idx_outputs_user_outputid']])
+  })
+
+  test('5ae MySQL sync paging rollback drops only installed indexes', async () => {
+    const dropIndex = jest.fn()
+    const raw = jest
+      .fn()
+      .mockResolvedValueOnce([[{ database_type: 'MySQL' }]])
+      .mockResolvedValueOnce([[{ Key_name: 'idx_transactions_user_transactionid' }], []])
+      .mockResolvedValueOnce([[], []])
+    const alterTable = jest.fn(
+      async (tableName: string, callback: (tableBuilder: { dropIndex: typeof dropIndex }) => void) => {
+        callback({ dropIndex: (...args: unknown[]) => dropIndex(tableName, ...args) })
+      }
+    )
+    const knex = { raw, schema: { alterTable } } as unknown as Knex
+    const source = new KnexMigrations('test', 'MySQL sync paging rollback test', '1'.repeat(64), 1000)
+    const migration = await source.getMigration(WALLET_SYNC_PAGING_INDEX_MIGRATION)
+
+    await migration.down?.(knex)
+
+    expect(dropIndex.mock.calls).toEqual([
+      ['transactions', ['userId', 'transactionId'], 'idx_transactions_user_transactionid']
+    ])
+
+    raw.mockReset()
+    raw
+      .mockResolvedValueOnce([[{ database_type: 'MySQL' }]])
+      .mockResolvedValueOnce([[], []])
+      .mockResolvedValueOnce([[], []])
+    alterTable.mockClear()
+    await migration.down?.(knex)
+    expect(alterTable).not.toHaveBeenCalled()
   })
 
   test.each([
