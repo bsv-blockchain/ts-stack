@@ -38,3 +38,29 @@ export function parseBrc153ReferenceLabel(label: string): string | undefined {
   if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/.test(hex)) return undefined
   return toBase64(toArray(hex, 'hex'))
 }
+
+/**
+ * A BRC-153 reference label is not a stored tx label. It selects
+ * `transactions.reference` so one action can be read without loading labels
+ * for every other action. Conflicting reference labels cannot match one row.
+ */
+export function partitionBrc153ReferenceLabels(labels: string[]): {
+  labels: string[]
+  reference?: string
+  conflict: boolean
+} {
+  const remaining: string[] = []
+  let reference: string | undefined
+  for (const label of labels) {
+    const parsed = parseBrc153ReferenceLabel(label)
+    if (parsed == null) {
+      remaining.push(label)
+      continue
+    }
+    if (reference !== undefined && reference !== parsed) return { labels: remaining, conflict: true }
+    reference = parsed
+  }
+  return reference === undefined
+    ? { labels: remaining, conflict: false }
+    : { labels: remaining, reference, conflict: false }
+}
