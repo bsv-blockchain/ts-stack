@@ -3,7 +3,6 @@ import { KeyPairAddress, SetupWallet, SetupWalletClient } from './SetupWallet'
 import { SetupClient } from './SetupClient'
 import {
   BEEF,
-  CachedKeyDeriver,
   CreateActionArgs,
   CreateActionOptions,
   CreateActionOutput,
@@ -24,7 +23,6 @@ import { WERR_INVALID_OPERATION } from './sdk/WERR_errors'
 import { WalletStorageManager } from './storage/WalletStorageManager'
 import { Services } from './services/Services'
 import { Monitor } from './monitor/Monitor'
-import { PrivilegedKeyManager } from './sdk/PrivilegedKeyManager'
 import { Wallet } from './Wallet'
 import type { ActionBatchMode } from './signer/actionBatch/ActionBatchWorkspace'
 import { StorageClient } from './storage/remoting/StorageClient'
@@ -180,26 +178,7 @@ DEV_KEYS = '{
     privilegedKeyGetter?: () => Promise<PrivateKey>
     scriptVerifier?: WalletScriptVerifier
   }): Promise<Wallet> {
-    const chain = args.chain
-    const endpointUrl = remoteStorageUrl(chain, 'storageUrl', args.storageUrl)
-    const rootKey = PrivateKey.fromHex(args.rootKeyHex)
-    const keyDeriver = new CachedKeyDeriver(rootKey)
-    const storage = new WalletStorageManager(keyDeriver.identityKey)
-    const services = new Services(chain)
-    const privilegedKeyManager =
-      args.privilegedKeyGetter != null ? new PrivilegedKeyManager(args.privilegedKeyGetter) : undefined
-    const wallet = new Wallet({
-      chain,
-      keyDeriver,
-      storage,
-      services,
-      privilegedKeyManager,
-      scriptVerifier: args.scriptVerifier
-    })
-    const client = new StorageClient(wallet, endpointUrl)
-    await storage.addWalletStorageProvider(client)
-    await storage.makeAvailable()
-    return wallet
+    return await SetupClient.createWalletClientNoEnv(args)
   }
 
   /**
