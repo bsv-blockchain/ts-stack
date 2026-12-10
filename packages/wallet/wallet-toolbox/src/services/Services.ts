@@ -592,6 +592,8 @@ export class Services implements WalletServices {
           } finally {
             signal?.removeEventListener('abort', abort)
             cancel?.removeEventListener('abort', abort)
+            // The answer is final. A request this query left behind can no longer authorize a payment.
+            stop.abort()
             active = false
           }
         }

@@ -454,5 +454,56 @@ describe('reviewUtxoOutputs', () => {
       expect(wire).toEqual(['primary.example'])
       expect(createAction).not.toHaveBeenCalled()
     })
+
+    test('a paid query past its own deadline starts no later request or payment', async () => {
+      jest.useFakeTimers()
+      const sources = [operator('primary', 17), operator('recovery', 21, true)]
+      const shared = new Services({ ...Services.createDefaultOptions('main'), paidOutpointSources: sources })
+      const tipHeader = Array.from({ length: 80 }, () => 7)
+      shared.getHeight = jest.fn(async () => 50)
+      shared.getHeaderForHeight = jest.fn(async () => tipHeader)
+      shared.getChainTracker = jest.fn(async () => ({
+        currentHeight: async () => 50,
+        isValidRootForHeight: async () => false
+      }))
+
+      const wire: string[] = []
+      let release!: () => void
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      jest.spyOn(AuthFetch, 'withPaymentAuthorization').mockImplementation(
+        (payer, authorize, host) =>
+          ({
+            fetch: async (url: string) => {
+              wire.push(String(host))
+              // The operator answers only after the review deadline and ignores cancellation.
+              await held
+              const serverIdentityKey = sources.find(source => new URL(source.url).hostname === host)!.identityKey
+              if (await authorize({ url, serverIdentityKey, satoshis: 1 }))
+                await payer.createAction(
+                  {
+                    description: 'BRC-105 HTTP request payment',
+                    outputs: [{ satoshis: 1, lockingScript: '51', outputDescription: 'query' }]
+                  },
+                  host
+                )
+              return new Response(null, { status: 402 })
+            }
+          }) as unknown as AuthFetch
+      )
+      const createAction = jest.fn(async () => ({}))
+      const payer = { createAction, getNetwork: async () => ({ network: 'mainnet' }) } as unknown as WalletInterface
+      const paid = shared.withOutpointPayments(payer, { maxSatoshisPerRequest: 3, maxSatoshisPerQuery: 7 })
+      const pending = paid.getOutpointStatuses!([{ txid: output(32).txid, vout: 0 }])
+      await jest.advanceTimersByTimeAsync(10_000)
+      await expect(pending).resolves.toMatchObject([{ status: 'unknown' }])
+      const requestsAtSettle = [...wire]
+
+      release()
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(wire).toEqual(requestsAtSettle)
+      expect(createAction).not.toHaveBeenCalled()
+    })
   })
 })
