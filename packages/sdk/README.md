@@ -15,7 +15,9 @@ ChainTracks v2 service. `Transaction.fee()` uses the BSVA mainnet Broadcaster
 policy and keeps the existing cached/fallback fee behavior. `Transaction.broadcast()`
 submits Extended Format to the BSVA mainnet Broadcaster. Supply each input's
 source transaction, for example by reading a BEEF with its direct parents.
-A missing source output returns `ERR_MISSING_SOURCE_OUTPUT` before submission.
+A transaction without source transactions is still submitted as raw hex, as
+before. The BSVA Broadcaster validates Extended Format only and answers a raw
+transaction with ARC status 460, returned as an ordinary broadcast failure.
 `defaultBroadcaster(true)` selects testnet. Explicit `ChainTracker`,
 `Broadcaster` and `LivePolicy` configurations remain supported.
 

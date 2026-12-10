@@ -2,7 +2,7 @@ import type Transaction from '../Transaction.js'
 import type { BroadcastFailure, BroadcastResponse, Broadcaster } from '../Broadcaster.js'
 import { publicBSVBroadcasterUrl } from '../BSVBroadcasterEndpoints.js'
 import { defaultHttpClient } from '../http/DefaultHttpClient.js'
-import { ARCBackend as ARC, type ArcConfig, submitArcTransaction } from './ARC.js'
+import { ARCBackend as ARC, type ArcConfig, submitArcTransaction, transactionHex } from './ARC.js'
 
 // The single-transaction endpoint accepts the ARC JSON envelope and status fields.
 class BSVBroadcaster implements Broadcaster {
@@ -14,21 +14,15 @@ class BSVBroadcaster implements Broadcaster {
   }
 
   async broadcast(tx: Transaction): Promise<BroadcastResponse | BroadcastFailure> {
-    if (tx.inputs.some(input => !input.sourceTransaction?.outputs[input.sourceOutputIndex])) {
-      return {
-        status: 'error',
-        code: 'ERR_MISSING_SOURCE_OUTPUT',
-        description:
-          'BSV Broadcaster requires the parent output for every input. Supply a BEEF or attach the source transactions before broadcasting.'
-      }
-    }
+    // As with the previous default, a transaction without attached source transactions is
+    // submitted as raw hex. The operator decides whether it can validate that encoding.
     return await submitArcTransaction(
       this.#httpClient,
       this.#url,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        data: { rawTx: tx.toHexEF() }
+        data: { rawTx: transactionHex(tx) }
       },
       tx,
       false

@@ -34,7 +34,8 @@ const ARC_ACCEPTED_STATUSES = new Set([
   'IMMUTABLE'
 ])
 
-function transactionHex(tx: Transaction): string {
+/** @internal Extended Format when every input has its source transaction, otherwise the raw transaction. */
+export function transactionHex(tx: Transaction): string {
   try {
     return tx.toHexEF()
   } catch (error) {
