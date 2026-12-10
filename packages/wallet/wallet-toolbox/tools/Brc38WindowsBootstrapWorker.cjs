@@ -249,7 +249,7 @@ module.exports = Object.freeze({
   readBootstrapWorkerConfiguration,
   runBootstrapWorker
 })
-if (require.main === module)
+if (require.main?.filename === __filename)
   runBootstrapWorker(process.argv[2]).catch(() => {
     process.exitCode = 1
   })
