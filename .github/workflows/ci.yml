@@ -1815,11 +1815,25 @@ jobs:
         # and without coverage. This step keeps the main-branch analysis and
         # its coverage data. It runs for a push to main only, so it cannot
         # overwrite the analysis that the gate reads or analyze another ref.
+        # The scan does not wait for the quality gate, so a red main gate
+        # does not fail main CI. Pull requests and queue commits keep their
+        # own gates. A failed upload still fails this step.
         if: vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_SCANNER_JAVA_OPTS: -Xmx4g
+        with:
+          args: -Dsonar.qualitygate.wait=false
+
+      - name: Report the main-branch Sonar quality gate
+        # Waits until SonarQube Cloud processes the analysis, then writes the
+        # gate as a job summary and a warning. It fails only when the
+        # analysis does not land.
+        # The project is public, so this step reads the results without a
+        # credential.
+        if: vars.SONAR_EXACT_SCAN_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node scripts/sonar-main-gate-report.mjs
 
   coverage-report:
     name: Coverage / external reporting
