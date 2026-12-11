@@ -313,13 +313,26 @@ function carriesAttribute(capabilities: Readonly<Record<string, string>>, index:
  *   carries, so an older module keeps its advertisement.
  * - both: the flags whose attribute `capabilities` also carries, so a host that empties the
  *   deprecated field to suppress an advertisement suppresses the flag too.
- * An index outside the registry is left out.
+ * An index outside the registry is left out. A field that is not an array or an object (for
+ * example `null` from a JavaScript host) counts as absent, so `getVersion` never throws on it.
  */
 function moduleFlags(module: PermissionsModule | undefined): number[] {
-  const capabilities = module?.capabilities
-  const declared = module?.flags ?? (capabilities === undefined ? [] : [...BRC263_REGISTRY.keys()])
+  const rawCapabilities: unknown = module?.capabilities
+  const capabilities =
+    typeof rawCapabilities === 'object' && rawCapabilities !== null
+      ? (rawCapabilities as Readonly<Record<string, string>>)
+      : undefined
+  const rawFlags: unknown = module?.flags
+  const declared: readonly unknown[] = Array.isArray(rawFlags)
+    ? rawFlags
+    : capabilities === undefined
+      ? []
+      : [...BRC263_REGISTRY.keys()]
   return declared.filter(
-    index => BRC263_REGISTRY.has(index) && (capabilities === undefined || carriesAttribute(capabilities, index))
+    (index): index is number =>
+      typeof index === 'number' &&
+      BRC263_REGISTRY.has(index) &&
+      (capabilities === undefined || carriesAttribute(capabilities, index))
   )
 }
 

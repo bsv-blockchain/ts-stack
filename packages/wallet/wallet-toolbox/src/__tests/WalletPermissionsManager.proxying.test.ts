@@ -868,6 +868,23 @@ describe('WalletPermissionsManager - Regression & Integration with Underlying Wa
     expect(await versionWith({ ...hooks, flags: [0, 1], capabilities: { 'brc207-color': '4' } })).toBe('vendor-1.0.0~J')
   })
 
+  it('getVersion treats malformed module flags and capabilities as absent', async () => {
+    const hooks = {
+      onRequest: async (req: { args: object }) => ({ args: req.args }),
+      onResponse: async (res: unknown) => res
+    }
+    const malformed = [
+      { ...hooks, capabilities: null },
+      { ...hooks, flags: null, capabilities: 'brc207-color=4' },
+      { ...hooks, flags: 0 },
+      { ...hooks, flags: ['0', null, {}], capabilities: { 'brc207-color': '4' } }
+    ] as unknown as PermissionsModule[]
+    for (const module of malformed) {
+      const withModule = new WalletPermissionsManager(underlying, 'admin.com', { permissionModules: { m: module } })
+      expect((await withModule.getVersion({}, 'someone.com')).version).toBe('vendor-1.0.0~I')
+    }
+  })
+
   it('getVersion returns a legacy underlying string unchanged', async () => {
     for (const version of ['wallet-brc100-1.0.0', 'vendor-1.0.0; brc177-nosend=2;', 'vendor-1.0.0-beta']) {
       underlying.getVersion.mockResolvedValueOnce({ version })
