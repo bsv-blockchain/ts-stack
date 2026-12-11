@@ -163,9 +163,9 @@ function broadcastDispute(txid: string, status: string, notes: ReqHistoryNote[])
 }
 
 /**
- * The dispute of a request that holds no dispute record: a request that
- * failed before the wallet wrote such records. The function rebuilds the
- * dispute from the other notes of the request.
+ * The dispute of a request that holds no dispute record: a request that a
+ * version without records wrote, such as an older storage server. The
+ * function rebuilds the dispute from the other notes of the request.
  */
 function inferredDispute(txid: string, status: string, notes: ReqHistoryNote[]): TransactionDispute | undefined {
   const note = latestNote(notes, candidate => TERMINAL_NOTE_SOURCES.has(candidate.what))
@@ -191,7 +191,7 @@ function inferredDispute(txid: string, status: string, notes: ReqHistoryNote[]):
  * The code that decides a terminal verdict writes one dispute record into the
  * request history, in the same write. This function returns that record. It
  * rebuilds a dispute from the other notes only for a request with no record:
- * one that failed before the wallet wrote records.
+ * one that a version without records wrote.
  *
  * A record from before the request last recovered no longer applies. The
  * record and the status note of a recovery are both dated strictly later than

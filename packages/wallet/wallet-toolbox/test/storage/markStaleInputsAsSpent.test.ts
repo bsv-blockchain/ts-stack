@@ -594,6 +594,101 @@ describe('markStaleInputsAsSpent', () => {
       }
     })
 
+    test('doubleSpend verdict of the broadcast services: the record names the competing transaction', async () => {
+      const winner = 'bb'.repeat(32)
+      for (const storage of storages) {
+        const seed = await seedForIntegration(storage)
+        const apbrs = makeApbrs(seed.failedReq, 'doubleSpend')
+        const ar = apbrs[seed.failedReq.txid]
+        ar.competingTxs = [winner]
+        ar.txidResults = [
+          {
+            txid: seed.failedReq.txid,
+            status: 'error',
+            doubleSpend: true,
+            competingTxs: [winner],
+            notes: [
+              {
+                what: 'postRawTxDoubleSpend',
+                when: new Date().toISOString(),
+                txStatus: 'DOUBLE_SPEND_ATTEMPTED',
+                extraInfo: `utxo already spent by tx ${winner}`,
+                competingTxs: winner
+              }
+            ]
+          }
+        ]
+
+        // With no services the wallet does not check the inputs itself, so the
+        // verdict of the broadcast services stands.
+        await updateReqsFromAggregateResults(seed.txids, makeResult(seed.failedReq), apbrs, storage as StorageKnex)
+
+        const stored = verifyOne(await storage.findProvenTxReqs({ partial: { txid: seed.failedReq.txid } }))
+        expect(stored.status).toBe('doubleSpend')
+        const records = JSON.parse(stored.history).notes.filter(
+          (note: { what: string }) => note.what === 'transactionDispute'
+        )
+        expect(records).toEqual([
+          {
+            what: 'transactionDispute',
+            when: expect.any(String),
+            disputed: true,
+            reason: 'doubleSpend',
+            source: 'storage',
+            competingTxs: winner,
+            detail: `utxo already spent by tx ${winner}`
+          }
+        ])
+        expect(transactionDisputeFromReq(stored)).toEqual({
+          txid: seed.failedReq.txid,
+          reason: 'doubleSpend',
+          source: 'storage',
+          competingTxs: [winner],
+          detail: `utxo already spent by tx ${winner}`,
+          when: records[0].when
+        })
+      }
+    })
+
+    test('doubleSpend verdict with no proof of a spent input: the record says missing inputs (caller transaction)', async () => {
+      for (const storage of storages) {
+        const seed = await seedForIntegration(storage)
+        const apbrs = makeApbrs(seed.failedReq, 'doubleSpend')
+        apbrs[seed.failedReq.txid].txidResults = [
+          {
+            txid: seed.failedReq.txid,
+            status: 'error',
+            doubleSpend: true,
+            notes: [
+              { what: 'postRawTxDoubleSpend', when: new Date().toISOString(), txStatus: 'SEEN_IN_ORPHAN_MEMPOOL' }
+            ]
+          }
+        ]
+
+        // A caller that holds a storage transaction takes the other write path.
+        await storage.transaction(async trx => {
+          await updateReqsFromAggregateResults(
+            seed.txids,
+            makeResult(seed.failedReq),
+            apbrs,
+            storage as StorageKnex,
+            undefined,
+            trx
+          )
+        })
+
+        const stored = verifyOne(await storage.findProvenTxReqs({ partial: { txid: seed.failedReq.txid } }))
+        expect(stored.status).toBe('doubleSpend')
+        expect(transactionDisputeFromReq(stored)).toEqual({
+          txid: seed.failedReq.txid,
+          reason: 'missingInputs',
+          source: 'storage',
+          competingTxs: [],
+          when: expect.any(String)
+        })
+      }
+    })
+
     test('invalidTx aggregate: input becomes spendable=false after full pipeline (covers WoC/Bitails missing-inputs path)', async () => {
       for (const storage of storages) {
         const seed = await seedForIntegration(storage)
