@@ -130,7 +130,7 @@ recorded container release route; they are not published by the public-package j
 | Required parity vectors | 6520 |
 | Intended parity vectors | 206 |
 | Explicitly skipped vector entries | 7 |
-| Corpus metadata revision | 2026-10-28 |
+| Corpus metadata revision | 2026-12-11 |
 
 Structural runner pass/skip results and parity classifications answer different questions:
 the former is the current runner outcome, while the latter records cross-language

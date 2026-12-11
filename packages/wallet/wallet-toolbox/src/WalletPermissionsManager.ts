@@ -301,7 +301,9 @@ const BRC263_REGISTRY: ReadonlyMap<number, readonly [key: string, value: string]
 /** Whether deprecated BRC-205 `capabilities` carry the attribute that registered flag `index` replaces. */
 function carriesAttribute(capabilities: Readonly<Record<string, string>>, index: number): boolean {
   const attribute = BRC263_REGISTRY.get(index)
-  return attribute !== undefined && Object.hasOwn(capabilities, attribute[0]) && capabilities[attribute[0]] === attribute[1]
+  return (
+    attribute !== undefined && Object.hasOwn(capabilities, attribute[0]) && capabilities[attribute[0]] === attribute[1]
+  )
 }
 
 /**
@@ -339,7 +341,7 @@ export function withBrc263Flags(version: string, modules: Readonly<Record<string
   let mask = 0
   for (const index of BRC263_REGISTRY.keys()) {
     const digit = BRC263_ALPHABET.indexOf(existing.charAt(Math.floor(index / 6)))
-    if (digit > 0 && (digit >> index % 6) & 1) mask |= 1 << index
+    if (digit > 0 && (digit >> (index % 6)) & 1) mask |= 1 << index
   }
   for (const module of Object.values(modules)) {
     for (const index of moduleFlags(module)) mask |= 1 << index

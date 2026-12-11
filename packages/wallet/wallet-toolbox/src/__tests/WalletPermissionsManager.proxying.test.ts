@@ -845,7 +845,10 @@ describe('WalletPermissionsManager - Regression & Integration with Underlying Wa
           'someone.com'
         )
       ).version
-    const hooks = { onRequest: async (req: { args: object }) => ({ args: req.args }), onResponse: async (res: unknown) => res }
+    const hooks = {
+      onRequest: async (req: { args: object }) => ({ args: req.args }),
+      onResponse: async (res: unknown) => res
+    }
     // The built-in noSend module always sets flag 3 (I); flag 0 added gives J.
     expect(await versionWith({ ...hooks, flags: [0] })).toBe('vendor-1.0.0~J')
     // A module written before `flags` (for example @bsv/color-permission-module 0.2.x) keeps discovery.
@@ -862,9 +865,7 @@ describe('WalletPermissionsManager - Regression & Integration with Underlying Wa
     // Both fields, and the host emptied capabilities to suppress the advertisement: no flag.
     expect(await versionWith({ ...hooks, flags: [0], capabilities: {} })).toBe('vendor-1.0.0~I')
     // Both fields: a flag whose attribute capabilities does not carry is left out.
-    expect(await versionWith({ ...hooks, flags: [0, 1], capabilities: { 'brc207-color': '4' } })).toBe(
-      'vendor-1.0.0~J'
-    )
+    expect(await versionWith({ ...hooks, flags: [0, 1], capabilities: { 'brc207-color': '4' } })).toBe('vendor-1.0.0~J')
   })
 
   it('getVersion returns a legacy underlying string unchanged', async () => {

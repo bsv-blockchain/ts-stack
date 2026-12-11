@@ -18,7 +18,7 @@
     "skipped": 213,
     "total": 6726,
     "vectorFiles": 79,
-    "run": "Local: pnpm --filter @bsv/conformance-runner-ts test (2026-11-24); 6513 vector cases plus 2 metadata/wire tests passed, 213 governed skips; complete merged corpus 79 files / 6726 vectors."
+    "run": "Local: pnpm --filter @bsv/conformance-runner-ts test (2026-12-11); 6513 vector cases plus 2 metadata/wire tests passed, 213 governed skips; complete merged corpus 79 files / 6726 vectors."
   },
   "testExceptions": {
     "explicitSkipDeclarations": 60,
