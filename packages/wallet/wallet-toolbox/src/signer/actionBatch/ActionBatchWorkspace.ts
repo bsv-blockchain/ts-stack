@@ -1052,7 +1052,7 @@ export class ActionBatchController {
     if (!args.isNewTx) return undefined
     const workspace = this.workspace
     if (leavesBatchForInputPolicy(this.wallet, args)) {
-      if (workspace != null && workspace.references(args)) await this.settleWorkspace(workspace)
+      if (workspace?.references(args) === true) await this.settleWorkspace(workspace)
       return undefined
     }
     if (workspace != null) return await this.planJoinedAction(workspace, args)
