@@ -574,6 +574,24 @@ describe('transactionDisputeFromReq and the recorded verdict', () => {
     })
   })
 
+  test('reads the check of the wallet when its note follows the verdict note', () => {
+    // The broadcast path without write fences dates the verdict note first.
+    const notes = [
+      { when: '2026-12-05T10:00:00.000Z', what: 'postRawTxErrorMissingInputs' },
+      verdict('doubleSpend', '2026-12-05T10:00:00.400Z'),
+      { when: '2026-12-05T10:00:00.500Z', what: 'confirmDoubleSpend', inputsSpent: 1, competingTxs: WINNER },
+      // A later note of another kind is not evidence.
+      { when: '2026-12-05T10:00:00.600Z', what: 'postRawTxErrorMempoolConflict' }
+    ]
+    expect(transactionDisputeFromReq(req('doubleSpend', notes))).toMatchObject({
+      reason: 'doubleSpend',
+      competingTxs: [WINNER]
+    })
+    expect(transactionDisputeFromReq(req('doubleSpend', [notes[0], notes[1], notes[3]]))).toMatchObject({
+      reason: 'missingInputs'
+    })
+  })
+
   test('a check of the wallet that found no spent input proves nothing', () => {
     const notes = [
       { when: '2026-12-05T10:00:00.500Z', what: 'confirmDoubleSpend', inputsSpent: 0, inputsUnknown: 1 },

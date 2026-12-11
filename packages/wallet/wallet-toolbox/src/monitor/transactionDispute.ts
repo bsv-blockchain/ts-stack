@@ -241,12 +241,18 @@ function isBroadcastVerdict(note: ReqHistoryNote): boolean {
  * The evidence notes of the broadcast attempt that ended with the verdict at
  * `verdictIndex`: those after the verdict of the attempt before it. An earlier
  * attempt can hold an answer that the wallet did not confirm.
+ *
+ * One of the two broadcast paths dates its verdict note before the wallet
+ * checks the inputs, so the note of that check can follow the verdict.
  */
 function attemptEvidence(notes: ReqHistoryNote[], verdictIndex: number): RejectionEvidence {
   let first = verdictIndex
   while (first > 0 && !isBroadcastVerdict(notes[first - 1])) first--
-  const attempt = notes.slice(first, verdictIndex)
-  return joinEvidence(attempt.filter(note => BROADCAST_EVIDENCE_NOTES.has(note.what)).map(evidenceOf))
+  let end = verdictIndex + 1
+  while (end < notes.length && !isBroadcastVerdict(notes[end])) end++
+  const before = notes.slice(first, verdictIndex).filter(note => BROADCAST_EVIDENCE_NOTES.has(note.what))
+  const after = notes.slice(verdictIndex + 1, end).filter(note => note.what === CONFIRM_DOUBLE_SPEND_NOTE)
+  return joinEvidence([...before, ...after].map(evidenceOf))
 }
 
 /**
