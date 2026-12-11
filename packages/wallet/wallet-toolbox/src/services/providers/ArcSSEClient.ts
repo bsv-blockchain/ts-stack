@@ -6,8 +6,10 @@ import { promiseFromSync } from '../../utility/promiseFromSync'
  * `GET /events?callbackToken=<token>` endpoint for real-time status updates.
  */
 
+import { normalizeCompetingTxids } from '../../utility/competingTxids'
 import { containsControlCharacter, safeDiagnostic } from '../chaintracker/chaintracks/util/safeDiagnostic'
 
+const MAX_EVENT_COMPETING_TXIDS_SCANNED = 256
 const DEFAULT_MAX_EVENT_BYTES = 256 * 1024
 const MAX_EVENT_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_PENDING_EVENTS = 64
@@ -61,6 +63,8 @@ export interface ArcSSEEvent {
   status?: number
   /** Arcade's validator or network rejection detail. */
   extraInfo?: string
+  /** Transactions that spend the same inputs, when Arcade names them for a rejection. */
+  competingTxs?: string[]
   blockHash?: string
   blockHeight?: number
   merklePath?: string
@@ -237,6 +241,20 @@ function optionalPayloadString(record: object, key: string, maximum: number): st
   return normalizeBoundedString(value, `event ${key}`, maximum, { empty: true })
 }
 
+/**
+ * `competingTxs` is advisory. The client ignored the field before it was
+ * parsed, so a malformed value must not fail the event or the stream: keep the
+ * valid txids, bounded, and drop the rest.
+ */
+function normalizeEventCompetingTxs(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const candidates: unknown[] = []
+  const scanned = Math.min(value.length, MAX_EVENT_COMPETING_TXIDS_SCANNED)
+  for (let index = 0; index < scanned; index++) candidates.push(Object.getOwnPropertyDescriptor(value, index)?.value)
+  const txids = normalizeCompetingTxids(candidates)
+  return txids.length === 0 ? undefined : txids
+}
+
 function normalizeStatusEvent(value: unknown, eventId: string | undefined): ArcSSEEvent {
   if (
     value == null ||
@@ -286,6 +304,7 @@ function normalizeStatusEvent(value: unknown, eventId: string | undefined): ArcS
   const extraInfoValue = optionalPayloadString(value, 'extraInfo', 4096)
   const extraInfo = extraInfoValue == null ? undefined : safeDiagnostic(extraInfoValue, 4096)
   const merklePath = optionalPayloadString(value, 'merklePath', DEFAULT_MAX_EVENT_BYTES)
+  const competingTxs = normalizeEventCompetingTxs(ownDataValue(value, 'competingTxs'))
   return {
     txid: txid.toLowerCase(),
     txStatus,
@@ -293,6 +312,7 @@ function normalizeStatusEvent(value: unknown, eventId: string | undefined): ArcS
     ...(eventId == null ? {} : { eventId }),
     ...(status == null ? {} : { status }),
     ...(extraInfo == null ? {} : { extraInfo }),
+    ...(competingTxs == null ? {} : { competingTxs }),
     ...(blockHash == null ? {} : { blockHash }),
     ...(blockHeight == null ? {} : { blockHeight }),
     ...(merklePath == null ? {} : { merklePath })

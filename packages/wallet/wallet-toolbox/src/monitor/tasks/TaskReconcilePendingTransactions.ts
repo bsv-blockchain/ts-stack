@@ -3,12 +3,25 @@ import { StorageReqWrite } from '../../storage/StorageReqWrite'
 import { WalletError } from '../../sdk/WalletError'
 import { Transaction } from '@bsv/sdk'
 import { StatusForTxidResult } from '../../sdk/WalletServices.interfaces'
+import { TransactionDispute } from '../../sdk/types'
+import { LOCAL_PARENT_FAILED, transactionDisputeFromReq } from '../transactionDispute'
+import { RECONCILE_TERMINAL_NOTE, terminalNoteWhen } from '../../utility/terminalReqNotes'
+import {
+  addDisputeRecord,
+  ancestorFailedDispute,
+  evidenceOf,
+  rejectionDispute
+} from '../../utility/transactionDisputeRecord'
 import { EntityProvenTxReq } from '../../storage/schema/entities'
 import { TableProvenTxReq } from '../../storage/schema/tables'
 import {
   applyCapturedTerminalFailure,
+  ancestorDisputedNote,
   failPendingDescendants,
   failCapturedPendingDescendants,
+  failedReqSnapshot,
+  FailedInputReconciliationResult,
+  FailedReqSnapshot,
   quarantineReqInputs,
   quarantineReqInputsFromFailedParents
 } from '../../storage/methods/reconcileFailedTransactionInputs'
@@ -26,6 +39,49 @@ import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 
 const REVIEW_STATUSES = ['callback', 'unmined', 'sending', 'unknown', 'unconfirmed'] as const
 
+/** The note field that names the failed local parents behind a verdict, if any. */
+function verdictParentsNote(
+  providerResult: StatusForTxidResult | undefined,
+  failedParentTxids: string[]
+): { parentTxids?: string } {
+  const parents = verdictParents(providerResult, failedParentTxids)
+  return parents.length > 0 ? { parentTxids: parents.join(',') } : {}
+}
+
+/** What the failed local parents say of a verdict. */
+interface VerdictAncestor {
+  /** True when the verdict comes from failed local parents and not from a provider. */
+  local: boolean
+  /** False when the network rejected none of those parents. */
+  disputed: boolean
+  /** The first parent that the network rejected. */
+  ancestorTxid?: string
+}
+
+/** The dispute that a terminal verdict means, or undefined for a verdict of the wallet itself. */
+function verdictDispute(
+  txid: string,
+  result: StatusForTxidResult,
+  ancestor: VerdictAncestor
+): TransactionDispute | undefined {
+  if (ancestor.local) {
+    return ancestor.disputed ? ancestorFailedDispute(txid, 'reconcile', ancestor.ancestorTxid) : undefined
+  }
+  const evidence = evidenceOf({
+    what: RECONCILE_TERMINAL_NOTE,
+    providerStatus: result.providerStatus,
+    statusCode: result.statusCode,
+    description: result.description,
+    competingTxs: result.competingTxs?.join(',')
+  })
+  return rejectionDispute(txid, 'reconcile', result.inputConflict === true, evidence)
+}
+
+/** The failed local parents behind a verdict. A terminal provider result needs none. */
+function verdictParents(providerResult: StatusForTxidResult | undefined, failedParentTxids: string[]): string[] {
+  return providerResult?.terminal === true ? [] : failedParentTxids
+}
+
 interface ReconcilePendingCheckpoint {
   reviewed: number
   reconciled: number
@@ -41,6 +97,8 @@ interface ReconcilePendingCheckpoint {
 
 interface AppliedTerminalVerdict {
   result: StatusForTxidResult
+  /** Failed local parents, when the verdict comes from them and not from a provider. */
+  parents: string[]
   descendants: string[]
 }
 
@@ -223,6 +281,8 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     if (writes != null)
       return await this.applyCapturedTerminalVerdict(reqApi, providerResult, providerName, createdBefore, writes)
     let applied: AppliedTerminalVerdict | undefined
+    let written: FailedReqSnapshot | undefined
+    const failed: FailedReqSnapshot[] = []
     await this.storage.runAsStorageProvider(async sp => {
       await sp.transaction(async trx => {
         const req = new EntityProvenTxReq(reqApi)
@@ -241,17 +301,22 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
         const provider =
           providerResult?.terminal === true ? (providerName ?? 'transaction-status-provider') : 'local-storage'
 
+        const ancestor = await this.verdictAncestor(providerResult, failedParentTxids, sp, trx)
+        const ancestorDisputed = ancestor.disputed
         req.status = result.inputConflict === true ? 'doubleSpend' : 'invalid'
         req.addHistoryNote({
-          when: new Date().toISOString(),
-          what: 'proactiveTerminalReconciliation',
+          when: terminalNoteWhen(req.history.notes),
+          what: RECONCILE_TERMINAL_NOTE,
           provider,
           providerStatus: result.providerStatus,
           statusCode: result.statusCode,
           description: result.description,
           inputConflict: result.inputConflict === true,
-          competingTxs: result.competingTxs?.join(',')
+          competingTxs: result.competingTxs?.join(','),
+          ...verdictParentsNote(providerResult, failedParentTxids),
+          ...ancestorDisputedNote(ancestorDisputed)
         })
+        addDisputeRecord(req, verdictDispute(req.txid, result, ancestor))
         await req.updateStorageDynamicProperties(sp, trx)
         if (req.notify.transactionIds != null) {
           await sp.updateTransactionsStatus(req.notify.transactionIds, 'failed', trx)
@@ -278,13 +343,17 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
           })
           await req.updateStorageDynamicProperties(sp, trx)
         }
-        applied = { result, descendants: await failPendingDescendants([req.txid], sp, trx) }
+        written = failedReqSnapshot(req)
+        applied = {
+          result,
+          parents: verdictParents(providerResult, failedParentTxids),
+          descendants: await failPendingDescendants([req.txid], sp, trx, { failed, ancestorDisputed })
+        }
       })
     })
-    if (applied) {
-      this.monitor.callOnTransactionStatusChanged(reqApi.txid, applied.result.providerStatus ?? 'REJECTED')
-      for (const txid of applied.descendants) this.monitor.callOnTransactionStatusChanged(txid, 'REJECTED')
-    }
+    // One storage transaction holds all of these writes. Report after it commits.
+    if (applied != null && written != null) this.reportVerdict(reqApi.txid, applied.result, written)
+    this.monitor.reportFailedDescendants(failed)
     return applied
   }
 
@@ -298,8 +367,12 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     const provider = await this.storage.runAsStorageProvider(sp => promiseFromSync(() => sp))
     writes.assertProvider(provider)
     const req = new EntityProvenTxReq(reqApi)
-    let plan: { result: StatusForTxidResult; parents: string[] } | undefined
+    let plan:
+      | { result: StatusForTxidResult; parents: string[]; written: FailedReqSnapshot; ancestorDisputed: boolean }
+      | undefined
     const recorded = await writes.request(req, async (current, trx) => {
+      // An attempt for another profile can precede this one and roll back.
+      plan = undefined
       if (
         !REVIEW_STATUSES.includes(current.status as (typeof REVIEW_STATUSES)[number]) ||
         current.created_at > createdBefore
@@ -313,30 +386,39 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
             ? undefined
             : this.failedParentVerdict(current.txid, parents)
       if (result == null) return false
+      const ancestor = await this.verdictAncestor(providerResult, parents, provider, trx)
+      const ancestorDisputed = ancestor.disputed
       current.status = result.inputConflict === true ? 'doubleSpend' : 'invalid'
       current.notified = false
       current.addHistoryNote({
-        when: new Date().toISOString(),
-        what: 'proactiveTerminalReconciliation',
+        when: terminalNoteWhen(current.history.notes),
+        what: RECONCILE_TERMINAL_NOTE,
         provider: providerResult?.terminal === true ? (providerName ?? 'transaction-status-provider') : 'local-storage',
         providerStatus: result.providerStatus,
         statusCode: result.statusCode,
         description: result.description,
         inputConflict: result.inputConflict === true,
-        competingTxs: result.competingTxs?.join(',')
+        competingTxs: result.competingTxs?.join(','),
+        ...verdictParentsNote(providerResult, parents),
+        ...ancestorDisputedNote(ancestorDisputed)
       })
-      plan = { result, parents }
+      addDisputeRecord(current, verdictDispute(current.txid, result, ancestor))
+      plan = { result, parents, written: failedReqSnapshot(current), ancestorDisputed }
     })
     if (!recorded || plan == null) return undefined
-    const { result, parents } = plan
-    const quarantined = await applyCapturedTerminalFailure(
-      req,
-      provider,
-      writes,
-      result.inputConflict === true,
-      parents,
-      { extraInfo: result.description }
-    )
+    const { result, parents, written, ancestorDisputed } = plan
+    // The verdict is durable now, and no later poll reviews the request:
+    // report it even if the next step throws. That step marks the action
+    // failed, so in the normal case the wallet query lists the transaction
+    // before the application hears of it.
+    let quarantined: FailedInputReconciliationResult
+    try {
+      quarantined = await applyCapturedTerminalFailure(req, provider, writes, result.inputConflict === true, parents, {
+        extraInfo: result.description
+      })
+    } finally {
+      this.reportVerdict(reqApi.txid, result, written)
+    }
     if (result.inputConflict === true || parents.length)
       await writes.request(req, current => {
         return promiseFromSync(() => {
@@ -350,10 +432,15 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
           })
         })
       })
-    this.monitor.callOnTransactionStatusChanged(reqApi.txid, result.providerStatus ?? 'REJECTED')
-    const descendants = await failCapturedPendingDescendants([req.txid], provider, writes)
-    for (const txid of descendants) this.monitor.callOnTransactionStatusChanged(txid, 'REJECTED')
-    return { result, descendants }
+    const failed: FailedReqSnapshot[] = []
+    let descendants: string[]
+    try {
+      descendants = await failCapturedPendingDescendants([req.txid], provider, writes, { failed, ancestorDisputed })
+    } finally {
+      // Each descendant commits on its own; report those that did.
+      this.monitor.reportFailedDescendants(failed)
+    }
+    return { result, parents: verdictParents(providerResult, parents), descendants }
   }
 
   private async findFailedLocalParentTxids(
@@ -378,6 +465,39 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     return failed
   }
 
+  /**
+   * What the failed local parents say of a verdict.
+   *
+   * `disputed` is false when the verdict comes only from failed local parents
+   * and the network rejected none of them: the wallet itself declared each
+   * parent invalid, for example for a proof that never arrived. Such a verdict,
+   * and the failures that follow from it, are not disputes.
+   *
+   * `ancestorTxid` is the first parent that the network rejected.
+   */
+  private async verdictAncestor(
+    providerResult: StatusForTxidResult | undefined,
+    failedParentTxids: string[],
+    storage: StorageProvider,
+    trx: TrxToken
+  ): Promise<VerdictAncestor> {
+    const parents = verdictParents(providerResult, failedParentTxids)
+    if (parents.length === 0) return { local: false, disputed: true }
+    const reqs = await Promise.all(
+      parents.map(async txid => await storage.findProvenTxReqs({ partial: { txid }, trx }))
+    )
+    const ancestorTxid = parents.find((_, index) =>
+      reqs[index].some(parent => transactionDisputeFromReq(parent) != null)
+    )
+    return { local: true, disputed: ancestorTxid != null, ...(ancestorTxid == null ? {} : { ancestorTxid }) }
+  }
+
+  /** Tell the application that the wallet wrote a terminal verdict for a transaction. */
+  private reportVerdict(txid: string, result: StatusForTxidResult, written: FailedReqSnapshot): void {
+    this.monitor.callOnTransactionStatusChanged(txid, result.providerStatus ?? 'REJECTED')
+    this.monitor.reportDisputedReq(written)
+  }
+
   private failedParentVerdict(txid: string, failedParentTxids: string[]): StatusForTxidResult | undefined {
     if (failedParentTxids.length === 0) return undefined
     return {
@@ -386,7 +506,7 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
       depth: undefined,
       terminal: true,
       inputConflict: false,
-      providerStatus: 'LOCAL_PARENT_FAILED',
+      providerStatus: LOCAL_PARENT_FAILED,
       description: `Local parent request is terminal: ${failedParentTxids.join(',')}`.slice(0, 512)
     }
   }

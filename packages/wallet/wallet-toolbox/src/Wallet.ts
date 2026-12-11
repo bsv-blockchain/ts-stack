@@ -1,4 +1,6 @@
 import { registerUMPActionReceiptReader, umpUpdateActionLabel } from './utility/umpActionReceipt'
+import { transactionDisputeFromReq } from './monitor/transactionDispute'
+import type { TransactionDispute } from './sdk/types'
 import { verifyUnlockScripts } from './signer/methods/verifyUnlockScripts'
 import { validateInternalizeActionArgs } from './utility/validateInternalizeActionArgs'
 import { promiseFromSync } from './utility/promiseFromSync'
@@ -1644,6 +1646,127 @@ export class Wallet implements WalletInterface, ProtoWallet {
     const r = await this.storage.listActions(vargs)
     return r
   }
+
+  /**
+   * The transactions of this wallet that the network terminally rejected, with
+   * the reason for each rejection.
+   *
+   * Use it at startup to warn the user of a double spend that the monitor
+   * recorded while the application was not open. The `onTransactionDisputed`
+   * monitor callback delivers the same data when the verdict arrives.
+   *
+   * The method pages over the failed actions of the wallet, from the action
+   * created last to the action created first. The order is the order of
+   * creation, not of rejection: an old action that the network rejected today
+   * is not on the first page. To find every dispute at startup, read each page:
+   * add `limit` to `offset` until `offset` reaches `totalFailedActions`.
+   *
+   * A failed action that the network did not reject gives no dispute, so a
+   * page can hold fewer disputes than `limit`. Examples are an action that the
+   * user aborted and one whose proof never arrived.
+   *
+   * The reason and the competing transaction ids are complete for verdicts that
+   * the monitor recorded from an Arcade status event or from its status poll.
+   * A rejection by the broadcast call gives what the broadcast service
+   * returned at that time.
+   *
+   * The pages are offsets into a list that can change between two calls. If an
+   * action fails in that time, the next page repeats one action. If a failed
+   * action leaves the list, for example because the monitor restores it, the
+   * next page skips one. A dispute is absent while the monitor reviews its
+   * rejection. Read the pages again if `totalFailedActions` changes.
+   *
+   * @param args.limit Number of failed actions to examine: a whole number from 1 to 100. Defaults to 100.
+   *   A value out of that range is an error, so that a caller cannot page with a limit the method did not use.
+   * @param args.offset Number of the most recently created failed actions to skip: a whole number, 0 or more. Defaults to 0.
+   * @throws WERR_INVALID_PARAMETER if `limit` or `offset` is out of range.
+   * @returns the disputes of the examined page, most recently created first, and the total number of failed actions.
+   */
+  async listTransactionDisputes(
+    args: { limit?: number; offset?: number } = {}
+  ): Promise<{ disputes: TransactionDispute[]; totalFailedActions: number }> {
+    const limit = disputePageArg('limit', args.limit, MAX_DISPUTE_PAGE, 1, MAX_DISPUTE_PAGE)
+    const offset = disputePageArg('offset', args.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+    const readFailed = async (page: { limit: number; offset: number }): Promise<ListActionsResult> =>
+      await this.listFailedActions({ labels: [], ...page })
+    // listFailedActions returns the action created first at the start. Count
+    // the actions, then read the page that ends `offset` actions before the end.
+    const counted = (await readFailed({ limit: 1, offset: 0 })).totalActions
+    let page = await newestFailedPage(readFailed, counted, limit, offset)
+    // An action that failed between the two reads moved the page. Read it again once.
+    if (page.total !== counted) page = await newestFailedPage(readFailed, page.total, limit, offset)
+    const totalFailedActions = page.total
+    if (page.txids.length === 0) return { disputes: [], totalFailedActions }
+
+    // A storage answer holds whole request rows, with the raw transaction and
+    // its input proofs, and a remote storage limits the size of one answer.
+    // Read a few requests at a time, one call after the other.
+    const reqs = await readInSeries(
+      chunks(page.txids, DISPUTE_REQ_PAGE),
+      async txids =>
+        await this.storage.findProvenTxReqs({ partial: {}, txids, paged: { limit: txids.length, offset: 0 } })
+    )
+    const byTxid = new Map(reqs.map(req => [req.txid, req]))
+    const disputes: TransactionDispute[] = []
+    for (const txid of page.txids) {
+      const req = byTxid.get(txid)
+      const dispute = req == null ? undefined : transactionDisputeFromReq(req)
+      if (dispute != null) disputes.push(dispute)
+    }
+    return { disputes, totalFailedActions }
+  }
+}
+
+/** The largest page of `listTransactionDisputes`. Below the list limit of every storage profile. */
+const MAX_DISPUTE_PAGE = 100
+/** Requests read in one storage call by `listTransactionDisputes`. */
+const DISPUTE_REQ_PAGE = 10
+
+/** A page argument of `listTransactionDisputes`: a whole number in its range, or an error. */
+function disputePageArg(name: string, value: number | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined) return fallback
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new WERR_INVALID_PARAMETER(name, `a whole number from ${min} to ${max}`)
+  }
+  return value
+}
+
+/**
+ * Read the page of failed actions that ends `offset` actions before the last
+ * of `total`, and return its txids from the action created last to first.
+ */
+async function newestFailedPage(
+  readFailed: (page: { limit: number; offset: number }) => Promise<ListActionsResult>,
+  total: number,
+  limit: number,
+  offset: number
+): Promise<{ total: number; txids: string[] }> {
+  const end = total - offset
+  if (end <= 0) return { total, txids: [] }
+  const start = Math.max(0, end - limit)
+  const failed = await readFailed({ limit: end - start, offset: start })
+  const txids = failed.actions
+    .map(action => action.txid)
+    .filter(txid => typeof txid === 'string' && txid !== '')
+    .reverse()
+  return { total: failed.totalActions, txids }
+}
+
+function chunks<T>(items: T[], size: number): T[][] {
+  const result: T[][] = []
+  for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size))
+  return result
+}
+
+/** Run `read` for each input, one call after the other, and join the results. */
+async function readInSeries<I, O>(inputs: I[], read: (input: I) => Promise<O[]>): Promise<O[]> {
+  const results: O[] = []
+  // A promise chain keeps the calls in series without an `await` in a loop.
+  await inputs.reduce<Promise<void>>(async (previous, input) => {
+    await previous
+    results.push(...(await read(input)))
+  }, Promise.resolve())
+  return results
 }
 
 export interface PendingStorageInput {

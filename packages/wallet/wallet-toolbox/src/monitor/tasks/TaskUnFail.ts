@@ -6,6 +6,7 @@ import { Monitor } from '../Monitor'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 import { TableProvenTxReq } from '../../storage/schema/tables'
 import { EntityProvenTxReq } from '../../storage/schema/entities'
+import { failedReqSnapshot, FailedReqSnapshot } from '../../storage/methods/reconcileFailedTransactionInputs'
 import { authenticateMerklePathResult } from '../../services/validateMerklePathResult'
 import { doubleSha256BE } from '../../utility/utilityHelpers'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
@@ -110,17 +111,26 @@ export class TaskUnFail extends WalletMonitorTask {
       req.status = 'invalid'
       req.addHistoryNote({ what: 'unfailProofRejected' }, true)
       log += "proof unavailable or rejected; returned to status 'invalid'\n"
-      if (writes == null) await req.updateStorageDynamicProperties(this.storage)
-      else if (
+      let rejected: FailedReqSnapshot | undefined
+      if (writes == null) {
+        await req.updateStorageDynamicProperties(this.storage)
+        rejected = failedReqSnapshot(req)
+      } else if (
         !(await writes.request(req, current => {
           return promiseFromSync(() => {
+            // An attempt for another profile can precede this one and roll back.
+            rejected = undefined
             if (current.status !== 'unfail') return
             current.status = 'invalid'
             current.addHistoryNote({ what: 'unfailProofRejected' }, true)
+            rejected = failedReqSnapshot(current)
           })
         }))
       )
         throw new WERR_NOT_ACTIVE('Unfail observation lost its captured primary profiles')
+      // The review did not disprove the rejection. The transaction left the
+      // wallet's dispute list while it was under review, so report it again.
+      if (rejected != null) this.monitor.reportDisputedReq(rejected)
       return { log }
     }
     this.authenticatedRequests.add(req)

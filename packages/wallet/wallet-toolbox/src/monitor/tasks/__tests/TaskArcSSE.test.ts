@@ -1,3 +1,4 @@
+import { Monitor } from '../../Monitor'
 import { TaskArcadeSSE } from '../TaskArcSSE'
 import { ArcSSEEvent } from '../../../services/providers/ArcSSEClient'
 import { EntityProvenTx } from '../../../storage/schema/entities'
@@ -133,6 +134,9 @@ function makeMonitor(
     storage,
     logEvent: jest.fn().mockResolvedValue(undefined),
     callOnTransactionStatusChanged: jest.fn(),
+    callOnTransactionDisputed: jest.fn(),
+    reportDisputedReq: Monitor.prototype.reportDisputedReq,
+    reportFailedDescendants: Monitor.prototype.reportFailedDescendants,
     callOnProvenTransaction: jest.fn()
   }
 }
@@ -376,6 +380,11 @@ describe('TaskArcadeSSE', () => {
       expect(log).toContain('=> doubleSpend')
       expect(monitor.storage.sp.updateTransactionsStatus).toHaveBeenCalledWith([1], 'failed', undefined)
       expect(monitor.storage.sp.updateOutput).toHaveBeenCalledWith(9, { spendable: false }, undefined)
+      // An orphan status does not prove that another transaction spent an input.
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(1)
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'missingInputs', source: 'arcSSE', competingTxs: [] })
+      )
     })
 
     test('REJECTED records the event without releasing wallet inputs', async () => {
@@ -417,6 +426,57 @@ describe('TaskArcadeSSE', () => {
       expect(log).toContain('quarantined 1 local input copy/copies')
       expect(monitor.storage.sp.updateTransactionsStatus).toHaveBeenCalledWith([1], 'failed', undefined)
       expect(monitor.storage.sp.updateOutput).toHaveBeenCalledWith(9, { spendable: false }, undefined)
+    })
+
+    test('REJECTED conflict reports a double spend dispute with the competing txids', async () => {
+      const { monitor } = await runWithStatus('REJECTED', 'unmined', {
+        status: 466,
+        extraInfo: 'UTXO_SPENT (70): utxo already spent',
+        competingTxs: [TXID_B.toUpperCase(), TXID_C]
+      })
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(1)
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith({
+        txid: DEFAULT_TXID,
+        reason: 'doubleSpend',
+        source: 'arcSSE',
+        statusCode: 466,
+        competingTxs: [TXID_B, TXID_C],
+        detail: 'UTXO_SPENT (70): utxo already spent',
+        when: expect.any(String)
+      })
+      const history = monitor.storage.sp.updateProvenTxReqDynamics.mock.calls
+        .map((call: any[]) => JSON.stringify(call))
+        .join('\n')
+      expect(history).toContain(`${TXID_B},${TXID_C}`)
+    })
+
+    test('REJECTED conflict takes the competing txid from the rejection detail when Arcade sends no list', async () => {
+      const { monitor } = await runWithStatus('REJECTED', 'unmined', {
+        status: 466,
+        extraInfo: `UTXO_SPENT (70): utxo already spent by tx ${TXID_D}`
+      })
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'doubleSpend', competingTxs: [TXID_D] })
+      )
+    })
+
+    test('REJECTED with a permanent validator code reports an invalid dispute', async () => {
+      const { monitor } = await runWithStatus('REJECTED', 'unmined', { status: 461, extraInfo: 'script rejected' })
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(
+        expect.objectContaining({ txid: DEFAULT_TXID, reason: 'invalid', statusCode: 461, competingTxs: [] })
+      )
+    })
+
+    test('a retryable REJECTED and an accepted status report no dispute', async () => {
+      const pending = await runWithStatus('REJECTED', 'unmined', { status: 476, extraInfo: 'transaction not final' })
+      expect(pending.monitor.callOnTransactionDisputed).not.toHaveBeenCalled()
+      const seen = await runWithStatus('SEEN_ON_NETWORK', 'unsent')
+      expect(seen.monitor.callOnTransactionDisputed).not.toHaveBeenCalled()
+    })
+
+    test('a request that is already terminal reports no second dispute', async () => {
+      const { monitor } = await runWithStatus('REJECTED', 'doubleSpend', { status: 466, extraInfo: 'UTXO_SPENT' })
+      expect(monitor.callOnTransactionDisputed).not.toHaveBeenCalled()
     })
 
     test.each([

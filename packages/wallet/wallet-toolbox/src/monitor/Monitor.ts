@@ -25,7 +25,7 @@ import { TaskReviewDoubleSpends } from './tasks/TaskReviewDoubleSpends'
 import { TaskReconcilePendingTransactions } from './tasks/TaskReconcilePendingTransactions'
 import { TaskReviewProvenTxs } from './tasks/TaskReviewProvenTxs'
 import { TaskCleanupActionBatches } from './tasks/TaskCleanupActionBatches'
-import { Chain, ProvenTransactionStatus } from '../sdk/types'
+import { Chain, ProvenTransactionStatus, TransactionDispute } from '../sdk/types'
 import { ReviewActionResult } from '../sdk/WalletStorage.interfaces'
 import { WERR_BAD_REQUEST, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
 import { WalletError } from '../sdk/WalletError'
@@ -34,6 +34,7 @@ import { Services } from '../services/Services'
 import { ChaintracksClientApi } from '../services/chaintracker/chaintracks/Api/ChaintracksClientApi'
 import { safeDiagnostic } from '../services/chaintracker/chaintracks/util/safeDiagnostic'
 import { copyValidatedMonitorHeader, validateMonitorOptions } from './monitorValidation'
+import { transactionDisputeFromReq } from './transactionDispute'
 
 export type MonitorStorage = WalletStorageManager
 export type MonitorStartupTaskMode = 'none' | 'default' | 'multiuser' | 'alltoother'
@@ -107,6 +108,31 @@ export interface MonitorOptions {
   onTransactionBroadcasted?: (broadcastResult: ReviewActionResult) => Promise<void>
   onTransactionProven?: (txStatus: ProvenTransactionStatus) => Promise<void>
   onTransactionStatusChanged?: (txid: string, newStatus: string) => Promise<void>
+  /**
+   * Called when the monitor records that the network terminally rejected a
+   * transaction: a double spend, missing inputs, another network rejection, or
+   * the failure of an unconfirmed parent. The monitor learns of it from an
+   * Arcade status event or from its status poll, and calls once for each
+   * verdict, after the durable write.
+   *
+   * A rejection that the broadcast call itself returns does not fire this callback.
+   * `onTransactionBroadcasted` and `WERR_REVIEW_ACTIONS` report that case.
+   *
+   * Use it to warn the user. `onTransactionStatusChanged` also fires for these
+   * transactions, but it does not carry the reason or the competing transactions,
+   * and it also fires for rejections that are not final.
+   *
+   * After a restart, `Wallet.listTransactionDisputes` returns the same data from storage.
+   *
+   * A dispute is not final, and no callback withdraws it. The monitor reviews a
+   * double spend: while it does, the transaction is not in
+   * `Wallet.listTransactionDisputes`. If the review finds a valid proof, the
+   * monitor restores the transaction and `onTransactionProven` fires for its
+   * txid. If the review finds none, this callback fires again with the original
+   * rejection. An application that showed a warning must clear it on
+   * `onTransactionProven`, and must show it again on a repeated call.
+   */
+  onTransactionDisputed?: (dispute: TransactionDispute) => Promise<void>
 }
 
 /**
@@ -153,6 +179,7 @@ export class Monitor {
   onTransactionBroadcasted?: (broadcastResult: ReviewActionResult) => Promise<void>
   onTransactionProven?: (txStatus: ProvenTransactionStatus) => Promise<void>
   onTransactionStatusChanged?: (txid: string, newStatus: string) => Promise<void>
+  onTransactionDisputed?: (dispute: TransactionDispute) => Promise<void>
 
   /**
    * Resolves once the optional Chaintracks subscriptions have been registered.
@@ -209,6 +236,7 @@ export class Monitor {
     this.onTransactionProven = options.onTransactionProven
     this.onTransactionBroadcasted = options.onTransactionBroadcasted
     this.onTransactionStatusChanged = options.onTransactionStatusChanged
+    this.onTransactionDisputed = options.onTransactionDisputed
 
     this.applyStartupTaskMode(options.startupTaskMode ?? 'none')
   }
@@ -656,6 +684,38 @@ export class Monitor {
       this.invokeCallback('onTransactionStatusChanged', () =>
         awaitFromSync(() => this.onTransactionStatusChanged!(txid, newStatus))
       )
+    }
+  }
+
+  /**
+   * Called by monitor tasks when a transaction reaches a terminal rejection.
+   */
+  callOnTransactionDisputed(dispute: TransactionDispute): void {
+    if (this.onTransactionDisputed != null) {
+      this.invokeCallback('onTransactionDisputed', () =>
+        awaitFromSync(() => this.onTransactionDisputed!({ ...dispute, competingTxs: [...dispute.competingTxs] }))
+      )
+    }
+  }
+
+  /**
+   * Report a request that a monitor task just wrote as terminally rejected.
+   * The payload comes from the written request state, so it equals what
+   * `Wallet.listTransactionDisputes` returns for the same rejection.
+   */
+  reportDisputedReq(req: { txid: string; status: string; history?: unknown }): void {
+    const dispute = transactionDisputeFromReq(req)
+    if (dispute != null) this.callOnTransactionDisputed(dispute)
+  }
+
+  /**
+   * Report pending transactions that failed because a transaction they spend
+   * is terminally rejected.
+   */
+  reportFailedDescendants(reqs: Array<{ txid: string; status: string; history?: unknown }>): void {
+    for (const req of reqs) {
+      this.callOnTransactionStatusChanged(req.txid, 'REJECTED')
+      this.reportDisputedReq(req)
     }
   }
 
