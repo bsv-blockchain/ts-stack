@@ -636,8 +636,8 @@ async function dispatchGetVersion(
     const flags = Array.isArray(input._flags) ? (input._flags as number[]) : []
     const module: PermissionsModule = {
       flags,
-      onRequest: async req => ({ args: req.args }),
-      onResponse: async res => res
+      onRequest: req => Promise.resolve({ args: req.args }),
+      onResponse: res => Promise.resolve(res)
     }
     expect(withBrc263Flags(input._base, { module })).toBe(expected.version)
     return

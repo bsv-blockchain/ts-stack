@@ -1136,7 +1136,7 @@ export class ColorPermissionModule implements PermissionsModule {
   /** BRC-263 flag 0: this module implements BRC-207 revision 4. */
   readonly flags: readonly number[] = Object.freeze([0])
   /**
-   * @deprecated BRC-205 form of flag 0. Use `flags`. A toolbox manager without BRC-263 support
+   * Legacy BRC-205 form of flag 0. A toolbox manager without BRC-263 support
    * advertises it, and a newer manager advertises flag 0 only while this carries it, so a host
    * that empties it (for example while it refuses requests) suppresses both forms.
    */

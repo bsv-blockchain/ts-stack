@@ -298,7 +298,7 @@ const BRC263_REGISTRY: ReadonlyMap<number, readonly [key: string, value: string]
   [3, ['brc177-nosend', '2']]
 ])
 
-/** Whether deprecated BRC-205 `capabilities` carry the attribute that registered flag `index` replaces. */
+/** Whether legacy BRC-205 `capabilities` carry the attribute that registered flag `index` replaces. */
 function carriesAttribute(capabilities: Readonly<Record<string, string>>, index: number): boolean {
   const attribute = BRC263_REGISTRY.get(index)
   return (
@@ -312,7 +312,7 @@ function carriesAttribute(capabilities: Readonly<Record<string, string>>, index:
  * - `capabilities` only (a module written before `flags`): the flags whose BRC-205 attribute it
  *   carries, so an older module keeps its advertisement.
  * - both: the flags whose attribute `capabilities` also carries, so a host that empties the
- *   deprecated field to suppress an advertisement suppresses the flag too.
+ *   legacy field to suppress an advertisement suppresses the flag too.
  * An index outside the registry is left out. A field that is not an array or an object (for
  * example `null` from a JavaScript host) counts as absent, so `getVersion` never throws on it.
  */
@@ -323,11 +323,10 @@ function moduleFlags(module: PermissionsModule | undefined): number[] {
       ? (rawCapabilities as Readonly<Record<string, string>>)
       : undefined
   const rawFlags: unknown = module?.flags
-  const declared: readonly unknown[] = Array.isArray(rawFlags)
-    ? rawFlags
-    : capabilities === undefined
-      ? []
-      : [...BRC263_REGISTRY.keys()]
+  // A module without flags is a candidate for every registered flag; its capabilities decide.
+  let declared: readonly unknown[] = []
+  if (Array.isArray(rawFlags)) declared = rawFlags
+  else if (capabilities !== undefined) declared = [...BRC263_REGISTRY.keys()]
   return declared.filter(
     (index): index is number =>
       typeof index === 'number' &&
@@ -366,17 +365,19 @@ export interface PermissionsModule {
   /**
    * BRC-263 capability flags the module advertises through `getVersion`, as indexes from the
    * BRC-263 §5 registry (currently 0-3). An unregistered index is left out. When the module also
-   * sets the deprecated `capabilities`, a flag is advertised only if `capabilities` carries the
+   * sets the legacy `capabilities`, a flag is advertised only if `capabilities` carries the
    * BRC-205 attribute that the flag replaces, so a host that suppresses `capabilities` suppresses
    * the flag too.
    */
   flags?: readonly number[]
 
   /**
-   * @deprecated `getVersion` no longer appends BRC-205 attributes. Use `flags`. A module without
-   * `flags` advertises the registered BRC-263 flag of each BRC-205 attribute it carries here
-   * (`brc207-color=4` is flag 0, `brc207-color-attested=1` is flag 1, `brc175-offline=2` is flag 2,
-   * `brc177-nosend=2` is flag 3). The deprecated `withBrc205Capabilities` also reads it.
+   * Legacy BRC-205 capability attributes. `getVersion` no longer appends them; new modules set
+   * `flags`. A module without `flags` advertises the registered BRC-263 flag of each BRC-205
+   * attribute it carries here (`brc207-color=4` is flag 0, `brc207-color-attested=1` is flag 1,
+   * `brc175-offline=2` is flag 2, `brc177-nosend=2` is flag 3). A module with `flags` advertises a
+   * flag only while this carries its attribute, so a host can suppress a flag by emptying this.
+   * The deprecated `withBrc205Capabilities` also reads it.
    */
   capabilities?: Readonly<Record<string, string>>
 

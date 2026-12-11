@@ -182,11 +182,16 @@ try {
         }
       })
       servers.push(server)
-      await new Promise((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(0, '127.0.0.1', resolve)
-      })
     }
+    await Promise.all(
+      servers.map(
+        server =>
+          new Promise((resolve, reject) => {
+            server.once('error', reject)
+            server.listen(0, '127.0.0.1', resolve)
+          })
+      )
+    )
     try {
       await Promise.all(
         Object.entries(versions).map(async ([clientVersion, clientSDK]) => {
