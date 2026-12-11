@@ -132,7 +132,7 @@ async function copyWalletNativeArtifacts(packageRoot = path.resolve(__dirname, '
   }
 }
 module.exports = Object.freeze({ copyWalletNativeArtifacts, assets, compiled })
-if (require.main === module)
+if (require.main?.filename === __filename)
   copyWalletNativeArtifacts().catch(async error => {
     if (error instanceof NativeSourceCleanupError) {
       try {

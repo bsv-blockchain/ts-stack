@@ -23,7 +23,7 @@ RUN apk add --no-cache \
     busybox=1.37.0-r32 \
     libcrypto3=3.5.10-r0 \
     libssl3=3.5.10-r0 \
-    nginx=1.30.8-r2 \
+    nginx=1.30.9-r0 \
     ssl_client=1.37.0-r32 \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY LICENSE NOTICE PATENTS THIRD_PARTY_NOTICES.md /usr/share/licenses/ts-stack/

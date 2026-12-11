@@ -161,7 +161,7 @@ module.exports = {
   renderServiceManifest
 }
 
-if (require.main === module) {
+if (require.main?.filename === __filename) {
   try {
     main(process.argv.slice(2))
   } catch (error) {

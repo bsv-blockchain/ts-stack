@@ -64,4 +64,4 @@ function main(args, environment = process.env) {
 
 module.exports = { main, render }
 
-if (require.main === module) main(process.argv.slice(2))
+if (require.main?.filename === __filename) main(process.argv.slice(2))

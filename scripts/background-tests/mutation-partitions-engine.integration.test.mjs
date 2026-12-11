@@ -1,4 +1,4 @@
-import { mutationExecutionBatches } from './mutation-execution-batches.mjs'
+import { mutationExecutionBatches } from '../mutation-execution-batches.mjs'
 import assert from 'node:assert/strict'
 
 import test from 'node:test'
@@ -9,11 +9,11 @@ import { createRequire } from 'node:module'
 
 import fs, { existsSync, readFileSync } from 'node:fs'
 
-import { REPOSITORY_ROOT } from './mutation-testing.mjs'
+import { REPOSITORY_ROOT } from '../mutation-testing.mjs'
 
-import { buildMutationTargets } from '../governance/mutation-testing/targets.mjs'
+import { buildMutationTargets } from '../../governance/mutation-testing/targets.mjs'
 
-import { canonicalInventory, targetSources } from './mutation-final-qualification.mjs'
+import { canonicalInventory, targetSources } from '../mutation-final-qualification.mjs'
 
 import {
   partitionMutationTarget,
@@ -21,7 +21,7 @@ import {
   selectedMutationPartition,
   mutationExecutionMatrix,
   applyPartitionComponentTests
-} from './mutation-partitions.mjs'
+} from '../mutation-partitions.mjs'
 
 const semanticTargets = [
   'wallet-recovery-store',
