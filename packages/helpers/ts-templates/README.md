@@ -27,17 +27,36 @@ tx.addOutput({
 })
 ```
 
+## Module compatibility
+
+Published 1.10.3 repairs CommonJS SDK import interop reported
+in [stack#571](https://github.com/bsv-blockchain/ts-stack/issues/571). Both
+`require('@bsv/templates')` and ESM imports construct and sign the same scripts;
+root and `@bsv/templates/MandalaToken.ts` exports retain their public shape.
+No API or script-encoding migration is required.
+
+The unpublished 1.10.4 candidate retains that runtime repair and adds the packed
+consumer-check command. `pnpm pack:check` runs synthetic signed spends from exact packed artifacts in
+clean CJS and ESM consumers with published SDK 2.8.0 and the candidate SDK.
+For offline qualification, `TEMPLATES_PUBLISHED_SDK_TARBALL` may name a local
+SDK 2.8.0 tarball. The check verifies the reviewed registry SHA-512 digest and
+installed version for either the downloaded or supplied artifact; resolver age
+policy and lifecycle-script restrictions stay unchanged.
+
 ## Current Templates
 
-| Name                                    | Description                                           |
-| --------------------------------------- | ----------------------------------------------------- |
-| [Bsv21Binary](./src/Bsv21Binary.ts)     | Lock and decode BRC-162 (BSV-21 binary) token outputs |
-| [OneColor](./src/OneColor.ts)           | Lock, decode and read BRC-162 1Color token outputs    |
-| [OpReturn](./src/OpReturn.ts)           | Tag data in a non-spendable script                    |
-| [Metant](./src/Metanet.ts)              | Create transactions that follow the Metanet protocol  |
-| [MultiPushDrop](./src/MultiPushDrop.ts) | Create data tokens with multiple trusted owners       |
-| [P2MSKH](./src/P2MSKH.ts)               | Spend with an M-of-N public-key threshold             |
-| [R1K1Wallet](./src/R1K1Wallet.ts)       | Use P-256 hardware normally and a K1 recovery key     |
+| Name                                            | Description                                           |
+| ----------------------------------------------- | ----------------------------------------------------- |
+| [Bsv21Binary](./src/Bsv21Binary.ts)             | Lock and decode BRC-162 (BSV-21 binary) token outputs |
+| [OneColor](./src/OneColor.ts)                   | Lock, decode and read BRC-162 1Color token outputs    |
+| [OpReturn](./src/OpReturn.ts)                   | Tag data in a non-spendable script                    |
+| [Metant](./src/Metanet.ts)                      | Create transactions that follow the Metanet protocol  |
+| [MultiPushDrop](./src/MultiPushDrop.ts)         | Create data tokens with multiple trusted owners       |
+| [P2MSKH](./src/P2MSKH.ts)                       | Spend with an M-of-N public-key threshold             |
+| [R1K1Wallet](./src/R1K1Wallet.ts)               | Use P-256 hardware normally and a K1 recovery key     |
+| [R1Comb](./src/R1Comb.ts)                       | Let any one of 1..5 P-256 hardware keys open a vault  |
+| [PostQuantumWallet](./src/PostQuantumWallet.ts) | Spend with ECDSA plus a one-time WOTS+ signature      |
+| [SPHINCSWallet](./src/SPHINCSWallet.ts)         | Spend with ECDSA plus a stateless SLH-DSA signature   |
 
 ### Signing trust boundary
 
@@ -261,6 +280,183 @@ does not display or independently validate the Bitcoin transaction. A PIN or
 touch policy protects key use, not transaction intent; review transactions on
 a trusted host before approving them.
 
+### R1C vault: `R1Comb`
+
+`R1Comb` (subpath `@bsv/templates/R1Comb.ts`, not in the root entry) is a
+1-of-N lock (N = 1..5) that any one committed P-256 key opens
+alone. It is the script of the BSV Wallet Vault, made for keys that sign P-256
+only, such as a YubiKey PIV slot. No key appears on the chain until it spends:
+the lock holds `HASH160(salt || combTable(key))` for each key, and the unlock
+reveals one comb table, the salt and a P-256 signature that the script checks
+in full over an OP_PUSH_TX sighash preimage.
+
+```ts
+import type { Transaction } from '@bsv/sdk'
+import * as R1Comb from '@bsv/templates/R1Comb.ts'
+
+declare const p256PublicKeysHex: string[] // 1..5 keys, 33- or 65-byte SEC1
+declare const saltHex64: string // 32 random bytes per output; keep it with the wallet
+declare const signWithYubiKeyPiv: (digestHex: string) => Promise<number[]> // DER ECDSA
+declare const tx: Transaction // version 1; input 0 spends the locked output
+declare const sourceSatoshis: number
+
+const keys = p256PublicKeysHex.map(k => R1Comb.compressPubkey(k))
+const lockingScript = R1Comb.buildLock({
+  commitments: keys.map(k => R1Comb.commitment(k, saltHex64)),
+  saltHex64
+})
+
+const preimage = R1Comb.sighashPreimage(tx, 0, sourceSatoshis)
+// Sign this 32-byte digest unchanged (PIV GENERAL AUTHENTICATE). Either DER S form is accepted.
+const derSig = await signWithYubiKeyPiv(R1Comb.signerDigest(preimage))
+const unlockingScript = R1Comb.buildUnlock({ preimage, derSig, pubkeyHex33: keys[0], saltHex64 })
+R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlockingScript })
+```
+
+- A lock is 45,199 bytes for one key and 45,175 + 25·N bytes for N = 2..5
+  (`R1C_LOCK_LEN`). An unlock is at most 2,560 bytes (`R1C_UNLOCK_LEN`).
+- The spending transaction must be version 1, and the signature scope is
+  `SIGHASH_ALL | FORKID`. `buildUnlock` refuses anything else.
+- Losing the salt makes the output unspendable: every key's commitment
+  includes it.
+- `verifyVaultInput` runs the SDK interpreter with `R1C_VERIFY_FLAGS`. Run it
+  on every input before broadcast.
+- The locks and unlocks are byte-identical to the Vault's. See
+  `test/vectors/r1comb/README.md`.
+
+### Hybrid ECDSA + WOTS+: `PostQuantumWallet`
+
+`PostQuantumWallet` (subpath `@bsv/templates/PostQuantumWallet.ts`, not in the
+root entry) is the Runar `PostQuantumWallet` contract, stored precompiled. The
+lock commits to HASH160 of a compressed secp256k1 public key and HASH160 of a
+64-byte WOTS+ public key. A spend gives an ECDSA signature and a WOTS+
+signature over those exact ECDSA bytes, including the sighash flag. The signing helpers use `SIGHASH_ALL | FORKID` (0x41), which commits to all
+outputs and input outpoints. `unlockingScript()` refuses an ECDSA signature
+whose last byte is not 0x41. The on-chain contract can accept another valid
+sighash scope, and fields outside that scope would remain changeable; these
+helpers do not assemble that spend. WOTS+ is hash-based, so Shor's algorithm
+does not apply to it. With one-time WOTS+ key use and an intact key commitment,
+recovering the ECDSA key alone does not authorize a new ECDSA signature.
+`pubSeed` does not separate WOTS+ keys: the secret chain starts depend only on
+the secret seed.
+
+Both public-key commitments are 20-byte HASH160 values. Finding another key
+that matches a fixed commitment takes about 2^160 generic classical trials or
+2^80 generic quantum work with Grover's algorithm. The SHA-256 WOTS+ chains
+do not raise the commitments' quantum preimage margin to 128 bits. A design
+requiring that margin needs a different lock with 32-byte commitments.
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import {
+  PostQuantumWallet,
+  wotsPlusPublicKey,
+  wotsPlusSign
+} from '@bsv/templates/PostQuantumWallet.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const seed: number[] // 32 secret bytes, one value per output
+declare const pubSeed: number[] // 32 public bytes; does not separate keys
+declare const tx: Transaction // input 0 spends the locked output
+
+const wotsPublicKey = wotsPlusPublicKey(seed, pubSeed)
+const template = new PostQuantumWallet()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  PostQuantumWallet.wotsPublicKeyHash(wotsPublicKey)
+)
+
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey, // or ecdsaPublicKey + signEcdsaDigest(digest)
+  wotsPublicKey,
+  signWots: message => wotsPlusSign(message, seed, pubSeed)
+})
+```
+
+- A lock is 19,636 bytes. An unlock is at most 2,320 bytes
+  (`PostQuantumWallet.maxUnlockingScriptLength`).
+- `unlock()`, `sighashPreimage()`, `ecdsaChecksigSignature()` and
+  `unlockingScript()` require `SIGHASH_ALL | FORKID` (0x41). The subscript is
+  the whole locking script. `unlockingScript()` checks the sighash byte before
+  the WOTS+ signature. The lock itself can accept another scope; WOTS+
+  authenticates the ECDSA signature's scope byte too, and these helpers will
+  not build that spend.
+- A WOTS+ key is safe for one message only. Use one secret seed per output,
+  never reuse an address, and retain the signed transaction for rebroadcast.
+  `pubSeed` does not separate keys. `signEcdsaDigest` must be deterministic:
+  the same digest must always return the same DER bytes. A new ECDSA signature,
+  even with only a new nonce, is a second WOTS+ message.
+- `unlock` verifies the ECDSA signature before `signWots` runs, and one unlocker
+  signs one transaction digest only. That guard lasts for the life of the
+  unlocker. A higher-level wallet must atomically persist each WOTS+ key's
+  binding to the exact ECDSA signature bytes before it calls `signWots`, and
+  refuse different bytes across restarts or concurrent signers. The wallet
+  must keep the completed transaction so it can rebroadcast without re-signing.
+- To sign inputs one at a time, use `PostQuantumWallet.sighashPreimage`, sign
+  HASH256 of it, pass the DER signature to `ecdsaChecksigSignature`, give the
+  result to the WOTS+ signer, and call `PostQuantumWallet.unlockingScript`.
+- The locking scripts are byte-identical to Runar compiler output at the commit
+  named in `src/PostQuantumWallet.artifact.ts`.
+
+### Hybrid ECDSA + SLH-DSA: `SPHINCSWallet`
+
+`SPHINCSWallet` (subpath `@bsv/templates/SPHINCSWallet.ts`, not in the root
+entry) is the Runar `SPHINCSWallet` contract, stored precompiled. It has the
+same shape as `PostQuantumWallet`, with SLH-DSA-SHA2-128s (FIPS 205, formerly
+SPHINCS+) in place of WOTS+. The lock commits to HASH160 of a compressed
+secp256k1 public key and HASH160 of a 32-byte SLH-DSA public key. A spend gives
+an ECDSA signature and an SLH-DSA signature over those exact ECDSA bytes.
+
+SLH-DSA is stateless: one key can sign many spends, so a fee bump or a re-sign
+is safe and no signing state needs to persist. The cost is size.
+
+|                    | `PostQuantumWallet` | `SPHINCSWallet` |
+| ------------------ | ------------------- | --------------- |
+| Lock               | 19,636 bytes        | 188,631 bytes   |
+| Unlock (max)       | 2,320 bytes         | 8,000 bytes     |
+| Signatures per key | 1                   | many            |
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import { SPHINCSWallet, slhDsaKeyPair, slhDsaSign } from '@bsv/templates/SPHINCSWallet.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const skSeed: number[] // 16 secret bytes
+declare const skPrf: number[] // 16 secret bytes
+declare const pkSeed: number[] // 16 bytes, published in the public key
+declare const tx: Transaction // input 0 spends the locked output
+
+const { secretKey, publicKey } = slhDsaKeyPair(skSeed, skPrf, pkSeed)
+const template = new SPHINCSWallet()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  SPHINCSWallet.slhDsaPublicKeyHash(publicKey)
+)
+
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey, // or ecdsaPublicKey + signEcdsaDigest(digest)
+  slhDsaPublicKey: publicKey,
+  signSlhDsa: message => slhDsaSign(message, secretKey)
+})
+```
+
+- The on-chain verifier checks the FIPS 205 internal interface
+  (`slh_verify_internal`): the message is the raw ECDSA checksig bytes. Signers
+  that only offer the external interface add a `0x00 || len(ctx) || ctx` prefix,
+  and their signatures do not unlock this output. `slhDsaSign` signs with the
+  internal interface and is deterministic (`opt_rand = PK.seed`).
+- `slhDsaKeyPair` runs about 290,000 SHA-256 operations and `slhDsaSign` about
+  2.2 million, both with the pure-JavaScript SHA-256 of `@bsv/sdk`. Expect
+  seconds per signature. `signSlhDsa` can call a faster signer instead.
+- `unlock()`, `sighashPreimage()`, `ecdsaChecksigSignature()` and
+  `unlockingScript()` require `SIGHASH_ALL | FORKID` as `PostQuantumWallet`
+  does, and the same 20-byte commitment margin applies.
+- The locking scripts are byte-identical to Runar compiler output at the commit
+  named in `src/SPHINCSWallet.artifact.ts`. A lock and spend of this script ran
+  on BSV mainnet on 2026-12-08
+  ([lock](https://whatsonchain.com/tx/a28f63fa5a5756eec598dd7845c8921bf5eb4155328838beee2ab63229cacf7f),
+  [spend](https://whatsonchain.com/tx/f8054eef217bcf9e598283b3dbde95e105f50629633040be69d9cd0b80b12a64)).
+
 ## Contribution Guidelines
 
 We're always looking for contributors to add the coolest new templates. Whatever kinds of scripts you come up with - all contributions are welcome.
@@ -286,8 +482,8 @@ For questions, bug reports, or feature requests, please open an issue on GitHub 
 
 ## License
 
-Current TS Stack changes are licensed under the Open BSV License Version 6; see
-[LICENSE.txt](./LICENSE.txt). This package also retains pre-uniformization code
+Current TS Stack changes are licensed under the Apache License 2.0; see
+[LICENSE](./LICENSE). This package also retains pre-uniformization code
 under the Open BSV License Version 4. Redistributors must preserve
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and the applicable text in
 [`LICENSES/`](./LICENSES/).

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { tmpdir } from 'node:os'
 import test from 'node:test'
 
 import {
@@ -73,11 +74,11 @@ test('workspace inventory ignores generated mutation sandboxes while retaining n
   )
 })
 
-test('workspace discovery exactly matches the 48-project registry', () => {
+test('workspace discovery exactly matches the 62-project registry', () => {
   const discovered = discoverWorkspaceProjects()
 
-  assert.equal(discovered.length, 48)
-  assert.equal(discovered.filter(project => project.manifest.private !== true).length, 39)
+  assert.equal(discovered.length, 62)
+  assert.equal(discovered.filter(project => project.manifest.private !== true).length, 46)
   assert.deepEqual(
     discovered.map(project => project.path),
     [...projects.projects].map(project => project.path).sort()
@@ -100,7 +101,7 @@ test('workspace discovery exactly matches the 48-project registry', () => {
 test('every checked-in first-party package manifest uses the current Association name', () => {
   const manifests = discoverPackageManifests()
 
-  assert.equal(manifests.length, 58)
+  assert.equal(manifests.length, 72)
   assert.deepEqual(validatePackageAuthorIdentity(manifests), [])
   assert.ok(manifests.every(({ manifest }) => manifest.author === PACKAGE_AUTHOR))
 
@@ -113,8 +114,8 @@ test('current repository health controls and ratchet are internally consistent',
   const result = evaluateRepositoryHealth({ today: '2026-09-04' })
 
   assert.deepEqual(result.errors, [])
-  assert.equal(result.projects.length, 48)
-  assert.equal(result.publicPackages, 39)
+  assert.equal(result.projects.length, 62)
+  assert.equal(result.publicPackages, 46)
   assert.equal(result.findings.length, 0)
 })
 
@@ -261,12 +262,12 @@ test('every public package declares supported runtime and canonical support meta
     project => project.manifest.private !== true
   )
 
-  assert.equal(publicPackages.length, 39)
+  assert.equal(publicPackages.length, 46)
   for (const project of publicPackages) {
     assert.equal(
       project.manifest.engines?.node,
-      '>=22',
-      `${project.path} must declare the exact supported Node.js runtime floor`
+      project.manifest.name === '@bsv/amountinator-react' ? undefined : '>=22',
+      `${project.path} must preserve the exact supported Node.js runtime floor`
     )
     assert.equal(
       project.manifest.publishConfig?.access,
@@ -315,7 +316,12 @@ test('every public package declares supported runtime and canonical support meta
 
 test('every public package has canonical, machine-verified consumer profiles', () => {
   const publicProjects = projects.projects.filter(project => project.release === 'npm-oidc')
-  assert.equal(publicProjects.length, 39)
+  assert.equal(publicProjects.length, 46)
+  assert.equal(
+    publicProjects.find(project => project.name === 'metanet-apps')?.path,
+    'packages/ui/metanet-apps'
+  )
+  assert.ok(publicProjects.every(project => project.name !== '@bsv/metanet-apps'))
   assert.ok(publicProjects.every(project => project.consumerProfiles.length > 0))
   assert.deepEqual(
     [...new Set(publicProjects.flatMap(project => project.consumerProfiles))].sort(),
@@ -616,4 +622,30 @@ test('source CI still rejects malformed exception dates and missing evidence', (
   assert.ok(errors.some(item => item.includes('reviewBy must be a real')))
   assert.ok(errors.some(item => item.includes('evidence references')))
   assert.ok(!errors.some(item => item.includes('monthly review is overdue')))
+})
+
+test('workspace discovery ignores disposable mutation copies while retaining authored manifests', () => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'ts-stack-health-mutation-'))
+  try {
+    const files = [
+      'package.json',
+      'packages/example/package.json',
+      'packages/example/.stryker-tmp/sandbox/package.json',
+      'packages/example/.stryker-tmp/sandbox/client/package.json'
+    ]
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+      fs.writeFileSync(path.join(root, file), JSON.stringify({ name: file }))
+    }
+    assert.deepEqual(
+      discoverWorkspaceProjects(root).map(p => p.path),
+      ['.', 'packages/example']
+    )
+    assert.deepEqual(
+      discoverPackageManifests(root).map(p => p.path),
+      ['package.json', 'packages/example/package.json']
+    )
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

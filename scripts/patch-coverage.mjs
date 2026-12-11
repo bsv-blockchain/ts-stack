@@ -43,13 +43,6 @@ const EXCLUDED_SOURCE_PATTERNS = [
   // deliberately collected from `src/**/*.ts`; this script is instead
   // exercised by deterministic regeneration and byte-for-byte vector checks.
   /packages\/content\/lch\/scripts\/regenerate-brc170-vectors\.mjs$/,
-  // The Rabin module's Rúnar interop check is an opt-in developer tool: it skips unless
-  // RUNAR_NODE_MODULES names an external Rúnar install, Rúnar is not a dependency, and neither
-  // file is in the package's published `files`. The contract source is compiled by Rúnar, not
-  // executed. Package coverage is collected from `src/**/*.ts`, where the module's behaviour is
-  // tested; the check verifies the published vectors in Rúnar's Script VM when run.
-  /packages\/wallet\/rabin-permission-module\/scripts\/verify-runar\.mjs$/,
-  /packages\/wallet\/rabin-permission-module\/scripts\/RabinCheck\.runar\.ts$/,
   /\.interfaces\.[cm]?[jt]sx?$/,
   /packages\/wallet\/wallet-toolbox\/src\/storage\/schema\/StorageIdbSchema\.ts$/,
   // A barrel of `export ... from` compiles to re-export bindings and no
@@ -75,6 +68,14 @@ const EXCLUDED_SOURCE_PATTERNS = [
   /packages\/wallet\/ecpm-permission-module\/src\/types\.ts$/,
   /packages\/wallet\/color-permission-module\/src\/types\.ts$/,
   /packages\/wallet\/rabin-permission-module\/src\/types\.ts$/,
+  // The Rabin module's Rúnar interop check is an opt-in developer tool: it skips unless
+  // RUNAR_NODE_MODULES names an external Rúnar install, Rúnar is not a dependency, and neither
+  // file is in the package's published `files`. The contract source is compiled by Rúnar, not
+  // executed. Package coverage is collected from `src/**/*.ts`, where the module's behaviour is
+  // tested; the check verifies the published vectors in Rúnar's Script VM when run.
+  /packages\/wallet\/rabin-permission-module\/scripts\/verify-runar\.mjs$/,
+  /packages\/wallet\/rabin-permission-module\/scripts\/RabinCheck\.runar\.ts$/,
+  /packages\/wallet\/sigma-permission-module\/src\/types\.ts$/,
   // CHIRP's package entry point is a pure re-export barrel and its types module
   // emits declarations only. The executable CLI remains instrumented and is
   // intentionally not part of this exact exclusion.
@@ -277,30 +278,24 @@ export function omitStaticMarkdownModules(changed, readSource) {
   }
 }
 
-function omitTypeOnlyChanges(changed, base) {
-  const mergeBase = execFileSync('/usr/bin/git', ['merge-base', base, 'HEAD'], {
-    cwd: REPOSITORY_ROOT,
-    encoding: 'utf8'
-  }).trim()
-  for (const file of changed.keys()) {
-    if (!/\.[cm]?ts$/.test(file)) continue
-    let before
-    try {
-      before = execFileSync('/usr/bin/git', ['show', `${mergeBase}:${file}`], {
-        cwd: REPOSITORY_ROOT,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        maxBuffer: 20 * 1024 * 1024
-      })
-    } catch {
-      // New or unreadable files remain governed.
-      continue
-    }
-    const after = execFileSync('/usr/bin/git', ['show', `HEAD:${file}`], {
-      cwd: REPOSITORY_ROOT,
+export function omitTypeOnlyChanges(changed, base, repositoryRoot = REPOSITORY_ROOT) {
+  const git = arguments_ =>
+    execFileSync('/usr/bin/git', arguments_, {
+      cwd: repositoryRoot,
       encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 20 * 1024 * 1024
     })
+  const mergeBase = git(['merge-base', base, 'HEAD']).trim()
+  // Only a successfully read base tree can prove that a path is new. A failed
+  // blob read is not evidence of an empty file: Git/read errors fail the gate.
+  const baseFiles = new Set(
+    git(['ls-tree', '-r', '--name-only', '-z', mergeBase, '--', 'packages']).split('\0')
+  )
+  for (const file of changed.keys()) {
+    if (!/\.[cm]?ts$/.test(file)) continue
+    const before = baseFiles.has(file) ? git(['show', `${mergeBase}:${file}`]) : ''
+    const after = git(['show', `HEAD:${file}`])
     if (!hasRuntimeChange(before, after)) changed.delete(file)
   }
 }

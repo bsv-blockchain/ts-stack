@@ -4,7 +4,7 @@
   "private": true,
   "author": "BSV Association",
   "type": "module",
-  "license": "SEE LICENSE IN LICENSE.txt",
+  "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && vite build --ssr src/nodeServer.ts --outDir dist-server && vite build --ssr src/proposalNodeServer.ts --outDir dist-proposals && node scripts/copy-notices.mjs",
@@ -28,7 +28,7 @@
     "@bsv/wallet-toolbox": "workspace:^",
     "express": "^5.2.1",
     "express-rate-limit": "^8.6.1",
-    "mongodb": "7.6.0"
+    "mongodb": "7.9.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

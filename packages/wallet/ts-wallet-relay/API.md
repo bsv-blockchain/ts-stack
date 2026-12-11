@@ -99,6 +99,8 @@ getSession(id: string): {
   sessionId: string
   status: string
   relay: string
+  topic: string
+  protocolID: string
   backendIdentityKey?: string
 } | null
 ```
@@ -107,7 +109,7 @@ Returns the current status and relay URL of a session, or `null` if the session 
 
 The `relay` field is the `ws://` or `wss://` address the mobile should connect to. This is how the mobile resolves the relay without it being embedded in the QR — it calls this endpoint on the QR origin (over HTTPS outside development) and reads `relay` from the response.
 
-`backendIdentityKey` is the backend identity key embedded in the session's QR (since 0.6.0; it is already public in the QR). `WalletPairingSession.resolveRelay()` rejects the pairing when it differs from the QR's key, which binds the QR key to the origin. Over a plain-HTTP origin (loopback or `allowLocalNetworkHttp`) this gives no assurance, because the lookup is unauthenticated. Custom route handlers must return this object unchanged.
+`topic`, `backendIdentityKey`, and `protocolID` are the pairing tuple from the session's QR. `topic` is the session id. `protocolID` is the canonical JSON string embedded in the QR (`[0,"mobile wallet session"]`). `backendIdentityKey` is present once `createSession` has embedded the backend identity key (since 0.6.0; the key is already public in the QR). Current BSV Wallet rejects the pairing unless all three equal the scanned QR. `WalletPairingSession.resolveRelay()` rejects the pairing when `backendIdentityKey` differs from the QR's key, which binds the QR key to the origin. Over a plain-HTTP origin (loopback or `allowLocalNetworkHttp`) this gives no assurance, because the lookup is unauthenticated. Custom route handlers must return this object unchanged.
 
 ---
 
@@ -1161,18 +1163,20 @@ Available from both `@bsv/wallet-relay` and `@bsv/wallet-relay/client`.
 ```ts
 function parsePairingUri(
   raw: string,
-  acceptedSchemas?: ReadonlySet<string>, // default: DEFAULT_ACCEPTED_SCHEMAS
+  acceptedSchemas?: ReadonlySet<string> | typeof ANY_PAIRING_SCHEME, // default: DEFAULT_ACCEPTED_SCHEMAS
   options?: { allowLocalNetworkHttp?: boolean } // default: false
 ): ParseResult
 ```
 
 Parses and validates a `bsv-browser://pair?…` QR code URI. Returns `{ params, error: null }` on success or `{ params: null, error: string }` on failure.
 
+Pass `ANY_PAIRING_SCHEME` as `acceptedSchemas` so the wallet can pair with apps whose QR targets another wallet's scheme (for example `example-wallet://pair?…`). It accepts any scheme except web and executable ones (`http`, `https`, `javascript`, `vbscript`, `data`, `blob`, `file`, `ftp`). The scheme is not covered by the pairing signature and is discarded after parsing; the signature and origin checks in `resolveRelay()` are unchanged, so accepting other schemes does not weaken pairing. A wallet still receives OS deep links only for the schemes it registers.
+
 Validations performed:
 
 | Check               | Detail                                                                                                                                |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Protocol            | Must be `bsv-browser:`                                                                                                                |
+| Protocol            | In `acceptedSchemas` (default `bsv-browser:`); with `ANY_PAIRING_SCHEME`, any non-web scheme                                          |
 | Required fields     | `topic`, `backendIdentityKey`, `protocolID`, `origin`, `expiry` all present                                                           |
 | Expiry              | `expiry` must be in the future                                                                                                        |
 | Origin scheme       | Must be `https://`; `http://` is allowed for loopback, and for private-network IP addresses only with `options.allowLocalNetworkHttp` |
@@ -1402,6 +1406,8 @@ interface SessionInfo {
   status: SessionStatus
   relay?: string // present on status resolution
   backendIdentityKey?: string // present on status resolution from 0.6.0 — must equal the QR key
+  topic?: string // present on status resolution from 0.8.0 — equals the QR topic (the session id)
+  protocolID?: string // present on status resolution from 0.8.0 — the QR's canonical protocolID JSON
   qrDataUrl?: string // present on session creation — base64 PNG data URL
   pairingUri?: string // present on session creation — pass to QRPairingCode / useQRPairing
   desktopToken?: string // present on creation — use X-Desktop-Token or the documented WS subprotocol

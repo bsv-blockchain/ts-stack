@@ -3,8 +3,8 @@
   "lastReviewed": "2026-08-27",
   "owner": "ts-stack-maintainers",
   "policy": {
-    "firstPartyLicense": "LicenseRef-Open-BSV-License-6",
-    "canonicalLicenseFile": "LICENSE.txt",
+    "firstPartyLicense": "Apache-2.0",
+    "canonicalLicenseFile": "LICENSE",
     "noticeFile": "THIRD_PARTY_NOTICES.md",
     "licensesDirectory": "LICENSES",
     "releaseRequiresAllClearances": true,
@@ -26,7 +26,7 @@
     {
       "id": "docs-site-bundled-materials",
       "path": "governance/docs-site-bundled-materials.json",
-      "sha256": "cad8f098c3aecea5530f956c356e15c03c4eb2438726fb9fb56c64b0a4d30564"
+      "sha256": "f3797c28e5c262850c665500d5fccb226620e2b923419bb632a1e10062d60239"
     },
     {
       "id": "license-continuity",
@@ -36,7 +36,7 @@
     {
       "id": "license-provenance",
       "path": "governance/license-evidence/provenance.json",
-      "sha256": "800ea84aac403614c42dc8664999d65b0540a31721903206eda7d6e639e21e5c"
+      "sha256": "040148ebb236920b0428c6cb1a8023e0caa7c414c552ad29ff1ae67145b61471"
     },
     {
       "id": "preuniformization-root-policy",
@@ -79,7 +79,7 @@
       "id": "bdk-1.2.2",
       "path": "LICENSES/bdk-1.2.2.txt",
       "sha256": "f60e7b9abd7deb2b9ba55923ceaa190cecd06a8effa111a148175a3bc6d22d47",
-      "source": "https://github.com/bitcoin-sv/bdk/blob/6d1e8092e8a9917d2544cddc9e20c6dc38242d93/LICENCE.txt"
+      "source": "https://github.com/bitcoin-sv/bdk/blob/1031c948c0043de322fc817cd35bcc6ff67d8421/LICENCE.txt"
     },
     {
       "id": "bitcoin-sv-879fc8b4",
@@ -509,33 +509,33 @@
     {
       "id": "bdk-wasm",
       "name": "Bitcoin Development Kit (BDK)",
-      "version": "1.2.2 at 6d1e8092e8a9917d2544cddc9e20c6dc38242d93",
+      "version": "1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix 1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9",
       "licenseExpression": "LicenseRef-Open-BSV-License-Legacy AND MIT",
       "licenseText": "bdk-1.2.2",
       "copyright": ["Copyright holders listed in the accompanying BDK license"],
-      "source": "https://github.com/bitcoin-sv/bdk/tree/6d1e8092e8a9917d2544cddc9e20c6dc38242d93",
+      "source": "https://github.com/ty-everett/bdk/tree/1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9",
       "incorporation": "compiled into bundled JavaScript and WebAssembly",
       "paths": ["packages/verifast/src/wasm"]
     },
     {
       "id": "bitcoin-sv-wasm",
       "name": "bitcoin-sv node",
-      "version": "879fc8b42168dd0e608dafd51b39c6dabad37d4d",
+      "version": "6504a3aff65ba97c0f6c80962b033e35ecbfed4b",
       "licenseExpression": "LicenseRef-Open-BSV-License-5 AND MIT",
       "licenseText": "bitcoin-sv-879fc8b4",
       "copyright": ["Copyright holders listed in the accompanying bitcoin-sv license"],
-      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d",
+      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b",
       "incorporation": "compiled into bundled WebAssembly",
       "paths": ["packages/verifast/src/wasm"]
     },
     {
       "id": "libsecp256k1-wasm",
       "name": "libsecp256k1",
-      "version": "bitcoin-sv vendored snapshot at 879fc8b42168dd0e608dafd51b39c6dabad37d4d",
+      "version": "bitcoin-sv vendored snapshot at 6504a3aff65ba97c0f6c80962b033e35ecbfed4b",
       "licenseExpression": "MIT",
       "licenseText": "libsecp256k1-MIT",
       "copyright": ["Copyright (c) 2013 Pieter Wuille"],
-      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d/src/secp256k1",
+      "source": "https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b/src/secp256k1",
       "incorporation": "compiled into bundled WebAssembly",
       "paths": ["packages/verifast/src/wasm"]
     },
@@ -611,10 +611,43 @@
       "version": "c4ed1ab6c593e0d0a5f57c0db1267c16e362d9cf",
       "licenseExpression": "MIT",
       "licenseText": "runar-MIT",
-      "copyright": ["Copyright (c) 2025 R\u00fanar Contributors"],
+      "copyright": ["Copyright (c) 2025 Rúnar Contributors"],
       "source": "https://github.com/icellan/runar/blob/c4ed1ab6c593e0d0a5f57c0db1267c16e362d9cf/examples/ts/r1-k1-wallet/R1K1Wallet.runar.ts",
       "incorporation": "compiled locking script artifact, gzip-compressed and base64-encoded",
       "paths": ["packages/helpers/ts-templates/src/R1K1Wallet.artifact.ts"]
+    },
+    {
+      "id": "runar-post-quantum-wallet-artifact",
+      "name": "Runar PostQuantumWallet contract artifact",
+      "version": "dbcc4269f8e0895c4738cf86948b05b7d62a2010",
+      "licenseExpression": "MIT",
+      "licenseText": "runar-MIT",
+      "copyright": ["Copyright (c) 2025 Rúnar Contributors"],
+      "source": "https://github.com/icellan/runar/blob/dbcc4269f8e0895c4738cf86948b05b7d62a2010/examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts",
+      "incorporation": "compiled locking script artifact, base64-encoded",
+      "paths": ["packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts"]
+    },
+    {
+      "id": "runar-sphincs-wallet-artifact",
+      "name": "Runar SPHINCSWallet contract artifact",
+      "version": "f906b348a244c953f98212ce98e3515813afa278",
+      "licenseExpression": "MIT",
+      "licenseText": "runar-MIT",
+      "copyright": ["Copyright (c) 2025 Rúnar Contributors"],
+      "source": "https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts",
+      "incorporation": "compiled locking script artifact, base64-encoded",
+      "paths": ["packages/helpers/ts-templates/src/SPHINCSWallet.artifact.ts"]
+    },
+    {
+      "id": "runar-slh-dsa-reference",
+      "name": "Runar SLH-DSA reference implementation",
+      "version": "f906b348a244c953f98212ce98e3515813afa278",
+      "licenseExpression": "MIT",
+      "licenseText": "runar-MIT",
+      "copyright": ["Copyright (c) 2025 Rúnar Contributors"],
+      "source": "https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/packages/runar-testing/src/crypto/slh-dsa.ts",
+      "incorporation": "TypeScript source port with @bsv/sdk hashes, SLH-DSA-SHA2-128s only",
+      "paths": ["packages/helpers/ts-templates/src/SlhDsa.ts"]
     },
     {
       "id": "legacy-message-box-server",
@@ -874,7 +907,13 @@
     {
       "path": "packages/helpers/ts-templates",
       "packageName": "@bsv/templates",
-      "materials": ["preuniform-open-bsv4-standard", "runar-r1k1-wallet-artifact"]
+      "materials": [
+        "preuniform-open-bsv4-standard",
+        "runar-r1k1-wallet-artifact",
+        "runar-post-quantum-wallet-artifact",
+        "runar-sphincs-wallet-artifact",
+        "runar-slh-dsa-reference"
+      ]
     },
     {
       "path": "packages/messaging/authsocket",

@@ -4462,7 +4462,7 @@ follow-up was pushed: the early repository-health job deliberately has no
 installed dependencies. The new actual pinned-instrumenter inventory regression
 and actual serialized Jest normalization regression require the frozen installed
 tools. Both complete test blocks were relocated unchanged to
-`scripts/mutation-partitions-engine.integration.mjs`; a before/after SHA-256
+`scripts/background-tests/mutation-partitions-engine.integration.test.mjs`; a before/after SHA-256
 receipt confirms byte-for-byte preservation. Their execution is unconditional in
 CI prepare immediately after the existing frozen, scripts-disabled installation,
 before audited rebuild or workspace build. A required orchestration control
@@ -8263,3 +8263,13 @@ composition, bounded reservations and physical shutdown. This is working-tree
 feedback, not final-source mutation or hosted qualification. Complete local
 qualification remains required before the user's second review checkpoint; the
 repository's exact-head remote merge/analyzer gates remain required afterward.
+
+
+### PR569 foreground admission follow-up — November 11, 2026
+
+Mutation execution-plan and installed-engine controls now run only in the existing
+explicit background audit. The partition control file is preserved as
+`scripts/background-tests/mutation-partitions.test.mjs`; the complete installed-engine
+regressions remain unchanged. Neither source-plan freshness nor mutation tooling
+can prevent ordinary repository health or policy jobs from running. Product,
+coverage, native platform routing, security and result-gate checks remain in CI.

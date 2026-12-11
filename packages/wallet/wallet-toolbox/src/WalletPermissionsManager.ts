@@ -1,3 +1,5 @@
+import { readUMPActionReceipt, registerUMPActionReceiptReader } from './utility/umpActionReceipt'
+import { awaitFromSync, promiseFromSync, mapAwaitFromSync } from './utility/promiseFromSync'
 import { validateCreateActionArgs, validateSatoshis } from '@bsv/sdk/wallet/validationHelpers'
 import {
   WalletInterface,
@@ -37,6 +39,7 @@ import {
 import { toArray, toBase64, toUTF8, toUTF8Strict } from '@bsv/sdk/primitives/utils'
 
 import { parseBrc114ActionTimeLabels } from './utility/brc114ActionTimeLabels'
+import { makeBrc153ReferenceLabel } from './utility/brc153ReferenceLabels'
 import { parseBrc177NoSendExpiryLabels } from './utility/brc177NoSendExpiry'
 import {
   exactActionSpendSymbol,
@@ -225,6 +228,9 @@ const BRC205_MAX_BYTES = 2048
 const compareCodeUnits = (a: string, b: string): number => Number(a > b) - Number(a < b)
 
 /**
+ * @deprecated `getVersion` no longer advertises BRC-205 attributes; it advertises BRC-263 flags
+ * (see `withBrc263Flags` and `PermissionsModule.flags`). Kept for compatibility only.
+ *
  * Appends the BRC-205 capability attributes of `modules` to a wallet version string:
  * `base; key=value; key2=value2;`, one space after every nonterminal semicolon, no spaces around
  * `=`, a trailing semicolon when attributes are present. Modules are visited by scheme id and
@@ -272,11 +278,106 @@ export function withBrc205Capabilities(version: string, modules: Readonly<Record
   return `${base}; ${attributes.join('; ')};`
 }
 
+// BRC-263: `vendor-major.minor.patch`, then an optional `~` and base64url capability flags.
+const BRC263_VERSION = /^[a-z0-9]{1,12}-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:~([A-Za-z0-9_-]+))?$/
+const BRC263_MAX_SEMVER_BYTES = 8
+const BRC263_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+const BRC100_MIN_VERSION_BYTES = 7
+const BRC100_MAX_VERSION_BYTES = 30
+
+/**
+ * The BRC-263 §5 registry: every assigned flag index, with the BRC-205 attribute it replaces. A
+ * wallet must not set any other index (§4.3), so only these indexes are ever emitted. All of them
+ * fit in the first flag character; `withBrc263Flags` encodes one character, so an index of 6 or
+ * more needs a multi-character encoder there.
+ */
+const BRC263_REGISTRY: ReadonlyMap<number, readonly [key: string, value: string]> = new Map([
+  [0, ['brc207-color', '4']],
+  [1, ['brc207-color-attested', '1']],
+  [2, ['brc175-offline', '2']],
+  [3, ['brc177-nosend', '2']]
+])
+
+/** Whether legacy BRC-205 `capabilities` carry the attribute that registered flag `index` replaces. */
+function carriesAttribute(capabilities: Readonly<Record<string, string>>, index: number): boolean {
+  const attribute = BRC263_REGISTRY.get(index)
+  return (
+    attribute !== undefined && Object.hasOwn(capabilities, attribute[0]) && capabilities[attribute[0]] === attribute[1]
+  )
+}
+
+/**
+ * The registered BRC-263 flags one permission module advertises:
+ * - `flags` only: those flags.
+ * - `capabilities` only (a module written before `flags`): the flags whose BRC-205 attribute it
+ *   carries, so an older module keeps its advertisement.
+ * - both: the flags whose attribute `capabilities` also carries, so a host that empties the
+ *   legacy field to suppress an advertisement suppresses the flag too.
+ * An index outside the registry is left out. A field that is not an array or an object (for
+ * example `null` from a JavaScript host) counts as absent, so `getVersion` never throws on it.
+ */
+function moduleFlags(module: PermissionsModule | undefined): number[] {
+  const rawCapabilities: unknown = module?.capabilities
+  const capabilities =
+    typeof rawCapabilities === 'object' && rawCapabilities !== null
+      ? (rawCapabilities as Readonly<Record<string, string>>)
+      : undefined
+  const rawFlags: unknown = module?.flags
+  // A module without flags is a candidate for every registered flag; its capabilities decide.
+  let declared: readonly unknown[] = []
+  if (Array.isArray(rawFlags)) declared = rawFlags
+  else if (capabilities !== undefined) declared = [...BRC263_REGISTRY.keys()]
+  return declared.filter(
+    (index): index is number =>
+      typeof index === 'number' &&
+      BRC263_REGISTRY.has(index) &&
+      (capabilities === undefined || carriesAttribute(capabilities, index))
+  )
+}
+
+/**
+ * Sets the BRC-263 capability flags of `modules` in a wallet version string:
+ * `vendor-major.minor.patch~flags`. Each registered flag (BRC-263 §5, indexes 0-3) is one bit; six
+ * bits make one base64url character, least significant bit first. Registered flags the underlying
+ * string already sets are kept; unregistered flags it sets are cleared (§4.3). The result is
+ * always normalised: no trailing `A` characters, and no `~` when no flag is set (§4.4, §4.5). A
+ * string outside BRC-100's 7-30 bytes, or one that is not in the BRC-263 format (a legacy string),
+ * is returned unchanged. The result is at most the 21-byte base plus `~` and one character.
+ */
+export function withBrc263Flags(version: string, modules: Readonly<Record<string, PermissionsModule>>): string {
+  if (version.length < BRC100_MIN_VERSION_BYTES || version.length > BRC100_MAX_VERSION_BYTES) return version
+  const match = BRC263_VERSION.exec(version)
+  if (match === null || match[1].length > BRC263_MAX_SEMVER_BYTES) return version
+  const existing = match[2] ?? ''
+  const base = existing === '' ? version : version.slice(0, version.length - existing.length - 1)
+  let mask = 0
+  for (const index of BRC263_REGISTRY.keys()) {
+    const digit = BRC263_ALPHABET.indexOf(existing.charAt(Math.floor(index / 6)))
+    if (digit > 0 && (digit >> (index % 6)) & 1) mask |= 1 << index
+  }
+  for (const module of Object.values(modules)) {
+    for (const index of moduleFlags(module)) mask |= 1 << index
+  }
+  return mask === 0 ? base : `${base}~${BRC263_ALPHABET[mask]}`
+}
+
 export interface PermissionsModule {
   /**
-   * BRC-205 capability attributes the module advertises through `getVersion`, as attribute key to
-   * value. A key is a lowercase `brc<number>-<suffix>` (`[a-z][a-z0-9-]*`, 1-64 bytes); a value is
-   * 1-256 bytes of unreserved or percent-encoded characters. Invalid entries are left out.
+   * BRC-263 capability flags the module advertises through `getVersion`, as indexes from the
+   * BRC-263 §5 registry (currently 0-3). An unregistered index is left out. When the module also
+   * sets the legacy `capabilities`, a flag is advertised only if `capabilities` carries the
+   * BRC-205 attribute that the flag replaces, so a host that suppresses `capabilities` suppresses
+   * the flag too.
+   */
+  flags?: readonly number[]
+
+  /**
+   * Legacy BRC-205 capability attributes. `getVersion` no longer appends them; new modules set
+   * `flags`. A module without `flags` advertises the registered BRC-263 flag of each BRC-205
+   * attribute it carries here (`brc207-color=4` is flag 0, `brc207-color-attested=1` is flag 1,
+   * `brc175-offline=2` is flag 2, `brc177-nosend=2` is flag 3). A module with `flags` advertises a
+   * flag only while this carries its attribute, so a host can suppress a flag by emptying this.
+   * The deprecated `withBrc205Capabilities` also reads it.
    */
   capabilities?: Readonly<Record<string, string>>
 
@@ -396,7 +497,14 @@ export interface PermissionRequest {
   type: 'protocol' | 'basket' | 'certificate' | 'spending'
   originator: string // The domain or FQDN of the requesting application
   displayOriginator?: string // Optional raw/original originator string for UI purposes
-  usageType?: string // The usage context of the request (used for prompt coalescing)
+  /**
+   * Prompt-coalescing context shown to the wallet UI.
+   * Protocol checks use {@link ProtocolPermissionUsageType}.
+   * `revealCounterpartyKeyLinkage` sends `counterpartyLinkageRevelation` and
+   * `revealSpecificKeyLinkage` sends `specificLinkageRevelation`.
+   * `ensureProtocolPermission` still accepts the legacy `linkageRevelation` usage.
+   */
+  usageType?: string
   privileged?: boolean // For "protocol" or "certificate" usage, indicating privileged key usage
   protocolID?: WalletProtocol // For type='protocol': BRC-43 style (securityLevel, protocolName)
   counterparty?: string // For type='protocol': e.g. target public key or "self"/"anyone"
@@ -423,6 +531,12 @@ export interface PermissionRequest {
   reason?: string // Human-readable explanation for requesting permission
   renewal?: boolean // Whether this request is for renewing an expired token
   previousToken?: PermissionToken // If renewing an expired permission, reference to the old token
+  /**
+   * Stored action this spending check is authorizing. Pass it to
+   * `querySpentSince` to omit that one action. A bare `querySpentSince` still
+   * counts it.
+   */
+  actionReference?: string
 }
 
 /**
@@ -576,10 +690,31 @@ export interface WalletPermissionsManagerCallbacks {
 }
 
 /**
+ * Usage accepted by {@link WalletPermissionsManager.ensureProtocolPermission}.
+ *
+ * `linkageRevelation` is the legacy combined key-linkage usage and consults only
+ * `seekPermissionsForKeyLinkageRevelation`. The two reveal methods send
+ * `counterpartyLinkageRevelation` or `specificLinkageRevelation` so each can
+ * follow its own flag.
+ */
+export type ProtocolPermissionUsageType =
+  | 'signing'
+  | 'encrypting'
+  | 'hmac'
+  | 'publicKey'
+  | 'identityKey'
+  | 'linkageRevelation'
+  | 'counterpartyLinkageRevelation'
+  | 'specificLinkageRevelation'
+  | 'generic'
+
+/**
  * Configuration object for the WalletPermissionsManager. If a given option is `false`,
  * the manager will skip or alter certain permission checks or behaviors.
  *
  * By default, all of these are `true` unless specified otherwise. This is the most secure configuration.
+ * The two specific key-linkage flags are the exception: when they are omitted they
+ * follow `seekPermissionsForKeyLinkageRevelation` rather than forcing their own default.
  */
 export interface PermissionsManagerConfig {
   /**
@@ -622,10 +757,40 @@ export interface PermissionsManagerConfig {
   seekProtocolPermissionsForHMAC?: boolean
 
   /**
-   * For revealing counterparty-level or specific key linkage revelation information,
-   * should we require permission?
+   * Legacy combined default for key-linkage revelation permission.
+   *
+   * When `true` (the default), both `revealCounterpartyKeyLinkage` and
+   * `revealSpecificKeyLinkage` require permission unless the matching flag
+   * below is explicitly `false`. When `false`, both skip permission unless the
+   * matching flag below is explicitly `true`.
+   *
+   * Counterparty linkage reveals the root ECDH shared secret with a
+   * counterparty. Every BRC-2 symmetric encryption key and HMAC for that pair,
+   * for any protocol and any key ID, is computable from that secret. Specific
+   * linkage reveals only one per-invoice HMAC. Set the two flags below when
+   * those risks should be gated separately. Existing configs that set only
+   * this flag keep their current behavior.
    */
   seekPermissionsForKeyLinkageRevelation?: boolean
+
+  /**
+   * Whether `revealCounterpartyKeyLinkage` requires permission.
+   *
+   * When this is omitted, the call follows
+   * `seekPermissionsForKeyLinkageRevelation`. Counterparty linkage reveals the
+   * root ECDH shared secret for that counterparty.
+   */
+  seekPermissionsForCounterpartyKeyLinkageRevelation?: boolean
+
+  /**
+   * Whether `revealSpecificKeyLinkage` requires permission.
+   *
+   * When this is omitted, the call follows
+   * `seekPermissionsForKeyLinkageRevelation`. Specific linkage reveals one
+   * per-invoice HMAC, not the root shared secret. The reserved-protocol guard
+   * on that call is unchanged.
+   */
+  seekPermissionsForSpecificKeyLinkageRevelation?: boolean
 
   /**
    * For revealing any user public key (getPublicKey) **other** than the identity key,
@@ -758,6 +923,59 @@ function noSendChangeOnSignedTransaction(
 ): string[] | undefined {
   if (noSendChange === undefined || signedTxid === undefined) return noSendChange
   return noSendChange.map(outpoint => `${signedTxid}.${outpoint.slice(outpoint.lastIndexOf('.') + 1)}`)
+}
+
+/**
+ * The form in which the layers below the manager read a protocol, basket or
+ * label name: the key deriver and the SDK identifier validation both trim and
+ * lowercase it. Every reserved-name decision uses this form, so that a case or
+ * whitespace variant of a reserved name cannot pass as an ordinary name.
+ */
+function canonicalReservedName(name: string): string {
+  // A non-string (a String object, for example) has no canonical form here, but
+  // the lower layers can still coerce it to a reserved name. Refuse it.
+  if (typeof name !== 'string') throw new TypeError('A protocol, basket or label name must be a string.')
+  return name.trim().toLowerCase()
+}
+
+/** Whether a protocol, basket or label name belongs to a permission module (`p <scheme> ...`). */
+function isPermissionModuleName(name: string | undefined): boolean {
+  return name != null && canonicalReservedName(name).startsWith('p ')
+}
+
+/** Modules match their own names exactly, so they receive the canonical spelling. */
+function canonicalizeModuleLabels<T extends string[] | undefined>(labels: T): T {
+  if (labels == null) return labels
+  return labels.map(label => (isPermissionModuleName(label) ? canonicalReservedName(label) : label)) as T
+}
+
+/** Replaces the module-owned name in single-name wallet arguments by its canonical spelling. */
+function withCanonicalModuleName(args: object, canonicalName: string): object {
+  const named = args as { basket?: unknown; protocolID?: unknown }
+  if (typeof named.basket === 'string' && isPermissionModuleName(named.basket)) {
+    return { ...args, basket: canonicalName }
+  }
+  if (Array.isArray(named.protocolID) && isPermissionModuleName(named.protocolID[1])) {
+    return { ...args, protocolID: [named.protocolID[0], canonicalName] }
+  }
+  return args
+}
+
+function canonicalizeCreateActionModuleNames(args: CreateActionArgs): void {
+  if (args.labels != null) args.labels = canonicalizeModuleLabels(args.labels)
+  for (const output of args.outputs ?? []) {
+    if (isPermissionModuleName(output.basket)) output.basket = canonicalReservedName(output.basket!)
+  }
+}
+
+function canonicalizeInternalizeActionModuleNames(args: InternalizeActionArgs): void {
+  if (args.labels != null) args.labels = canonicalizeModuleLabels(args.labels)
+  for (const outIndex in args.outputs) {
+    const remittance = args.outputs[outIndex].insertionRemittance
+    if (remittance != null && isPermissionModuleName(remittance.basket)) {
+      remittance.basket = canonicalReservedName(remittance.basket)
+    }
+  }
 }
 
 export class WalletPermissionsManager implements WalletInterface {
@@ -908,8 +1126,15 @@ export class WalletPermissionsManager implements WalletInterface {
     this.underlying = underlyingWallet
     this.adminOriginator = this.normalizeOriginator(adminOriginator) || adminOriginator
     this.telemetry = new Telemetry(config.telemetry)
+    registerUMPActionReceiptReader(this, async (operationId, originator) => {
+      if (this.normalizeOriginator(originator) !== this.adminOriginator)
+        throw new Error('Only the wallet administrator can recover a UMP action.')
+      return await readUMPActionReceipt(this.underlying, operationId, this.adminOriginator)
+    })
 
-    // Default all config options to true unless specified
+    // Default all config options to true unless specified.
+    // The two key-linkage flags stay unset so each inherits
+    // seekPermissionsForKeyLinkageRevelation, which itself defaults to true.
     this.config = {
       seekProtocolPermissionsForSigning: true,
       seekProtocolPermissionsForEncrypting: true,
@@ -937,8 +1162,8 @@ export class WalletPermissionsManager implements WalletInterface {
         ...config.permissionModules,
         // BRC-177 is a built-in reserved BRC-111 module in every Toolbox wallet.
         nosend: {
-          // BRC-177 L365: this revision, including batches and `never`.
-          capabilities: { 'brc177-nosend': '2' },
+          // BRC-263 flag 3: BRC-177 revision 2, including batches and `never`.
+          flags: [3],
           onRequest: async req => {
             // Signing an action this module already authorized at createAction needs nothing further.
             if (req.method === 'signAction') return { args: req.args }
@@ -956,7 +1181,9 @@ export class WalletPermissionsManager implements WalletInterface {
               originator: req.originator,
               label: 'BRC-177 noSend expiry',
               reason: req.method,
-              usageType: req.method === 'createAction' ? 'apply' : 'list'
+              usageType: req.method === 'createAction' ? 'apply' : 'list',
+              // CreateActionArgs has no seekPermission; ListActionsArgs does.
+              seekPermission: req.method === 'listActions' ? (req.args as ListActionsArgs).seekPermission : undefined
             })
             if (req.method === 'createAction') {
               await this.ensureSpendingAuthorization({
@@ -967,7 +1194,7 @@ export class WalletPermissionsManager implements WalletInterface {
             }
             return { args: req.args }
           },
-          onResponse: async res => res
+          onResponse: res => promiseFromSync(() => res)
         }
       }
     }
@@ -996,11 +1223,13 @@ export class WalletPermissionsManager implements WalletInterface {
     underlyingCall: (transformedArgs: object, originator: string) => Promise<T>
   ): Promise<T | null> {
     // Check if this is a P-protocol/basket
-    if (!basketOrProtocolName.startsWith('p ')) {
+    if (!isPermissionModuleName(basketOrProtocolName)) {
       return null // If not, caller should continue normal flow
     }
 
-    const schemeID = basketOrProtocolName.split(' ')[1]
+    const canonicalName = canonicalReservedName(basketOrProtocolName)
+    const schemeID = canonicalName.split(' ')[1]
+    args = withCanonicalModuleName(args, canonicalName)
     const module = this.config.permissionModules?.[schemeID]
 
     if (module == null) {
@@ -1010,13 +1239,15 @@ export class WalletPermissionsManager implements WalletInterface {
     const request = { method, args, originator }
     if (module.handleRequest != null) {
       let nextCalled = false
-      return (await module.handleRequest(request, async transformedArgs => {
-        if (nextCalled) {
-          throw new Error(`P-module p ${schemeID} called its underlying wallet operation more than once`)
-        }
-        nextCalled = true
-        return await underlyingCall(transformedArgs, originator)
-      })) as T
+      return (await module.handleRequest(request, transformedArgs =>
+        awaitFromSync(() => {
+          if (nextCalled) {
+            throw new Error(`P-module p ${schemeID} called its underlying wallet operation more than once`)
+          }
+          nextCalled = true
+          return underlyingCall(transformedArgs, originator)
+        })
+      )) as T
     }
 
     // Transform request with module
@@ -1052,7 +1283,8 @@ export class WalletPermissionsManager implements WalletInterface {
    * Splits labels into P and non-P lists, registering any P-modules encountered.
    *
    * P-labels follow BRC-111 format: `p <moduleId> <payload>`
-   * - Must start with "p " (lowercase p + space)
+   * - Must start with "p " (lowercase p + space) after the wallet trims and lowercases the label;
+   *   a case or whitespace variant is the same label, and modules receive the canonical spelling
    * - Module ID must be at least 1 character with no spaces
    * - Single space separates module ID from payload
    * - Payload must be at least 1 character
@@ -1072,8 +1304,9 @@ export class WalletPermissionsManager implements WalletInterface {
     const nonPLabels: string[] = []
     if (labels == null) return nonPLabels
 
-    for (const label of labels) {
-      if (label.startsWith('p ')) {
+    for (const rawLabel of labels) {
+      if (isPermissionModuleName(rawLabel)) {
+        const label = canonicalReservedName(rawLabel)
         // Remove "p " prefix to get "moduleId payload"
         const remainder = label.slice(2)
 
@@ -1099,7 +1332,7 @@ export class WalletPermissionsManager implements WalletInterface {
         this.addPModuleByScheme(schemeID, 'label', pModulesByScheme)
       } else {
         // Regular label - add to list for normal permission checks
-        nonPLabels.push(label)
+        nonPLabels.push(rawLabel)
       }
     }
 
@@ -1172,6 +1405,16 @@ export class WalletPermissionsManager implements WalletInterface {
    * @param handler   A function that handles the event
    * @returns         A numeric ID you can use to unbind later
    */
+  public bindCallback<Event extends keyof WalletPermissionsManagerCallbacks>(
+    eventName: Event,
+    handler: NonNullable<WalletPermissionsManagerCallbacks[Event]>[number]
+  ): number
+  // Retain the existing broad signature for callers with dynamic events or
+  // explicitly supplied legacy handler unions. Runtime dispatch is unchanged.
+  public bindCallback(
+    eventName: keyof WalletPermissionsManagerCallbacks,
+    handler: PermissionEventHandler | GroupedPermissionEventHandler | CounterpartyPermissionEventHandler
+  ): number
   public bindCallback(
     eventName: keyof WalletPermissionsManagerCallbacks,
     handler: PermissionEventHandler | GroupedPermissionEventHandler | CounterpartyPermissionEventHandler
@@ -1232,7 +1475,7 @@ export class WalletPermissionsManager implements WalletInterface {
                   'permission.callback_index': callbackIndex
                 }
               },
-              async () => await cb(param)
+              () => awaitFromSync(() => cb(param))
             )
           } else {
             await cb(param)
@@ -1334,22 +1577,24 @@ export class WalletPermissionsManager implements WalletInterface {
    *
    * @param requestID    requestID identifying which request to deny
    */
-  public async denyPermission(requestID: string): Promise<void> {
-    // 1) Identify the matching requests
-    const matching = this.activeRequests.get(requestID)
-    if (matching == null) {
-      throw new Error('Request ID not found.')
-    }
+  public denyPermission(requestID: string): Promise<void> {
+    return promiseFromSync(() => {
+      // 1) Identify the matching requests
+      const matching = this.activeRequests.get(requestID)
+      if (matching == null) {
+        throw new Error('Request ID not found.')
+      }
 
-    // 2) Reject all matching requests, deleting the entry
-    // Denials carry the canonical machine-readable code so applications can
-    // distinguish user denial from other failures (matches denyActiveRequest).
-    const err: Error & { code?: string } = new Error('Permission denied.')
-    err.code = 'ERR_PERMISSION_DENIED'
-    for (const x of matching.pending) {
-      x.reject(err)
-    }
-    this.activeRequests.delete(requestID)
+      // 2) Reject all matching requests, deleting the entry
+      // Denials carry the canonical machine-readable code so applications can
+      // distinguish user denial from other failures (matches denyActiveRequest).
+      const err: Error & { code?: string } = new Error('Permission denied.')
+      err.code = 'ERR_PERMISSION_DENIED'
+      for (const x of matching.pending) {
+        x.reject(err)
+      }
+      this.activeRequests.delete(requestID)
+    })
   }
 
   /**
@@ -1520,19 +1765,23 @@ export class WalletPermissionsManager implements WalletInterface {
     for (const request of [...created, ...renewed]) this.markRecentGrant(request)
   }
 
-  public async denyGroupedPermission(requestID: string): Promise<void> {
-    this.denyActiveRequest(requestID)
+  public denyGroupedPermission(requestID: string): Promise<void> {
+    return promiseFromSync(() => {
+      this.denyActiveRequest(requestID)
+    })
   }
 
-  public async dismissGroupedPermission(requestID: string): Promise<void> {
-    const matching = this.activeRequests.get(requestID)
-    if (matching == null) {
-      throw new Error('Request ID not found.')
-    }
-    for (const p of matching.pending) {
-      p.resolve(true)
-    }
-    this.activeRequests.delete(requestID)
+  public dismissGroupedPermission(requestID: string): Promise<void> {
+    return promiseFromSync(() => {
+      const matching = this.activeRequests.get(requestID)
+      if (matching == null) {
+        throw new Error('Request ID not found.')
+      }
+      for (const p of matching.pending) {
+        p.resolve(true)
+      }
+      this.activeRequests.delete(requestID)
+    })
   }
 
   public async grantCounterpartyPermission(params: {
@@ -1614,8 +1863,10 @@ export class WalletPermissionsManager implements WalletInterface {
     }
   }
 
-  public async denyCounterpartyPermission(requestID: string): Promise<void> {
-    this.denyActiveRequest(requestID)
+  public denyCounterpartyPermission(requestID: string): Promise<void> {
+    return promiseFromSync(() => {
+      this.denyActiveRequest(requestID)
+    })
   }
 
   /* ---------------------------------------------------------------------
@@ -1641,7 +1892,7 @@ export class WalletPermissionsManager implements WalletInterface {
     counterparty: string
     reason?: string
     seekPermission?: boolean
-    usageType: 'signing' | 'encrypting' | 'hmac' | 'publicKey' | 'identityKey' | 'linkageRevelation' | 'generic'
+    usageType: ProtocolPermissionUsageType
   }): Promise<boolean> {
     const { normalized: normalizedOriginator, lookupValues } = this.prepareOriginator(originator)
     originator = normalizedOriginator
@@ -1867,7 +2118,8 @@ export class WalletPermissionsManager implements WalletInterface {
     satoshis,
     lineItems,
     reason,
-    seekPermission = true
+    seekPermission = true,
+    excludeAction
   }: {
     originator: string
     satoshis: number
@@ -1883,6 +2135,13 @@ export class WalletPermissionsManager implements WalletInterface {
      * cached or reused, regardless of this value.
      */
     allowRecentGrant?: boolean
+    /**
+     * Reference of the stored action this check is authorizing. createAction
+     * persists it before the monthly sum, so it is omitted and `satoshis` is
+     * added once. Every other action, including other unsigned actions, still
+     * counts. A check that does not pass this reference counts that action.
+     */
+    excludeAction?: { reference?: string }
   }): Promise<boolean> {
     const { normalized: normalizedOriginator, lookupValues } = this.prepareOriginator(originator)
     originator = normalizedOriginator
@@ -1891,41 +2150,64 @@ export class WalletPermissionsManager implements WalletInterface {
       // We skip spending permission entirely
       return true
     }
+    const actionReference = this.spendingActionReference(excludeAction)
     const token = await this.findSpendingToken(originator, lookupValues)
     if (token?.authorizedAmount) {
-      // Check how much has been spent so far
-      const spentSoFar = await this.querySpentSince(token)
-      if (spentSoFar + satoshis <= token.authorizedAmount) {
-        return true
-      } else {
-        // Renew if possible
-        if (!seekPermission) {
-          throw new Error(
-            `Spending authorization insufficient for ${satoshis}, no user consent (seekPermission=false).`
-          )
-        }
-        return await this.requestPermissionFlow({
-          type: 'spending',
-          originator,
-          spending: { satoshis, lineItems },
-          reason,
-          renewal: true,
-          previousToken: token
-        })
-      }
-    } else {
-      // no token
-      if (!seekPermission) {
-        throw new Error('No spending authorization found, (seekPermission=false).')
-      }
-      return await this.requestPermissionFlow({
-        type: 'spending',
+      // The stored action is already in the labeled history. Omit that one
+      // action, then add this request's amount once.
+      const spentSoFar = await this.querySpentSince(token, actionReference)
+      if (spentSoFar + satoshis <= token.authorizedAmount) return true
+      return await this.requestSpendingAuthorization({
         originator,
-        spending: { satoshis, lineItems },
+        satoshis,
+        lineItems,
         reason,
-        renewal: false
+        seekPermission,
+        renewal: true,
+        previousToken: token,
+        actionReference,
+        missingConsent: `Spending authorization insufficient for ${satoshis}, no user consent (seekPermission=false).`
       })
     }
+    return await this.requestSpendingAuthorization({
+      originator,
+      satoshis,
+      lineItems,
+      reason,
+      seekPermission,
+      renewal: false,
+      actionReference,
+      missingConsent: 'No spending authorization found, (seekPermission=false).'
+    })
+  }
+
+  private spendingActionReference(excludeAction: { reference?: string } | undefined): string | undefined {
+    const reference = excludeAction?.reference
+    if (typeof reference !== 'string' || reference === '') return undefined
+    return reference
+  }
+
+  private async requestSpendingAuthorization(params: {
+    originator: string
+    satoshis: number
+    lineItems?: Array<{ type: LineItemType; description: string; satoshis: number }>
+    reason?: string
+    seekPermission: boolean
+    renewal: boolean
+    previousToken?: PermissionToken
+    actionReference?: string
+    missingConsent: string
+  }): Promise<boolean> {
+    if (!params.seekPermission) throw new Error(params.missingConsent)
+    return await this.requestPermissionFlow({
+      type: 'spending',
+      originator: params.originator,
+      spending: { satoshis: params.satoshis, lineItems: params.lineItems },
+      reason: params.reason,
+      renewal: params.renewal,
+      ...(params.previousToken == null ? {} : { previousToken: params.previousToken }),
+      ...(params.actionReference == null ? {} : { actionReference: params.actionReference })
+    })
   }
 
   /**
@@ -1988,16 +2270,39 @@ export class WalletPermissionsManager implements WalletInterface {
   /**
    * Returns true when the given usageType is configured to skip permission checks.
    */
-  private isProtocolUsageTypeExempted(
-    usageType: 'signing' | 'encrypting' | 'hmac' | 'publicKey' | 'identityKey' | 'linkageRevelation' | 'generic'
-  ): boolean {
+  private isProtocolUsageTypeExempted(usageType: ProtocolPermissionUsageType): boolean {
     if (usageType === 'signing' && !this.config.seekProtocolPermissionsForSigning) return true
     if (usageType === 'encrypting' && !this.config.seekProtocolPermissionsForEncrypting) return true
     if (usageType === 'hmac' && !this.config.seekProtocolPermissionsForHMAC) return true
     if (usageType === 'publicKey' && !this.config.seekPermissionsForPublicKeyRevelation) return true
     if (usageType === 'identityKey' && !this.config.seekPermissionsForIdentityKeyRevelation) return true
-    if (usageType === 'linkageRevelation' && !this.config.seekPermissionsForKeyLinkageRevelation) return true
+    if (
+      (usageType === 'linkageRevelation' ||
+        usageType === 'counterpartyLinkageRevelation' ||
+        usageType === 'specificLinkageRevelation') &&
+      !this.keyLinkageRevelationSought(usageType)
+    ) {
+      return true
+    }
     return false
+  }
+
+  /**
+   * Whether this key-linkage usage still requires a permission check.
+   * An omitted per-call flag inherits the legacy combined flag. The legacy
+   * usage itself consults only that combined flag.
+   */
+  private keyLinkageRevelationSought(
+    usageType: 'linkageRevelation' | 'counterpartyLinkageRevelation' | 'specificLinkageRevelation'
+  ): boolean | undefined {
+    const legacy = this.config.seekPermissionsForKeyLinkageRevelation
+    if (usageType === 'counterpartyLinkageRevelation') {
+      return this.config.seekPermissionsForCounterpartyKeyLinkageRevelation ?? legacy
+    }
+    if (usageType === 'specificLinkageRevelation') {
+      return this.config.seekPermissionsForSpecificKeyLinkageRevelation ?? legacy
+    }
+    return legacy
   }
 
   private isProtocolInCounterpartyPermissions(
@@ -2198,52 +2503,64 @@ export class WalletPermissionsManager implements WalletInterface {
         const token = await this.findSpendingToken(normalized, lookupValues)
         return token != null ? undefined : groupPermissions.spendingAuthorization
       })(),
-      (async () => {
-        const protocolChecks = await Promise.all(
-          (groupPermissions.protocolPermissions || []).map(async p => {
-            if (p.counterparty === '') return null
-            const [level] = p.protocolID || [0]
-            if (level === 2 && (p.counterparty === undefined || p.counterparty === null)) {
-              return null
-            }
-            const hasPerm = await this.hasProtocolPermission({
-              originator,
-              privileged: false,
-              protocolID: p.protocolID,
-              counterparty: p.counterparty ?? 'self'
-            })
-            return hasPerm ? null : p
-          })
-        )
-        return protocolChecks.filter(Boolean) as any
-      })(),
-      (async () => {
-        const basketChecks = await Promise.all(
-          (groupPermissions.basketAccess || []).map(async b => {
-            const hasAccess = await this.hasBasketAccess({
-              originator,
-              basket: b.basket
-            })
-            return hasAccess ? null : b
-          })
-        )
-        return basketChecks.filter(Boolean) as any
-      })(),
-      (async () => {
-        const certChecks = await Promise.all(
-          (groupPermissions.certificateAccess || []).map(async c => {
-            const hasAccess = await this.hasCertificateAccess({
-              originator,
-              privileged: false,
-              verifier: c.verifierPublicKey,
-              certType: c.type,
-              fields: c.fields
-            })
-            return hasAccess ? null : c
-          })
-        )
-        return certChecks.filter(Boolean) as any
-      })()
+      (() =>
+        mapAwaitFromSync(
+          () =>
+            Promise.all(
+              (groupPermissions.protocolPermissions || []).map(async p => {
+                if (p.counterparty === '') return null
+                const [level] = p.protocolID || [0]
+                if (level === 2 && (p.counterparty === undefined || p.counterparty === null)) {
+                  return null
+                }
+                const hasPerm = await this.hasProtocolPermission({
+                  originator,
+                  privileged: false,
+                  protocolID: p.protocolID,
+                  counterparty: p.counterparty ?? 'self'
+                })
+                return hasPerm ? null : p
+              })
+            ),
+          protocolChecks => {
+            return protocolChecks.filter(Boolean) as any
+          }
+        ))(),
+      (() =>
+        mapAwaitFromSync(
+          () =>
+            Promise.all(
+              (groupPermissions.basketAccess || []).map(async b => {
+                const hasAccess = await this.hasBasketAccess({
+                  originator,
+                  basket: b.basket
+                })
+                return hasAccess ? null : b
+              })
+            ),
+          basketChecks => {
+            return basketChecks.filter(Boolean) as any
+          }
+        ))(),
+      (() =>
+        mapAwaitFromSync(
+          () =>
+            Promise.all(
+              (groupPermissions.certificateAccess || []).map(async c => {
+                const hasAccess = await this.hasCertificateAccess({
+                  originator,
+                  privileged: false,
+                  verifier: c.verifierPublicKey,
+                  certType: c.type,
+                  fields: c.fields
+                })
+                return hasAccess ? null : c
+              })
+            ),
+          certChecks => {
+            return certChecks.filter(Boolean) as any
+          }
+        ))()
     ])
 
     if (spendingAuthorization != null) {
@@ -2352,15 +2669,20 @@ export class WalletPermissionsManager implements WalletInterface {
     }
 
     const protocolChecks = await Promise.all(
-      counterpartyPermissions.protocols.map(async p => {
-        const hasPerm = await this.hasProtocolPermission({
-          originator,
-          privileged: false,
-          protocolID: [2, p.protocolName],
-          counterparty
-        })
-        return hasPerm ? null : p
-      })
+      counterpartyPermissions.protocols.map(p =>
+        mapAwaitFromSync(
+          () =>
+            this.hasProtocolPermission({
+              originator,
+              privileged: false,
+              protocolID: [2, p.protocolName],
+              counterparty
+            }),
+          hasPerm => {
+            return hasPerm ? null : p
+          }
+        )
+      )
     )
     const protocolsToRequest: CounterpartyPermissions['protocols'] = protocolChecks.filter(Boolean) as any
 
@@ -2488,21 +2810,26 @@ export class WalletPermissionsManager implements WalletInterface {
     }
 
     const protocolChecks = await Promise.all(
-      manifestLevel2ForThisPeer.map(async p => {
-        const hasPerm = await this.hasProtocolPermission({
-          originator,
-          privileged,
-          protocolID: p.protocolID,
-          counterparty: p.counterparty
-        })
-        return hasPerm
-          ? null
-          : {
+      manifestLevel2ForThisPeer.map(p =>
+        mapAwaitFromSync(
+          () =>
+            this.hasProtocolPermission({
+              originator,
+              privileged,
               protocolID: p.protocolID,
-              counterparty: p.counterparty,
-              description: p.description
-            }
-      })
+              counterparty: p.counterparty
+            }),
+          hasPerm => {
+            return hasPerm
+              ? null
+              : {
+                  protocolID: p.protocolID,
+                  counterparty: p.counterparty,
+                  description: p.description
+                }
+          }
+        )
+      )
     )
     permissionsToRequest.protocolPermissions = protocolChecks.filter(Boolean) as any
 
@@ -2526,7 +2853,7 @@ export class WalletPermissionsManager implements WalletInterface {
       release = resolve
     })
 
-    const currentTail = safePriorTail.then(async () => await gate)
+    const currentTail = safePriorTail.then(() => awaitFromSync(() => gate))
     this.groupedPermissionFlowTail.set(originator, currentTail)
 
     await safePriorTail
@@ -2706,15 +3033,18 @@ export class WalletPermissionsManager implements WalletInterface {
           'permission.renewal': r.renewal === true
         }
       },
-      async span => {
-        const result = await this.requestPermissionFlowCore(r, span.context)
-        span.end({
-          attributes: {
-            'permission.granted': result
+      span =>
+        mapAwaitFromSync(
+          () => this.requestPermissionFlowCore(r, span.context),
+          result => {
+            span.end({
+              attributes: {
+                'permission.granted': result
+              }
+            })
+            return result
           }
-        })
-        return result
-      }
+        )
     )
   }
 
@@ -2764,10 +3094,12 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   /** Appends to an existing request queue and waits for resolution. */
-  private async piggybackOnExistingQueue(key: string): Promise<boolean> {
-    const q = this.activeRequests.get(key)!
-    return await new Promise<boolean>((resolve, reject) => {
-      q.pending.push({ resolve, reject })
+  private piggybackOnExistingQueue(key: string): Promise<boolean> {
+    return awaitFromSync(() => {
+      const q = this.activeRequests.get(key)!
+      return new Promise<boolean>((resolve, reject) => {
+        q.pending.push({ resolve, reject })
+      })
     })
   }
 
@@ -2778,9 +3110,9 @@ export class WalletPermissionsManager implements WalletInterface {
 
     let groupResult: boolean | null
     if (this.config.seekGroupedPermission) {
-      groupResult = await this.withGroupedPermissionFlowLock(preparedRequest.originator, async () => {
-        return await this.maybeRequestGroupedPermissions(preparedRequest)
-      })
+      groupResult = await this.withGroupedPermissionFlowLock(preparedRequest.originator, () =>
+        awaitFromSync(() => this.maybeRequestGroupedPermissions(preparedRequest))
+      )
     } else {
       groupResult = await this.maybeRequestGroupedPermissions(preparedRequest)
     }
@@ -3419,35 +3751,82 @@ export class WalletPermissionsManager implements WalletInterface {
 
   /**
    * Returns spending for an originator in the current calendar month.
+   *
+   * `excludeReference` omits one already-stored action, looked up by its
+   * BRC-153 reference. createAction writes that action before authorization, so
+   * the monthly check would otherwise count it twice. Every other labeled
+   * action still counts. A call that omits `excludeReference` counts every
+   * labeled action, including one another check is authorizing.
    */
-  public async querySpentSince(token: PermissionToken): Promise<number> {
+  public async querySpentSince(token: PermissionToken, excludeReference?: string): Promise<number> {
+    const reference = typeof excludeReference === 'string' && excludeReference !== '' ? excludeReference : undefined
     const labelOrigins = this.buildOriginatorLookupValues(token.rawOriginator, token.originator)
+    // Originator variants are separate histories. Each query starts only after
+    // the previous total is known, so one failure does not start the next.
+    const included = await labelOrigins.reduce(
+      async (pendingTotal, labelOrigin) => (await pendingTotal) + (await this.sumOriginatorMonthSatoshis(labelOrigin)),
+      Promise.resolve(0)
+    )
+    if (reference == null) return included
+    const excludedSatoshis = await this.labeledActionSatoshis(labelOrigins, reference)
+    // Stored spend satoshis are negative. Adding them removes that action from
+    // the positive total. An action that is not in this month's labels is left
+    // in the total, which keeps the check strict.
+    return excludedSatoshis == null ? included : included + excludedSatoshis
+  }
+
+  /** Pages one originator's current-month actions and returns their net satoshis. */
+  private async sumOriginatorMonthSatoshis(labelOrigin: string): Promise<number> {
     let total = 0
-
-    for (const labelOrigin of labelOrigins) {
-      let offset = 0
-      let totalActions = 0
-      do {
-        const result = await this.underlying.listActions(
-          {
-            labels: [`admin originator ${labelOrigin}`, `admin month ${this.getCurrentMonthYearUTC()}`],
-            labelQueryMode: 'all',
-            limit: 10000,
-            offset
-          },
-          this.adminOriginator
-        )
-        total += result.actions.reduce((a, e) => a - e.satoshis, 0)
-        offset += result.actions.length
-        totalActions = result.totalActions
-
-        // A provider that reports more results but returns an empty page must
-        // not trap the wallet in an infinite accounting loop.
-        if (result.actions.length === 0) break
-      } while (offset < totalActions)
-    }
-
+    let offset = 0
+    let totalActions = 0
+    do {
+      const page = await this.listMonthlyActions(labelOrigin, offset)
+      for (const action of page.actions) total -= action.satoshis
+      offset += page.actions.length
+      totalActions = page.totalActions
+      // A provider that reports more results but returns an empty page must
+      // not trap the wallet in an infinite accounting loop.
+      if (page.actions.length === 0) break
+    } while (offset < totalActions)
     return total
+  }
+
+  /**
+   * Satoshis of the single labeled action with this reference, or undefined
+   * when it is absent or the lookup is ambiguous.
+   */
+  private async labeledActionSatoshis(labelOrigins: string[], reference: string): Promise<number | undefined> {
+    const referenceLabel = makeBrc153ReferenceLabel(reference)
+    const located = await labelOrigins.reduce(
+      async (pending, labelOrigin) => {
+        const prior = await pending
+        if (prior !== 'searching') return prior
+        const page = await this.listMonthlyActions(labelOrigin, 0, referenceLabel)
+        if (page.actions.length > 1) return 'ambiguous' as const
+        if (page.actions.length === 1) return page.actions[0].satoshis
+        return prior
+      },
+      Promise.resolve('searching' as number | 'searching' | 'ambiguous')
+    )
+    return typeof located === 'number' ? located : undefined
+  }
+
+  private listMonthlyActions(
+    labelOrigin: string,
+    offset: number,
+    referenceLabel?: string
+  ): ReturnType<WalletInterface['listActions']> {
+    const labels = [`admin originator ${labelOrigin}`, `admin month ${this.getCurrentMonthYearUTC()}`]
+    if (referenceLabel != null) labels.push(referenceLabel)
+    const args: ListActionsArgs = {
+      labels,
+      labelQueryMode: 'all',
+      // The reference lookup must be able to see a second row and refuse it.
+      limit: referenceLabel == null ? 10000 : 2,
+      offset
+    }
+    return this.underlying.listActions(args, this.adminOriginator)
   }
 
   /* ---------------------------------------------------------------------
@@ -3519,7 +3898,7 @@ export class WalletPermissionsManager implements WalletInterface {
         results[idx] = await fn(items[idx])
       }
     }
-    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => await worker()))
+    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => awaitFromSync(() => worker())))
     return results
   }
 
@@ -3597,10 +3976,8 @@ export class WalletPermissionsManager implements WalletInterface {
       items,
       CHUNK,
       async chunk => {
-        const built = await this.mapWithConcurrency(
-          chunk,
-          8,
-          async c => await this.buildPermissionOutput(c.request, c.expiry, c.amount)
+        const built = await this.mapWithConcurrency(chunk, 8, c =>
+          awaitFromSync(() => this.buildPermissionOutput(c.request, c.expiry, c.amount))
         )
         await this.completePermissionTokenAction({
           description: `Grant ${built.length} permissions`,
@@ -3622,10 +3999,8 @@ export class WalletPermissionsManager implements WalletInterface {
       items,
       CHUNK,
       async chunk => {
-        const built = await this.mapWithConcurrency(
-          chunk,
-          8,
-          async c => await this.buildPermissionOutput(c.request, c.expiry, c.amount)
+        const built = await this.mapWithConcurrency(chunk, 8, c =>
+          awaitFromSync(() => this.buildPermissionOutput(c.request, c.expiry, c.amount))
         )
 
         const inputBeef = new Beef()
@@ -3675,7 +4050,7 @@ export class WalletPermissionsManager implements WalletInterface {
         1,
         LockingScript.fromHex(token.outputScript)
       )
-      inputSigners[outpoint] = async (transaction, inputIndex) => await unlocker.sign(transaction, inputIndex)
+      inputSigners[outpoint] = (transaction, inputIndex) => awaitFromSync(() => unlocker.sign(transaction, inputIndex))
     }
     return inputSigners
   }
@@ -4299,8 +4674,8 @@ export class WalletPermissionsManager implements WalletInterface {
     }
   }
 
-  public async revokePermissions(oldTokens: PermissionToken[]): Promise<PermissionToken[]> {
-    return await this.revokePermissionTokensBestEffort(oldTokens)
+  public revokePermissions(oldTokens: PermissionToken[]): Promise<PermissionToken[]> {
+    return awaitFromSync(() => this.revokePermissionTokensBestEffort(oldTokens))
   }
 
   public async revokeAllForOriginator(
@@ -4344,11 +4719,17 @@ export class WalletPermissionsManager implements WalletInterface {
     return await this.revokePermissions(deduped)
   }
 
-  private async revokePermissionTokensBestEffort(items: PermissionToken[]): Promise<PermissionToken[]> {
-    const CHUNK = 15
-    return await this.runBestEffortBatches(items, CHUNK, async chunk => {
-      await this.revokePermissionTokensChunk(chunk)
-      return chunk
+  private revokePermissionTokensBestEffort(items: PermissionToken[]): Promise<PermissionToken[]> {
+    return awaitFromSync(() => {
+      const CHUNK = 15
+      return this.runBestEffortBatches(items, CHUNK, chunk =>
+        mapAwaitFromSync(
+          () => this.revokePermissionTokensChunk(chunk),
+          () => {
+            return chunk
+          }
+        )
+      )
     })
   }
 
@@ -4413,6 +4794,7 @@ export class WalletPermissionsManager implements WalletInterface {
     originator?: string
   ): ReturnType<WalletInterface['createAction']> {
     const vargs = validateCreateActionArgs(args)
+    canonicalizeCreateActionModuleNames(args)
     // 1) Identify unique P-modules involved (one per schemeID) from both baskets and labels
     const pModulesByScheme = new Map<string, PermissionsModule>()
     const nonPBaskets = this.collectNonPBaskets(args.outputs, pModulesByScheme)
@@ -4480,10 +4862,13 @@ export class WalletPermissionsManager implements WalletInterface {
     // source; this is an independent check at the permissions layer.
     try {
       const tx = Transaction.fromAtomicBEEF(createResult.signableTransaction.tx)
-      const resolvedOutputSatoshis = this.verifyRequestedOutputsPresent(tx, args)
+      // Modules can add or reorder explicit inputs and requested outputs. The
+      // signer excludes those inputs from wallet funding, so use the final
+      // request for this independent net-spend calculation.
+      const resolvedOutputSatoshis = this.verifyRequestedOutputsPresent(tx, moduleArgs)
       let { netSpent, lineItems } = this.computeNetSpend(
         tx,
-        args,
+        moduleArgs,
         originalInputDescriptions,
         originalOutputDescriptions,
         resolvedOutputSatoshis
@@ -4512,7 +4897,10 @@ export class WalletPermissionsManager implements WalletInterface {
           satoshis: netSpent,
           lineItems,
           reason: originalDescription,
-          allowRecentGrant: parseBrc177NoSendExpiryLabels(args.labels) == null
+          allowRecentGrant: parseBrc177NoSendExpiryLabels(args.labels) == null,
+          // The action was stored above, with these admin labels, before this
+          // check. Omit that one reference so netSpent is not added twice.
+          excludeAction: { reference }
         })
       }
       this.pendingActionTemplates.set(reference, tx)
@@ -4567,8 +4955,8 @@ export class WalletPermissionsManager implements WalletInterface {
     if (outputs == null) return nonPBaskets
     for (const out of outputs) {
       if (!out.basket) continue
-      if (out.basket.startsWith('p ')) {
-        this.addPModuleByScheme(out.basket.split(' ')[1], 'basket', pModulesByScheme)
+      if (isPermissionModuleName(out.basket)) {
+        this.addPModuleByScheme(canonicalReservedName(out.basket).split(' ')[1], 'basket', pModulesByScheme)
       } else {
         nonPBaskets.push(out.basket)
       }
@@ -4592,23 +4980,28 @@ export class WalletPermissionsManager implements WalletInterface {
 
   /** Encrypts all description/instruction fields in args in-place; returns original (plaintext) copies. */
   private async encryptActionMetadata(args: Parameters<WalletInterface['createAction']>[0]): Promise<{
-    originalInputDescriptions: Record<number, string>
-    originalOutputDescriptions: Record<number, string>
+    originalInputDescriptions: Record<string, string>
+    originalOutputDescriptions: Map<string, string>
   }> {
-    const originalInputDescriptions: Record<number, string> = {}
-    const originalOutputDescriptions: Record<number, string> = {}
-    const inputEncryptionTasks = (args.inputs || []).map(async (input, i) => {
+    const originalInputDescriptions: Record<string, string> = {}
+    const originalOutputDescriptions = new Map<string, string>()
+    const inputEncryptionTasks = (args.inputs || []).map(async input => {
       if (!input.inputDescription) return
-      originalInputDescriptions[i] = input.inputDescription
+      // Modules can reorder inputs, so retain the caller's description by identity,
+      // before any module transforms the request.
+      originalInputDescriptions[input.outpoint.toLowerCase()] = input.inputDescription
       input.inputDescription = await this.maybeEncryptMetadata(input.inputDescription)
     })
-    const outputEncryptionTasks = (args.outputs || []).map(async (output, i) => {
+    const outputEncryptionTasks = (args.outputs || []).map(async output => {
       if (output.outputDescription) {
-        originalOutputDescriptions[i] = output.outputDescription
-        output.outputDescription = await this.maybeEncryptMetadata(output.outputDescription)
+        const description = output.outputDescription
+        output.outputDescription = await this.maybeEncryptMetadata(description)
+        // Retained metadata follows copied/reordered outputs, even when a module
+        // changes their scripts or amounts. No additional decryption is needed.
+        originalOutputDescriptions.set(output.outputDescription, description)
       }
       // P-basket custom instructions are encrypted after the permission modules run.
-      if (output.customInstructions && output.basket?.startsWith('p ') !== true) {
+      if (output.customInstructions && !isPermissionModuleName(output.basket)) {
         output.customInstructions = await this.maybeEncryptMetadata(output.customInstructions)
       }
     })
@@ -4627,7 +5020,7 @@ export class WalletPermissionsManager implements WalletInterface {
     if (args.outputs === undefined) return args
     const outputs = await Promise.all(
       args.outputs.map(async output =>
-        !output.customInstructions || output.basket?.startsWith('p ') !== true
+        !output.customInstructions || !isPermissionModuleName(output.basket)
           ? output
           : { ...output, customInstructions: await this.maybeEncryptMetadata(output.customInstructions) }
       )
@@ -4770,8 +5163,8 @@ export class WalletPermissionsManager implements WalletInterface {
   private computeNetSpend(
     tx: Transaction,
     args: Parameters<WalletInterface['createAction']>[0],
-    originalInputDescriptions: Record<number, string>,
-    originalOutputDescriptions: Record<number, string>,
+    originalInputDescriptions: Record<string, string>,
+    originalOutputDescriptions: Map<string, string>,
     resolvedOutputSatoshis: Map<number, number>
   ): { netSpent: number; lineItems: Array<{ type: LineItemType; description: string; satoshis: number }> } {
     const lineItems: Array<{ type: LineItemType; description: string; satoshis: number }> = []
@@ -4780,8 +5173,7 @@ export class WalletPermissionsManager implements WalletInterface {
     let totalInputSatoshis = 0
     for (const input of tx.inputs) {
       const outpoint = this.inputOutpointForBinding(input)
-      const matchingIndex = (args.inputs || []).findIndex(i => i.outpoint === outpoint)
-      if (matchingIndex !== -1) {
+      if ((args.inputs || []).some(i => i.outpoint.toLowerCase() === outpoint)) {
         if (input.sourceTransaction == null) {
           throw new Error('Caller-provided action input is missing its authenticated source transaction.')
         }
@@ -4791,7 +5183,7 @@ export class WalletPermissionsManager implements WalletInterface {
         totalInputSatoshis = this.checkedSatoshiTotal(totalInputSatoshis, satoshis, 'caller input total')
         lineItems.push({
           type: 'input',
-          description: originalInputDescriptions[matchingIndex] || 'No input description provided',
+          description: originalInputDescriptions[outpoint] || 'No input description provided',
           satoshis
         })
       }
@@ -4815,7 +5207,8 @@ export class WalletPermissionsManager implements WalletInterface {
       lineItems.push({
         type: 'output',
         satoshis,
-        description: originalOutputDescriptions[index] || 'No output description provided'
+        description:
+          originalOutputDescriptions.get(args.outputs![index].outputDescription) || 'No output description provided'
       })
     }
 
@@ -5154,6 +5547,7 @@ export class WalletPermissionsManager implements WalletInterface {
     ...args: Parameters<WalletInterface['listActions']>
   ): ReturnType<WalletInterface['listActions']> {
     const [requestArgs, originator] = args
+    if (requestArgs.labels != null) requestArgs.labels = canonicalizeModuleLabels(requestArgs.labels)
     const { remainingLabels: labelsForPermissionChecks } = parseBrc114ActionTimeLabels(requestArgs.labels)
 
     // 1) Identify unique P-modules involved (one per schemeID, preserving label order)
@@ -5166,6 +5560,7 @@ export class WalletPermissionsManager implements WalletInterface {
         originator: originator!,
         label: lbl,
         reason: 'listActions',
+        seekPermission: requestArgs.seekPermission,
         usageType: 'list'
       })
     }
@@ -5220,8 +5615,8 @@ export class WalletPermissionsManager implements WalletInterface {
       const output = requestArgs.outputs[outIndex]
       if (output.protocol !== 'basket insertion') continue
       const { basket, customInstructions } = output.insertionRemittance!
-      if (basket.startsWith('p ')) {
-        this.addPModuleByScheme(basket.split(' ')[1], 'basket', pModulesByScheme)
+      if (isPermissionModuleName(basket)) {
+        this.addPModuleByScheme(canonicalReservedName(basket).split(' ')[1], 'basket', pModulesByScheme)
       } else {
         nonPModuleBaskets.push({ outIndex, basket, customInstructions })
       }
@@ -5239,6 +5634,7 @@ export class WalletPermissionsManager implements WalletInterface {
         originator,
         basket,
         reason: requestArgs.description,
+        seekPermission: requestArgs.seekPermission,
         usageType: 'insertion'
       })
       if (customInstructions == null || customInstructions === '') continue
@@ -5257,6 +5653,7 @@ export class WalletPermissionsManager implements WalletInterface {
         originator,
         label,
         reason: requestArgs.description,
+        seekPermission: requestArgs.seekPermission,
         usageType: 'apply'
       })
     }
@@ -5277,7 +5674,7 @@ export class WalletPermissionsManager implements WalletInterface {
       const remittance = output.insertionRemittance
       const customInstructions = remittance?.customInstructions
       if (output.protocol !== 'basket insertion' || remittance == null || !customInstructions) continue
-      if (!remittance.basket.startsWith('p ')) continue
+      if (!isPermissionModuleName(remittance.basket)) continue
       encryptionTasks.push(
         this.maybeEncryptMetadata(customInstructions).then(encrypted => {
           remittance.customInstructions = encrypted
@@ -5316,6 +5713,7 @@ export class WalletPermissionsManager implements WalletInterface {
     ...args: Parameters<WalletInterface['internalizeAction']>
   ): ReturnType<WalletInterface['internalizeAction']> {
     const [requestArgs, originator] = args
+    canonicalizeInternalizeActionModuleNames(requestArgs)
 
     // 1) Identify unique P-modules involved (one per schemeID) from both baskets and labels
     const pModulesByScheme = new Map<string, PermissionsModule>()
@@ -5359,6 +5757,7 @@ export class WalletPermissionsManager implements WalletInterface {
       originator: originator!,
       basket: requestArgs.basket,
       reason: 'listOutputs',
+      seekPermission: requestArgs.seekPermission,
       usageType: 'listing'
     })
     const results = await this.underlying.listOutputs(...args)
@@ -5378,9 +5777,8 @@ export class WalletPermissionsManager implements WalletInterface {
       'relinquishOutput',
       requestArgs,
       originator!,
-      async transformedArgs => {
-        return await this.underlying.relinquishOutput(transformedArgs as RelinquishOutputArgs, originator)
-      }
+      transformedArgs =>
+        awaitFromSync(() => this.underlying.relinquishOutput(transformedArgs as RelinquishOutputArgs, originator))
     )
     if (pModuleResult !== null) {
       return pModuleResult
@@ -5407,9 +5805,8 @@ export class WalletPermissionsManager implements WalletInterface {
         'getPublicKey',
         requestArgs,
         originator!,
-        async transformedArgs => {
-          return await this.underlying.getPublicKey(transformedArgs as GetPublicKeyArgs, originator)
-        }
+        transformedArgs =>
+          awaitFromSync(() => this.underlying.getPublicKey(transformedArgs as GetPublicKeyArgs, originator))
       )
       if (pModuleResult !== null) {
         return pModuleResult
@@ -5453,7 +5850,7 @@ export class WalletPermissionsManager implements WalletInterface {
       protocolID: [2, `counterparty key linkage revelation ${requestArgs.counterparty}`],
       counterparty: requestArgs.verifier,
       reason: requestArgs.privilegedReason,
-      usageType: 'linkageRevelation'
+      usageType: 'counterpartyLinkageRevelation'
     })
     return await this.underlying.revealCounterpartyKeyLinkage(...args)
   }
@@ -5462,6 +5859,16 @@ export class WalletPermissionsManager implements WalletInterface {
     ...args: Parameters<WalletInterface['revealSpecificKeyLinkage']>
   ): ReturnType<WalletInterface['revealSpecificKeyLinkage']> {
     const [requestArgs, originator] = args
+    // Key linkage discloses the derived key. A permission module has no hook
+    // for this method, and an admin protocol belongs to the wallet itself, so
+    // neither namespace is open to an application.
+    const linkedProtocolName = requestArgs.protocolID[1]
+    if (
+      !this.isAdminOriginator(originator!) &&
+      (isPermissionModuleName(linkedProtocolName) || this.isAdminProtocol(requestArgs.protocolID))
+    ) {
+      throw new Error(`Key linkage for the reserved protocol “${linkedProtocolName}” is not available.`)
+    }
     await this.ensureProtocolPermission({
       originator: originator!,
       privileged: requestArgs.privileged!,
@@ -5471,7 +5878,7 @@ export class WalletPermissionsManager implements WalletInterface {
       ],
       counterparty: requestArgs.verifier,
       reason: requestArgs.privilegedReason,
-      usageType: 'linkageRevelation'
+      usageType: 'specificLinkageRevelation'
     })
     return await this.underlying.revealSpecificKeyLinkage(...args)
   }
@@ -5484,9 +5891,7 @@ export class WalletPermissionsManager implements WalletInterface {
       'encrypt',
       requestArgs,
       originator!,
-      async transformedArgs => {
-        return await this.underlying.encrypt(transformedArgs as WalletEncryptArgs, originator)
-      }
+      transformedArgs => awaitFromSync(() => this.underlying.encrypt(transformedArgs as WalletEncryptArgs, originator))
     )
     if (pModuleResult !== null) {
       return pModuleResult
@@ -5497,6 +5902,7 @@ export class WalletPermissionsManager implements WalletInterface {
       privileged: requestArgs.privileged!,
       counterparty: requestArgs.counterparty || 'self',
       reason: requestArgs.privilegedReason,
+      seekPermission: requestArgs.seekPermission,
       usageType: 'encrypting'
     })
     return await this.underlying.encrypt(...args)
@@ -5510,9 +5916,7 @@ export class WalletPermissionsManager implements WalletInterface {
       'decrypt',
       requestArgs,
       originator!,
-      async transformedArgs => {
-        return await this.underlying.decrypt(transformedArgs as WalletDecryptArgs, originator)
-      }
+      transformedArgs => awaitFromSync(() => this.underlying.decrypt(transformedArgs as WalletDecryptArgs, originator))
     )
     if (pModuleResult !== null) {
       return pModuleResult
@@ -5523,6 +5927,7 @@ export class WalletPermissionsManager implements WalletInterface {
       protocolID: requestArgs.protocolID,
       counterparty: requestArgs.counterparty || 'self',
       reason: requestArgs.privilegedReason,
+      seekPermission: requestArgs.seekPermission,
       usageType: 'encrypting'
     })
     return await this.underlying.decrypt(...args)
@@ -5538,9 +5943,7 @@ export class WalletPermissionsManager implements WalletInterface {
       'createHmac',
       requestArgs,
       originator!,
-      async transformedArgs => {
-        return await this.underlying.createHmac(transformedArgs as CreateHmacArgs, originator)
-      }
+      transformedArgs => awaitFromSync(() => this.underlying.createHmac(transformedArgs as CreateHmacArgs, originator))
     )
     if (pModuleResult !== null) {
       return pModuleResult
@@ -5551,6 +5954,7 @@ export class WalletPermissionsManager implements WalletInterface {
       protocolID: requestArgs.protocolID,
       counterparty: requestArgs.counterparty || 'self',
       reason: requestArgs.privilegedReason,
+      seekPermission: requestArgs.seekPermission,
       usageType: 'hmac'
     })
     return await this.underlying.createHmac(...args)
@@ -5566,9 +5970,7 @@ export class WalletPermissionsManager implements WalletInterface {
       'verifyHmac',
       requestArgs,
       originator!,
-      async transformedArgs => {
-        return await this.underlying.verifyHmac(transformedArgs as VerifyHmacArgs, originator)
-      }
+      transformedArgs => awaitFromSync(() => this.underlying.verifyHmac(transformedArgs as VerifyHmacArgs, originator))
     )
     if (pModuleResult !== null) {
       return pModuleResult
@@ -5579,6 +5981,7 @@ export class WalletPermissionsManager implements WalletInterface {
       protocolID: requestArgs.protocolID,
       counterparty: requestArgs.counterparty || 'self',
       reason: requestArgs.privilegedReason,
+      seekPermission: requestArgs.seekPermission,
       usageType: 'hmac'
     })
     return await this.underlying.verifyHmac(...args)
@@ -5594,9 +5997,8 @@ export class WalletPermissionsManager implements WalletInterface {
       'createSignature',
       requestArgs,
       originator!,
-      async transformedArgs => {
-        return await this.underlying.createSignature(transformedArgs as CreateSignatureArgs, originator)
-      }
+      transformedArgs =>
+        awaitFromSync(() => this.underlying.createSignature(transformedArgs as CreateSignatureArgs, originator))
     )
     if (pModuleResult !== null) {
       return pModuleResult
@@ -5607,6 +6009,7 @@ export class WalletPermissionsManager implements WalletInterface {
       protocolID: requestArgs.protocolID,
       counterparty: requestArgs.counterparty || 'self',
       reason: requestArgs.privilegedReason,
+      seekPermission: requestArgs.seekPermission,
       usageType: 'signing'
     })
     return await this.underlying.createSignature(...args)
@@ -5622,9 +6025,8 @@ export class WalletPermissionsManager implements WalletInterface {
       'verifySignature',
       requestArgs,
       originator!,
-      async transformedArgs => {
-        return await this.underlying.verifySignature(transformedArgs as VerifySignatureArgs, originator)
-      }
+      transformedArgs =>
+        awaitFromSync(() => this.underlying.verifySignature(transformedArgs as VerifySignatureArgs, originator))
     )
     if (pModuleResult !== null) {
       return pModuleResult
@@ -5635,6 +6037,7 @@ export class WalletPermissionsManager implements WalletInterface {
       protocolID: requestArgs.protocolID,
       counterparty: requestArgs.counterparty || 'self',
       reason: requestArgs.privilegedReason,
+      seekPermission: requestArgs.seekPermission,
       usageType: 'signing'
     })
     return await this.underlying.verifySignature(...args)
@@ -5710,7 +6113,7 @@ export class WalletPermissionsManager implements WalletInterface {
   public async discoverByIdentityKey(
     ...args: Parameters<WalletInterface['discoverByIdentityKey']>
   ): ReturnType<WalletInterface['discoverByIdentityKey']> {
-    const [_, originator] = args
+    const [requestArgs, originator] = args
     if (this.config.seekPermissionsForIdentityResolution) {
       await this.ensureProtocolPermission({
         originator: originator!,
@@ -5718,6 +6121,7 @@ export class WalletPermissionsManager implements WalletInterface {
         protocolID: [1, 'identity resolution'],
         counterparty: 'self',
         reason: 'discoverByIdentityKey',
+        seekPermission: requestArgs.seekPermission,
         usageType: 'generic'
       })
     }
@@ -5729,7 +6133,7 @@ export class WalletPermissionsManager implements WalletInterface {
   public async discoverByAttributes(
     ...args: Parameters<WalletInterface['discoverByAttributes']>
   ): ReturnType<WalletInterface['discoverByAttributes']> {
-    const [_, originator] = args
+    const [requestArgs, originator] = args
     if (this.config.seekPermissionsForIdentityResolution) {
       await this.ensureProtocolPermission({
         originator: originator!,
@@ -5737,6 +6141,7 @@ export class WalletPermissionsManager implements WalletInterface {
         protocolID: [1, 'identity resolution'],
         counterparty: 'self',
         reason: 'discoverByAttributes',
+        seekPermission: requestArgs.seekPermission,
         usageType: 'generic'
       })
     }
@@ -5745,10 +6150,10 @@ export class WalletPermissionsManager implements WalletInterface {
     return await this.underlying.discoverByAttributes(...args)
   }
 
-  public async isAuthenticated(
+  public isAuthenticated(
     ...args: Parameters<WalletInterface['isAuthenticated']>
   ): ReturnType<WalletInterface['isAuthenticated']> {
-    return await this.underlying.isAuthenticated(...args)
+    return awaitFromSync(() => this.underlying.isAuthenticated(...args))
   }
 
   public async waitForAuthentication(
@@ -5801,33 +6206,31 @@ export class WalletPermissionsManager implements WalletInterface {
     return await this.underlying.waitForAuthentication(...args)
   }
 
-  public async getHeight(...args: Parameters<WalletInterface['getHeight']>): ReturnType<WalletInterface['getHeight']> {
-    return await this.underlying.getHeight(...args)
+  public getHeight(...args: Parameters<WalletInterface['getHeight']>): ReturnType<WalletInterface['getHeight']> {
+    return awaitFromSync(() => this.underlying.getHeight(...args))
   }
 
-  public async getHeaderForHeight(
+  public getHeaderForHeight(
     ...args: Parameters<WalletInterface['getHeaderForHeight']>
   ): ReturnType<WalletInterface['getHeaderForHeight']> {
-    return await this.underlying.getHeaderForHeight(...args)
+    return awaitFromSync(() => this.underlying.getHeaderForHeight(...args))
   }
 
-  public async getNetwork(
-    ...args: Parameters<WalletInterface['getNetwork']>
-  ): ReturnType<WalletInterface['getNetwork']> {
-    return await this.underlying.getNetwork(...args)
+  public getNetwork(...args: Parameters<WalletInterface['getNetwork']>): ReturnType<WalletInterface['getNetwork']> {
+    return awaitFromSync(() => this.underlying.getNetwork(...args))
   }
 
   /**
-   * The underlying wallet's version string with the BRC-205 capability attributes of every
-   * configured permission module appended (see `withBrc205Capabilities`).
+   * The underlying wallet's version string with the BRC-263 capability flags of every configured
+   * permission module set (see `withBrc263Flags`). A legacy underlying string is returned unchanged.
    */
   public async getVersion(
     ...args: Parameters<WalletInterface['getVersion']>
   ): ReturnType<WalletInterface['getVersion']> {
-    const result = await this.underlying.getVersion(...args)
+    const result = await awaitFromSync(() => this.underlying.getVersion(...args))
     return {
       ...result,
-      version: withBrc205Capabilities(result.version, this.config.permissionModules ?? {})
+      version: withBrc263Flags(result.version, this.config.permissionModules ?? {})
     }
   }
 
@@ -5849,7 +6252,7 @@ export class WalletPermissionsManager implements WalletInterface {
    * If it violates these rules and the caller is not admin, we consider it "admin-only."
    */
   private isAdminProtocol(proto: WalletProtocol): boolean {
-    const protocolName = proto[1]
+    const protocolName = canonicalReservedName(proto[1])
     if (protocolName.startsWith('admin')) {
       return true
     }
@@ -5865,6 +6268,7 @@ export class WalletPermissionsManager implements WalletInterface {
    * If it violates these rules and the caller is not admin, we consider it "admin-only."
    */
   private isAdminLabel(label: string): boolean {
+    label = canonicalReservedName(label)
     if (label.startsWith('admin')) {
       return true
     }
@@ -5882,6 +6286,7 @@ export class WalletPermissionsManager implements WalletInterface {
    *  - Must not start with `p ` (future specially permissioned baskets)
    */
   private isAdminBasket(basket: string): boolean {
+    basket = canonicalReservedName(basket)
     if (basket === 'default') return true
     if (basket.startsWith('admin')) return true
     // Lists P-basket outputs past their permission modules.
@@ -5902,16 +6307,19 @@ export class WalletPermissionsManager implements WalletInterface {
       {
         component: 'wallet-permissions'
       },
-      async span => {
-        const result = await this.hasRecentOrPendingGrantCore(cacheKey)
-        span.end({
-          attributes: {
-            'permission.cache_hit': result,
-            'permission.mint_in_flight': this.mintsInFlight.has(cacheKey)
+      span =>
+        mapAwaitFromSync(
+          () => this.hasRecentOrPendingGrantCore(cacheKey),
+          result => {
+            span.end({
+              attributes: {
+                'permission.cache_hit': result,
+                'permission.mint_in_flight': this.mintsInFlight.has(cacheKey)
+              }
+            })
+            return result
           }
-        })
-        return result
-      }
+        )
     )
   }
 

@@ -2,7 +2,7 @@
 
 # Third-Party Notices
 
-The Open BSV License Version 6 in `LICENSE.txt` applies to current TS Stack
+The Apache License, Version 2.0 in `LICENSE` applies to current TS Stack
 first-party contributions. It does not replace, narrow, or relicense historical
 or third-party material identified below. Each identified portion remains available
 under its stated terms.
@@ -37,11 +37,11 @@ blocked while any item marked `required` remains unresolved.
 
 Copyright (c) 2019 Taner Mansur
 
-## Bitcoin Development Kit (BDK) (1.2.2 at 6d1e8092e8a9917d2544cddc9e20c6dc38242d93)
+## Bitcoin Development Kit (BDK) (1.4.0 at 1031c948c0043de322fc817cd35bcc6ff67d8421 with WASM build fix 1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9)
 
 - License: `LicenseRef-Open-BSV-License-Legacy AND MIT`
 - Use in this stack: compiled into bundled JavaScript and WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bdk/tree/6d1e8092e8a9917d2544cddc9e20c6dc38242d93
+- Upstream: https://github.com/ty-everett/bdk/tree/1f2ee12417d8026a7a7068aa5f0dc29b3034e3b9
 - License text: [bdk-1.2.2.txt](./LICENSES/bdk-1.2.2.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
@@ -83,11 +83,11 @@ Authors: Marek Palatinus, Pavol Rusnak, Aaron Voisine, and Sean Bowe
 
 Copyright holders listed in the accompanying bitcoin-sv license
 
-## bitcoin-sv node (879fc8b42168dd0e608dafd51b39c6dabad37d4d)
+## bitcoin-sv node (6504a3aff65ba97c0f6c80962b033e35ecbfed4b)
 
 - License: `LicenseRef-Open-BSV-License-5 AND MIT`
 - Use in this stack: compiled into bundled WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d
+- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b
 - License text: [bitcoin-sv-879fc8b4.txt](./LICENSES/bitcoin-sv-879fc8b4.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
@@ -286,11 +286,11 @@ Copyright (c) 2026 Matias Jackson
 
 Copyright (c) 2025 BSV Blockchain Association
 
-## libsecp256k1 (bitcoin-sv vendored snapshot at 879fc8b42168dd0e608dafd51b39c6dabad37d4d)
+## libsecp256k1 (bitcoin-sv vendored snapshot at 6504a3aff65ba97c0f6c80962b033e35ecbfed4b)
 
 - License: `MIT`
 - Use in this stack: compiled into bundled WebAssembly
-- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/879fc8b42168dd0e608dafd51b39c6dabad37d4d/src/secp256k1
+- Upstream: https://github.com/bitcoin-sv/bitcoin-sv/tree/6504a3aff65ba97c0f6c80962b033e35ecbfed4b/src/secp256k1
 - License text: [libsecp256k1-MIT.txt](./LICENSES/libsecp256k1-MIT.txt)
 - Incorporated paths:
   - `packages/verifast/src/wasm`
@@ -468,6 +468,17 @@ BSV Association
 
 Copyright (c) 2013-2016 Pavol Rusnak
 
+## Runar PostQuantumWallet contract artifact (dbcc4269f8e0895c4738cf86948b05b7d62a2010)
+
+- License: `MIT`
+- Use in this stack: compiled locking script artifact, base64-encoded
+- Upstream: https://github.com/icellan/runar/blob/dbcc4269f8e0895c4738cf86948b05b7d62a2010/examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
 ## Runar R1K1Wallet contract artifact (c4ed1ab6c593e0d0a5f57c0db1267c16e362d9cf)
 
 - License: `MIT`
@@ -476,6 +487,28 @@ Copyright (c) 2013-2016 Pavol Rusnak
 - License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
 - Incorporated paths:
   - `packages/helpers/ts-templates/src/R1K1Wallet.artifact.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
+## Runar SLH-DSA reference implementation (f906b348a244c953f98212ce98e3515813afa278)
+
+- License: `MIT`
+- Use in this stack: TypeScript source port with @bsv/sdk hashes, SLH-DSA-SHA2-128s only
+- Upstream: https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/packages/runar-testing/src/crypto/slh-dsa.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/SlhDsa.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
+## Runar SPHINCSWallet contract artifact (f906b348a244c953f98212ce98e3515813afa278)
+
+- License: `MIT`
+- Use in this stack: compiled locking script artifact, base64-encoded
+- Upstream: https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/SPHINCSWallet.artifact.ts`
 
 Copyright (c) 2025 Rúnar Contributors
 

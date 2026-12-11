@@ -55,6 +55,7 @@ import {
 import { toArray, toUTF8Strict, toUint8Array } from '../../primitives/utils.js'
 import { CallType } from './WalletWireCalls.js'
 import Beef from '../../transaction/Beef.js'
+import { parseWalletResultAtomicBEEF } from '../WalletResultBEEF.js'
 
 const MAX_WALLET_JSON_RESPONSE_BYTES = 256 * 1024 * 1024
 const MAX_WALLET_JSON_REQUEST_BYTES = 256 * 1024 * 1024
@@ -259,6 +260,61 @@ function validateReviewActionResults(
   }
 }
 
+const sendWithStatuses = new Set(['unproven', 'sending', 'failed'])
+
+/**
+ * `internalizeAction` already names its transaction. A review error for that
+ * call may describe only that transaction, and it does not return `tx` or
+ * `noSendChange`. The subject is the transaction captured when the call was
+ * issued, not a later value of the caller's args.
+ */
+function validateInternalizeReview(data: Record<string, unknown>, request: object): string {
+  if (
+    data.tx !== undefined ||
+    data.noSendChange !== undefined ||
+    data.signableTransaction !== undefined
+  ) {
+    throw new Error('Invalid wallet error internalizeAction review')
+  }
+  const requestTx = (request as InternalizeActionArgs).tx
+  let subjectTxid: string
+  try {
+    subjectTxid = parseWalletResultAtomicBEEF(requestTx).txid.toLowerCase()
+  } catch {
+    throw new Error('Invalid wallet error txid')
+  }
+  if (typeof data.txid !== 'string' || !/^[0-9a-fA-F]{64}$/.test(data.txid)) {
+    throw new Error('Invalid wallet error txid')
+  }
+  if (data.txid.toLowerCase() !== subjectTxid) {
+    throw new Error('Invalid wallet error txid')
+  }
+  // The caller already requires an array. Bound its size before reading entries.
+  const results = data.sendWithResults as unknown[]
+  if (results.length > MAXIMUM_SEND_WITH_TRANSACTIONS + 1) {
+    throw new Error('Invalid wallet error sendWithResults')
+  }
+  const seen = new Set<string>()
+  for (const [index, item] of results.entries()) {
+    if (item == null || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`Invalid wallet error sendWithResults[${index}]`)
+    }
+    const result = item as Record<string, unknown>
+    if (typeof result.txid !== 'string' || !/^[0-9a-fA-F]{64}$/.test(result.txid)) {
+      throw new Error(`Invalid wallet error sendWithResults[${index}].txid`)
+    }
+    const txid = result.txid.toLowerCase()
+    if (seen.has(txid) || txid !== subjectTxid) {
+      throw new Error(`Invalid wallet error sendWithResults[${index}].txid`)
+    }
+    seen.add(txid)
+    if (!sendWithStatuses.has(result.status as string)) {
+      throw new Error(`Invalid wallet error sendWithResults[${index}].status`)
+    }
+  }
+  return subjectTxid
+}
+
 function deserializeWalletError(
   data: Record<string, unknown>,
   call: CallType,
@@ -270,7 +326,7 @@ function deserializeWalletError(
   if (data.message !== undefined) requireErrorString(data.message, 'message')
   switch (data.code) {
     case 5: {
-      if (call !== 'createAction' && call !== 'signAction') {
+      if (call !== 'createAction' && call !== 'signAction' && call !== 'internalizeAction') {
         throw new Error(`Invalid ${call} wallet error code`)
       }
       if (!Array.isArray(data.sendWithResults)) {
@@ -279,6 +335,11 @@ function deserializeWalletError(
       // A review error is not a successful completed-action result. It may
       // identify the rejected transaction without returning its full envelope,
       // while any envelope it does carry must still be parsed and bound.
+      // internalizeAction already submitted that transaction, so its review is
+      // bound to the transaction captured when the call was issued and cannot
+      // carry tx or noSendChange.
+      const internalizeSubjectTxid =
+        call === 'internalizeAction' ? validateInternalizeReview(data, args) : undefined
       const reviewRequest = {
         ...args,
         options: {
@@ -287,11 +348,12 @@ function deserializeWalletError(
         }
       }
       const preConstruction =
+        call !== 'internalizeAction' &&
         Array.isArray(data.reviewActionResults) &&
         data.reviewActionResults.length === 1 &&
         data.reviewActionResults[0]?.txid === ''
       let preConstructionInputs: Set<string> | undefined
-      if (preConstruction) {
+      if (internalizeSubjectTxid === undefined && preConstruction) {
         const inputs = (args as CreateActionArgs).inputs
         if (
           call !== 'createAction' ||
@@ -306,7 +368,7 @@ function deserializeWalletError(
           throw new Error('Invalid wallet error pre-construction review')
         }
         preConstructionInputs = new Set(inputs.map(input => input.outpoint.toLowerCase()))
-      } else {
+      } else if (internalizeSubjectTxid === undefined) {
         validateWalletResult(
           call,
           {
@@ -319,18 +381,24 @@ function deserializeWalletError(
         )
       }
       const allowedTxids = new Set<string>()
-      if (typeof data.txid === 'string') allowedTxids.add(data.txid.toLowerCase())
-      const requestOptions = (args as { options?: { sendWith?: unknown } }).options
-      if (Array.isArray(requestOptions?.sendWith)) {
-        for (const txid of requestOptions.sendWith) allowedTxids.add(String(txid).toLowerCase())
+      if (internalizeSubjectTxid !== undefined) {
+        allowedTxids.add(internalizeSubjectTxid)
+      } else if (typeof data.txid === 'string') {
+        allowedTxids.add(data.txid.toLowerCase())
+      }
+      if (call !== 'internalizeAction') {
+        const requestOptions = (args as { options?: { sendWith?: unknown } }).options
+        if (Array.isArray(requestOptions?.sendWith)) {
+          for (const txid of requestOptions.sendWith) allowedTxids.add(String(txid).toLowerCase())
+        }
       }
       validateReviewActionResults(data.reviewActionResults, allowedTxids, preConstructionInputs)
       return new WERR_REVIEW_ACTIONS(
         data.reviewActionResults as never,
         data.sendWithResults as never,
         data.txid as never,
-        data.tx as never,
-        data.noSendChange as never
+        internalizeSubjectTxid === undefined ? (data.tx as never) : undefined,
+        internalizeSubjectTxid === undefined ? (data.noSendChange as never) : undefined
       )
     }
     case 6: {
@@ -349,6 +417,37 @@ function deserializeWalletError(
     default:
       return undefined
   }
+}
+
+const MAX_PLAIN_WALLET_ERROR_MESSAGE_BYTES = 4096
+const MAX_PLAIN_WALLET_ERROR_LABEL_LENGTH = 128
+
+// Plain HTTP 400 objects carry string message/name/code and no isError property.
+// Typed envelopes stay on the integer-code path. Blank or oversized messages
+// keep the generic status error.
+function throwPlainHttpWalletStatus(
+  data: Record<string, unknown>,
+  call: CallType,
+  status: number
+): never {
+  const text = `HTTPWalletJSON ${call} failed with HTTP status ${status}`
+  const message = data.message
+  if (
+    status === 400 &&
+    typeof message === 'string' &&
+    message.trim() &&
+    toArray(message, 'utf8').length <= MAX_PLAIN_WALLET_ERROR_MESSAGE_BYTES
+  ) {
+    const error = new Error(`${text}: ${message}`) as Error & { code?: string }
+    for (const key of ['name', 'code'] as const) {
+      const value = data[key]
+      if (typeof value === 'string' && value.length <= MAX_PLAIN_WALLET_ERROR_LABEL_LENGTH) {
+        error[key] = value
+      }
+    }
+    throw error
+  }
+  throw new Error(text)
 }
 
 export default class HTTPWalletJSON implements WalletInterface {
@@ -416,13 +515,13 @@ export default class HTTPWalletJSON implements WalletInterface {
         throw new Error(`Invalid HTTPWalletJSON ${call} response: expected an object`)
       }
 
-      // Check the HTTP status on the original response
       if (!res.ok) {
         if (res.status === 400 && Object.prototype.hasOwnProperty.call(data, 'isError')) {
           const walletError = deserializeWalletError(data, call, bindingRequest)
           if (walletError !== undefined) throw walletError
+          data.message = 0
         }
-        throw new Error(`HTTPWalletJSON ${call} failed with HTTP status ${res.status}`)
+        throwPlainHttpWalletStatus(data, call, res.status)
       }
       return validateWalletResult(call, data, bindingRequest)
     }

@@ -22,9 +22,11 @@
  *   isAuthenticated, waitForAuthentication, getHeight, getHeaderForHeight,
  *   getNetwork, getVersion
  *
- *   MISMATCH — getversion vectors:
+ *   MISMATCH — getversion vectors 1-5:
  *     Each vector expects a different version string; a static stub cannot
  *     satisfy all simultaneously. We check structural shape only.
+ *   getversion vectors 6-7 (BRC-263) carry the base string and flags as
+ *   input, and assert the exact expected version from withBrc263Flags.
  *
  * ACTION / OUTPUT / CERT METHODS (real wallet-toolbox harness — Wave 1G):
  *   setupTestWallet() creates a fresh in-memory Wallet (pure-TS, no native
@@ -78,6 +80,7 @@ import {
 // Wallet-toolbox imports via moduleNameMapper aliases (see jest.config.mjs).
 // Using @wallet-toolbox/* aliases that map to TS source files directly.
 import { Wallet } from '@wallet-toolbox/Wallet'
+import { withBrc263Flags, type PermissionsModule } from '@wallet-toolbox/WalletPermissionsManager'
 import { WalletStorageManager } from '@wallet-toolbox/storage/WalletStorageManager'
 
 // ─── Types re-used from wallet-toolbox SDK layer ──────────────────────────────
@@ -625,9 +628,20 @@ async function dispatchGetNetwork(
 }
 
 async function dispatchGetVersion(
-  _input: Record<string, unknown>,
+  input: Record<string, unknown>,
   expected: Record<string, unknown>
 ): Promise<void> {
+  if (typeof input._base === 'string') {
+    // wallet.brc100.getversion.{6,7}: BRC-263 flags set on a base string, asserted exactly.
+    const flags = Array.isArray(input._flags) ? (input._flags as number[]) : []
+    const module: PermissionsModule = {
+      flags,
+      onRequest: req => Promise.resolve({ args: req.args }),
+      onResponse: res => Promise.resolve(res)
+    }
+    expect(withBrc263Flags(input._base, { module })).toBe(expected.version)
+    return
+  }
   // MISMATCH wallet.brc100.getversion.{1..5}:
   //   Each vector expects a different version string (wallet-0.1.0, wallet-1.0.0,
   //   x-0.0.0, …) — a single stub cannot satisfy all. We assert structural shape.

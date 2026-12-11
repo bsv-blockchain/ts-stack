@@ -236,4 +236,4 @@ RUNAR_NODE_MODULES=/path/to/node_modules pnpm --filter @bsv/rabin-permission-mod
 
 ## License
 
-Open BSV License version 6. See `LICENSE.txt`.
+Apache License 2.0. See `LICENSE`.

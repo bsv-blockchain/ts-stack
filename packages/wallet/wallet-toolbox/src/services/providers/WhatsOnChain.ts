@@ -27,9 +27,14 @@ import {
   handleScriptHashHistoryCatch,
   handleScriptHashHistoryResponse,
   handleUtxoConnReset,
+  isWocRateLimited,
   makeMerklePathNote,
-  ScriptHashHistoryResponse
+  ScriptHashHistoryResponse,
+  WOC_RATE_LIMIT_RETRIES,
+  wocRateLimitBackoffMsecs,
+  wocRetryAfterMsecs
 } from './whatsOnChainHelpers'
+import { throwIfWocAborted, waitOrAbort } from './whatsOnChainPublicRate'
 import { validateHeaderFormat, validateHeaderProofOfWork } from '../chaintracker/chaintracks/util/blockHeaderUtilities'
 import { normalizeTxid, validateMerklePathResult } from '../validateMerklePathResult'
 import { validateStatusForTxidsResult } from '../validateStatusForTxidsResult'
@@ -137,14 +142,17 @@ export function validateWocChainInfo(value: unknown, expectedChain: Chain): WocC
 }
 
 export interface WalletToolboxWhatsOnChainConfig extends WhatsOnChainConfig {
-  /** Optional request-start gate used by ChainTracks' shared public-rate scheduler. */
-  requestGate?: () => Promise<void>
+  /**
+   * Optional request-start gate, for example the shared keyless public-rate
+   * scheduler. A gate that receives an aborted `signal` rejects without a start.
+   */
+  requestGate?: (signal?: AbortSignal) => Promise<void>
   /** Whole-request deadline applied to every explorer call. Defaults to 30 seconds. */
   requestTimeoutMsecs?: number
 }
 
 export class WhatsOnChainNoServices extends SdkWhatsOnChain {
-  private readonly requestGate?: () => Promise<void>
+  private readonly requestGate?: (signal?: AbortSignal) => Promise<void>
 
   constructor(chain: Chain = 'main', config: WalletToolboxWhatsOnChainConfig = {}) {
     if (chain === 'mock') throw new Error("WhatsOnChain does not support 'mock' chain. Use MockServices directly.")
@@ -282,7 +290,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     for (let retry = 0; retry < 2; retry++) {
       const response = await this.request<string>(url, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }
@@ -405,7 +413,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     for (let retry = 0; retry < retryLimit; retry++) {
       try {
         const response = await this.request<string>(url, requestOptions)
-        if (response.statusText === 'Too Many Requests' && retry < 2) {
+        if (isWocRateLimited(response) && retry < 2) {
           r.notes!.push({ ...nn(), what: 'postRawTxRateLimit' })
           await wait(2000)
           continue
@@ -459,7 +467,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
         time: number
         currency: string
       }>(`${this.URL}/exchangerate`, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }
@@ -483,31 +491,65 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     throw new WERR_INTERNAL()
   }
 
+  /**
+   * @param signal optional cancellation. After it aborts, the lookup starts no
+   * further request, backoff or public-rate wait and returns an error result.
+   */
   async getUtxoStatus(
     output: string,
     outputFormat?: GetUtxoStatusOutputFormat,
-    outpoint?: string
+    outpoint?: string,
+    signal?: AbortSignal
   ): Promise<GetUtxoStatusResult> {
     const r: GetUtxoStatusResult = { name: 'WoC', status: 'error', error: new WERR_INTERNAL(), details: [] }
     const scriptHash = validateScriptHash(output, outputFormat)
     const url = `${this.URL}/script/${scriptHash}/unspent/all`
     const requestOptions = { method: 'GET', headers: this.getHttpHeaders() }
 
-    for (let retry = 0; retry <= 2; retry++) {
+    for (let retry = 0; retry <= WOC_RATE_LIMIT_RETRIES; retry++) {
       try {
+        await this.waitForPublicRequestStart(signal)
         const response = await this.request<WhatsOnChainUtxoStatus>(url, requestOptions)
-        if (response.statusText === 'Too Many Requests' && retry < 2) {
-          await wait(2000)
-          continue
+        if (isWocRateLimited(response)) {
+          if (retry < WOC_RATE_LIMIT_RETRIES) {
+            await waitOrAbort(wocRateLimitBackoffMsecs(retry, wocRetryAfterMsecs(response)), signal)
+            continue
+          }
+          // Throttling says nothing about the output: report an error, never a verdict.
+          r.status = 'error'
+          r.details = []
+          r.isUtxo = undefined
+          r.error = new WERR_INVALID_OPERATION('WoC getUtxoStatus remained rate limited (HTTP 429).')
+          return r
         }
         this.applyUtxoStatusResponse(r, response, scriptHash, outpoint)
         return r
       } catch (error_: unknown) {
-        const shouldRetry = handleUtxoConnReset(r, error_, url, retry, 2)
+        if (signal?.aborted === true) return this.cancelledUtxoStatus(r)
+        const shouldRetry = handleUtxoConnReset(r, error_, url, retry, WOC_RATE_LIMIT_RETRIES)
         if (!shouldRetry) return r
       }
     }
     return r
+  }
+
+  private cancelledUtxoStatus(r: GetUtxoStatusResult): GetUtxoStatusResult {
+    r.status = 'error'
+    r.details = []
+    r.isUtxo = undefined
+    r.error = new WERR_INVALID_OPERATION('WoC getUtxoStatus was cancelled.')
+    return r
+  }
+
+  /**
+   * Keyless lookups wait on the shared public-rate scheduler, when one is
+   * configured, before each request start. A configured API key carries its
+   * own allowance, so keyed lookups are not paced here.
+   */
+  private async waitForPublicRequestStart(signal?: AbortSignal): Promise<void> {
+    throwIfWocAborted(signal)
+    if (this.requestGate != null && this.apiKey.trim() === '') await this.requestGate(signal)
+    throwIfWocAborted(signal)
   }
 
   private applyUtxoStatusResponse(
@@ -522,19 +564,40 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     const data = response.data
     requirePlainDataRecord(data, 'WhatsOnChain UTXO status')
     if (data.script !== scriptHash) throw new WERR_INTERNAL('WhatsOnChain UTXO status script hash mismatch')
-    const details = requireDenseWocArray(data.result, 'WhatsOnChain UTXO status result').map((candidate, index) => {
+    const entries = requireDenseWocArray(data.result, 'WhatsOnChain UTXO status result').map((candidate, index) => {
       requirePlainDataRecord(candidate, `WhatsOnChain UTXO status result[${index}]`)
+      if (candidate.isSpentInMempoolTx !== undefined && typeof candidate.isSpentInMempoolTx !== 'boolean') {
+        throw new WERR_INVALID_OPERATION(
+          `WhatsOnChain UTXO status result[${index}].isSpentInMempoolTx must be a boolean`
+        )
+      }
       return {
-        txid: requireHex32(candidate.tx_hash, `WhatsOnChain UTXO status result[${index}].tx_hash`),
-        satoshis: requireInteger(
-          candidate.value,
-          `WhatsOnChain UTXO status result[${index}].value`,
-          Number.MAX_SAFE_INTEGER
-        ),
-        height: requireInteger(candidate.height, `WhatsOnChain UTXO status result[${index}].height`, MAX_BLOCK_HEIGHT),
-        index: requireInteger(candidate.tx_pos, `WhatsOnChain UTXO status result[${index}].tx_pos`, UINT32_MAX)
+        candidate,
+        detail: {
+          txid: requireHex32(candidate.tx_hash, `WhatsOnChain UTXO status result[${index}].tx_hash`),
+          satoshis: requireInteger(
+            candidate.value,
+            `WhatsOnChain UTXO status result[${index}].value`,
+            Number.MAX_SAFE_INTEGER
+          ),
+          // A mempool output has no block height yet; any height that is present must still be valid.
+          height:
+            candidate.status === 'unconfirmed' && candidate.height === undefined
+              ? undefined
+              : requireInteger(candidate.height, `WhatsOnChain UTXO status result[${index}].height`, MAX_BLOCK_HEIGHT),
+          index: requireInteger(candidate.tx_pos, `WhatsOnChain UTXO status result[${index}].tx_pos`, UINT32_MAX)
+        }
       }
     })
+    // Contradictory duplicates must still fail the answer, so check them before filtering.
+    const outpoints = new Set<string>()
+    for (const { detail } of entries) {
+      const key = `${detail.txid}.${detail.index}`
+      if (outpoints.has(key)) throw new WERR_INVALID_OPERATION('WhatsOnChain UTXO status lists an outpoint twice')
+      outpoints.add(key)
+    }
+    // An output already spent by a mempool transaction is no longer unspent, confirmed or not.
+    const details = entries.filter(e => e.candidate.isSpentInMempoolTx !== true).map(e => e.detail)
     const normalizedOutpoint = normalizeWalletOutpoint(outpoint)
     r.status = 'success'
     r.error = undefined
@@ -693,7 +756,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     for (let retry = 0; retry < 2; retry++) {
       const response = await this.requestWithAnonymousAuthFallback<WocHeader>(url, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }
@@ -729,7 +792,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     for (let retry = 0; retry < 2; retry++) {
       const response = await this.requestWithAnonymousAuthFallback<WocChainInfo>(url, requestOptions)
-      if (response.statusText === 'Too Many Requests' && retry < 2) {
+      if (isWocRateLimited(response) && retry < 2) {
         await wait(2000)
         continue
       }
@@ -887,7 +950,8 @@ interface WhatsOnChainTxsStatusData {
 /**
  * GET https://api.whatsonchain.com/v1/bsv/<network>/script/<scriptHash>/unspent/all
  *
- * Response
+ * Response (illustrative: the unconfirmed entry has the shape observed from this endpoint, with no
+ * `height`; its values are taken from WhatsOnChain's `unconfirmed/unspent` documentation example)
 {
   "error":"",
   "status":200,
@@ -903,6 +967,14 @@ interface WhatsOnChainTxsStatusData {
         "value":1005,
         "isSpentInMempoolTx":false,
         "status":"confirmed"
+      },
+      {
+        "tx_pos":0,
+        "tx_hash":"bdcfb99b692a3418f79471ca970a201149d19ba97d0ca5c0b89949bdb627a1c9",
+        "value":85,
+        "isSpentInMempoolTx":false,
+        "hex":"76a91411f074cf02b2c8070c424384493cb5c8548ae20788ac",
+        "status":"unconfirmed"
       }
     ]
   }
@@ -913,11 +985,12 @@ interface WhatsOnChainUtxoStatus {
   script: string
   result: Array<{
     value: number
-    height: number
+    height?: number // absent while status is 'unconfirmed'
     tx_pos: number
     tx_hash: string
     isSpentInMempoolTx: boolean
-    status: string // 'confirmed'
+    hex?: string
+    status: string // 'confirmed' | 'unconfirmed'
   }>
 }
 

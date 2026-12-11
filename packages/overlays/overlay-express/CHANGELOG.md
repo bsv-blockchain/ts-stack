@@ -11,6 +11,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- Prepare `2.9.0`: Adds optional script verifier configuration and accepts Arcade SEEN_MULTIPLE_NODES and STUMP_PROCESSING as successful rebroadcast states. Existing deployments retain JavaScript verification. Operators may configure a preloaded verifier; no wire or data migration is required.
+
+
+- `ArcadeProvider` counts `SEEN_MULTIPLE_NODES` and `STUMP_PROCESSING` as a successful broadcast. Arcade (bsv-blockchain/broadcaster) answers a re-submit of a transaction it already holds with the stored state, so an overlay that receives a transaction after the wallet broadcast it could see these states and report a failure for a propagated or mined transaction. `PENDING_RETRY` and `UNKNOWN` still fall through to the next broadcaster. No migration.
 - Add `configureScriptVerifier(verifier)` and `EngineConfig.scriptVerifier` to pass a script backend, such as a preloaded `BdkVerifier` from `@bsv/verifast`, to the engine's SPV verification. Off by default; `@bsv/verifast` is not a dependency. Additive; no migration.
 
 - Prepare `2.8.0` with an SDK4 peer floor of `^4.0.1`; preserve all existing SDK2/3 alternatives and lower bounds. No wire or data migration.
@@ -104,6 +108,18 @@ All notable changes to this project will be documented in this file. The format 
   literals unless the local-development override is explicitly enabled.
 
 ---
+
+## [2.9.2] - 2026-12-10
+
+- Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.
+
+  Migration: No application migration is required. Deployments should rebuild from the updated lockfile to receive the patched driver; the public API and storage format are unchanged.
+
+## [2.9.1] - 2026-11-26
+
+- /arc-ingest answers 503 instead of 202 to a MINED or IMMUTABLE callback that carries no Merkle path, so Arcade retries it with the stored path instead of treating the callback as delivered and leaving the transaction unproven.
+
+  Migration: No consumer migration is required.
 
 ## [2.4.1] - 2026-06-27
 

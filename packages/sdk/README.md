@@ -8,6 +8,49 @@ BSV BLOCKCHAIN | Software Development Kit for JavaScript and TypeScript
 
 Welcome to the BSV Blockchain Libraries Project, the comprehensive TypeScript SDK designed to provide an updated and unified layer for developing scalable applications on the BSV Blockchain. This SDK addresses the limitations of previous tools by offering a fresh, peer-to-peer approach, adhering to SPV, and ensuring privacy and scalability.
 
+## Plain HTTP 400 wallet errors
+
+`HTTPWalletJSON` keeps the typed `isError` path for integer wallet-error codes,
+including `WERR_REVIEW_ACTIONS`. When a wallet answers HTTP 400 with a JSON
+object that has no `isError` property and a string `message` of at most 4096
+UTF-8 bytes, the thrown `Error` includes that message and `HTTP status 400`.
+A string `name` and `code` of at most 128 characters are copied onto the
+error, so `error.name === 'WERR_INSUFFICIENT_FUNDS'`
+matches the BSV Desktop body. Blank, non-string, or oversized messages stay on
+the generic status error. Other HTTP statuses do not copy the response body.
+No BRC-100 call or storage-schema migration is required.
+
+## createAction unlockingScriptLength
+
+`createAction` inputs type `unlockingScriptLength` as a positive integer.
+Omitting `unlockingScript` and sending `unlockingScriptLength: 0` is refused
+with `WERR_INVALID_PARAMETER`. Send a length of at least 1 when the script will
+arrive later through `signAction`, or supply the script itself. An empty
+`unlockingScript` is still refused as a hexadecimal string.
+
+## LocalKVStore removal (4.1.1 patch candidate)
+
+`LocalKVStore.remove` rejects if the wallet reports a positive `totalOutputs`
+but returns an empty page, instead of repeating the same request indefinitely.
+The error identifies the key, total and offset, and the per-key operation lock
+is released. An absent key still returns `[]`; ordinary removal, `set` and
+`get` retain their behavior. No API, wire or stored-data migration is required.
+
+## GlobalKVStore tag compatibility (4.1.1 patch candidate)
+
+GlobalKVStore has no fixed tag-count cap. A signed token may contain more than
+32 tags, and tag-filter queries preserve the entire supplied array. Each tag
+must remain a unique, non-empty string of at most 256 UTF-8 bytes. Existing
+token field/payload byte bounds, signature verification and controller/locking-key
+binding still apply. Wallet output tags and action labels are separate metadata
+and are unchanged. A non-array tag container raises `TypeError`, an `Error`
+subclass, with the existing diagnostic.
+
+To read or publish larger tag sets, upgrade both the application's SDK and the
+SDK used by the overlay, together with the updated `@bsv/overlay-topics` lookup
+service. Older SDK validators or lookup services may still reject more than
+32 tags. Existing token bytes and stored records do not need rewriting.
+
 ## Optional client timeouts (4.0.1 patch candidate)
 
 `LookupResolverConfig.trackerTimeoutMs` controls each SLAP discovery request;
@@ -64,6 +107,16 @@ See [identity integration](../../docs/guides/identity-did-vc.md) and
 [migration guidance](../../docs/guides/identity-did-vc-migration.md) before upgrading.
 This is a source candidate; publication and deployment are separate actions.
 
+## 4.1.0 source candidate
+
+The additive payment transport helpers, typed recovery outcomes and AuthFetch
+multipart support in this source are included with the SDK4 major release after immutable
+published 3.2.1. This candidate is built from this branch; changing its version
+does not publish it or replace any registry artifact. Existing non-multipart
+wire behavior and security limits remain. The complete dependency and supported
+peer matrix must qualify before release; an unavailable SDK2 version is not a
+compatibility implementation.
+
 ## Numeric results and wallet wire compatibility (4.0.1 hotfix)
 
 `ListOutputsResult.totalOutputs` is a number. Ordinary listings return counts;
@@ -111,6 +164,25 @@ the most recent 1,000 entries. Simplified authenticated HTTP frames, bodies,
 headers, signatures, request IDs, and certificate-request headers have fixed
 size/count limits and redirects are rejected.
 
+Ordinary HTTP fallback preserves native fetch body semantics: text, URLSearchParams,
+typed Blob and FormData retain their generated media types and serialization.
+Mutable inputs are snapshotted before discovery; authenticated payment retries
+continue to use owned bytes. Explicit caller Content-Type headers take precedence.
+
+The next release adds negotiated BRC-118 multipart payments. AuthFetch prepares
+with `noSend`, validates the actual final payment/request size, then submits that
+same payment with `sendWith`. The wallet must support prepare/submit and
+`abortAction`. Oversized header-only requests and multipart GET/HEAD requests
+fail before broadcast; uncertain submission or delivery requires reconciliation
+instead of another automatic spend. See the [BRC-118 guide](../../docs/guides/brc118-payments.md)
+for receiver-first rollout, limits, cancellation, raw-byte payloads and typed
+`PaymentTransportError` outcomes. Nonempty non-multipart authentication remains compatible; empty byte bodies use
+the BRC-104 `-1` sentinel and require the matching auth middleware 2.3.0 receiver.
+
+BRC-29 receipt derives the recipient's own child key (`forSelf: true`). Independent
+sender/recipient wallet tests protect this distinction; the payer's sibling
+output is not a valid payment to the recipient.
+
 SDK 2.8.10 accepts full WhatsOnChain block headers with up to 64 own data
 properties, matching the existing header-list response bound. Normal provider
 metadata no longer causes valid mainnet Merkle proofs to fail a 16-property
@@ -124,6 +196,12 @@ generic authentication envelope's JSON expansion budget before HTTP dispatch.
 Request framing remains capped at 16 MiB, configured response body limits remain
 enforced, and handshake, certificate, signature, nonce and redirect checks are
 unchanged. No API, wire or wallet-data migration is required.
+
+The unpublished 4.0.0 candidate captures byte-array descriptor values once
+while validating and owning authenticated payloads. It avoids repeated copy
+validation and retaining a descriptor object for every byte of a large request.
+Dense-byte checks, payload capacities, signature bytes and response deadlines
+remain unchanged; no API, wire or wallet-data migration is required.
 
 For signature payloads of at least 64 KiB, `ProtoWallet` uses asynchronous
 platform SHA-256 when Web Crypto is available, avoiding long synchronous
@@ -153,8 +231,7 @@ output values remain unsigned and bounded.
 Applications affected by these client defects can update their bundled SDK
 without changing calls. Wallet upgrades continue to support the existing BRC100
 contract; an ecosystem-wide application migration is not required. No API, wire
-or account-data migration is required. Source 2.8.3 is not published until the
-protected npm release workflow completes.
+or account-data migration is required. These compatibility fixes are also included in the unpublished 3.0.0 candidate.
 
 ### Action history compatibility
 
@@ -310,13 +387,38 @@ await tx.broadcast()
 
 For a more detailed tutorial and advanced examples, check our [Documentation](#documentation).
 
+### Script ASM
+
+`Script.toASM()` includes the top-level `OP_RETURN` of a script read from
+bytes. Ordinary data pushes still use plain hex. For example,
+`OP_0 OP_RETURN 6869` encodes as `006a026869`.
+
+If ordinary ASM would lose bytes in the suffix, such as an incomplete push or
+a longer-than-needed push encoding, `toASM()` prints the entire suffix as a
+single final `0x<hex>` token immediately after the top-level `OP_RETURN`.
+`Script.fromASM('OP_0 OP_RETURN 0x02ab')` produces `006a02ab` byte for byte.
+The raw token requires a nonempty, even number of hex digits.
+
 ### Script verification
 
 `Spend` accepts explicit `verifyFlags` for applications that know the spending
-block's flags and the source output's era. The default JavaScript interpreter
-does not know either height, so its version-based behavior is not a substitute
-for node consensus validation. `Transaction.verify()` uses that default when no
-optional verification backend is selected.
+block's flags and the source output's creation era. Supply them to the
+constructor, or pass them in the verification context for `validate` or
+`validateWith`. Context flags take precedence, including when the optional
+backend declines and the SDK uses TypeScript.
+
+Derive `CHRONICLE` from the spending block and `UTXO_AFTER_CHRONICLE` from
+the source output's creation height on the selected network. A pre-Chronicle
+output treats the splice and numeric-shift opcodes as upgradeable NOPs,
+subject to the corresponding policy flag. The spending transaction's version
+cannot establish the output's era.
+
+Without explicit flags, the TypeScript compatibility path executes Chronicle
+opcodes at all transaction versions and uses the transaction version for
+some other rules. It requires `SIGHASH_FORKID`. `Transaction.verify()` uses
+that compatibility path for unmined spends when no optional verifier is
+selected. For historical or height-specific input verification, pass the
+applicable flags instead of relying on compatibility defaults.
 
 `OP_NUM2BIN` sizes above the node's signed 32-bit limit are invalid. There is
 no default local allocation cap. Callers evaluating untrusted scripts can pass
@@ -383,8 +485,8 @@ than that the script is invalid.
   `x-bsv-payment-known-txids` response header on its 402 challenge. The value is
   a comma-separated list of 64-character hexadecimal transaction IDs the
   recipient already possesses and has validated. `AuthFetch` passes at most
-  256 unique lowercase IDs to the wallet's `createAction` options, including
-  when payment requirements change and a new transaction is created. This
+  256 unique lowercase IDs to the wallet's prepared `createAction` options.
+  Changed payment requirements stop retries and require reconciliation. This
   lets compatible wallets omit known ancestors from payment BEEF. Whitespace,
   duplicates, and malformed entries are ignored; an absent or invalid-only
   header preserves existing payment behavior. Browser services must expose
@@ -831,7 +933,7 @@ For questions, bug reports, or feature requests, please open an issue on GitHub 
 
 ## License
 
-TS Stack first-party material is under the [Open BSV License Version 6](./LICENSE.txt).
+TS Stack first-party material is under the [Apache License 2.0](./LICENSE).
 Incorporated material remains under the separate terms identified in
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md), with complete texts in
 [LICENSES/](./LICENSES/). Keep all three payloads with source and binary distributions.
@@ -884,6 +986,18 @@ nonce and its optional fourth argument is the peer nonce, allowing adapters to
 bind application approval to the exact validated exchange; existing two-argument
 callbacks remain compatible. Apply the requested certificate policy and
 explicit application authorization before performing protected work.
+
+When a peer's `initialResponse` requests certificates, `Peer` answers after it
+has validated the peer's certificates and run these listeners, so a listener
+that throws prevents that disclosure. Until the answer has been sent or has
+ended without one, `toPeer` on that session waits, at most 30 seconds. While
+the session's certificates-received listeners run, its sends are not held, as
+before, so a listener can send without waiting for the answer that follows it;
+such a message precedes the answer. When the wallet holds
+no requested certificate, nothing is sent unless the `Peer` options or the
+`AuthFetch` options set `sendEmptyCertificateResponses: true`. Enable it only
+for servers that accept an empty answer: `@bsv/auth-express-middleware` replies
+400 `ERR_CERTIFICATES_REQUIRED`.
 
 Custom `AsyncSessionManager` implementations must retain the complete
 `PeerSession`, including the optional local `certificatePolicy` and
@@ -1117,7 +1231,7 @@ performance improvement.
 
 ## Pre-construction wallet reviews
 
-The 3.3.0 candidate accepts a storage pre-construction double-spend review through
+The SDK accepts a storage pre-construction double-spend review through
 `HTTPWalletJSON` only for `createAction` with explicit inputs. It requires one
 empty attempted-TXID result, no constructed-action fields, and complete competing
 transactions that spend those requested outpoints. Malformed, unrelated and

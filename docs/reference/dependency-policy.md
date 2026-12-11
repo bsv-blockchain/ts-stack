@@ -222,24 +222,104 @@ provenance-verified adapter before adding BiDi tests. This removal makes no
 claim to qualify BiDi. Retire it once the compatible official dependency graph
 passes provenance, the full audit and the unchanged browser contract.
 
-## Temporary Metro watcher dependency repair
+## Retired Metro watcher dependency repair
 
-Metro-file-map 0.87.1 uses only micromatch.some(), whose matcher is already
-Picomatch 2.3.2. The exact-version paired source/distribution patch calls that
-same loop directly, declares the same exact Picomatch dependency and removes
-only the scoped micromatch dependency and its now-unused braces closure.
-The reviewed [braces advisory](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)
-lists no patched release; the [upstream proposal](https://github.com/micromatch/braces/pull/72)
-is still unreleased. No advisory exclusion or audit threshold change is added.
+Metro-file-map 0.87.1 reached the braces package through micromatch, affected by
+[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm). A
+temporary exact-version patch, package extension and scoped removal replaced
+that path. Metro-file-map 0.87.2 and later match watched files without
+micromatch, so Metro 0.87.3 removes the path upstream and the repair is retired.
+The mobile platform gate now fails if metro-file-map declares micromatch or
+braces again, before its packed Metro/Hermes compilation, source-map and
+bundle budget checks.
 
-The existing mobile platform gate checks 1,120 watcher results frozen from the
-unmodified published implementation, event/stat/path contracts, and absence of
-the removed matcher packages before its packed Metro/Hermes compilation,
-source-map/composition and unchanged bundle budgets. The dated override registry
-owns the patch, exact package extension and scoped removal as one repair. Remove
-all three together when an official compatible release removes the affected
-path and the full compatibility, frozen graph, audit and platform checks pass.
-This build-tool repair does not change published wallet APIs or package versions.
+The exact `metro-file-map@0.87.1` patch key also stopped every Dependabot
+update of Metro with `ERR_PNPM_UNUSED_PATCH`, because pnpm rejects a patch key
+that no longer matches an installed version. Key a patch by package name in
+`patchedDependencies`, and keep `ignorePatchFailures: false`, so that a version
+update keeps the patch and a patch that no longer applies fails the install.
+
+## Retired Engine.IO substitution and December 1 audit remediation
+
+The workspace selector `engine.io@<6.6.10` matched the `socket.io` range
+`~6.6.0` and replaced it with the exact 6.6.10 release. That release is
+affected by [GHSA-v775-f652-7rv6](https://github.com/advisories/GHSA-v775-f652-7rv6),
+and the substitution stopped the frozen graph from taking a later patch. Its
+removal condition was met, so the selector, its exception and its registry row
+are retired together. The unmodified `socket.io` 4.8.3 range now resolves
+`engine.io` 6.6.13 in the workspace and the Message Box server. The reviewed
+[6.6.11](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.11),
+[6.6.12](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.12) and
+[6.6.13](https://github.com/socketio/socket.io/releases/tag/engine.io%406.6.13)
+releases contain fixes only and keep the server API that AuthSocket consumes.
+Release 6.6.13 moves its own `ws` dependency to 8.23.1 for
+[GHSA-37g9-w4hg-h9qr](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr);
+other `ws` consumers keep their resolution.
+
+The same change selects two more patched releases within existing ranges.
+`cross-spawn` 7.1.2 replaces 7.0.6 for the critical
+[GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) in the
+workspace and in the Message Box, both UHRP, WAB and WebRTPay relay locks. Its
+[changelog](https://github.com/moxystudio/node-cross-spawn/blob/master/CHANGELOG.md)
+limits the 7.1 changes to Windows batch-file handling; dependencies and the
+Node engine range are the same. `react-router` 8.5.3 replaces 8.4.0 in the
+documentation site for
+[GHSA-2rq8-3rm6-2w8f](https://github.com/advisories/GHSA-2rq8-3rm6-2w8f) and
+[GHSA-qhgm-jj2j-75wj](https://github.com/advisories/GHSA-qhgm-jj2j-75wj), and
+the site manifest floor moves to `^8.5.3`. The reviewed
+[changelog](https://github.com/remix-run/react-router/blob/main/CHANGELOG.md#v853)
+lists router fixes and stricter path and session validation for 8.5.1 to
+8.5.3; the site build and its built-link check pass. Its peer and Node
+requirements fit the existing toolchain; the two new type peers are optional
+and already present. `cross-spawn` 7.1.2 was two days old at review; release age is an
+advisory reminder and the provenance policy accepted the install. No public
+npm package changes, and this source change does not release packages or
+deploy service images.
+
+## December 2 ws and tar advisory repair
+
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+affects `ws` releases below 7.5.14 and 8.0.0 to 8.22.2. The workspace lock
+selects `ws` 7.5.14 under Metro and 8.23.1 for the WebRTPay, wallet relay and
+wallet-toolbox importers, Puppeteer and jsdom, all within their declared
+ranges. `socket.io-adapter` 2.5.9 declares `ws` `^8.23.0`, so the workspace
+and Message Box take it in place of 2.5.8. Six infrastructure locks select
+`ws` 8.23.1. Message Box also takes `websocket-driver` 0.8.3 for the critical
+[GHSA-c4gv-fww2-jp3r](https://github.com/advisories/GHSA-c4gv-fww2-jp3r),
+[GHSA-v36f-rjg3-3v46](https://github.com/advisories/GHSA-v36f-rjg3-3v46) and
+[GHSA-9g4r-f5gq-qjrr](https://github.com/advisories/GHSA-9g4r-f5gq-qjrr).
+
+Two paths have no compatible upstream release:
+
+- `engine.io-client` 6.6.8, its newest release, constrains `ws` to `~8.21.0`.
+  The workspace selector `engine.io-client>ws` and the Message Box override
+  `engine.io-client: { ws }` select 8.23.1, the release that `engine.io`
+  6.6.13 already uses. The `ws` 8 client API is unchanged. Exception:
+  `engine-io-client-ws-advisory-override`. Remove the selector when
+  `engine.io-client` declares a range that admits `ws` 8.23.0 or newer.
+- `sqlite3` 6.0.1 and `node-gyp` 12 and 13 constrain `tar` to `^7`. The
+  [GHSA-mhqm-9wj8-w7r4](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4)
+  symlink-escape family and the related PAX parser advisories are fixed only
+  in `tar` 8. A parent-scoped `tar` 8.0.2 selector was rehearsed and
+  withdrawn: `node-gyp` downloads Node headers through the `tar` 7 stream
+  API, which `tar` 8 removes (`TypeError: extract needs input or file`), so
+  the WAB `better-sqlite3` build failed. The repair removes `sqlite3`, the
+  only package that brought `tar` and `node-gyp` into either graph. The
+  private wallet-toolbox examples package listed it as an unused development
+  dependency. WAB used it only as the knex client for development and tests;
+  those now use `better-sqlite3`, which WAB already installs through
+  `@bsv/wallet-toolbox`, and the WAB image rebuilds only that binding. A WAB
+  deployment that sets `DB_CLIENT=sqlite3` must set `better-sqlite3`;
+  production deployments use `mysql2`.
+
+No public npm package changes.
+
+Moderate and low findings remain in both graphs and do not fail the
+high-severity gate. The `minimatch` and `glob` findings in the Jest, Stryker
+and Swagger tooling graphs have no patched release inside the declared
+ranges. The `qs@<6.16.0` substitution selects 6.16.0, which is affected by the
+moderate [GHSA-6pq8-jhm2-2vcw](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw);
+its floor needs a separate review.
 
 ## Temporary standalone service watcher repair
 
@@ -353,7 +433,7 @@ retains the middleware API used here; Node and Express peer requirements fit the
 existing toolchain. Only that importer reference is added to the generated lock.
 No package resolution, production route, runtime dependency or wallet graph changes.
 
-The combined workspace and standalone registries carry 30 audited dependency overrides, including:
+The combined workspace and standalone registries carry 32 audited dependency overrides, including:
 
 - Jest 30.4.2 still constrains parts of its reporting and coverage graph to
   minimatch releases with older `brace-expansion` ranges. The follow-up
@@ -362,10 +442,6 @@ The combined workspace and standalone registries carry 30 audited dependency ove
   and existing standalone substitutions select 5.0.12 until every supported
   path resolves it natively. The release preserves the existing module exports,
   types and Node engine range.
-- `socket.io` in `@bsv/authsocket` still admits `engine.io` releases below
-  6.6.10. The workspace now retains upstream's explicit first-patched-release
-  substitution, matching this branch's already-selected 6.6.10 resolution.
-  Its existing public API and tested consumer behavior remain unchanged.
 - Express/body-parser, Superagent, and Stryker's `typed-rest-client@2.3.1` can
   retain vulnerable `qs` releases. A version-bounded substitution selects
   6.16.0, the first release that also fixes the bracket/comma array-limit bypass
@@ -395,17 +471,15 @@ changed, stale, unowned, or upstream-unlinked override. Elapsed review dates
 produce maintenance reminders in source CI and fail the separate weekly
 maintenance audit (`node scripts/repository-health.mjs --maintenance`).
 
-The 2026-10-01 review rechecked all 25 selectors against the frozen graph.
-Jest, Stryker, and socket.io still admit the vulnerable `brace-expansion` and
-`engine.io` ranges, so those two substitutions stay. The earlier findings still
-hold for the rest: the supported graphs select exact `gaxios@7.1.3`, admit
-`uuid@9`, and pin `qs@6.15.1` without their registered substitutions, while the
-current frontmatter plugin still requests TOML 3.x. New upstream majors can
-remove some legacy paths only through a coordinated Stryker or Google Cloud
-migration. Metro 0.87.1 replaced its `image-size` dependency with an in-tree
-parser, so the former Metro-scoped substitution was retired; the mobile
-platform contract verifies that boundary. The method, result, count, and next
-rehearsal are enforced in
+The 2026-10-02 reconciliation retains 26 selectors from the reviewed main
+updates, including the Mermaid/chevrotain `lodash-es` remediation and the
+Yamux-scoped stream-interface compatibility substitution. It preserves the
+qualified `brace-expansion` 5.0.12 workspace and standalone floor for
+GHSA-q2hr-2g5m-vwhr; Jest and Stryker still admit vulnerable earlier ranges.
+The `engine.io` substitution remains. Metro 0.87.1 replaced its `image-size`
+dependency with an in-tree parser, so the former Metro-scoped substitution
+was retired; the mobile platform contract verifies that boundary. The method,
+result, count and next rehearsal are enforced in
 `governance/dependency-release-policy.json`.
 
 The independently locked OpenAPI generator also carries a narrow Redocly
