@@ -1,3 +1,4 @@
+import { Monitor } from '../../Monitor'
 import { TaskArcadeSSE } from '../TaskArcSSE'
 import { ArcSSEEvent } from '../../../services/providers/ArcSSEClient'
 import { EntityProvenTx } from '../../../storage/schema/entities'
@@ -134,6 +135,8 @@ function makeMonitor(
     logEvent: jest.fn().mockResolvedValue(undefined),
     callOnTransactionStatusChanged: jest.fn(),
     callOnTransactionDisputed: jest.fn(),
+    reportDisputedReq: Monitor.prototype.reportDisputedReq,
+    reportFailedDescendants: Monitor.prototype.reportFailedDescendants,
     callOnProvenTransaction: jest.fn()
   }
 }
@@ -377,6 +380,11 @@ describe('TaskArcadeSSE', () => {
       expect(log).toContain('=> doubleSpend')
       expect(monitor.storage.sp.updateTransactionsStatus).toHaveBeenCalledWith([1], 'failed', undefined)
       expect(monitor.storage.sp.updateOutput).toHaveBeenCalledWith(9, { spendable: false }, undefined)
+      // An orphan status does not prove that another transaction spent an input.
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(1)
+      expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'missingInputs', source: 'arcSSE', competingTxs: [] })
+      )
     })
 
     test('REJECTED records the event without releasing wallet inputs', async () => {

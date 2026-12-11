@@ -1648,40 +1648,77 @@ export class Wallet implements WalletInterface, ProtoWallet {
   }
 
   /**
-   * Returns why failed actions of this wallet were rejected by the network, from durable storage.
+   * The terminally rejected transactions of this wallet, newest first, with the
+   * reason for each rejection.
    *
-   * Use it after a restart to warn the user of a double spend or another terminal rejection
-   * that arrived while the application did not listen to the Monitor `onTransactionDisputed` callback.
+   * Use it at startup to warn the user of a double spend that the monitor
+   * recorded while the application was not open. The `onTransactionDisputed`
+   * monitor callback delivers the same data when the verdict arrives.
    *
-   * The reason and the competing transaction ids are complete for verdicts that the Monitor
-   * recorded from an Arcade status event or from its status poll. For a rejection recorded at
-   * broadcast time, the result has the reason from the request status and no competing transaction ids.
+   * The method pages over the failed actions of the wallet from the newest to
+   * the oldest. A failed action with no terminally rejected broadcast request,
+   * for example one that the user aborted, gives no dispute, so a page can hold
+   * fewer disputes than `limit`. To read every dispute, add `limit` to `offset`
+   * until `offset` reaches `totalFailedActions`.
    *
-   * Pages over `listFailedActions`. A failed action with no rejected broadcast request
-   * (for example an aborted action) yields no dispute, so a page can hold fewer disputes than `limit`.
+   * The reason and the competing transaction ids are complete for verdicts that
+   * the monitor recorded from an Arcade status event or from its status poll.
+   * For a rejection recorded at broadcast time, the result has the reason from
+   * the request status and no competing transaction ids.
+   *
+   * A transaction leaves this list when the monitor restores it.
    *
    * @param args.limit Number of failed actions to examine. Defaults to 100. Maximum 1000.
-   * @param args.offset Number of failed actions to skip. Defaults to 0.
-   * @returns the disputes of the examined page, and the total number of failed actions.
+   * @param args.offset Number of the newest failed actions to skip. Defaults to 0.
+   * @returns the disputes of the examined page, newest first, and the total number of failed actions.
    */
   async listTransactionDisputes(
     args: { limit?: number; offset?: number } = {}
   ): Promise<{ disputes: TransactionDispute[]; totalFailedActions: number }> {
-    const limit = Math.min(1000, Math.max(1, Math.floor(args.limit ?? 100)))
-    const offset = Math.max(0, Math.floor(args.offset ?? 0))
-    const failed = await this.listFailedActions({ labels: [], limit, offset })
-    const txids = failed.actions.map(action => action.txid).filter(txid => typeof txid === 'string' && txid !== '')
-    if (txids.length === 0) return { disputes: [], totalFailedActions: failed.totalActions }
-    const reqs = await this.storage.findProvenTxReqs({ partial: {}, txids })
-    const byTxid = new Map(reqs.map(req => [req.txid, req]))
+    const limit = disputePageArg('limit', args.limit, 100, 1, 1000)
+    const offset = disputePageArg('offset', args.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+    // listFailedActions returns the oldest action first. Count the actions,
+    // then read the page that ends `offset` actions before the newest one.
+    const totalFailedActions = (await this.listFailedActions({ labels: [], limit: 1, offset: 0 })).totalActions
+    const end = totalFailedActions - offset
+    if (end <= 0) return { disputes: [], totalFailedActions }
+    const start = Math.max(0, end - limit)
+    const failed = await this.listFailedActions({ labels: [], limit: end - start, offset: start })
+    const txids = failed.actions
+      .map(action => action.txid)
+      .filter(txid => typeof txid === 'string' && txid !== '')
+      .reverse()
+    if (txids.length === 0) return { disputes: [], totalFailedActions }
+    // A remote storage limits the size of one list answer, and its default is
+    // smaller than its maximum. Read the requests in small explicit pages.
+    const byTxid = new Map<string, { txid: string; status: string; history?: unknown }>()
+    for (let i = 0; i < txids.length; i += DISPUTE_REQ_PAGE) {
+      const page = txids.slice(i, i + DISPUTE_REQ_PAGE)
+      const reqs = await this.storage.findProvenTxReqs({
+        partial: {},
+        txids: page,
+        paged: { limit: page.length, offset: 0 }
+      })
+      for (const req of reqs) byTxid.set(req.txid, req)
+    }
     const disputes: TransactionDispute[] = []
     for (const txid of txids) {
       const req = byTxid.get(txid)
       const dispute = req == null ? undefined : transactionDisputeFromReq(req)
       if (dispute != null) disputes.push(dispute)
     }
-    return { disputes, totalFailedActions: failed.totalActions }
+    return { disputes, totalFailedActions }
   }
+}
+
+/** Requests read in one storage call by `listTransactionDisputes`. Below the list limit of every storage profile. */
+const DISPUTE_REQ_PAGE = 100
+
+/** A whole number page argument of `listTransactionDisputes`, within its range. */
+function disputePageArg(name: string, value: number | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined) return fallback
+  if (!Number.isFinite(value)) throw new WERR_INVALID_PARAMETER(name, 'a finite number')
+  return Math.min(max, Math.max(min, Math.floor(value)))
 }
 
 export interface PendingStorageInput {

@@ -1,4 +1,5 @@
 import { Monitor } from '../Monitor'
+import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxReq'
 import { TransactionDispute } from '../../sdk/types'
 import {
   LOCAL_PARENT_FAILED,
@@ -241,5 +242,140 @@ describe('Monitor.callOnTransactionDisputed', () => {
     monitor.callOnTransactionDisputed(dispute)
     await new Promise(resolve => setImmediate(resolve))
     expect(monitor.logEvent).toHaveBeenCalledWith('error1', expect.stringContaining('onTransactionDisputed'))
+  })
+})
+
+describe('transactionDisputeFromReq and the life of a request', () => {
+  const ORPHAN = { what: 'arcSSETerminalRejection', arcStatus: 'SEEN_IN_ORPHAN_MEMPOOL', inputConflict: true }
+
+  test.each([
+    ['an orphan mempool status', ORPHAN],
+    ['a missing inputs code', { what: 'arcSSETerminalRejection', statusCode: 462, extraInfo: 'missing inputs' }],
+    ['a poll verdict with no evidence', { what: 'proactiveTerminalReconciliation', inputConflict: true }]
+  ])('reports missingInputs, not doubleSpend, for %s', (_name, note) => {
+    expect(transactionDisputeFromReq(req('doubleSpend', [note]))).toMatchObject({
+      reason: 'missingInputs',
+      competingTxs: []
+    })
+  })
+
+  test.each([
+    ['status code 466', { what: 'arcSSETerminalRejection', statusCode: 466 }],
+    ['a competing txid', { what: 'proactiveTerminalReconciliation', competingTxs: WINNER }],
+    ['the DOUBLE_SPEND_ATTEMPTED status', { what: 'arcSSETerminalRejection', arcStatus: 'DOUBLE_SPEND_ATTEMPTED' }],
+    ['a poll status', { what: 'proactiveTerminalReconciliation', providerStatus: 'DOUBLE_SPEND_ATTEMPTED' }],
+    ['the rejection text', { what: 'arcSSETerminalRejection', extraInfo: `utxo already spent by tx ${WINNER}` }]
+  ])('reports doubleSpend when the evidence is %s', (_name, note) => {
+    expect(transactionDisputeFromReq(req('doubleSpend', [note]))).toMatchObject({ reason: 'doubleSpend' })
+  })
+
+  test('ignores a terminal note from a rejection that the monitor later cleared', () => {
+    // The real request entity writes the status notes and sets the note order.
+    const entity = new EntityProvenTxReq({
+      created_at: new Date(),
+      updated_at: new Date(),
+      provenTxReqId: 1,
+      txid: TXID,
+      status: 'unmined',
+      attempts: 0,
+      notified: false,
+      history: '{}',
+      notify: '{}',
+      rawTx: [1]
+    })
+    entity.status = 'doubleSpend'
+    entity.addHistoryNote({
+      when: '2026-12-01T10:00:00.000Z',
+      what: 'arcSSETerminalRejection',
+      statusCode: 466,
+      competingTxs: WINNER
+    })
+    const first = { txid: TXID, status: entity.status, history: JSON.stringify(entity.history) }
+    expect(transactionDisputeFromReq(first)).toMatchObject({ reason: 'doubleSpend', competingTxs: [WINNER] })
+
+    // TaskReviewDoubleSpends moves the request to review; TaskUnFail rejects the proof.
+    entity.status = 'unfail'
+    entity.status = 'invalid'
+    entity.addHistoryNote({ what: 'unfailProofRejected' }, true)
+
+    expect(
+      transactionDisputeFromReq({ txid: TXID, status: entity.status, history: JSON.stringify(entity.history) })
+    ).toEqual({ txid: TXID, reason: 'invalid', source: 'storage', competingTxs: [] })
+  })
+
+  test('ignores a stale note when the review status was set without a status note', () => {
+    const history = {
+      notes: [
+        { when: '2026-12-01T10:00:00.000Z', what: 'arcSSETerminalRejection', statusCode: 466, competingTxs: WINNER },
+        { when: '2026-12-02T10:00:00.000Z', what: 'status', status_was: 'unfail', status_now: 'invalid' },
+        { when: '2026-12-02T10:00:00.000Z', what: 'unfailProofRejected' }
+      ]
+    }
+    expect(transactionDisputeFromReq({ txid: TXID, status: 'invalid', history })).toEqual({
+      txid: TXID,
+      reason: 'invalid',
+      source: 'storage',
+      competingTxs: []
+    })
+  })
+
+  test('uses the terminal note of a rejection that arrives while the request is under review', () => {
+    // The entity writes the status note after the task made the terminal note.
+    const history = {
+      notes: [
+        { when: '2026-12-01T10:00:00.000Z', what: 'arcSSETerminalRejection', statusCode: 461 },
+        { when: '2026-12-02T10:00:00.000Z', what: 'status', status_was: 'doubleSpend', status_now: 'unfail' },
+        { when: '2026-12-03T10:00:00.000Z', what: 'arcSSETerminalRejection', statusCode: 466, competingTxs: WINNER },
+        { when: '2026-12-03T10:00:00.250Z', what: 'status', status_was: 'unfail', status_now: 'doubleSpend' }
+      ]
+    }
+    expect(transactionDisputeFromReq({ txid: TXID, status: 'doubleSpend', history })).toMatchObject({
+      reason: 'doubleSpend',
+      statusCode: 466,
+      competingTxs: [WINNER]
+    })
+  })
+
+  test('reports doubleSpend for the UTXO_SPENT text without a status code', () => {
+    expect(
+      transactionDisputeFromReq(req('doubleSpend', [{ what: 'arcSSETerminalRejection', extraInfo: 'UTXO_SPENT (70)' }]))
+    ).toMatchObject({ reason: 'doubleSpend' })
+  })
+
+  test('uses a terminal note written after the request left an earlier rejection', () => {
+    const history = {
+      notes: [
+        { when: '2026-12-01T10:00:00.000Z', what: 'arcSSETerminalRejection', statusCode: 461 },
+        { when: '2026-12-02T10:00:00.000Z', what: 'status', status_was: 'unfail', status_now: 'unmined' },
+        { when: '2026-12-03T10:00:00.000Z', what: 'arcSSETerminalRejection', statusCode: 466, competingTxs: WINNER }
+      ]
+    }
+    expect(transactionDisputeFromReq({ txid: TXID, status: 'doubleSpend', history })).toMatchObject({
+      reason: 'doubleSpend',
+      statusCode: 466,
+      when: '2026-12-03T10:00:00.000Z'
+    })
+  })
+
+  test.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])(
+    'does not take a note named %s as a terminal note',
+    what => {
+      expect(transactionDisputeFromReq(req('invalid', [{ what }]))).toEqual({
+        txid: TXID,
+        reason: 'invalid',
+        source: 'storage',
+        competingTxs: []
+      })
+    }
+  )
+
+  test('reads the failed parent from the reconcile verdict note itself', () => {
+    expect(
+      transactionDisputeFromReq(
+        req('invalid', [
+          { what: 'proactiveTerminalReconciliation', providerStatus: LOCAL_PARENT_FAILED, parentTxids: PARENT }
+        ])
+      )
+    ).toEqual({ txid: TXID, reason: 'ancestorFailed', source: 'reconcile', competingTxs: [], ancestorTxid: PARENT })
   })
 })

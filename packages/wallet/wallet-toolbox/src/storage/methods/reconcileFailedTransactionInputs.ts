@@ -6,11 +6,33 @@ import { EntityProvenTxReq } from '../schema/entities'
 import { ProvenTxReqNonTerminalStatus } from '../../sdk/types'
 import { TableOutput, TableProvenTxReq } from '../schema/tables'
 import { verifyId } from '../../utility/utilityHelpers'
+import { isTxidHex } from '../../utility/competingTxids'
+import {
+  FAILED_PARENT_CASCADE_NOTE,
+  FAILED_PARENT_QUARANTINE_NOTE,
+  PROVIDER_TERMINAL_NOTES
+} from '../../utility/terminalReqNotes'
 import {
   classifyOutputUtxo,
   mapWithConcurrency,
   UTXO_PROVIDER_MAX_CONCURRENCY
 } from '../../services/classifyOutputUtxo'
+
+/**
+ * The durable state of a request directly after its terminal write: enough to
+ * describe the rejection to an application without a second storage read.
+ */
+export interface FailedReqSnapshot {
+  txid: string
+  status: string
+  /** The request history as JSON text, as written. */
+  history: string
+}
+
+/** Copy the durable state of a request that was just written as terminal. */
+export function failedReqSnapshot(req: EntityProvenTxReq): FailedReqSnapshot {
+  return { txid: req.txid, status: req.status, history: JSON.stringify(req.history) }
+}
 
 export interface FailedInputReconciliationResult {
   checked: number
@@ -171,19 +193,25 @@ export async function quarantineReqInputsFromFailedParents(
  * becomes `invalid`, its transaction `failed` (which releases its inputs),
  * and only the inputs it took from a failed parent stay quarantined.
  *
+ * `failed`, when supplied, receives the written state of each descendant. The
+ * writes belong to the caller's storage transaction: read `failed` only after
+ * that transaction commits.
+ *
  * @returns the txids of the descendants failed here, in the order failed.
  */
 export async function failPendingDescendants(
   terminalTxids: string[],
   storage: StorageProvider,
-  trx?: sdk.TrxToken
+  trx?: sdk.TrxToken,
+  failed?: FailedReqSnapshot[]
 ): Promise<string[]> {
   const pending = await storage.findProvenTxReqs({ partial: {}, status: ProvenTxReqNonTerminalStatus, trx })
   const descendants = findPendingDescendants(terminalTxids, pending)
   // Descendants fail one at a time, in order, inside the caller's storage transaction.
   await descendants.reduce<Promise<void>>(async (previous, descendant) => {
     await previous
-    await failDescendant(descendant, storage, trx)
+    const written = await failDescendant(descendant, storage, trx)
+    failed?.push(written)
   }, Promise.resolve())
   return descendants.map(({ reqApi }) => reqApi.txid)
 }
@@ -194,35 +222,43 @@ export async function pendingDescendantTxids(terminalTxids: string[], storage: S
   return findPendingDescendants(terminalTxids, pending).map(({ reqApi }) => reqApi.txid)
 }
 
-/** Reconcile only originally captured descendants, under each profile's original epoch. */
+/**
+ * Reconcile only originally captured descendants, under each profile's original epoch.
+ *
+ * Each descendant commits on its own. `failed`, when supplied, receives the
+ * written state of each descendant as its write commits, so the entries stay
+ * valid when a later step throws.
+ */
 export async function failCapturedPendingDescendants(
   terminalTxids: string[],
   storage: StorageProvider,
-  writes: StorageReqWrite
+  writes: StorageReqWrite,
+  failed?: FailedReqSnapshot[]
 ): Promise<string[]> {
   writes.assertProvider(storage)
   const pending = await storage.findProvenTxReqs({ partial: {}, status: ProvenTxReqNonTerminalStatus })
-  const failed: string[] = []
+  const failedTxids: string[] = []
   for (const { reqApi, parentTxids } of findPendingDescendants(terminalTxids, pending)) {
     if (!writes.hasRequest(reqApi.txid)) continue
     const req = new EntityProvenTxReq(reqApi)
-    let applied = false
+    let written: FailedReqSnapshot | undefined
     const recorded = await writes.request(req, current => {
       if (!ProvenTxReqNonTerminalStatus.includes(current.status)) return Promise.resolve(false)
       current.status = 'invalid'
       current.addHistoryNote({
         when: new Date().toISOString(),
-        what: 'failedParentCascade',
+        what: FAILED_PARENT_CASCADE_NOTE,
         parentTxids: parentTxids.join(',')
       })
-      applied = true
+      written = failedReqSnapshot(current)
       return Promise.resolve()
     })
-    if (!recorded || !applied) continue
+    if (!recorded || written == null) continue
+    failed?.push(written)
     await applyCapturedTerminalFailure(req, storage, writes, false, parentTxids)
-    failed.push(req.txid)
+    failedTxids.push(req.txid)
   }
-  return failed
+  return failedTxids
 }
 
 interface PendingDescendant {
@@ -269,15 +305,16 @@ async function failDescendant(
   { reqApi, parentTxids }: PendingDescendant,
   storage: StorageProvider,
   trx?: sdk.TrxToken
-): Promise<void> {
+): Promise<FailedReqSnapshot> {
   const req = new EntityProvenTxReq(reqApi)
   req.status = 'invalid'
   req.addHistoryNote({
     when: new Date().toISOString(),
-    what: 'failedParentCascade',
+    what: FAILED_PARENT_CASCADE_NOTE,
     parentTxids: parentTxids.join(',')
   })
   await req.updateStorageDynamicProperties(storage, trx)
+  const written = failedReqSnapshot(req)
   let transactionIds = req.notify.transactionIds ?? []
   if (transactionIds.length === 0) {
     transactionIds = (await storage.findTransactions({ partial: { txid: req.txid }, noRawTx: true, trx })).map(
@@ -291,6 +328,7 @@ async function failDescendant(
     await storage.updateTransactionStatus('failed', transactionId, undefined, undefined, trx)
   }, Promise.resolve())
   await quarantineReqInputsFromFailedParents(req, parentTxids, storage, trx)
+  return written
 }
 
 /**
@@ -416,13 +454,7 @@ async function recordedTerminalInputs(
 ): Promise<LocalInput[]> {
   if (!['invalid', 'doubleSpend'].includes(req.status)) return []
   const notes = req.history.notes ?? []
-  if (
-    notes.some(
-      note =>
-        ['arcSSETerminalRejection', 'proactiveTerminalReconciliation'].includes(note.what ?? '') &&
-        note.inputConflict === true
-    )
-  ) {
+  if (notes.some(note => PROVIDER_TERMINAL_NOTES.includes(note.what ?? '') && note.inputConflict === true)) {
     return await findLocalInputs(req, storage, trx, userId)
   }
   const spent = new Set<string>()
@@ -430,8 +462,8 @@ async function recordedTerminalInputs(
   for (const note of notes) {
     if (note.what === 'markStaleInputsAsSpent' && typeof note.outpoints === 'string')
       for (const point of note.outpoints.split(',')) spent.add(point)
-    if (note.what === 'proactiveFailedParentQuarantine' && typeof note.parentTxids === 'string')
-      for (const txid of note.parentTxids.split(',')) if (/^[a-f0-9]{64}$/.test(txid)) parents.add(txid)
+    if (note.what === FAILED_PARENT_QUARANTINE_NOTE && typeof note.parentTxids === 'string')
+      for (const txid of note.parentTxids.split(',')) if (isTxidHex(txid)) parents.add(txid)
   }
   if (spent.size === 0 && parents.size === 0) return []
   const failed = new Set<string>()

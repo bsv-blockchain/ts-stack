@@ -1,3 +1,4 @@
+import { Monitor } from '../../src/monitor/Monitor'
 import { LockingScript, Script, Transaction } from '@bsv/sdk'
 import { _tu, setLogging } from '../utils/TestUtilsWalletStorage'
 import { StorageProvider, WalletStorageManager } from '../../src/index.all'
@@ -5,7 +6,8 @@ import { TaskArcadeSSE } from '../../src/monitor/tasks/TaskArcSSE'
 import { TaskReconcilePendingTransactions } from '../../src/monitor/tasks/TaskReconcilePendingTransactions'
 import { failPendingDescendants } from '../../src/storage/methods/reconcileFailedTransactionInputs'
 import { transactionDisputeFromReq } from '../../src/monitor/transactionDispute'
-import { specOpFailedActions } from '../../src/sdk/types'
+import { specOpFailedActions, TransactionDispute } from '../../src/sdk/types'
+import { WERR_NOT_ACTIVE } from '../../src/sdk/WERR_errors'
 import { Wallet } from '../../src/Wallet'
 import type { TableOutput, TableTransaction, TableUser } from '../../src/storage/schema/tables'
 
@@ -211,23 +213,75 @@ async function expectChainState(jam: Jam): Promise<void> {
 }
 
 /**
- * The dispute the application is told of, the dispute a later read of storage
- * returns, and the wallet query must name the same reason for R and for C.
+ * Add D, a pending transaction that spends C. With R rejected, C fails because
+ * of R, and D fails because of C: R is not a parent of D.
  */
-async function expectDisputes(jam: Jam, monitor: any, source: 'arcSSE' | 'reconcile'): Promise<void> {
+async function addGrandchild(jam: Jam, reqCreatedAt: Date): Promise<string> {
+  const txD = makeTx([{ txid: jam.txids.C, vout: 1 }], [6000])
+  const D = txD.id('hex')
+  const rowD = (
+    await _tu.insertTestTransaction(jam.storage, jam.user, false, {
+      txid: D,
+      status: 'unproven',
+      rawTx: txD.toBinary(),
+      satoshis: 0
+    })
+  ).tx
+  await jam.storage.insertProvenTxReq({
+    created_at: reqCreatedAt,
+    updated_at: reqCreatedAt,
+    provenTxReqId: 0,
+    txid: D,
+    status: 'unmined',
+    attempts: 0,
+    notified: false,
+    history: '{}',
+    notify: JSON.stringify({ transactionIds: [rowD.transactionId] }),
+    rawTx: txD.toBinary()
+  })
+  return D
+}
+
+/**
+ * The dispute the application is told of, the dispute a later read of storage
+ * returns, and the wallet query must be equal, field for field, for R, for C,
+ * and for a grandchild when the test added one.
+ */
+async function expectDisputes(
+  jam: Jam,
+  monitor: any,
+  source: 'arcSSE' | 'reconcile',
+  grandchild?: string
+): Promise<void> {
   const { R, C, M } = jam.txids
-  const expected = [
-    { txid: R, reason: 'doubleSpend', source, statusCode: 466, competingTxs: [M] },
-    { txid: C, reason: 'ancestorFailed', competingTxs: [], ancestorTxid: R }
-  ]
-  expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(2)
-  for (const dispute of expected) {
-    expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(expect.objectContaining(dispute))
+  const txids = grandchild == null ? [R, C] : [R, C, grandchild]
+  const told: TransactionDispute[] = monitor.callOnTransactionDisputed.mock.calls.map((call: any[]) => call[0])
+  expect(told.map(dispute => dispute.txid)).toEqual(txids)
+
+  expect(told[0]).toMatchObject({ reason: 'doubleSpend', source, statusCode: 466, competingTxs: [M] })
+  // A descendant names the failed transaction that it spends directly.
+  expect(told[1]).toEqual({
+    txid: C,
+    reason: 'ancestorFailed',
+    source: 'storage',
+    competingTxs: [],
+    ancestorTxid: R,
+    when: told[1].when
+  })
+  if (grandchild != null) {
+    expect(told[2]).toEqual({
+      txid: grandchild,
+      reason: 'ancestorFailed',
+      source: 'storage',
+      competingTxs: [],
+      ancestorTxid: C,
+      when: told[2].when
+    })
   }
 
-  const reqs = await jam.manager.findProvenTxReqs({ partial: {}, txids: [R, C] })
-  const stored = [R, C].map(txid => transactionDisputeFromReq(reqs.find(req => req.txid === txid)!))
-  expect(stored).toEqual(expected.map(dispute => expect.objectContaining(dispute)))
+  const reqs = await jam.manager.findProvenTxReqs({ partial: {}, txids })
+  const stored = txids.map(txid => transactionDisputeFromReq(reqs.find(req => req.txid === txid)!))
+  expect(stored).toEqual(told)
 
   const wallet: any = {
     storage: jam.manager,
@@ -246,9 +300,24 @@ async function expectDisputes(jam: Jam, monitor: any, source: 'arcSSE' | 'reconc
       } as any)
   }
   const listed = await Wallet.prototype.listTransactionDisputes.call(wallet)
-  expect(listed.totalFailedActions).toBe(2)
-  expect(listed.disputes).toHaveLength(2)
-  expect(listed.disputes).toEqual(expect.arrayContaining(expected.map(dispute => expect.objectContaining(dispute))))
+  expect(listed.totalFailedActions).toBe(txids.length)
+  // Newest first: the reverse of the order in which the actions were created.
+  expect(listed.disputes).toEqual([...told].reverse())
+}
+
+/**
+ * After R is durably terminal, make the next scan for pending requests fail as
+ * it does when the storage profile is no longer the primary.
+ */
+function failScanAfterTerminal(jam: Jam): void {
+  const original = jam.storage.findProvenTxReqs.bind(jam.storage)
+  jest.spyOn(jam.storage, 'findProvenTxReqs').mockImplementation(async args => {
+    if (args.status != null && args.trx == null) {
+      const r = (await original({ partial: { txid: jam.txids.R } }))[0]
+      if (r.status === 'doubleSpend') throw new WERR_NOT_ACTIVE('profile is not the primary')
+    }
+    return await original(args)
+  })
 }
 
 describe('a REJECTED answer after RECEIVED', () => {
@@ -257,6 +326,7 @@ describe('a REJECTED answer after RECEIVED', () => {
   let jam: Jam | undefined
 
   afterEach(async () => {
+    jest.restoreAllMocks()
     await jam?.storage.destroy()
     jam = undefined
   })
@@ -275,7 +345,9 @@ describe('a REJECTED answer after RECEIVED', () => {
       storage: jam.manager,
       logEvent: jest.fn(async () => {}),
       callOnTransactionStatusChanged: jest.fn(),
-      callOnTransactionDisputed: jest.fn()
+      callOnTransactionDisputed: jest.fn(),
+      reportDisputedReq: Monitor.prototype.reportDisputedReq,
+      reportFailedDescendants: Monitor.prototype.reportFailedDescendants
     }
     const task = new TaskArcadeSSE(monitor)
     await task.asyncSetup()
@@ -322,7 +394,9 @@ describe('a REJECTED answer after RECEIVED', () => {
         }))
       },
       callOnTransactionStatusChanged: jest.fn(),
-      callOnTransactionDisputed: jest.fn()
+      callOnTransactionDisputed: jest.fn(),
+      reportDisputedReq: Monitor.prototype.reportDisputedReq,
+      reportFailedDescendants: Monitor.prototype.reportFailedDescendants
     }
     const task = new TaskReconcilePendingTransactions(monitor, 0, 100, 60, 1)
 
@@ -341,7 +415,9 @@ describe('a REJECTED answer after RECEIVED', () => {
       storage: jam.manager,
       logEvent: jest.fn(async () => {}),
       callOnTransactionStatusChanged: jest.fn(),
-      callOnTransactionDisputed: jest.fn()
+      callOnTransactionDisputed: jest.fn(),
+      reportDisputedReq: Monitor.prototype.reportDisputedReq,
+      reportFailedDescendants: Monitor.prototype.reportFailedDescendants
     }
     const task = new TaskArcadeSSE(monitor)
     await task.asyncSetup()
@@ -382,5 +458,147 @@ describe('a REJECTED answer after RECEIVED', () => {
     expect(await reqStatus(jam, jam.txids.C)).toBe('invalid')
     expect(await txStatus(jam, jam.rows.C)).toBe('completed')
     expect(await reqStatus(jam, unparseable)).toBe('unmined')
+  })
+
+  function sseMonitor(storage: WalletStorageManager): any {
+    return {
+      options: { callbackToken: 'token', EventSourceClass: FakeEventSource },
+      services: { options: { arcadeUrl: 'https://arcade.example' } },
+      storage,
+      logEvent: jest.fn(async () => {}),
+      callOnTransactionStatusChanged: jest.fn(),
+      callOnTransactionDisputed: jest.fn(),
+      reportDisputedReq: Monitor.prototype.reportDisputedReq,
+      reportFailedDescendants: Monitor.prototype.reportFailedDescendants
+    }
+  }
+
+  function reconcileMonitor(jam: Jam, pending: string[]): any {
+    return {
+      storage: jam.manager,
+      services: {
+        getStatusForTxids: jest.fn(async () => ({
+          name: 'Arcade',
+          status: 'success',
+          results: [
+            {
+              txid: jam.txids.R,
+              status: 'unknown',
+              depth: undefined,
+              providerStatus: 'REJECTED',
+              terminal: true,
+              inputConflict: true,
+              statusCode: 466,
+              description: utxoSpent(jam),
+              competingTxs: []
+            },
+            ...pending.map(txid => ({ txid, status: 'unknown', depth: undefined, providerStatus: 'REJECTED' }))
+          ]
+        }))
+      },
+      callOnTransactionStatusChanged: jest.fn(),
+      callOnTransactionDisputed: jest.fn(),
+      reportDisputedReq: Monitor.prototype.reportDisputedReq,
+      reportFailedDescendants: Monitor.prototype.reportFailedDescendants
+    }
+  }
+
+  function emitRejected(jam: Jam): void {
+    FakeEventSource.instances[0].emit('status', {
+      data: JSON.stringify({
+        txid: jam.txids.R,
+        txStatus: 'REJECTED',
+        timestamp: '2026-10-14T17:44:39Z',
+        status: 466,
+        extraInfo: utxoSpent(jam)
+      })
+    })
+  }
+
+  // A Knex storage commits each request on its own (fenced). Other storages,
+  // such as IndexedDB, write the whole rejection in one storage transaction.
+  const WRITE_MODES = [
+    ['fenced writes', true],
+    ['one storage transaction', false]
+  ] as const
+
+  function useWriteMode(jam: Jam, fenced: boolean): void {
+    if (!fenced) jest.spyOn(jam.storage, 'supportsPrimaryWriteFences').mockResolvedValue(false)
+  }
+
+  test.each(WRITE_MODES)('the SSE event reports a grandchild with its direct parent (%s)', async (_name, fenced) => {
+    jam = await seedJam(new Date())
+    useWriteMode(jam, fenced)
+    const D = await addGrandchild(jam, new Date())
+    FakeEventSource.instances = []
+    const monitor = sseMonitor(jam.manager)
+    const task = new TaskArcadeSSE(monitor)
+    await task.asyncSetup()
+
+    emitRejected(jam)
+    await task.runTask()
+
+    expect(await reqStatus(jam, D)).toBe('invalid')
+    await expectDisputes(jam, monitor, 'arcSSE', D)
+  })
+
+  test.each(WRITE_MODES)(
+    'the reconcile poll reports a grandchild with its direct parent (%s)',
+    async (_name, fenced) => {
+      const aged = new Date(Date.now() - 2 * 60 * 60 * 1000)
+      jam = await seedJam(aged)
+      useWriteMode(jam, fenced)
+      const D = await addGrandchild(jam, aged)
+      const monitor = reconcileMonitor(jam, [jam.txids.C, D])
+      const task = new TaskReconcilePendingTransactions(monitor, 0, 100, 60, 1)
+
+      await task.runTask()
+
+      expect(await reqStatus(jam, D)).toBe('invalid')
+      await expectDisputes(jam, monitor, 'reconcile', D)
+    }
+  )
+
+  test('the SSE event reports the dispute once when a step after the terminal write fails', async () => {
+    jam = await seedJam(new Date())
+    expect(await jam.storage.supportsPrimaryWriteFences()).toBe(true)
+    FakeEventSource.instances = []
+    const monitor = sseMonitor(jam.manager)
+    const task = new TaskArcadeSSE(monitor)
+    await task.asyncSetup()
+    failScanAfterTerminal(jam)
+
+    emitRejected(jam)
+    await task.runTask()
+    jest.restoreAllMocks()
+
+    expect(await reqStatus(jam, jam.txids.R)).toBe('doubleSpend')
+    // The cascade did not run: the injected failure stopped the task after the terminal write.
+    expect(await reqStatus(jam, jam.txids.C)).toBe('unmined')
+    expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(1)
+    expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(
+      expect.objectContaining({ txid: jam.txids.R, reason: 'doubleSpend', competingTxs: [jam.txids.M] })
+    )
+
+    // The request is terminal now, so a repeated event reports nothing more.
+    emitRejected(jam)
+    await task.runTask()
+    expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(1)
+  })
+
+  test('the reconcile poll reports the dispute once when a step after the terminal write fails', async () => {
+    jam = await seedJam(new Date(Date.now() - 2 * 60 * 60 * 1000))
+    expect(await jam.storage.supportsPrimaryWriteFences()).toBe(true)
+    const monitor = reconcileMonitor(jam, [jam.txids.C])
+    const task = new TaskReconcilePendingTransactions(monitor, 0, 100, 60, 1)
+    failScanAfterTerminal(jam)
+
+    await task.runTask().catch(() => {})
+    jest.restoreAllMocks()
+
+    expect(await reqStatus(jam, jam.txids.R)).toBe('doubleSpend')
+    expect(await reqStatus(jam, jam.txids.C)).toBe('unmined')
+    const told = monitor.callOnTransactionDisputed.mock.calls.map((call: any[]) => call[0].txid)
+    expect(told.filter((txid: string) => txid === jam!.txids.R)).toEqual([jam.txids.R])
   })
 })

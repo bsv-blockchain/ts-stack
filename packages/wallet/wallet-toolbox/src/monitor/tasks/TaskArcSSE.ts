@@ -4,8 +4,9 @@ import { promiseFromSync, awaitFromSync, awaitVoidFromSync } from '../../utility
 import { WalletError } from '../../sdk/WalletError'
 import { WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { StorageReqWrite } from '../../storage/StorageReqWrite'
-import { ProvenTxReqTerminalStatus, ReqHistoryNote, TransactionDispute } from '../../sdk/types'
-import { competingTxidsFromRejection } from '../transactionDispute'
+import { ProvenTxReqTerminalStatus, ReqHistoryNote } from '../../sdk/types'
+import { competingTxidsFromRejection } from '../../utility/competingTxids'
+import { ARC_SSE_TERMINAL_NOTE } from '../../utility/terminalReqNotes'
 import { EntityProvenTx } from '../../storage/schema/entities'
 import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxReq'
 import { ArcSSEClient, ArcSSEEvent } from '../../services/providers/ArcSSEClient'
@@ -16,7 +17,9 @@ import {
   quarantineReqInputs,
   applyCapturedTerminalFailure,
   failPendingDescendants,
-  failCapturedPendingDescendants
+  failCapturedPendingDescendants,
+  failedReqSnapshot,
+  FailedReqSnapshot
 } from '../../storage/methods/reconcileFailedTransactionInputs'
 import { classifyArcadeRejection, type ArcadeRejectionClassification } from '../../services/providers/arcadeStatus'
 import { safeDiagnostic } from '../../services/chaintracker/chaintracks/util/safeDiagnostic'
@@ -386,20 +389,23 @@ export class TaskArcadeSSE extends WalletMonitorTask {
     writes?: StorageReqWrite
   ): Promise<string> {
     if (writes != null) {
-      let terminal = false
+      let written: FailedReqSnapshot | undefined
       await this.record(req, writes, current => {
         if (current.status === 'completed' || current.provenTxId != null) return false
         current.status = classification.reqStatus
         current.notified = false
         current.addHistoryNote({
           ...note,
-          what: 'arcSSETerminalRejection',
+          what: ARC_SSE_TERMINAL_NOTE,
           reason: classification.reason,
           inputConflict: classification.inputConflict
         })
-        terminal = true
+        written = failedReqSnapshot(current)
       })
-      if (!terminal) return `  req ${req.id} retained advanced proof state\n`
+      if (written == null) return `  req ${req.id} retained advanced proof state\n`
+      // The rejection is durable now. Report it before the steps that follow,
+      // because the request is terminal and no later event or poll reports it.
+      this.monitor.reportDisputedReq(written)
       const provider = await this.storage.runAsStorageProvider(sp => promiseFromSync(() => sp))
       const quarantined = await applyCapturedTerminalFailure(req, provider, writes, classification.inputConflict, [], {
         extraInfo: note.extraInfo
@@ -414,19 +420,26 @@ export class TaskArcadeSSE extends WalletMonitorTask {
             ...(quarantined.staleOutpoints.length ? { outpoints: quarantined.staleOutpoints.join(',') } : {})
           })
         })
-      const descendants = await failCapturedPendingDescendants([req.txid], provider, writes)
-      this.reportDisputes(req.txid, note, classification, descendants)
+      const failed: FailedReqSnapshot[] = []
+      try {
+        await failCapturedPendingDescendants([req.txid], provider, writes, failed)
+      } finally {
+        // Each descendant commits on its own; report those that did.
+        this.monitor.reportFailedDescendants(failed)
+      }
       return `  req ${req.id} => ${req.status}; quarantined ${quarantined.staleConfirmed} local input copy/copies\n`
     }
 
     let quarantined = { checked: 0, staleConfirmed: 0, staleOutpoints: [] as string[] }
     let descendants: string[] = []
+    let written: FailedReqSnapshot | undefined
+    const failed: FailedReqSnapshot[] = []
     await this.storage.runAsStorageProvider(async sp => {
       await sp.transaction(async trx => {
         req.status = classification.reqStatus
         req.addHistoryNote({
           ...note,
-          what: 'arcSSETerminalRejection',
+          what: ARC_SSE_TERMINAL_NOTE,
           reason: classification.reason,
           inputConflict: classification.inputConflict
         })
@@ -444,47 +457,17 @@ export class TaskArcadeSSE extends WalletMonitorTask {
           })
           await req.updateStorageDynamicProperties(sp, trx)
         }
-        descendants = await failPendingDescendants([req.txid], sp, trx)
+        written = failedReqSnapshot(req)
+        descendants = await failPendingDescendants([req.txid], sp, trx, failed)
       })
     })
-    this.reportDisputes(req.txid, note, classification, descendants)
+    // One storage transaction holds all of these writes. Report after it commits.
+    if (written != null) this.monitor.reportDisputedReq(written)
+    this.monitor.reportFailedDescendants(failed)
     return (
       `  req ${req.id} => ${classification.reqStatus}; quarantined ${quarantined.staleConfirmed} local input copy/copies\n` +
       (descendants.length > 0 ? `  failed ${descendants.length} pending descendant(s): ${descendants.join(',')}\n` : '')
     )
-  }
-
-  /**
-   * Tell the application that a transaction, and each pending transaction that
-   * spends it, is terminally rejected.
-   */
-  private reportDisputes(
-    txid: string,
-    note: ArcadeStatusNote,
-    classification: ArcadeRejectionClassification,
-    descendants: string[]
-  ): void {
-    const dispute: TransactionDispute = {
-      txid,
-      reason: classification.reqStatus,
-      source: 'arcSSE',
-      ...(note.statusCode == null ? {} : { statusCode: note.statusCode }),
-      competingTxs: note.competingTxs == null ? [] : note.competingTxs.split(','),
-      ...(note.extraInfo == null ? {} : { detail: note.extraInfo }),
-      when: note.when
-    }
-    this.monitor.callOnTransactionDisputed(dispute)
-    for (const descendant of descendants) {
-      this.monitor.callOnTransactionStatusChanged(descendant, 'REJECTED')
-      this.monitor.callOnTransactionDisputed({
-        txid: descendant,
-        reason: 'ancestorFailed',
-        source: 'arcSSE',
-        competingTxs: [],
-        ancestorTxid: txid,
-        when: note.when
-      })
-    }
   }
 
   /**

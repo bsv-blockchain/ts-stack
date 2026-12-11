@@ -6,7 +6,7 @@ import { promiseFromSync } from '../../utility/promiseFromSync'
  * `GET /events?callbackToken=<token>` endpoint for real-time status updates.
  */
 
-import { normalizeCompetingTxids } from '../../monitor/transactionDispute'
+import { normalizeCompetingTxids } from '../../utility/competingTxids'
 import { containsControlCharacter, safeDiagnostic } from '../chaintracker/chaintracks/util/safeDiagnostic'
 
 const MAX_EVENT_COMPETING_TXIDS_SCANNED = 256

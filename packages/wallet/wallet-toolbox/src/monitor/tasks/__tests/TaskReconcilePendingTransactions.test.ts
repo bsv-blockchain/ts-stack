@@ -1,3 +1,4 @@
+import { Monitor } from '../../Monitor'
 import { Utils } from '@bsv/sdk'
 import { TaskReconcilePendingTransactions } from '../TaskReconcilePendingTransactions'
 
@@ -67,7 +68,9 @@ function makeMonitor(reqs: any[], statusResult: any) {
         getStatusForTxids: jest.fn().mockResolvedValue(statusResult)
       },
       callOnTransactionStatusChanged: jest.fn(),
-      callOnTransactionDisputed: jest.fn()
+      callOnTransactionDisputed: jest.fn(),
+      reportDisputedReq: Monitor.prototype.reportDisputedReq,
+      reportFailedDescendants: Monitor.prototype.reportFailedDescendants
     },
     current,
     findProvenTxReqs,

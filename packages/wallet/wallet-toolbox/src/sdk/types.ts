@@ -138,20 +138,25 @@ export interface ProvenTransactionStatus {
 }
 
 /**
- * Why a transaction is terminally rejected.
+ * Why the network terminally rejected a transaction.
  *
- * - `doubleSpend`: the network reports that another transaction spends one or more of the same inputs.
+ * - `doubleSpend`: the rejection evidence shows that another transaction spent one or more of the same inputs.
+ * - `missingInputs`: the network cannot find one or more inputs. The inputs are spent, or their parent
+ *   transaction is unknown to the network. The evidence does not show which.
  * - `invalid`: the network rejected the transaction for another reason.
  * - `ancestorFailed`: an unconfirmed parent transaction failed, so this transaction cannot confirm.
+ *
+ * The stored request status is `doubleSpend` for `doubleSpend` and `missingInputs`.
  */
-export type TransactionDisputeReason = 'doubleSpend' | 'invalid' | 'ancestorFailed'
+export type TransactionDisputeReason = 'doubleSpend' | 'missingInputs' | 'invalid' | 'ancestorFailed'
 
 /**
  * Where the wallet learned of the rejection.
  *
  * - `arcSSE`: a pushed status event from the broadcast service.
  * - `reconcile`: a status poll by the monitor.
- * - `storage`: the durable request state, with no record of the delivery path.
+ * - `storage`: the durable request state. This includes a transaction that failed because the wallet
+ *   failed its parent, and a rejection with no record of the delivery path.
  */
 export type TransactionDisputeSource = 'arcSSE' | 'reconcile' | 'storage'
 
@@ -160,6 +165,11 @@ export type TransactionDisputeSource = 'arcSSE' | 'reconcile' | 'storage'
  *
  * The Monitor `onTransactionDisputed` callback delivers it when the verdict arrives.
  * `Wallet.listTransactionDisputes` returns the same data from storage.
+ *
+ * A dispute is not final. A later valid proof, or the double spend review of the
+ * monitor, can restore the transaction. No callback withdraws a dispute: the
+ * transaction leaves `Wallet.listTransactionDisputes` when the review starts, and
+ * `onTransactionProven` fires for its txid if a proof arrives.
  */
 export interface TransactionDispute {
   txid: string
@@ -174,7 +184,7 @@ export interface TransactionDispute {
   competingTxs: string[]
   /** The rejection detail from the network. Diagnostic text; do not parse it. */
   detail?: string
-  /** For `ancestorFailed`: a failed parent transaction. */
+  /** For `ancestorFailed`: a failed transaction that this transaction spends directly. */
   ancestorTxid?: string
   /** ISO 8601 time at which the wallet recorded the verdict. */
   when?: string
