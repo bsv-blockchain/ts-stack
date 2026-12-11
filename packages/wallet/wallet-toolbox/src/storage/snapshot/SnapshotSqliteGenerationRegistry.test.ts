@@ -8,6 +8,7 @@ import {
   progress,
   names,
   addSnapshotSqliteSourceIndexes,
+  removeSnapshotSqliteSourceIndexes,
   readPlan,
   validateInstalled
 } from '../schema/snapshotSqliteIndexGeneration'
@@ -171,6 +172,102 @@ test('owned source and auxiliary index additions preserve rows and rebind only t
       })
     })
     expect(await k('tx_labels').orderBy('txLabelId')).toEqual(rows)
+  } finally {
+    await source.destroy()
+  }
+})
+
+test('owned source index removal rebinds exactly one index and rejects unrelated drops', async () => {
+  const { k, source } = fixture()
+  try {
+    await source.migrate('removable-index', 'synthetic-removable-index')
+    await seed(source, 1)
+    const before = await readPlan(k)
+    const rows = await k('tx_labels').orderBy('txLabelId')
+    const definition = 'CREATE INDEX test_source_removable ON tx_labels (label)'
+    await k.transaction(async trx => {
+      await addSnapshotSqliteSourceIndexes(trx, [definition], async () => await trx.raw(definition))
+    })
+    const installed = await readPlan(k)
+    await expect(
+      k.transaction(
+        async trx =>
+          await removeSnapshotSqliteSourceIndexes(trx, [definition], async () => {
+            await trx.raw('DROP INDEX test_source_removable')
+            await trx.raw('DROP INDEX brc38_import_target_txLabels')
+          })
+      )
+    ).rejects.toThrow('unowned schema object')
+    expect((await readPlan(k)).source).toBe(installed.source)
+    await k.transaction(async trx => {
+      await removeSnapshotSqliteSourceIndexes(
+        trx,
+        [definition],
+        async () => await trx.raw('DROP INDEX test_source_removable')
+      )
+      await validateInstalled(trx, await readPlan(trx))
+    })
+    expect((await readPlan(k)).source).toBe(before.source)
+    expect(await k('tx_labels').orderBy('txLabelId')).toEqual(rows)
+  } finally {
+    await source.destroy()
+  }
+})
+
+test('source index removal rejects a non-writer, a bad definition, and a moved generation', async () => {
+  await expect(
+    removeSnapshotSqliteSourceIndexes(
+      { isTransaction: true, client: { config: { client: 'mysql2' } } } as unknown as Knex,
+      ['CREATE INDEX a ON b (c)'],
+      async () => {}
+    )
+  ).rejects.toThrow('SQLite writer transaction')
+
+  const { k, source } = fixture()
+  try {
+    let applied = false
+    await k.transaction(async trx => {
+      await removeSnapshotSqliteSourceIndexes(trx, ['not sql'], async () => {
+        applied = true
+      })
+    })
+    expect(applied).toBe(true)
+    await expect(removeSnapshotSqliteSourceIndexes(k, ['CREATE INDEX a ON b (c)'], async () => {})).rejects.toThrow(
+      'SQLite writer transaction'
+    )
+
+    await source.migrate('removal-guards', 'synthetic-removal-guards')
+    const definition = 'CREATE INDEX test_source_removable ON tx_labels (label)'
+    await k.transaction(async trx => {
+      await expect(removeSnapshotSqliteSourceIndexes(trx, ['CREATE INDEX bad'], async () => {})).rejects.toThrow(
+        'Invalid owned source index removal'
+      )
+      await expect(removeSnapshotSqliteSourceIndexes(trx, [definition, definition], async () => {})).rejects.toThrow(
+        'Duplicate owned source index removal'
+      )
+      await expect(
+        removeSnapshotSqliteSourceIndexes(trx, ['CREATE INDEX not_installed ON tx_labels (label)'], async () => {})
+      ).rejects.toThrow('does not match installed source')
+    })
+    await k.transaction(async trx => {
+      await addSnapshotSqliteSourceIndexes(trx, [definition], async () => {
+        await trx.raw(definition)
+      })
+    })
+    await expect(
+      k.transaction(async trx => await removeSnapshotSqliteSourceIndexes(trx, [definition], async () => {}))
+    ).rejects.toThrow('left an index installed')
+    await expect(
+      k.transaction(async trx => {
+        await removeSnapshotSqliteSourceIndexes(trx, [definition], async () => {
+          await trx.raw('DROP INDEX test_source_removable')
+          await trx(metadata).where({ id: 0 }).update({ source: 'changed-during-removal' })
+        })
+      })
+    ).rejects.toThrow('Source index generation changed during migration')
+    expect(
+      JSON.parse((await readPlan(k)).source).some((row: { name: string }) => row.name === 'test_source_removable')
+    ).toBe(true)
   } finally {
     await source.destroy()
   }
