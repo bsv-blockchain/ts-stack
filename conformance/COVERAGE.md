@@ -61,7 +61,7 @@ Skip breakdown: 180 `parity_class: intended` + 7 `skip: true`. Zero `best-effort
 | getheight | 5 | 5 | 0 | Stub (vector.5 error vacuous) |
 | getheaderforheight | 8 | 8 | 0 | Stub (vector.6 error vacuous) |
 | getnetwork | 5 | 5 | 0 | Stub (vector.2 testnet vacuous) |
-| getversion | 5 | 5 | 0 | Shape-only stub (TODO MISMATCH) |
+| getversion | 7 | 7 | 0 | Shape-only stub for 1-5 (TODO MISMATCH); 6-7 exact BRC-263 assertions |
 | listoutputs | 144 | 144 | 0 | Real harness, empty-wallet results |
 | listactions | 16 | 15 | 1 | Real harness; listactions.14 demoted |
 | listcertificates | 8 | 7 | 1 | Real harness; listcertificates.5 demoted |
