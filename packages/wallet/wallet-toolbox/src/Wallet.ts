@@ -1691,16 +1691,15 @@ export class Wallet implements WalletInterface, ProtoWallet {
     if (txids.length === 0) return { disputes: [], totalFailedActions }
     // A remote storage limits the size of one list answer, and its default is
     // smaller than its maximum. Read the requests in small explicit pages.
-    const byTxid = new Map<string, { txid: string; status: string; history?: unknown }>()
-    for (let i = 0; i < txids.length; i += DISPUTE_REQ_PAGE) {
-      const page = txids.slice(i, i + DISPUTE_REQ_PAGE)
-      const reqs = await this.storage.findProvenTxReqs({
-        partial: {},
-        txids: page,
-        paged: { limit: page.length, offset: 0 }
-      })
-      for (const req of reqs) byTxid.set(req.txid, req)
-    }
+    const pages: string[][] = []
+    for (let i = 0; i < txids.length; i += DISPUTE_REQ_PAGE) pages.push(txids.slice(i, i + DISPUTE_REQ_PAGE))
+    const reqPages = await Promise.all(
+      pages.map(
+        async page =>
+          await this.storage.findProvenTxReqs({ partial: {}, txids: page, paged: { limit: page.length, offset: 0 } })
+      )
+    )
+    const byTxid = new Map(reqPages.flat().map(req => [req.txid, req]))
     const disputes: TransactionDispute[] = []
     for (const txid of txids) {
       const req = byTxid.get(txid)
