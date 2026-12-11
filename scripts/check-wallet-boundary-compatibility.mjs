@@ -138,9 +138,16 @@ try {
     limit: 10
   }
   const observations = []
+  // A legacy string and BRC-263 strings with flags: every client must return each unchanged.
+  // The second is the toolbox with flags 0 and 3; the third has the longest vendor and version.
+  const walletVersions = [
+    { scenario: 'version', version: 'wallet-brc100-1.0.0' },
+    { scenario: 'version-brc263-flags', version: 'bsvwt-1.0.0~J' },
+    { scenario: 'version-brc263-longest', version: 'abcdefghijkl-10.20.30~P' }
+  ]
   const exerciseServer = async ([serverVersion, serverSDK]) => {
     const backend = {
-      getVersion: async () => ({ version: 'wallet-brc100-1.0.0' }),
+      getVersion: async () => ({ version: walletVersions[0].version }),
       listOutputs: async args => {
         if (args.basket === 'p historical balance savings' || args.basket === 'balance savings') {
           return { totalOutputs: 180, outputs: [] }
@@ -151,41 +158,58 @@ try {
         }
       }
     }
-    const wallet = new serverSDK.WalletClient(backend)
-    const server = http.createServer(async (req, res) => {
-      try {
-        assert.equal(req.method, 'POST')
-        const method = req.url.slice(1)
-        assert.ok(['listOutputs', 'getVersion'].includes(method))
-        const chunks = []
-        for await (const chunk of req) chunks.push(chunk)
-        const result = await wallet[method](JSON.parse(Buffer.concat(chunks).toString()))
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify(result))
-      } catch (error) {
-        res.writeHead(400, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ isError: true, message: error.message, code: error.code ?? 1 }))
-      }
-    })
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', resolve)
-    })
+    // One backend, and one HTTP server, per version string.
+    const backends = walletVersions.map(({ version }) => ({
+      ...backend,
+      getVersion: async () => ({ version })
+    }))
+    const servers = []
+    for (const versionBackend of backends) {
+      const wallet = new serverSDK.WalletClient(versionBackend)
+      const server = http.createServer(async (req, res) => {
+        try {
+          assert.equal(req.method, 'POST')
+          const method = req.url.slice(1)
+          assert.ok(['listOutputs', 'getVersion'].includes(method))
+          const chunks = []
+          for await (const chunk of req) chunks.push(chunk)
+          const result = await wallet[method](JSON.parse(Buffer.concat(chunks).toString()))
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify(result))
+        } catch (error) {
+          res.writeHead(400, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ isError: true, message: error.message, code: error.code ?? 1 }))
+        }
+      })
+      servers.push(server)
+    }
+    await Promise.all(
+      servers.map(
+        server =>
+          new Promise((resolve, reject) => {
+            server.once('error', reject)
+            server.listen(0, '127.0.0.1', resolve)
+          })
+      )
+    )
     try {
       await Promise.all(
         Object.entries(versions).map(async ([clientVersion, clientSDK]) => {
           if (clientVersion !== 'candidate' && serverVersion !== 'candidate') return
-          const clients = {
+          const clientsFor = index => ({
             wire: new clientSDK.WalletClient(
-              new clientSDK.WalletWireTransceiver(new serverSDK.WalletWireProcessor(backend))
+              new clientSDK.WalletWireTransceiver(
+                new serverSDK.WalletWireProcessor(backends[index])
+              )
             ),
             json: new clientSDK.WalletClient(
               new clientSDK.HTTPWalletJSON(
                 'compatibility.example',
-                `http://127.0.0.1:${server.address().port}`
+                `http://127.0.0.1:${servers[index].address().port}`
               )
             )
-          }
+          })
+          const clients = clientsFor(0)
           const scenarios = [
             { name: 'ordinary', args: listing, total: 1, outputs: [output] },
             { name: 'empty', args: { basket: 'empty' }, total: 0, outputs: [] },
@@ -196,13 +220,16 @@ try {
               total: 180,
               outputs: []
             },
-            { name: 'version' }
+            ...walletVersions.map((version, index) => ({ name: version.scenario, index }))
           ]
           await Promise.all(
             Object.entries(clients).flatMap(([transport, client]) =>
               scenarios.map(async scenario => {
-                if (scenario.name === 'version') {
-                  assert.deepEqual(await client.getVersion({}), { version: 'wallet-brc100-1.0.0' })
+                if (scenario.index !== undefined) {
+                  const versionClient = clientsFor(scenario.index)[transport]
+                  assert.deepEqual(await versionClient.getVersion({}), {
+                    version: walletVersions[scenario.index].version
+                  })
                 } else {
                   const result = await client.listOutputs(scenario.args)
                   assert.equal(typeof result.totalOutputs, 'number')
@@ -221,13 +248,18 @@ try {
         })
       )
     } finally {
-      await new Promise((resolve, reject) =>
-        server.close(error => (error ? reject(error) : resolve()))
+      await Promise.all(
+        servers.map(
+          server =>
+            new Promise((resolve, reject) =>
+              server.close(error => (error ? reject(error) : resolve()))
+            )
+        )
       )
     }
   }
-  const servers = await Promise.allSettled(Object.entries(versions).map(exerciseServer))
-  for (const server of servers) if (server.status === 'rejected') throw server.reason
+  const exercised = await Promise.allSettled(Object.entries(versions).map(exerciseServer))
+  for (const server of exercised) if (server.status === 'rejected') throw server.reason
   observations.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
   // Both ESM and CommonJS declarations must still allow established arithmetic.
   await Promise.all(
