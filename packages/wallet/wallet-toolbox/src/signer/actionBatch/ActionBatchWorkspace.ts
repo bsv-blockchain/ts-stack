@@ -19,6 +19,7 @@ import {
 import { actionBatchBootstrap } from './actionBatchBootstrap'
 import { StorageCreateActionResult, StorageProcessActionResults } from '../../sdk/WalletStorage.interfaces'
 import { WERR_ACTION_BATCH_STATE, WERR_INSUFFICIENT_FUNDS, WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
+import { isAdminOriginatorAction } from '../../utility/adminOriginator'
 import { randomBytesBase64 } from '../../utility/utilityHelpers'
 import { asString, asUint8Array } from '../../utility/utilityHelpers.noBuffer'
 import {
@@ -73,13 +74,43 @@ function isActionBatchCapacityError(error: unknown): boolean {
   if (error == null || typeof error !== 'object') return false
   const candidate = error as { name?: unknown; code?: unknown; parameter?: unknown; message?: unknown }
   const code = candidate.name === 'Error' ? candidate.code : (candidate.name ?? candidate.code)
-  if (code === 'WERR_INVALID_PARAMETER' && candidate.parameter === 'firstAction') return true
+  // `resolvedInputHook` is storage refusing to accept explicit inputs on the
+  // batch path while a host hook is configured. The legacy createAction path
+  // verifies BEEF and then runs the hook.
+  if (
+    code === 'WERR_INVALID_PARAMETER' &&
+    (candidate.parameter === 'firstAction' || candidate.parameter === 'resolvedInputHook')
+  )
+    return true
   return (
     code === 'WERR_INVALID_OPERATION' &&
     typeof candidate.message === 'string' &&
     candidate.message.includes('action batch') &&
     (candidate.message.includes('maximum') || candidate.message.includes('reserve'))
   )
+}
+
+function isResolvedInputHookFallback(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; code?: unknown; parameter?: unknown }
+  const code = candidate.name === 'Error' ? candidate.code : (candidate.name ?? candidate.code)
+  return code === 'WERR_INVALID_PARAMETER' && candidate.parameter === 'resolvedInputHook'
+}
+
+function activeStorageHasResolvedInputHook(wallet: Wallet): boolean {
+  if (!wallet.storage.isAvailable()) return false
+  const active = wallet.storage.getActive() as { validateResolvedActionInput?: unknown }
+  return typeof active.validateResolvedActionInput === 'function'
+}
+
+function leavesBatchForInputPolicy(wallet: Wallet, args: ValidCreateActionArgs): boolean {
+  // Admin actions stay on legacy createAction: that path keeps the minimal
+  // funding plan and persists a noSend result before a later spend. Explicit
+  // inputs also stay there when the host configured validateResolvedActionInput,
+  // so the hook still runs only after BEEF verification. A child of an open
+  // workspace is settled before it leaves.
+  if (isAdminOriginatorAction(args)) return true
+  return activeStorageHasResolvedInputHook(wallet) && args.inputs.length > 0
 }
 
 function nextGeometricTarget(value: number): number {
@@ -1014,38 +1045,74 @@ export class ActionBatchController {
   }
 
   plan(args: ValidCreateActionArgs): Promise<StorageCreateActionResult | undefined> {
-    return awaitFromSync(() => {
-      return this.runExclusive(async () => {
-        if (!args.isNewTx) return undefined
-        const workspace = this.workspace
-        if (workspace != null) {
-          // Workspace membership is an explicit transaction-graph relationship.
-          // Time adjacency, a shared Wallet instance, or a shared originator are
-          // not sufficient: unrelated work must remain on the legacy path.
-          if (!workspace.references(args)) return undefined
-          return await this.recover(workspace, args)
-        }
-        if (!args.isNoSend) return undefined
-        let begun: ActionBatchWorkspace | undefined
-        try {
-          begun = await this.begin(args)
-        } catch (error) {
-          // The reservation ceiling bounds the optimization, not the public
-          // createAction contract. A first action that cannot fit must retain
-          // the pre-batch persistence path.
-          if (isActionBatchCapacityError(error)) return undefined
-          throw error
-        }
-        if (begun == null) return undefined
-        try {
-          return await begun.plan(args)
-        } catch (error) {
-          await this.retire(begun)
-          if (isActionBatchCapacityError(error)) return undefined
-          throw error
-        }
-      })
-    })
+    return awaitFromSync(() => this.runExclusive(() => this.planExclusive(args)))
+  }
+
+  private async planExclusive(args: ValidCreateActionArgs): Promise<StorageCreateActionResult | undefined> {
+    if (!args.isNewTx) return undefined
+    const workspace = this.workspace
+    if (leavesBatchForInputPolicy(this.wallet, args)) {
+      if (workspace?.references(args) === true) await this.settleWorkspace(workspace)
+      return undefined
+    }
+    if (workspace != null) return await this.planJoinedAction(workspace, args)
+    return await this.planFirstAction(args)
+  }
+
+  /**
+   * Persist a fully signed workspace, or abort one that still has unsigned
+   * plans, before an action that spends or sends its outputs leaves the batch.
+   * Leaving the workspace open lets a later commit insert the parent output
+   * as spendable after legacy createAction has already spent it.
+   */
+  private async settleWorkspace(workspace: ActionBatchWorkspace): Promise<void> {
+    if (workspace.planned.size === 0 && workspace.actions.length > 0) await workspace.commit([], false)
+    else await workspace.abort()
+    if (this.workspace === workspace) this.workspace = undefined
+  }
+
+  private async planJoinedAction(
+    workspace: ActionBatchWorkspace,
+    args: ValidCreateActionArgs
+  ): Promise<StorageCreateActionResult | undefined> {
+    // Workspace membership is an explicit transaction-graph relationship.
+    // Time adjacency, a shared Wallet instance, or a shared originator are
+    // not sufficient: unrelated work must remain on the legacy path.
+    if (!workspace.references(args)) return undefined
+    try {
+      return await this.recover(workspace, args)
+    } catch (error) {
+      // A later explicit input cannot be accepted on this batch while the
+      // host hook is set. Settle the workspace, then use legacy createAction,
+      // which verifies BEEF before the hook.
+      if (isResolvedInputHookFallback(error)) {
+        await this.settleWorkspace(workspace)
+        return undefined
+      }
+      throw error
+    }
+  }
+
+  private async planFirstAction(args: ValidCreateActionArgs): Promise<StorageCreateActionResult | undefined> {
+    if (!args.isNoSend) return undefined
+    let begun: ActionBatchWorkspace | undefined
+    try {
+      begun = await this.begin(args)
+    } catch (error) {
+      // The reservation ceiling bounds the optimization, not the public
+      // createAction contract. A first action that cannot fit must retain
+      // the pre-batch persistence path.
+      if (isActionBatchCapacityError(error)) return undefined
+      throw error
+    }
+    if (begun == null) return undefined
+    try {
+      return await begun.plan(args)
+    } catch (error) {
+      await this.retire(begun)
+      if (isActionBatchCapacityError(error)) return undefined
+      throw error
+    }
   }
 
   process(

@@ -682,6 +682,7 @@ export interface KeyDeriverApi {
     keyID: string,
     counterparty: Counterparty
   ) => Promise<SymmetricKey>
+  derivePrivateKeysAsync?: (derivations: readonly PrivateKeyDerivation[]) => Promise<PrivateKey[]>
   revealCounterpartySecret: (counterparty: Counterparty) => number[]
   revealSpecificSecret: (
     counterparty: Counterparty,
@@ -709,6 +710,9 @@ See also: [Counterparty](./wallet.md#type-counterparty), [PrivateKey](./primitiv
 Derives several private keys while sharing each counterparty ECDH result.
 Implementations that do not provide this additive lane retain the
 per-key `derivePrivateKey` contract.
+
+The result is always `PrivateKey[]`. A native or off-thread deriver implements
+`derivePrivateKeysAsync` instead of widening this return type.
 
 ```ts
 derivePrivateKeys?: (derivations: readonly PrivateKeyDerivation[]) => PrivateKey[]
@@ -759,6 +763,14 @@ Asynchronous acceleration lane; synchronous-only implementations may omit it.
 
 ```ts
 deriveSymmetricKeyAsync?: (protocolID: WalletProtocol, keyID: string, counterparty: Counterparty) => Promise<SymmetricKey>
+```
+
+#### Property derivePrivateKeysAsync
+
+Asynchronous batch lane. Synchronous implementations omit it and keep `derivePrivateKeys` returning `PrivateKey[]`.
+
+```ts
+derivePrivateKeysAsync?: (derivations: readonly PrivateKeyDerivation[]) => Promise<PrivateKey[]>
 ```
 
 See also: [Counterparty](./wallet.md#type-counterparty), [SymmetricKey](./primitives.md#class-symmetrickey), [WalletProtocol](./wallet.md#type-walletprotocol), [string](./remittance.md#function-string)
@@ -2879,6 +2891,7 @@ export default class CachedKeyDeriver implements KeyDeriverApi {
     counterparty: Counterparty
   ): PrivateKey
   derivePrivateKeys(derivations: readonly PrivateKeyDerivation[]): PrivateKey[]
+  async derivePrivateKeysAsync(derivations: readonly PrivateKeyDerivation[]): Promise<PrivateKey[]>
   deriveSymmetricKey(
     protocolID: WalletProtocol,
     keyID: string,
