@@ -92,13 +92,18 @@
     },
     {
       "id": "wallet.brc100.getversion.6",
-      "description": "getVersion with BRC-263 capability flags (flags 0 and 3)",
+      "description": "getVersion of a wallet that advertises BRC-263 flags 0 and 3 on a BRC-263 base string",
       "input": {
         "args": {},
-        "_schema_note": "BRC-263 format: [vendor]-[major].[minor].[patch]~[flags], still 7-30 bytes"
+        "_base": "example-1.2.3",
+        "_flags": [
+          0,
+          3
+        ],
+        "_schema_note": "BRC-263 producer: [vendor]-[major].[minor].[patch]~[flags], still 7-30 bytes; flags 0 and 3 are bits 0 and 3 of the first base64url digit"
       },
       "expected": {
-        "version": "bsvwt-1.0.0~J"
+        "version": "example-1.2.3~J"
       },
       "tags": [
         "brc-100",
@@ -109,13 +114,15 @@
     },
     {
       "id": "wallet.brc100.getversion.7",
-      "description": "getVersion maximum length version with all 48 BRC-263 flags (30 chars)",
+      "description": "getVersion keeps only registered BRC-263 flags from a 30-byte base string with all 48 flag bits set",
       "input": {
         "args": {},
-        "_schema_note": "maximum 30 chars: 12-byte vendor, 8-byte version, 8 flag characters"
+        "_base": "abcdefghijkl-10.20.30~________",
+        "_flags": [],
+        "_schema_note": "BRC-263 reader then producer: a reader ignores unregistered flags (6.5) and a wallet sets only registered flags 0-3 (4.3) and omits trailing A digits (4.5)"
       },
       "expected": {
-        "version": "abcdefghijkl-10.20.30~________"
+        "version": "abcdefghijkl-10.20.30~P"
       },
       "tags": [
         "brc-100",

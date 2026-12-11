@@ -8,6 +8,7 @@ import {
 import {
   WalletPermissionsManager,
   PermissionsManagerConfig,
+  PermissionsModule,
   withBrc205Capabilities,
   withBrc263Flags
 } from '../WalletPermissionsManager'
@@ -822,23 +823,48 @@ describe('WalletPermissionsManager - Regression & Integration with Underlying Wa
     expect(underlying.getVersion).toHaveBeenCalledTimes(1)
   })
 
-  it('getVersion sets every module flag and keeps the flags of the underlying string', async () => {
-    const module = (flags: number[], capabilities?: Record<string, string>) => ({
-      flags,
-      capabilities,
-      onRequest: async (req: { args: object }) => ({ args: req.args }),
-      onResponse: async (res: unknown) => res
-    })
+  it('getVersion sets the registered flags of every module and of the underlying string', async () => {
     const withModules = new WalletPermissionsManager(underlying, 'admin.com', {
       permissionModules: {
-        zeta: module([47, 3]),
-        color: module([0, 1], { 'brc207-color': '4' })
+        zeta: { flags: [47, 6, 2], onRequest: async req => ({ args: req.args }), onResponse: async res => res },
+        color: { flags: [0], onRequest: async req => ({ args: req.args }), onResponse: async res => res }
       }
     })
-    // Flags 0, 1, 3 and 47; no BRC-205 attribute is advertised.
-    expect((await withModules.getVersion({}, 'someone.com')).version).toBe('vendor-1.0.0~LAAAAAAg')
-    underlying.getVersion.mockResolvedValueOnce({ version: 'vendor-1.0.0~AB' })
-    expect((await withModules.getVersion({}, 'someone.com')).version).toBe('vendor-1.0.0~LBAAAAAg')
+    // Flags 0, 2 and the built-in 3; the unregistered 6 and 47 are left out (BRC-263 §4.3).
+    expect((await withModules.getVersion({}, 'someone.com')).version).toBe('vendor-1.0.0~N')
+    // The underlying registered flag 1 is kept; its unregistered flags 6 and 47 are cleared.
+    underlying.getVersion.mockResolvedValueOnce({ version: 'vendor-1.0.0~CBAAAAAg' })
+    expect((await withModules.getVersion({}, 'someone.com')).version).toBe('vendor-1.0.0~P')
+  })
+
+  it('getVersion derives module flags from flags and the deprecated capabilities', async () => {
+    const versionWith = async (module: PermissionsModule): Promise<string> =>
+      (
+        await new WalletPermissionsManager(underlying, 'admin.com', { permissionModules: { m: module } }).getVersion(
+          {},
+          'someone.com'
+        )
+      ).version
+    const hooks = { onRequest: async (req: { args: object }) => ({ args: req.args }), onResponse: async (res: unknown) => res }
+    // The built-in noSend module always sets flag 3 (I); flag 0 added gives J.
+    expect(await versionWith({ ...hooks, flags: [0] })).toBe('vendor-1.0.0~J')
+    // A module written before `flags` (for example @bsv/color-permission-module 0.2.x) keeps discovery.
+    expect(await versionWith({ ...hooks, capabilities: { 'brc207-color': '4' } })).toBe('vendor-1.0.0~J')
+    expect(await versionWith({ ...hooks, capabilities: { 'brc207-color-attested': '1', 'brc175-offline': '2' } })).toBe(
+      'vendor-1.0.0~O'
+    )
+    // A revision that BRC-263 does not register gives no flag.
+    expect(await versionWith({ ...hooks, capabilities: { 'brc207-color': '3', 'brc999-x': '1' } })).toBe(
+      'vendor-1.0.0~I'
+    )
+    // Both fields, consistent: the flag is set.
+    expect(await versionWith({ ...hooks, flags: [0], capabilities: { 'brc207-color': '4' } })).toBe('vendor-1.0.0~J')
+    // Both fields, and the host emptied capabilities to suppress the advertisement: no flag.
+    expect(await versionWith({ ...hooks, flags: [0], capabilities: {} })).toBe('vendor-1.0.0~I')
+    // Both fields: a flag whose attribute capabilities does not carry is left out.
+    expect(await versionWith({ ...hooks, flags: [0, 1], capabilities: { 'brc207-color': '4' } })).toBe(
+      'vendor-1.0.0~J'
+    )
   })
 
   it('getVersion returns a legacy underlying string unchanged', async () => {
@@ -848,35 +874,65 @@ describe('WalletPermissionsManager - Regression & Integration with Underlying Wa
     }
   })
 
-  it('withBrc263Flags keeps BRC-100 bounds and leaves invalid flags out', () => {
-    const module = (flags: number[]) => ({
+  it('withBrc263Flags normalises, keeps BRC-100 bounds and sets only registered flags', () => {
+    const module = (flags: number[]): PermissionsModule => ({
       flags,
-      onRequest: async (req: { args: object }) => ({ args: req.args }),
-      onResponse: async (res: unknown) => res
+      onRequest: async req => ({ args: req.args }),
+      onResponse: async res => res
     })
-    const all = Array.from({ length: 48 }, (_, i) => i)
-    // A 12-byte vendor and an 8-byte version leave room for all 48 flags in 30 bytes.
-    expect(withBrc263Flags('abcdefghijkl-10.20.30', { m: module(all) })).toBe('abcdefghijkl-10.20.30~________')
+    const all = Array.from({ length: 64 }, (_, i) => i)
+    expect(withBrc263Flags('abcdefghijkl-10.20.30', { m: module(all) })).toBe('abcdefghijkl-10.20.30~P')
+    expect(withBrc263Flags('abcdefghijkl-10.20.30~________', {})).toBe('abcdefghijkl-10.20.30~P')
     expect(withBrc263Flags('vendor-1.0.0', {})).toBe('vendor-1.0.0')
     expect(withBrc263Flags('vendor-1.0.0', { m: module([]) })).toBe('vendor-1.0.0')
-    expect(withBrc263Flags('vendor-1.0.0', { m: module([-1, 48, 1.5, Number.NaN]) })).toBe('vendor-1.0.0')
-    expect(withBrc263Flags('vendor-1.0.0~IAA', { m: module([3]) })).toBe('vendor-1.0.0~IAA')
+    expect(withBrc263Flags('vendor-1.0.0', { m: module([-1, 4, 48, 1.5, Number.NaN]) })).toBe('vendor-1.0.0')
+    // Normalised whether or not a flag changes (BRC-263 §4.4, §4.5).
+    expect(withBrc263Flags('vendor-1.0.0~IAA', { m: module([3]) })).toBe('vendor-1.0.0~I')
     expect(withBrc263Flags('vendor-1.0.0~IAA', { m: module([0]) })).toBe('vendor-1.0.0~J')
+    expect(withBrc263Flags('vendor-1.0.0~A', {})).toBe('vendor-1.0.0')
+    expect(withBrc263Flags('vendor-1.0.0~AB', {})).toBe('vendor-1.0.0')
+    expect(withBrc263Flags('x-1.0.0~AAAAAAAAB', {})).toBe('x-1.0.0')
+    expect(withBrc263Flags('example-1.2.3~7B', {})).toBe('example-1.2.3~L')
     // Legacy strings: no flags are added.
     for (const legacy of [
       'wallet-brc100-1.0.0',
       'Vendor-1.0.0',
       'vendor-01.0.0',
       'vendor-100.200.300',
-      'vendor-1.0.0~'
+      'vendor-1.0.0~',
+      'vendor-1.0.0~P~B'
     ]) {
       expect(withBrc263Flags(legacy, { m: module([0]) })).toBe(legacy)
     }
-    expect(withBrc263Flags('abcdefghijkl-10.20.30~AAAAAAAB', { m: module([0]) })).toBe('abcdefghijkl-10.20.30~BAAAAAAB')
-    // A result beyond 30 bytes leaves the string unchanged.
+    // Outside BRC-100's 7-30 bytes: returned unchanged before it is parsed.
     expect(withBrc263Flags('abcdefghijkl-10.20.30~AAAAAAAAB', { m: module([0]) })).toBe(
       'abcdefghijkl-10.20.30~AAAAAAAAB'
     )
+    expect(withBrc263Flags('a-1.0.0~AAAAAAAAAAAAAAAAAAAAAAAB', { m: module([0]) })).toBe(
+      'a-1.0.0~AAAAAAAAAAAAAAAAAAAAAAAB'
+    )
+  })
+
+  it('accepts inline permission modules with hooks in both version helpers', () => {
+    // Regression: a narrowed parameter type rejected these literals with TS2353.
+    const modules = {
+      m: {
+        flags: [0],
+        capabilities: { 'brc207-color': '4' },
+        onRequest: async (req: { args: object }) => ({ args: req.args }),
+        onResponse: async (res: unknown) => res
+      }
+    }
+    expect(withBrc263Flags('vendor-1.0.0', modules)).toBe('vendor-1.0.0~B')
+    expect(
+      withBrc205Capabilities('vendor-1.0.0', {
+        m: {
+          capabilities: { 'brc207-color': '4' },
+          onRequest: async req => ({ args: req.args }),
+          onResponse: async res => res
+        }
+      })
+    ).toBe('vendor-1.0.0; brc207-color=4;')
   })
 
   it('withBrc205Capabilities skips invalid attributes and leaves a string without additions alone', () => {

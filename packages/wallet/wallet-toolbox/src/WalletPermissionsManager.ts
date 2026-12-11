@@ -238,10 +238,7 @@ const compareCodeUnits = (a: string, b: string): number => Number(a > b) - Numbe
  * carries are kept and their keys are not repeated; an invalid key or value, or one that would
  * exceed BRC-205's limits, is left out. With nothing to add the string is returned unchanged.
  */
-export function withBrc205Capabilities(
-  version: string,
-  modules: Readonly<Record<string, { readonly capabilities?: Readonly<Record<string, string>> } | undefined>>
-): string {
+export function withBrc205Capabilities(version: string, modules: Readonly<Record<string, PermissionsModule>>): string {
   const separator = version.indexOf(';')
   const base = separator === -1 ? version : version.slice(0, separator)
   const attributes =
@@ -285,60 +282,86 @@ export function withBrc205Capabilities(
 const BRC263_VERSION = /^[a-z0-9]{1,12}-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:~([A-Za-z0-9_-]+))?$/
 const BRC263_MAX_SEMVER_BYTES = 8
 const BRC263_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-const BRC263_REGISTERED_FLAGS = 48
+const BRC100_MIN_VERSION_BYTES = 7
 const BRC100_MAX_VERSION_BYTES = 30
 
-/** Removes trailing `A` (zero) flag characters without a regular expression. */
-function trimTrailingZeroFlags(flags: string): string {
-  let end = flags.length
-  while (end > 0 && flags[end - 1] === 'A') end--
-  return flags.slice(0, end)
+/**
+ * The BRC-263 §5 registry: every assigned flag index, with the BRC-205 attribute it replaces. A
+ * wallet must not set any other index (§4.3), so only these indexes are ever emitted. All of them
+ * fit in the first flag character; `withBrc263Flags` encodes one character, so an index of 6 or
+ * more needs a multi-character encoder there.
+ */
+const BRC263_REGISTRY: ReadonlyMap<number, readonly [key: string, value: string]> = new Map([
+  [0, ['brc207-color', '4']],
+  [1, ['brc207-color-attested', '1']],
+  [2, ['brc175-offline', '2']],
+  [3, ['brc177-nosend', '2']]
+])
+
+/** Whether deprecated BRC-205 `capabilities` carry the attribute that registered flag `index` replaces. */
+function carriesAttribute(capabilities: Readonly<Record<string, string>>, index: number): boolean {
+  const attribute = BRC263_REGISTRY.get(index)
+  return attribute !== undefined && Object.hasOwn(capabilities, attribute[0]) && capabilities[attribute[0]] === attribute[1]
 }
 
-/** Sets the bit of every registered flag index of `modules` in `digits`, one base64url digit per six flags. */
-function addModuleFlags(digits: number[], modules: Readonly<Record<string, PermissionsModule>>): void {
-  for (const module of Object.values(modules)) {
-    for (const index of module?.flags ?? []) {
-      if (!Number.isInteger(index) || index < 0 || index >= BRC263_REGISTERED_FLAGS) continue
-      const position = Math.floor(index / 6)
-      while (digits.length <= position) digits.push(0)
-      digits[position] |= 1 << (index % 6)
-    }
-  }
+/**
+ * The registered BRC-263 flags one permission module advertises:
+ * - `flags` only: those flags.
+ * - `capabilities` only (a module written before `flags`): the flags whose BRC-205 attribute it
+ *   carries, so an older module keeps its advertisement.
+ * - both: the flags whose attribute `capabilities` also carries, so a host that empties the
+ *   deprecated field to suppress an advertisement suppresses the flag too.
+ * An index outside the registry is left out.
+ */
+function moduleFlags(module: PermissionsModule | undefined): number[] {
+  const capabilities = module?.capabilities
+  const declared = module?.flags ?? (capabilities === undefined ? [] : [...BRC263_REGISTRY.keys()])
+  return declared.filter(
+    index => BRC263_REGISTRY.has(index) && (capabilities === undefined || carriesAttribute(capabilities, index))
+  )
 }
 
 /**
  * Sets the BRC-263 capability flags of `modules` in a wallet version string:
- * `vendor-major.minor.patch~flags`. Each flag index (0-47) is one bit; six bits make one
- * base64url character, least significant bit first, and trailing `A` characters are left out.
- * Flags the underlying string already carries are kept. A string that is not in the BRC-263
- * format (a legacy string), an index outside 0-47, or a result longer than BRC-100's 30 bytes
- * leaves the string unchanged. With no flag to add the string is returned unchanged.
+ * `vendor-major.minor.patch~flags`. Each registered flag (BRC-263 §5, indexes 0-3) is one bit; six
+ * bits make one base64url character, least significant bit first. Registered flags the underlying
+ * string already sets are kept; unregistered flags it sets are cleared (§4.3). The result is
+ * always normalised: no trailing `A` characters, and no `~` when no flag is set (§4.4, §4.5). A
+ * string outside BRC-100's 7-30 bytes, or one that is not in the BRC-263 format (a legacy string),
+ * is returned unchanged. The result is at most the 21-byte base plus `~` and one character.
  */
 export function withBrc263Flags(version: string, modules: Readonly<Record<string, PermissionsModule>>): string {
+  if (version.length < BRC100_MIN_VERSION_BYTES || version.length > BRC100_MAX_VERSION_BYTES) return version
   const match = BRC263_VERSION.exec(version)
   if (match === null || match[1].length > BRC263_MAX_SEMVER_BYTES) return version
   const existing = match[2] ?? ''
-  const digits = Array.from(existing, character => BRC263_ALPHABET.indexOf(character))
-  addModuleFlags(digits, modules)
-  while (digits.length > 0 && digits.at(-1) === 0) digits.pop()
-  const flags = digits.map(digit => BRC263_ALPHABET[digit]).join('')
-  if (flags === trimTrailingZeroFlags(existing)) return version
   const base = existing === '' ? version : version.slice(0, version.length - existing.length - 1)
-  const result = flags === '' ? base : `${base}~${flags}`
-  return result.length > BRC100_MAX_VERSION_BYTES ? version : result
+  let mask = 0
+  for (const index of BRC263_REGISTRY.keys()) {
+    const digit = BRC263_ALPHABET.indexOf(existing.charAt(Math.floor(index / 6)))
+    if (digit > 0 && (digit >> index % 6) & 1) mask |= 1 << index
+  }
+  for (const module of Object.values(modules)) {
+    for (const index of moduleFlags(module)) mask |= 1 << index
+  }
+  return mask === 0 ? base : `${base}~${BRC263_ALPHABET[mask]}`
 }
 
 export interface PermissionsModule {
   /**
-   * BRC-263 capability flags the module advertises through `getVersion`, as flag indexes from the
-   * BRC-263 registry (0-47). An index outside that range is left out.
+   * BRC-263 capability flags the module advertises through `getVersion`, as indexes from the
+   * BRC-263 §5 registry (currently 0-3). An unregistered index is left out. When the module also
+   * sets the deprecated `capabilities`, a flag is advertised only if `capabilities` carries the
+   * BRC-205 attribute that the flag replaces, so a host that suppresses `capabilities` suppresses
+   * the flag too.
    */
   flags?: readonly number[]
 
   /**
-   * @deprecated `getVersion` no longer advertises BRC-205 attributes. Use `flags`. This field is
-   * kept for compatibility and is read only by the deprecated `withBrc205Capabilities`.
+   * @deprecated `getVersion` no longer appends BRC-205 attributes. Use `flags`. A module without
+   * `flags` advertises the registered BRC-263 flag of each BRC-205 attribute it carries here
+   * (`brc207-color=4` is flag 0, `brc207-color-attested=1` is flag 1, `brc175-offline=2` is flag 2,
+   * `brc177-nosend=2` is flag 3). The deprecated `withBrc205Capabilities` also reads it.
    */
   capabilities?: Readonly<Record<string, string>>
 
@@ -1125,8 +1148,6 @@ export class WalletPermissionsManager implements WalletInterface {
         nosend: {
           // BRC-263 flag 3: BRC-177 revision 2, including batches and `never`.
           flags: [3],
-          // Deprecated BRC-205 form of the same capability, for `withBrc205Capabilities` callers.
-          capabilities: { 'brc177-nosend': '2' },
           onRequest: async req => {
             // Signing an action this module already authorized at createAction needs nothing further.
             if (req.method === 'signAction') return { args: req.args }

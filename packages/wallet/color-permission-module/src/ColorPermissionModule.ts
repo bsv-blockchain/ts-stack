@@ -1134,8 +1134,12 @@ export class ColorPermissionModule implements PermissionsModule {
   /** The BRC-162 reader: `readTokenOutput` without profiles, else the profile-aware reader. */
   protected readonly read: TokenReader
   /** BRC-263 flag 0: this module implements BRC-207 revision 4. */
-  readonly flags: readonly number[]
-  /** @deprecated BRC-205 form of flag 0, for `withBrc205Capabilities` callers. Use `flags`. */
+  readonly flags: readonly number[] = Object.freeze([0])
+  /**
+   * @deprecated BRC-205 form of flag 0. Use `flags`. A toolbox manager without BRC-263 support
+   * advertises it, and a newer manager advertises flag 0 only while this carries it, so a host
+   * that empties it (for example while it refuses requests) suppresses both forms.
+   */
   readonly capabilities: Readonly<Record<string, string>> = Object.freeze({ 'brc207-color': '4' })
   /** Outputs a send in progress has selected, so a concurrent send does not select them too. */
   protected readonly selected = new Set<string>()
@@ -1171,7 +1175,6 @@ export class ColorPermissionModule implements PermissionsModule {
     this.provider = options.provider
     this.requestTokenAccess = options.requestTokenAccess
     this.store = options.store ?? undefined
-    this.flags = Object.freeze([0])
     if (this.profiles.size > 0) {
       this.colorStore = new ColorStore(options.store!)
       this.read = readProfiledTokenOutput
