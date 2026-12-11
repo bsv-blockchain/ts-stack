@@ -1,7 +1,9 @@
+import { throwIfAborted, withDeadline } from '../requestDeadline'
 import { Beef, HexString, HttpClient, HttpClientResponse, HttpClientRequestOptions, MerklePath, Random } from '@bsv/sdk'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import {
   GetMerklePathResult,
+  GetRawTxResult,
   GetStatusForTxidsResult,
   PostBeefResult,
   PostTxResultForTxid,
@@ -11,6 +13,7 @@ import {
 import { doubleSha256BE } from '../../utility/utilityHelpers'
 import { ReqHistoryNote } from '../../sdk/types'
 import { WalletError } from '../../sdk/WalletError'
+import { validateRawTxResult } from '../validateRawTxResult'
 import { normalizeTxid, validateMerklePathResult } from '../validateMerklePathResult'
 import {
   MAX_POST_BEEF_BYTES,
@@ -306,7 +309,11 @@ export class Arcade {
    * so cross-provider aggregation falls through to a BEEF-capable broadcaster, which can still
    * broadcast the (valid) transaction.
    */
-  async postBeef(beef: Beef, txids: string[]): Promise<PostBeefResult> {
+  async postBeef(
+    beef: Beef,
+    txids: string[],
+    getRawTx?: (txid: string) => Promise<GetRawTxResult>
+  ): Promise<PostBeefResult> {
     const request = snapshotPostBeefRequest(beef, txids)
     beef = Beef.fromBinaryStrict(request.beefBytes)
     txids = request.txids
@@ -318,6 +325,9 @@ export class Arcade {
     }
     const nn = (): { name: string; when: string } => ({ name: this.name, when: new Date().toISOString() })
 
+    if (getRawTx != null) {
+      await hydrateDirectParents(beef, txids, request.beefBytes.length, getRawTx)
+    }
     const txidSet = new Set(txids)
     const prepared = txids.map(txid => {
       try {
@@ -375,17 +385,17 @@ export class Arcade {
   }
 
   /** Look up a transaction's current status (and merkle path once mined) via `GET /tx/{txid}`. */
-  async getTxData(txid: string): Promise<ArcMinerGetTxData> {
+  async getTxData(txid: string, signal?: AbortSignal): Promise<ArcMinerGetTxData> {
     const normalizedTxid = normalizeTxid(txid)
-    const requestOptions: HttpClientRequestOptions = {
-      method: 'GET',
-      headers: this.requestHeaders(),
-      signal: AbortSignal.timeout(1000 * 30)
-    }
-
-    const response = await this.httpClient.request<ArcMinerGetTxData>(
-      `${this.URL}/tx/${normalizedTxid}`,
-      requestOptions
+    const response = await withDeadline(
+      30_000,
+      requestSignal =>
+        this.httpClient.request<ArcMinerGetTxData>(`${this.URL}/tx/${normalizedTxid}`, {
+          method: 'GET',
+          headers: this.requestHeaders(),
+          signal: requestSignal
+        }),
+      signal
     )
 
     if (!response.ok || Number(response.status) !== 200) {
@@ -472,12 +482,13 @@ export class Arcade {
    * and the BUMP's computed merkle root must equal that header's `merkleRoot`. Only then is the
    * proof returned, with the canonical `header` that downstream proof completion requires.
    */
-  async getMerklePath(txid: string, services: WalletServices): Promise<GetMerklePathResult> {
+  async getMerklePath(txid: string, services: WalletServices, signal?: AbortSignal): Promise<GetMerklePathResult> {
     const r: GetMerklePathResult = { name: this.name, notes: [] }
     const nn = (): { name: string; when: string } => ({ name: this.name, when: new Date().toISOString() })
 
     try {
-      const data = await this.getTxData(txid)
+      const data = await this.getTxData(txid, signal)
+      throwIfAborted(signal)
       const mined = data.txStatus === 'MINED' || data.txStatus === 'IMMUTABLE'
       if (
         !mined ||
@@ -493,7 +504,7 @@ export class Arcade {
 
       const merklePath = MerklePath.fromHex(data.merklePath)
       // Resolve the canonical header from our own chaintracker; throws if the block is unknown.
-      const header = await services.hashToHeader(data.blockHash)
+      const header = await services.hashToHeader(data.blockHash, signal)
       if (header.hash.toLowerCase() !== data.blockHash.toLowerCase()) {
         throw new Error('Arcade proof header did not match its requested block hash.')
       }
@@ -527,6 +538,76 @@ export class Arcade {
     }
 
     return r
+  }
+}
+
+async function readParentBeforeDeadline(
+  getRawTx: (txid: string) => Promise<GetRawTxResult>,
+  txid: string,
+  deadline: number
+): Promise<GetRawTxResult | undefined> {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), remaining)
+  })
+  try {
+    const result = await Promise.race([getRawTx(txid), expired])
+    // The event loop may deliver the network result before an overdue timer.
+    return Date.now() < deadline ? result : undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function* directParentTxids(beef: Beef, txids: string[]): Generator<string> {
+  for (const txid of txids) {
+    for (const input of beef.findTxid(txid)!.tx!.inputs) {
+      if (input.sourceTXID) yield input.sourceTXID
+    }
+  }
+}
+
+function* missingParents(beef: Beef, txids: string[], deadline: number): Generator<string> {
+  const attempted = new Set<string>()
+  for (const parent of directParentTxids(beef, txids)) {
+    if (beef.findTxid(parent)?.tx || attempted.has(parent)) continue
+    if (attempted.size >= 256 || Date.now() >= deadline) return
+    attempted.add(parent)
+    yield parent
+  }
+}
+
+/** Fill only the direct inputs needed by EF. Storage normally supplies these in its outgoing BEEF. */
+async function hydrateDirectParents(
+  beef: Beef,
+  txids: string[],
+  existingBytes: number,
+  getRawTx: (txid: string) => Promise<GetRawTxResult>
+): Promise<void> {
+  let size = existingBytes
+  const deadline = Date.now() + 5000
+  async function hydrateParent(parent: string): Promise<boolean> {
+    try {
+      const result = await readParentBeforeDeadline(getRawTx, parent, deadline)
+      if (result === undefined) return false
+      const { rawTx } = validateRawTxResult(result, parent)
+      if (rawTx && toHex(doubleSha256BE(rawTx)) === parent) {
+        size += rawTx.length
+        if (size > MAX_POST_BEEF_BYTES) return false
+        beef.mergeRawTx(rawTx)
+      }
+    } catch {
+      // Leave missing inputs unresolved. postBeef reports an EF service error for each affected tx.
+    }
+    return true
+  }
+  async function* hydrateMissingParents(): AsyncGenerator<boolean> {
+    for (const parent of missingParents(beef, txids, deadline)) yield hydrateParent(parent)
+  }
+  for await (const withinLimit of hydrateMissingParents()) {
+    if (!withinLimit) break
   }
 }
 

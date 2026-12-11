@@ -145,7 +145,7 @@ function responseCurrentHeight(value: unknown): number | undefined {
 }
 
 /**
- * Represents a chain tracker based on What's On Chain .
+ * @deprecated Use defaultChainTracker() or a configured ChainTracker.
  */
 export default class WhatsOnChain implements ChainTracker {
   readonly network: string

@@ -60,12 +60,6 @@ describe('ChainTracks network defaults', () => {
 })
 
 describe('browser-runtime ChainTracks defaults (CORS-reachable service contract)', () => {
-  // The Go Chaintracks deployments serve no Access-Control-Allow-Origin and
-  // 404 OPTIONS preflights (verified live 2026-08-11), so a browser/webview
-  // wallet given that default loses getHeight/headers/root validation
-  // wholesale ("browser … clients must not be silently blocked by CORS",
-  // AGENTS.md). These cells pin the browser-context default to the legacy
-  // CORS-enabled service until the v2 deployments serve CORS.
   const g = globalThis as { window?: unknown }
 
   afterEach(() => {
@@ -73,15 +67,11 @@ describe('browser-runtime ChainTracks defaults (CORS-reachable service contract)
   })
 
   test.each(['main', 'test'] as const)(
-    '%s under a browser runtime defaults to the legacy CORS-enabled Chaintracks service',
+    '%s under a browser runtime uses the public BSVA v2 service',
     chain => {
       g.window = { document: {} }
       const client = createDefaultWalletServicesOptions(chain).chaintracks
-      expect(client).toBeInstanceOf(ChaintracksServiceClient)
-      expect(client).not.toBeInstanceOf(GoChaintracksServiceClient)
-      expect((client as ChaintracksServiceClient).serviceUrl).toBe(
-        `https://${chain}net-chaintracks.babbage.systems`
-      )
+      expect(client).toBeInstanceOf(GoChaintracksServiceClient)
     }
   )
 
@@ -92,8 +82,9 @@ describe('browser-runtime ChainTracks defaults (CORS-reachable service contract)
 })
 
 describe('Services.getHeight — WhatsOnChain belt behind the chaintracks single point of failure', () => {
-  test('a failing chaintracks falls back to WhatsOnChain chain info', async () => {
+  test('an explicitly configured fallback can serve the height', async () => {
     const services = new Services('main')
+    services.options.legacyExplorers = { whatsOnChain: true }
     services.options.chaintracks = {
       currentHeight: async () => {
         throw new Error('Load failed') // the CORS-blocked browser fetch shape
@@ -105,7 +96,7 @@ describe('Services.getHeight — WhatsOnChain belt behind the chaintracks single
     await expect(services.getHeight()).resolves.toBe(900_123)
   })
 
-  test('when the belt ALSO fails, the ORIGINAL chaintracks error is rethrown', async () => {
+  test('unconfigured explorers are never contacted when chaintracks fails', async () => {
     const services = new Services('main')
     const original = new Error('chaintracks unreachable')
     services.options.chaintracks = {
@@ -113,11 +104,8 @@ describe('Services.getHeight — WhatsOnChain belt behind the chaintracks single
         throw original
       }
     } as unknown as typeof services.options.chaintracks
-    ;(services as unknown as { whatsonchain: { getChainInfo: () => Promise<{ blocks: number }> } }).whatsonchain = {
-      getChainInfo: async () => {
-        throw new Error('woc down too')
-      }
-    }
+    const lookup = jest.spyOn(services.whatsonchain, 'getChainInfo')
     await expect(services.getHeight()).rejects.toBe(original)
+    expect(lookup).not.toHaveBeenCalled()
   })
 })

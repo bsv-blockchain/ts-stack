@@ -582,7 +582,7 @@ of CORS and of any CSP applied to an app's documents.
 ### Verify SPV with merkle proof
 
 ```typescript
-import { Transaction, WhatsOnChain } from '@bsv/sdk'
+import { Transaction } from '@bsv/sdk'
 
 const beefHex = [
   '0100beef01fe636d0c0007021400fe507c0c7aa754cef1f7889d5fd395cf1f785dd7de98eed895dbedfe4e5b',
@@ -604,9 +604,8 @@ const beefHex = [
 ].join('')
 
 const tx = Transaction.fromHexBEEF(beefHex)
-const chainTracker = new WhatsOnChain()
 
-if (await tx.verify(chainTracker)) {
+if (await tx.verify()) {
   console.log('This transaction is on chain, proven with SPV.')
 }
 ```
@@ -688,7 +687,7 @@ const output = { lockingScript: lockingScript.toHex(), satoshis: 1 }
 
 > **Script evaluation order** — Unlocking script is evaluated first, then locking script. Stack must be left with true atop for success.
 
-> **Broadcast endpoint differences** — ARC, WhatsOnChain, Teranode have different response formats and rate limits. Implement retry logic and fallback chains.
+> **Broadcast results** — Keep the transaction and its parent outputs. A submission acknowledgement establishes receipt. Verify mining against the active chain before recording confirmation.
 
 ## Related packages
 

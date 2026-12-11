@@ -1,9 +1,11 @@
+import { outpointServicesForUser } from '../../services/providers/paidOutpoints'
 import { awaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite, StorageWriterAdmission } from '../StorageActiveWrite'
 import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, WERR_UTXO_REVIEW_INCONCLUSIVE } from '../../sdk/WERR_errors'
 import {
   classifyOutputUtxo,
+  classifyKnownOutputs,
   mapWithConcurrency,
   type OutputUtxoClassification,
   UTXO_PROVIDER_MAX_CONCURRENCY
@@ -168,22 +170,22 @@ async function classifyWithDeadline(
 }
 
 /**
- * Classify every candidate in two passes. The first pass runs each lookup under
- * {@link UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}. A candidate whose provider lookup
- * timed out or failed (typically rate limiting: a 429, its backoff and a slow
- * retry can outlast the deadline) is retried once in a second pass, after the
- * first pass has drained, under the same deadline and concurrency. The second
- * pass covers only the first pass's unknowns, so the whole review takes at most
- * twice the single-pass bound. A retry can only replace an unknown verdict with
- * a provider's conclusive answer; it never manufactures spent evidence. When
- * the retry is still unknown, the first pass's status and error remain.
+ * Classify candidates through the script lookup in two passes. The first pass
+ * runs each lookup under {@link UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS}. A candidate
+ * whose provider lookup timed out or failed (typically rate limiting: a 429, its
+ * backoff and a slow retry can outlast the deadline) is retried once in a second
+ * pass, after the first pass has drained, under the same deadline and
+ * concurrency. The second pass covers only the first pass's unknowns, so the
+ * whole review takes at most twice the single-pass bound. A retry can only
+ * replace an unknown verdict with a provider's conclusive answer; it never
+ * manufactures spent evidence. When the retry is still unknown, the first pass's
+ * status and error remain.
  */
-async function classifyCandidates(
+async function classifyByScriptLookup(
   storage: StorageProvider,
-  outputs: TableOutput[]
+  services: ClassificationServices,
+  candidates: TableOutput[]
 ): Promise<UtxoReviewClassification[]> {
-  const services = storage.getServices()
-  const candidates = outputs.filter(output => output.basketId != null)
   const classifications = await mapWithConcurrency(candidates, UTXO_PROVIDER_MAX_CONCURRENCY, async output => {
     try {
       await storage.validateOutputScript(output)
@@ -210,6 +212,28 @@ async function classifyCandidates(
     if (status.verdict !== 'unknown') classifications[index] = { output, status }
   })
   return classifications
+}
+
+/**
+ * Exact-outpoint providers answer every candidate in bounded batches. Wallets
+ * without one keep the two-pass script lookup.
+ */
+function classifyCandidates(
+  storage: StorageProvider,
+  outputs: TableOutput[],
+  identity: string
+): Promise<UtxoReviewClassification[]> {
+  return awaitFromSync(() => {
+    const services = outpointServicesForUser(storage.getServices(), identity)
+    const candidates = outputs.filter(output => output.basketId != null)
+    if (services.getOutpointStatuses != null)
+      return classifyKnownOutputs(
+        services.getOutpointStatuses.bind(services),
+        candidates,
+        UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
+      ).then(statuses => candidates.map((output, index) => ({ output, status: statuses[index] })))
+    return classifyByScriptLookup(storage, services, candidates)
+  })
 }
 
 async function releaseConfirmedSpent(
@@ -290,7 +314,7 @@ export async function reviewUtxoOutputs(
     releaseMode !== 'none' && typeof storage.activeWriteTransaction === 'function'
       ? await storage.activeWriteTransaction(auth)
       : undefined
-  const classifications = await classifyCandidates(storage, outputs)
+  const classifications = await classifyCandidates(storage, outputs, auth.identityKey)
   const confirmedSpentOutputs = classifications
     .filter(result => result.status.verdict === 'spent')
     .map(result => result.output)

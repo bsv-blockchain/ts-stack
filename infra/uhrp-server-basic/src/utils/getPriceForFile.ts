@@ -24,20 +24,27 @@ function readPricePerGBMonth(value = process.env.PRICE_PER_GB_MO): number {
   return price
 }
 
-function hasUsableExchangeRate(data: unknown): data is { rate: number } {
-  if (typeof data !== 'object' || data === null || !('rate' in data)) return false
-  const { rate } = data
-  return (
-    typeof rate === 'number' &&
-    Number.isFinite(rate) &&
-    rate >= MIN_EXCHANGE_RATE &&
-    rate <= MAX_EXCHANGE_RATE
-  )
+function usdRate(
+  payload: { data?: { currency?: unknown; rates?: { USD?: unknown } } } | null
+): number {
+  const value = payload?.data?.rates?.USD
+  if (
+    payload?.data?.currency !== 'BSV' ||
+    typeof value !== 'string' ||
+    value.length > 48 ||
+    !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)
+  ) {
+    throw new TypeError('Invalid BSV/USD quote')
+  }
+  const rate = Number(value)
+  if (rate < MIN_EXCHANGE_RATE || rate > MAX_EXCHANGE_RATE)
+    throw new TypeError('Invalid BSV/USD quote')
+  return rate
 }
 
 async function fetchExchangeRate(): Promise<number> {
   try {
-    const response = await axios.get('https://api.whatsonchain.com/v1/bsv/main/exchangerate', {
+    const response = await axios.get('https://api.coinbase.com/v2/exchange-rates?currency=BSV', {
       signal: AbortSignal.timeout(EXCHANGE_RATE_TIMEOUT_MS),
       timeout: EXCHANGE_RATE_TIMEOUT_MS,
       maxRedirects: 0,
@@ -45,10 +52,7 @@ async function fetchExchangeRate(): Promise<number> {
       maxBodyLength: EXCHANGE_RATE_MAX_BYTES,
       validateStatus: status => status === 200
     })
-    if (!hasUsableExchangeRate(response.data)) {
-      throw new TypeError('Invalid rate response')
-    }
-    return response.data.rate
+    return usdRate(response.data)
   } catch (error) {
     log.error(
       {

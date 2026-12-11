@@ -1,3 +1,6 @@
+import type { WalletInterface } from '@bsv/sdk'
+import type { OutpointPaymentLimits, PaidOutpointSource } from '../services/providers/paidOutpoints'
+import type { KnownOutpoint, OutpointProvider, OutpointStatus } from '../services/outpointStatus'
 import {
   Beef,
   Transaction as BsvTransaction,
@@ -14,10 +17,32 @@ import { Chain, ReqHistoryNote } from './types'
 import { WalletError } from './WalletError'
 import { TableOutput } from '../storage/schema/tables/TableOutput'
 import { ChaintracksClientApi } from '../services/chaintracker/chaintracks/Api/ChaintracksClientApi'
+/** Historical script query signature accepted by existing wallet integrations. */
+export type ScriptUtxoLookup = (
+  output: string,
+  outputFormat?: GetUtxoStatusOutputFormat,
+  outpoint?: string,
+  useNext?: boolean
+) => Promise<GetUtxoStatusResult>
+
 /**
  * Defines standard interfaces to access functionality implemented by external transaction processing services.
  */
 export interface WalletServices {
+  /** Create a wallet-scoped BRC-105 client for configured operators. Shared services retain no default payer. */
+  withOutpointPayments?: (
+    wallet: WalletInterface,
+    policy?: OutpointPaymentLimits,
+    signal?: AbortSignal
+  ) => WalletServices
+  /** False if no exact-outpoint source has been configured. */
+  readonly hasOutpointProvider?: boolean
+  /**
+   * Resolve a bounded batch of exact outpoints using configured sources and canonical proofs.
+   * After the optional `signal` aborts, an implementation starts no further source request or payment.
+   */
+  getOutpointStatuses?: (points: readonly KnownOutpoint[], signal?: AbortSignal) => Promise<OutpointStatus[]>
+
   /**
    * The chain being serviced.
    */
@@ -32,12 +57,12 @@ export interface WalletServices {
    * @returns serialized block header for height on active chain
    * @param height
    */
-  getHeaderForHeight: (height: number) => Promise<number[]>
+  getHeaderForHeight: (height: number, signal?: AbortSignal) => Promise<number[]>
 
   /**
    * @returns the height of the active chain
    */
-  getHeight: () => Promise<number>
+  getHeight: (signal?: AbortSignal) => Promise<number>
 
   /**
    * Approximate exchange rate US Dollar / BSV, USD / BSV
@@ -71,7 +96,7 @@ export interface WalletServices {
    * @param txid transaction hash for which raw transaction bytes are requested
    * @param useNext optional, forces skip to next service before starting service requests cycle.
    */
-  getRawTx: (txid: string, useNext?: boolean) => Promise<GetRawTxResult>
+  getRawTx: (txid: string, useNext?: boolean, signal?: AbortSignal) => Promise<GetRawTxResult>
 
   /**
    * Attempts to obtain the merkle proof associated with a 32 byte transaction hash (txid).
@@ -93,7 +118,12 @@ export interface WalletServices {
    * @param txid transaction hash for which proof is requested
    * @param useNext optional, forces skip to next service before starting service requests cycle.
    */
-  getMerklePath: (txid: string, useNext?: boolean) => Promise<GetMerklePathResult>
+  getMerklePath: (
+    txid: string,
+    useNext?: boolean,
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
+  ) => Promise<GetMerklePathResult>
 
   /**
    * Try each configured proof provider once, accepting a result only after the
@@ -102,7 +132,8 @@ export interface WalletServices {
    */
   getValidatedMerklePath?: (
     txid: string,
-    validate: (result: GetMerklePathResult) => Promise<void>
+    validate: (result: GetMerklePathResult) => Promise<void>,
+    signal?: AbortSignal
   ) => Promise<GetMerklePathResult>
 
   /**
@@ -139,6 +170,7 @@ export interface WalletServices {
    * @param output
    * @returns true if the output is conclusively unspent, or false if it is conclusively spent.
    * @throws when no provider returns a successful explicit verdict.
+   * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
    */
   isUtxo: (output: TableOutput) => Promise<boolean>
 
@@ -156,14 +188,11 @@ export interface WalletServices {
    *      undefined if length of `output` is 32 hex bytes then 'hashBE`, otherwise 'script'.
    * @param outpoint if valid, result isUtxo is true only if this txid and vout match an unspent occurance of output script. `${txid}.${vout}` format.
    * @param useNext optional, forces skip to next service before starting service requests cycle.
+   * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
    */
-  getUtxoStatus: (
-    output: string,
-    outputFormat?: GetUtxoStatusOutputFormat,
-    outpoint?: string,
-    useNext?: boolean
-  ) => Promise<GetUtxoStatusResult>
+  getUtxoStatus: ScriptUtxoLookup
 
+  /** @deprecated Use retained wallet history or an explicitly configured discovery index. */
   getScriptHashHistory: (
     hash: string,
     useNext?: boolean,
@@ -174,7 +203,7 @@ export interface WalletServices {
    * @returns a block header
    * @param hash block hash
    */
-  hashToHeader: (hash: string) => Promise<BlockHeader>
+  hashToHeader: (hash: string, signal?: AbortSignal) => Promise<BlockHeader>
 
   /**
    * @returns whether the locktime value allows the transaction to be mined in the next block.
@@ -230,6 +259,11 @@ export type FiatCurrencyCode =
   'USD' | 'EUR' | 'GBP' | 'JPY' | 'CNY' | 'INR' | 'AUD' | 'CAD' | 'CHF' | 'HKD' | 'SGD' | 'NZD' | 'SEK' | 'NOK' | 'MXN'
 
 export interface WalletServicesOptions {
+  /** Override the packaged, network-specific BRC-105 Asset operators. An empty array disables them. */
+  paidOutpointSources?: readonly PaidOutpointSource[]
+  /** Ordered, operator-configured sources for exact outpoint lookup and optional transaction evidence. */
+  outpointProviders?: readonly OutpointProvider[]
+
   /**
    * 'main' or 'test': which BSV chain to use
    */
@@ -244,19 +278,22 @@ export interface WalletServicesOptions {
    * `ChaintracksChainTracker`.
    */
   chainTracker?: ChainTracker
+  /** @deprecated Explicit compatibility access for legacy explorer adapters. Defaults to disabled. */
+  legacyExplorers?: { whatsOnChain?: boolean; bitails?: boolean }
   /**
+   * @deprecated
    * As of 2025-08-31 the `taalApiKey` is unused for default configured services.
    * See `arcConfig` instead.
    */
   taalApiKey?: string
   /**
-   * Api key for use accessing Bitails API at
+   * @deprecated API key enabling the legacy Bitails adapter at
    * mainnet: `https://api.bitails.io/`
    * testnet: `https://test-api.bitails.io/`
    */
   bitailsApiKey?: string
   /**
-   * Api key for use accessing WhatsOnChain API at
+   * @deprecated API key enabling the legacy WhatsOnChain adapter at
    * mainnet: `https://api.whatsonchain.com/v1/bsv/main`
    * testnet: `https://api.whatsonchain.com/v1/bsv/test`
    */
@@ -313,20 +350,17 @@ export interface WalletServicesOptions {
   fiatExchangeRatesFetch?: typeof fetch
   /**
    * Optional Chaintracks client API instance.
-   * Default is a new instance of ChaintracksServiceClient configured to use:
-   * mainnet: `https://mainnet-chaintracks.babbage.systems`
-   * testnet: `https://testnet-chaintracks.babbage.systems`
+   * Public networks use the BSVA Broadcaster ChainTracks v2 service.
    */
   chaintracks?: ChaintracksClientApi
   /**
-   * TAAL ARC service provider endpoit to use
-   * Default is:
+   * @deprecated Enables the legacy ARC adapter. Set an explicit URL such as:
    * mainnet: `https://arc.taal.com`
    * testnet: `https://arc-test.taal.com`
    */
   arcUrl: string
   /**
-   * TAAL ARC service configuration options.
+   * @deprecated TAAL ARC service configuration options.
    *
    * apiKey Default value is undefined.
    *
@@ -337,14 +371,13 @@ export interface WalletServicesOptions {
    */
   arcConfig: ArcConfig
   /**
-   * GorillaPool ARC service provider endpoit to use
-   * Default is:
+   * @deprecated GorillaPool ARC endpoint for explicit compatibility use:
    * mainnet: `https://arc.gorillapool.io`
    * testnet: undefined
    */
   arcGorillaPoolUrl?: string
   /**
-   * GorillaPool ARC service configuration options.
+   * @deprecated GorillaPool ARC service configuration options.
    *
    * apiKey Default is undefined.
    *
@@ -360,8 +393,9 @@ export interface WalletServicesOptions {
    * When set, an Arcade broadcaster is registered ahead of the ARC providers (Arcade-first,
    * ARC fallback) and the Monitor's SSE/proof task (`TaskArcadeSSE`) targets this URL.
    *
-   * Default is undefined (Arcade disabled; ARC providers used as before).
+   * Public networks use the BSVA Broadcaster by default.
    * mainnet:   `https://arcade-v2-us-1.bsvblockchain.tech`
+   * testnet:   `https://arcade-v2-testnet-us-1.bsvblockchain.tech`
    * teratest:  `https://arcade-v2-ttn-us-1.bsvblockchain.tech`
    * tstn:      supplied at runtime via the `TSTN_ARCADE_URL` environment variable (not public)
    */
@@ -673,9 +707,13 @@ export type GetStatusForTxidsService = (txids: string[]) => Promise<GetStatusFor
 
 export type GetScriptHashHistoryService = (hash: string) => Promise<GetScriptHashHistoryResult>
 
-export type GetMerklePathService = (txid: string, services: WalletServices) => Promise<GetMerklePathResult>
+export type GetMerklePathService = (
+  txid: string,
+  services: WalletServices,
+  signal?: AbortSignal
+) => Promise<GetMerklePathResult>
 
-export type GetRawTxService = (txid: string, chain: Chain) => Promise<GetRawTxResult>
+export type GetRawTxService = (txid: string, chain: Chain, signal?: AbortSignal) => Promise<GetRawTxResult>
 
 export type PostTxsService = (beef: Beef, txids: string[], services: WalletServices) => Promise<PostTxsResult>
 

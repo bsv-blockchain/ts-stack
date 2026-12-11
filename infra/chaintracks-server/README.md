@@ -97,7 +97,7 @@ Your server can become a CDN node:
 - Subsequent runs reuse the verified persistent cache
 - Automatically exports new headers
 - Other servers can use you as a source
-- WhatsOnChain is a mainnet/testnet fallback and does not require a key
+- Existing mainnet/testnet operators can explicitly enable the deprecated WhatsOnChain fallback
 
 Remote headers pass through local serialization, hash, continuity, genesis,
 chain-work, and proof-of-work checks before storage. Source failures fall
@@ -191,7 +191,7 @@ CHAIN=main  # main | test | stn | ttn | tstn
 # Server port (ChaintracksService)
 PORT=3011
 
-# Optional. Anonymous fallback is capped below the documented 3 requests/sec.
+# Optional key for the deprecated main/test fallback. Anonymous WoC access is limited to one request per second.
 WHATSONCHAIN_API_KEY=
 
 # Optional go-chaintracks v2 override. Public defaults exist for main/test/ttn.
@@ -199,7 +199,7 @@ WHATSONCHAIN_API_KEY=
 CHAINTRACKS_UPSTREAM_URL=
 CHAINTRACKS_UPSTREAM_API_PREFIX=
 CHAINTRACKS_UPSTREAM_MAX_HEADERS=1000
-CHAINTRACKS_DISABLE_WHATSONCHAIN=false
+CHAINTRACKS_DISABLE_WHATSONCHAIN=true
 STN_ARCADE_URL=
 STN_CHAINTRACKS_URL=
 TSTN_ARCADE_URL=

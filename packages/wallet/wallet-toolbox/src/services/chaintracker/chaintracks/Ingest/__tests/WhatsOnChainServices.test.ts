@@ -8,6 +8,12 @@ import { HeightRange } from '../../util/HeightRange'
 import { genesisHeader } from '../../util/blockHeaderUtilities'
 
 describe('WhatsOnChain header file links', () => {
+  test('starts keyless requests at most once per second by default', () => {
+    const options = WhatsOnChainServices.createWhatsOnChainServicesOptions('main')
+    expect(options.minRequestIntervalMsecs).toBe(1000)
+    expect(new WhatsOnChainServices({ ...options, minRequestIntervalMsecs: undefined }).options.minRequestIntervalMsecs).toBe(1000)
+  })
+
   test('coalesces concurrent chain-height reads into one rate-limited request', async () => {
     const options = WhatsOnChainServices.createWhatsOnChainServicesOptions('test')
     options.chainInfoMsecs = 0

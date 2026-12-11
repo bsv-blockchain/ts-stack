@@ -1,3 +1,5 @@
+import { isProofHeldChange } from './managedChange'
+import { repairBeefProofs } from './repairBeefProofs'
 import { promiseFromSync } from '../../utility/promiseFromSync'
 import type { StorageWriterAdmission } from '../StorageActiveWrite'
 import { type ValidListOutputsArgs } from '@bsv/sdk/wallet/validationHelpers'
@@ -37,7 +39,7 @@ async function hydrateBasketPrefixOutput(
 ): Promise<WalletOutput> {
   const walletOutput: WalletOutput = {
     satoshis: Number(output.satoshis),
-    spendable: !!output.spendable,
+    spendable: !!output.spendable && !isProofHeldChange(output),
     outpoint: `${output.txid}.${output.vout}`
   }
   if (vargs.includeCustomInstructions && output.customInstructions) {
@@ -114,7 +116,7 @@ async function listBasketPrefixOutputs(
     await previous
     result.outputs.push(await hydrateBasketPrefixOutput(s, output, vargs, beef))
   }, Promise.resolve())
-  if (vargs.includeTransactions) result.BEEF = beef.toBinary()
+  if (vargs.includeTransactions) result.BEEF = (await repairBeefProofs(s, beef)).toBinary()
   return result
 }
 

@@ -25,7 +25,6 @@ import {
   MerklePath,
   STEAK,
   TaggedBEEF,
-  WhatsOnChain,
   Broadcaster,
   OverlayBroadcastFacilitator,
   HTTPSOverlayBroadcastFacilitator,
@@ -75,9 +74,6 @@ import {
   assertBoundedString,
   assertHash,
   assertNonnegativeSafeInteger,
-  fetchWithDeadline,
-  isRecord,
-  readBoundedJson,
   secureServiceFetch
 } from './OutboundSecurity.js'
 import type { Server } from 'node:http'
@@ -150,6 +146,17 @@ class InMemoryMigrationSource implements Knex.Knex.MigrationSource<Migration> {
 export type SyncConfigurationEntry = string[] | 'SHIP' | false
 export type SyncConfigurationMap = Record<string, SyncConfigurationEntry>
 export type OverlayNetwork = 'main' | 'test' | 'ttn'
+
+// These fixed origins also work with the older SDK peer versions supported by Overlay Express.
+function publicChaintracks(network: OverlayNetwork): ChaintracksProvider {
+  const origin = {
+    main: 'https://arcade-v2-us-1.bsvblockchain.tech',
+    test: 'https://arcade-v2-testnet-us-1.bsvblockchain.tech',
+    ttn: 'https://arcade-v2-ttn-us-1.bsvblockchain.tech'
+  }[network]
+  return new ChaintracksProvider(origin, { fetch: (url, init) => fetch(url, init) })
+}
+
 
 /** What a factory registered with {@link OverlayExpress.registerRouter} receives. */
 export interface RegisteredRouterContext {
@@ -233,8 +240,6 @@ const MAX_HEALTH_MESSAGE_BYTES = 1024
 const MAX_HEALTH_REPORT_DATA_BYTES = 1024 * 1024
 const MIN_SHARED_SECRET_BYTES = 32
 const MAX_SHARED_SECRET_BYTES = 16 * 1024
-const MAX_BLOCK_HEADER_RESPONSE_BYTES = 64 * 1024
-const BLOCK_HEADER_REQUEST_TIMEOUT_MS = 30_000
 const MAX_CONFIGURED_BODY_BYTES = 512 * 1024 * 1024
 const MAX_CONFIGURED_ORIGINS = 128
 
@@ -527,9 +532,7 @@ export default class OverlayExpress {
   // Network ('main', 'test', or TerraTestNet)
   network: OverlayNetwork = 'main'
 
-  // If no custom ChainTracker is configured, default is a WhatsOnChain instance
-  // (We keep a property for it, so we can pass it to Engine)
-  chainTracker: ChainTracker | 'scripts only' = new WhatsOnChain('main')
+  chainTracker: ChainTracker | 'scripts only' = publicChaintracks('main')
 
   // The Overlay Engine
   engine?: Engine
@@ -1168,8 +1171,7 @@ export default class OverlayExpress {
 
   /**
    * Configures the BSV Blockchain network to be used.
-   * Mainnet/testnet use WhatsOnChain by default. TTN requires an explicit
-   * ChainTracks provider because WhatsOnChain does not serve TerraTestNet.
+   * Each supported network uses its BSVA ChainTracks v2 endpoint by default.
    * @param network - The network ('main', 'test', or 'ttn')
    */
   configureNetwork(network: OverlayNetwork): void {
@@ -1177,17 +1179,7 @@ export default class OverlayExpress {
       throw new TypeError('Network must be main, test, or ttn')
     }
     this.network = network
-    this.chainTracker =
-      network === 'ttn'
-        ? {
-            isValidRootForHeight: async () => {
-              throw new Error('TTN requires configureChaintracks() or configureChainTracker()')
-            },
-            currentHeight: async () => {
-              throw new Error('TTN requires configureChaintracks() or configureChainTracker()')
-            }
-          }
-        : new WhatsOnChain(network)
+    this.chainTracker = publicChaintracks(network)
     this.logger.log(chalk.blue(`Network set to ${network}`))
   }
 
@@ -1197,12 +1189,7 @@ export default class OverlayExpress {
    * @param chainTracker - An instance of ChainTracker or 'scripts only'
    */
   configureChainTracker(chainTracker?: ChainTracker | 'scripts only'): void {
-    if (chainTracker === undefined) {
-      if (this.network === 'ttn') {
-        throw new Error('TTN requires an explicit ChainTracker')
-      }
-      chainTracker = new WhatsOnChain(this.network)
-    }
+    if (chainTracker === undefined) chainTracker = publicChaintracks(this.network)
     if (
       chainTracker !== 'scripts only' &&
       (typeof chainTracker !== 'object' ||
@@ -1217,7 +1204,7 @@ export default class OverlayExpress {
   }
 
   /**
-   * Configures the ARC API key.
+   * @deprecated Use configureArcade for BSV Broadcaster. A TAAL key opts in to its legacy ARC adapter.
    * @param apiKey - The ARC API key
    */
   configureArcApiKey(apiKey: string): void {
@@ -1884,39 +1871,10 @@ export default class OverlayExpress {
       return configured
     }
 
-    if (this.network === 'ttn') return undefined
-
-    return async (blockHeight: number) => {
-      assertNonnegativeSafeInteger(blockHeight, 'WhatsOnChain block height')
-      const response = await fetchWithDeadline(
-        fetch,
-        `https://api.whatsonchain.com/v1/bsv/${this.network}/block/${blockHeight}/header`,
-        {
-          method: 'GET',
-          headers: { Accept: 'application/json' }
-        },
-        BLOCK_HEADER_REQUEST_TIMEOUT_MS
-      )
-      if (!response.ok) {
-        await response.body?.cancel()
-        throw new Error(
-          `WhatsOnChain header lookup failed for height ${blockHeight}: ${response.status}`
-        )
-      }
-      const header = await readBoundedJson(
-        response,
-        MAX_BLOCK_HEADER_RESPONSE_BYTES,
-        'WhatsOnChain header response',
-        BLOCK_HEADER_REQUEST_TIMEOUT_MS
-      )
-      if (!isRecord(header)) throw new TypeError('WhatsOnChain returned an invalid block header')
-      assertHash(header.hash, 'WhatsOnChain block hash')
-      assertHash(header.merkleroot, 'WhatsOnChain Merkle root')
-      return {
-        blockHeight,
-        blockHash: header.hash,
-        merkleRoot: header.merkleroot
-      }
+    const client = this.chainTracker instanceof ChaintracksProvider ? this.chainTracker : publicChaintracks(this.network)
+    return async blockHeight => {
+      const header = await client.findHeaderForHeight(blockHeight)
+      return header && { blockHeight, blockHash: header.hash, merkleRoot: header.merkleRoot }
     }
   }
 

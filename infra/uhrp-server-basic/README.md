@@ -139,3 +139,7 @@ clocks, fetch, WebAssembly, typed arrays and Buffer retain dynamic lookup. The s
 selection, assertions, request bytes and case deadlines, including the 30-second
 authenticated 4 MiB upload case. Service runtime behavior and production limits
 are unchanged.
+
+## Storage quotes
+
+Uploads and renewals convert the configured USD price per GB-month using Coinbase’s BSV/USD exchange rate. A failed or invalid quote uses the existing USD 30 per BSV fallback and records the failure in the service log. The minimum charge is 10 satoshis.

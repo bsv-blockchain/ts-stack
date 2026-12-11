@@ -440,3 +440,7 @@ compatible version range, to include the upstream security patches. The update
 changes only that development dependency; first-party versions, service runtime
 dependencies and the production image dependency graph are unchanged. Reinstall
 with `npm ci --ignore-scripts` after updating the branch.
+
+## Storage quotes
+
+Uploads and renewals convert the configured USD price per GB-month using Coinbase’s BSV/USD exchange rate. A failed or invalid quote uses the existing USD 30 per BSV fallback and records the failure in the service log. The minimum charge is 10 satoshis.

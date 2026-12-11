@@ -3262,7 +3262,7 @@ arbitrary SDK memory cap.
 Example
 
 ```ts
-tx.verify(new WhatsOnChain(), LivePolicy.getInstance())
+tx.verify(defaultChainTracker(), LivePolicy.getInstance())
 ```
 
 #### Method writeSerializedBEEF

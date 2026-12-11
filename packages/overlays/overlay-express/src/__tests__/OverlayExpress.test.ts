@@ -645,17 +645,13 @@ describe('OverlayExpress', () => {
       expect(overlayExpress.network).toBe('test')
     })
 
-    it('sets TTN without silently constructing a WhatsOnChain tracker', async () => {
+    it('uses the TTN ChainTracks height and header resolver', async () => {
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ height: 5 }))
       overlayExpress.configureNetwork('ttn')
-      expect(overlayExpress.network).toBe('ttn')
-      const chainTracker = overlayExpress.chainTracker as ChainTracker
-      await expect(chainTracker.isValidRootForHeight('mock-root', 1)).rejects.toThrow(
-        'TTN requires configureChaintracks() or configureChainTracker()'
-      )
-      await expect(chainTracker.currentHeight()).rejects.toThrow(
-        'TTN requires configureChaintracks() or configureChainTracker()'
-      )
-      expect((overlayExpress as any).buildTopicAnchorHeaderResolver()).toBeUndefined()
+      const tracker = overlayExpress.chainTracker as ChainTracker
+      await expect(tracker.currentHeight()).resolves.toBe(5)
+      expect(fetchSpy).toHaveBeenCalledWith('https://arcade-v2-ttn-us-1.bsvblockchain.tech/chaintracks/v2/height', expect.anything())
+      expect((overlayExpress as any).buildTopicAnchorHeaderResolver()).toBeDefined()
       expect((overlayExpress as any).defaultDiscoveryTrackers()).toBeDefined()
     })
 
@@ -696,12 +692,11 @@ describe('OverlayExpress', () => {
       expect(overlayExpress.reorgStreamUrl).toContain('chaintracks.example')
     })
 
-    it('requires an explicit tracker for TTN', () => {
+    it('restores the TTN tracker when no override is supplied', () => {
       overlayExpress.configureNetwork('ttn')
-
-      expect(() => overlayExpress.configureChainTracker()).toThrow(
-        'TTN requires an explicit ChainTracker'
-      )
+      overlayExpress.configureChainTracker('scripts only')
+      overlayExpress.configureChainTracker()
+      expect(overlayExpress.chainTracker).toHaveProperty('findHeaderForHeight')
     })
 
     it('rejects type-confused provider security options', () => {
@@ -781,12 +776,12 @@ describe('OverlayExpress', () => {
   })
 
   describe('default BASM block header resolver', () => {
-    it('accepts only bounded, well-formed WhatsOnChain headers', async () => {
+    it('accepts only bounded, well-formed ChainTracks headers', async () => {
       const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
         new Response(
           JSON.stringify({
             hash: '11'.repeat(32),
-            merkleroot: '22'.repeat(32)
+            height: 800_000, merkleRoot: '22'.repeat(32)
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
@@ -799,12 +794,12 @@ describe('OverlayExpress', () => {
         merkleRoot: '22'.repeat(32)
       })
       expect(fetchSpy).toHaveBeenCalledWith(
-        'https://api.whatsonchain.com/v1/bsv/main/block/800000/header',
+        'https://arcade-v2-us-1.bsvblockchain.tech/chaintracks/v2/header/height/800000',
         expect.objectContaining({ redirect: 'error', signal: expect.any(AbortSignal) })
       )
     })
 
-    it('rejects oversized or malformed WhatsOnChain headers', async () => {
+    it('rejects oversized or malformed ChainTracks headers', async () => {
       const fetchSpy = jest
         .spyOn(globalThis, 'fetch')
         .mockResolvedValueOnce(
@@ -817,7 +812,7 @@ describe('OverlayExpress', () => {
           })
         )
         .mockResolvedValueOnce(
-          new Response(JSON.stringify({ hash: 'not-a-hash', merkleroot: '22'.repeat(32) }), {
+          new Response(JSON.stringify({ hash: 'not-a-hash', height: 800_000, merkleRoot: '22'.repeat(32) }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' }
           })
@@ -826,7 +821,7 @@ describe('OverlayExpress', () => {
 
       await expect(resolver(800_000)).rejects.toThrow('exceeds')
       await expect(resolver(800_000)).rejects.toThrow('block hash')
-      await expect(resolver(-1)).rejects.toThrow('block height')
+      await expect(resolver(-1)).rejects.toThrow('Block height')
       expect(fetchSpy).toHaveBeenCalledTimes(2)
     })
   })

@@ -5,6 +5,7 @@ import { WalletError } from '../../sdk/WalletError'
 import { Transaction } from '@bsv/sdk'
 import { ProvenTxReqStatus, TrxToken } from '../../sdk'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
+import { classifyKnownOutputs } from '../../services/classifyOutputUtxo'
 import { StatusForTxidResult } from '../../sdk/WalletServices.interfaces'
 import { parseTxScriptOffsets } from '../../utility/parseTxScriptOffsets'
 import { randomBytesBase64, verifyId, verifyOne, verifyOneOrNone, verifyTruthy } from '../../utility/utilityHelpers'
@@ -654,13 +655,7 @@ async function retryRejectedReclaim(
       }
     })
   )
-  let anchorIsUtxo: boolean
-  try {
-    anchorIsUtxo = await storage.getServices().isUtxo(anchor)
-  } catch {
-    return 'deferred'
-  }
-  if (!anchorIsUtxo) return 'deferred'
+  if ((await reclaimAnchorIsUnspent(storage, anchor)) !== true) return 'deferred'
 
   const sendable = await write.transaction(async trx => {
     if (!(await storage.compareAndSetNoSendExpiryState(target.transactionId, 'reclaiming', 'reclaiming', trx))) {
@@ -799,6 +794,23 @@ async function requestRevocation(
   return changed ? 'revocation-requested' : undefined
 }
 
+async function reclaimAnchorIsUnspent(storage: StorageProvider, anchor: TableOutput): Promise<boolean | undefined> {
+  try {
+    const services = storage.getServices()
+    if (services.getOutpointStatuses != null) {
+      const [status] = await classifyKnownOutputs(services.getOutpointStatuses.bind(services), [anchor])
+      if (status.verdict === 'unknown') return undefined
+      return status.verdict === 'unspent'
+    }
+    // Custom BRC-177 providers predating exact outpoint status expose the conclusive boolean contract.
+    const legacy: { isUtxo: (output: TableOutput) => Promise<boolean> } = services
+    const verdict = await legacy.isUtxo(anchor)
+    return typeof verdict === 'boolean' ? verdict : undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function attemptReclaim(
   storage: StorageProvider,
   transaction: TableTransaction,
@@ -815,15 +827,9 @@ async function attemptReclaim(
       }
     })
   )
-  let anchorIsUtxo: boolean
-  try {
-    anchorIsUtxo = await storage.getServices().isUtxo(anchor)
-  } catch {
-    result.deferred++
-    return
-  }
-  if (!anchorIsUtxo) {
-    if (expected === 'revocation-requested') {
+  const anchorIsUtxo = await reclaimAnchorIsUnspent(storage, anchor)
+  if (anchorIsUtxo !== true) {
+    if (anchorIsUtxo === false && expected === 'revocation-requested') {
       await write.transaction(trx =>
         awaitFromSync(() =>
           storage.compareAndSetNoSendExpiryState(transaction.transactionId, expected, 'conflicted', trx)

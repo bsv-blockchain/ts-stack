@@ -1,4 +1,4 @@
-import { AuthFetch } from '../AuthFetch.js'
+import { AuthFetch, type AuthorizeHttpPayment } from '../AuthFetch.js'
 import PrivateKey from '../../../primitives/PrivateKey.js'
 import Transaction from '../../../transaction/Transaction.js'
 import Script from '../../../script/Script.js'
@@ -9,7 +9,7 @@ import type { WalletInterface, CreateActionArgs } from '../../../wallet/Wallet.i
 const key = new PrivateKey(17)
 const identity = key.toPublicKey().toString()
 const prefix = toBase64(Array.from({ length: 48 }, () => 1))
-function setup(ancestorBytes = 0) {
+function setup(ancestorBytes = 0, authorize?: AuthorizeHttpPayment) {
   const wallet = new ProtoWallet(key) as unknown as WalletInterface
   const prepared: string[] = []
   wallet.abortAction = jest.fn(async () => ({ aborted: true }))
@@ -38,7 +38,9 @@ function setup(ancestorBytes = 0) {
     prepared.push(payment.id('hex'))
     return { txid: payment.id('hex'), tx: payment.toAtomicBEEF() }
   })
-  const client = new AuthFetch(wallet)
+  const client = authorize
+    ? AuthFetch.withPaymentAuthorization(wallet, authorize)
+    : new AuthFetch(wallet)
   const internal = client as any
   jest.spyOn(internal, 'logPaymentAttempt').mockImplementation(() => {})
   jest.spyOn(internal, 'wait').mockResolvedValue(undefined)
@@ -66,6 +68,38 @@ function setup(ancestorBytes = 0) {
 afterEach(() => jest.restoreAllMocks())
 
 describe('AuthFetch prepared BRC-118 payments', () => {
+  it('asks once with the verified price and payee, and retains a single payment after a lost response', async () => {
+    const authorize = jest.fn(async () => true)
+    const { pay, wallet, send } = setup(0, authorize)
+    send.mockRejectedValueOnce(new Error('response lost'))
+    await pay()
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(authorize).toHaveBeenCalledWith({
+      url: 'https://payment.example/paid?q=unchanged',
+      serverIdentityKey: identity,
+      satoshis: 10
+    })
+    expect(wallet.createAction).toHaveBeenCalledTimes(2) // noSend preparation and its one sendWith
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['denied', 'cancelled', 'throw'])(
+    'does not prepare a payment when approval is %s',
+    async outcome => {
+      const controller = new AbortController()
+      const authorize = jest.fn(async () => {
+        if (outcome === 'cancelled') controller.abort()
+        if (outcome === 'throw') throw new Error('cannot authorize')
+        return outcome !== 'denied'
+      })
+      const { pay, wallet, send } = setup(0, authorize)
+      await expect(pay({ signal: controller.signal })).rejects.toThrow()
+      expect(authorize).toHaveBeenCalledTimes(1)
+      expect(wallet.createAction).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    }
+  )
+
   it('prepares without broadcast, keeps small payments in headers, then submits exactly once', async () => {
     const { pay, wallet, send, prepared } = setup()
     await pay()

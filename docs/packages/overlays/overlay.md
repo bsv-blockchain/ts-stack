@@ -41,7 +41,7 @@ npm install @bsv/overlay @bsv/overlay-topics
 import { Engine } from '@bsv/overlay'
 import { KnexStorage } from '@bsv/overlay'
 import { HelloWorldTopicManager, createHelloWorldLookupService } from '@bsv/overlay-topics'
-import { WhatsOnChain } from '@bsv/sdk'
+import { defaultChainTracker } from '@bsv/sdk'
 import type { Knex } from 'knex'
 import type { Db } from 'mongodb'
 
@@ -57,7 +57,7 @@ const engine = new Engine(
   { tm_helloworld: new HelloWorldTopicManager() },
   { ls_helloworld: lookupService },
   new KnexStorage(knex),
-  new WhatsOnChain('main'),
+  defaultChainTracker(),
   'https://example.com'
 )
 

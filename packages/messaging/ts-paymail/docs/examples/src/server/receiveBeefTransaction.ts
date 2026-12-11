@@ -1,7 +1,6 @@
 import { PaymailClient, ReceiveBeefTransactionRoute } from '@bsv/paymail'
-import { Transaction } from '@bsv/sdk'
+import { defaultChainTracker, Transaction } from '@bsv/sdk'
 import { fetchUser } from '../mockUser.js'
-import { wocHeadersClient } from '../wocClient.js'
 
 interface ReceiveBeefTransactionUser {
   transactionPaysReference: (tx: Transaction, reference: string) => boolean
@@ -19,7 +18,7 @@ export interface ReceiveBeefTransactionExampleDependencies {
 const defaultDependencies: ReceiveBeefTransactionExampleDependencies = {
   fetchUser,
   parseTransaction: beef => Transaction.fromHexBEEF(beef),
-  chainTracker: wocHeadersClient,
+  chainTracker: defaultChainTracker(),
   paymailClient: new PaymailClient()
 }
 

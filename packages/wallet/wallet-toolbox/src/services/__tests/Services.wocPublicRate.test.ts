@@ -29,7 +29,8 @@ describe('Services WhatsOnChain public-rate pacing', () => {
 
   test('keyless UTXO lookups wait on the shared public-rate scheduler', async () => {
     const gate = jest.spyOn(publicRate, 'waitForWhatsOnChainPublicRate').mockResolvedValue(undefined)
-    const services = new Services('main')
+    // WhatsOnChain is an explicit legacy selection; the keyless adapter is the paced case.
+    const services = new Services({ ...Services.createDefaultOptions('main'), legacyExplorers: { whatsOnChain: true } })
     const request = stubWhatsOnChain(services)
 
     await expect(services.getUtxoStatus(scriptHash, 'hashBE', `${txid}.0`)).resolves.toMatchObject({

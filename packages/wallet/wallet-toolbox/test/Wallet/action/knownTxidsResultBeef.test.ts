@@ -3,6 +3,7 @@ import { Knex, knex as makeKnex } from 'knex'
 import { Wallet } from '../../../src/Wallet'
 import { MockServices } from '../../../src/mockchain/MockServices'
 import { Monitor } from '../../../src/monitor/Monitor'
+import { exportBRC39, importBRC39 } from '../../../src/storage/portable'
 import { StorageKnex } from '../../../src/storage/StorageKnex'
 import { WalletStorageManager } from '../../../src/storage/WalletStorageManager'
 import { ScriptTemplateBRC29 } from '../../../src/utility/ScriptTemplateBRC29'
@@ -119,8 +120,11 @@ describe('knownTxids in the result BEEF', () => {
     ).resolves.toMatchObject({ accepted: true })
   }
 
-  async function createWallet(): Promise<{ wallet: Wallet; destroy: () => Promise<void> }> {
-    const rootKey = PrivateKey.fromHex(randomBytesHex(32))
+  async function createWallet(
+    rootKey = PrivateKey.fromHex(randomBytesHex(32)),
+    network = services,
+    restore?: { bytes: number[] | Uint8Array; password: string }
+  ) {
     const keyDeriver = new CachedKeyDeriver(rootKey)
     const identityKey = rootKey.toPublicKey().toString()
     const db = makeKnex({
@@ -138,14 +142,16 @@ describe('knownTxids in the result BEEF', () => {
     })
     await provider.migrate('knownTxids_wallet', key)
     await provider.makeAvailable()
+    if (restore) await importBRC39(provider, restore.bytes, restore.password, { mode: 'restore' })
     const storage = new WalletStorageManager(identityKey, provider)
     await storage.makeAvailable()
-    storage.setServices(services)
+    storage.setServices(network)
+    if (restore) await storage.setActive(key)
     const monitor = new Monitor({
       chain: 'mock',
       storage,
-      services,
-      chaintracks: services.tracker as any,
+      services: network,
+      chaintracks: network.tracker as any,
       msecsWaitPerMerkleProofServiceReq: 0,
       taskRunWaitMsecs: 5_000,
       abandonedMsecs: 300_000,
@@ -154,9 +160,10 @@ describe('knownTxids in the result BEEF', () => {
       maxRebroadcastAttempts: 0,
       startupTaskMode: 'default'
     })
-    const wallet = new Wallet({ chain: 'mock', keyDeriver, storage, services, monitor })
-    await fundWallet(wallet)
+    const wallet = new Wallet({ chain: 'mock', keyDeriver, storage, services: network, monitor })
+    if (!restore) await fundWallet(wallet)
     return {
+      provider,
       wallet,
       destroy: async () => {
         await wallet.destroy()
@@ -164,6 +171,160 @@ describe('knownTxids in the result BEEF', () => {
       }
     }
   }
+
+  test('restores an offline BRC-29 receipt and spends after loss of the device, storage and original proof service', async () => {
+    const keyHex = randomBytesHex(32)
+    const password = randomBytesHex(32)
+    const original = await createWallet(PrivateKey.fromHex(keyHex))
+    let bytes: number[] | Uint8Array
+    try {
+      bytes = await exportBRC39(original.provider, original.wallet.identityKey, password)
+    } finally {
+      await original.destroy()
+    }
+
+    // Both nodes see the same simulated blockchain. Only the recovery service
+    // is installed on the new device, and it cannot supply transaction history.
+    const recovery = new MockServices(chainDb)
+    await recovery.initialize()
+    const proofRead = jest
+      .spyOn(recovery, 'getMerklePath')
+      .mockRejectedValue(new Error('Original proof service offline'))
+    const bodyRead = jest.spyOn(recovery, 'getRawTx').mockRejectedValue(new Error('Original transaction store offline'))
+    const restored = await createWallet(PrivateKey.fromHex(keyHex), recovery, { bytes, password })
+    try {
+      const result = await restored.wallet.createAction({
+        description: 'Spend a restored BRC-29 receipt',
+        outputs: [{ satoshis: 5000, lockingScript: '51', outputDescription: 'recipient' }],
+        options: { randomizeOutputs: false, acceptDelayedBroadcast: false }
+      })
+      expect(result.txid).toBeDefined()
+      expect(result.tx).toBeDefined()
+      expect(await Beef.fromBinary(result.tx!).verify(recovery.tracker)).toBe(true)
+      expect(proofRead).not.toHaveBeenCalled()
+      expect(bodyRead).not.toHaveBeenCalled()
+      await recovery.mineBlock()
+      proofRead.mockRestore()
+      const proof = (await recovery.getMerklePath(result.txid!)).merklePath
+      expect(proof).toBeDefined()
+      expect(await proof!.verify(result.txid!, recovery.tracker)).toBe(true)
+    } finally {
+      proofRead.mockRestore()
+      bodyRead.mockRestore()
+      await restored.destroy()
+    }
+  })
+
+  test('preserves the orphaned-change hold through encrypted portable restore and spends after re-mining', async () => {
+    const key = PrivateKey.fromRandom()
+    const password = randomBytesHex(32)
+    const original = await createWallet(key)
+    const spend = {
+      description: 'Spend a re-mined receipt',
+      outputs: [{ satoshis: 5000, lockingScript: '51', outputDescription: 'recipient' }],
+      options: { randomizeOutputs: false, acceptDelayedBroadcast: false }
+    }
+    let archive: number[] | Uint8Array
+    let outpoint: string
+    try {
+      const userId = await original.wallet.storage.getUserId()
+      const [coin] = await original.provider.findOutputs({ partial: { userId, spendable: true } })
+      outpoint = `${coin.txid}.${coin.vout}`
+      const [previous] = await original.provider.findProvenTxs({ partial: { txid: coin.txid } })
+      const baseline = await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      expect(original.wallet.getKnownTxids()).toContain(coin.txid)
+      const omitted = new Beef()
+      omitted.mergeTxidOnly(coin.txid!)
+      // Simulate a peer sending the negotiated txid-only BEEF wire shape.
+      // The fallback still goes through real storage and the mock chain.
+      const listing = jest.spyOn(original.wallet.storage, 'listOutputs')
+      const omit = (entry: typeof baseline) => listing.mockResolvedValueOnce({ ...entry, BEEF: omitted.toBinary() })
+      omit(baseline)
+      expect(
+        await Beef.fromBinary(
+          (await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })).BEEF!
+        ).verify(services.tracker)
+      ).toBe(true)
+      expect(listing).toHaveBeenCalledTimes(1)
+      listing.mockClear()
+      await services.reorg(previous.height, 1)
+      omit(baseline)
+      await expect(
+        original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      ).rejects.toMatchObject({
+        code: 'WERR_INVALID_MERKLE_ROOT',
+        txid: coin.txid
+      })
+      expect(listing).toHaveBeenCalledTimes(2)
+      listing.mockClear()
+      await expect(
+        original.wallet.createAction({ ...spend, options: { ...spend.options, returnTXIDOnly: true } })
+      ).rejects.toMatchObject({ code: 'WERR_INVALID_MERKLE_ROOT', txid: coin.txid })
+      const [failedSend] = await original.provider.findTransactions({ partial: { userId }, status: ['unprocessed'] })
+      expect(failedSend.txid).toBeDefined()
+      expect((await original.provider.findProvenTxReqs({ partial: { txid: failedSend.txid } }))[0].status).toBe(
+        'unprocessed'
+      )
+      original.wallet.monitor!.options.abandonedMsecs = 0
+      await original.wallet.monitor!.runTask('FailAbandoned')
+      expect(
+        (await original.provider.findTransactions({ partial: { transactionId: failedSend.transactionId } }))[0].status
+      ).toBe('failed')
+      expect((await original.provider.findProvenTxReqs({ partial: { txid: failedSend.txid } }))[0].status).toBe(
+        'invalid'
+      )
+      await expect(original.wallet.createAction(spend)).rejects.toMatchObject({
+        code: 'WERR_INVALID_MERKLE_ROOT',
+        txid: coin.txid
+      })
+      const [held] = await original.provider.findOutputs({ partial: { outputId: coin.outputId } })
+      expect(held).toMatchObject({ purpose: 'change-proof-hold', basketId: coin.basketId, userId })
+      await expect(original.wallet.relinquishOutput({ basket: 'default', output: outpoint })).rejects.toThrow(
+        'awaiting canonical evidence'
+      )
+      await services.reorg(previous.height, 2, { [coin.txid!]: 1 })
+      omit(baseline)
+      const listed = await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      expect(listing).toHaveBeenCalledTimes(2)
+      listing.mockClear()
+      omit(listed)
+      const repeated = await original.wallet.listOutputs({ basket: 'default', include: 'entire transactions' })
+      expect(await Beef.fromBinary(repeated.BEEF!).verify(services.tracker)).toBe(true)
+      expect(listing).toHaveBeenCalledTimes(1)
+      listing.mockRestore()
+      expect(listed.totalOutputs).toBe(1)
+      expect(listed.outputs[0]).toMatchObject({ outpoint, spendable: false })
+      expect((await original.provider.findProvenTxs({ partial: { txid: coin.txid } }))[0].height).toBe(
+        previous.height + 1
+      )
+      archive = await exportBRC39(original.provider, original.wallet.identityKey, password)
+    } finally {
+      await original.destroy()
+    }
+
+    const replacement = new MockServices(chainDb)
+    await replacement.initialize()
+    const restored = await createWallet(key, replacement, { bytes: archive, password })
+    try {
+      const [coin] = await restored.provider.findOutputs({ partial: { purpose: 'change-proof-hold' } })
+      expect(`${coin.txid}.${coin.vout}`).toBe(outpoint)
+      const unavailable = jest.spyOn(replacement, 'getOutpointStatuses').mockResolvedValueOnce([])
+      await expect(restored.wallet.createAction(spend)).rejects.toThrow('confirmed unspent evidence')
+      expect((await restored.provider.findOutputs({ partial: { outputId: coin.outputId } }))[0].purpose).toBe(
+        'change-proof-hold'
+      )
+      unavailable.mockRestore()
+      const recovered = await restored.wallet.createAction(spend)
+      expect(recovered.txid).toBeDefined()
+      expect(await Beef.fromBinary(recovered.tx!).verify(replacement.tracker)).toBe(true)
+      expect((await restored.provider.findOutputs({ partial: { outputId: coin.outputId } }))[0]).toMatchObject({
+        purpose: 'change',
+        spendable: false
+      })
+    } finally {
+      await restored.destroy()
+    }
+  })
 
   /**
    * Mirrors the recipient's own rule. A source counts as resolvable if it is carried in full, or

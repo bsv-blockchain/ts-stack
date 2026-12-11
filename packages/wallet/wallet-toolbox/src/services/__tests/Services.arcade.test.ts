@@ -32,14 +32,38 @@ describe('Services Arcade wiring', () => {
     }
   })
 
-  test('back-compat: no arcadeUrl → no Arcade provider, broadcaster set unchanged', () => {
-    const options = createDefaultWalletServicesOptions('test')
-    expect(options.arcadeUrl).toBeUndefined()
+  test.each(['main', 'test'] as const)('%s enables only the BSVA broadcaster by default', chain => {
+    const services = new Services(chain)
+    expect(services.arcade).toBeInstanceOf(Arcade)
+    expect(services.postBeefServices.services.map(item => item.name)).toEqual(['ArcadeBeef'])
+    expect(services.getMerklePathServices.services.map(item => item.name)).toEqual(['Arcade'])
+    expect(services.getRawTxServices.services).toHaveLength(0)
+    expect(services.getUtxoStatusServices.services).toHaveLength(0)
+    expect(services.getScriptHashHistoryServices.services).toHaveLength(0)
+  })
+
+  test('an explicit ARC credential stays with its original operator', () => {
+    const options = createDefaultWalletServicesOptions('main', undefined, undefined, 'legacy-token')
     const services = new Services(options)
-    expect(services.arcade).toBeUndefined()
-    const names = services.postBeefServices.allServices.length // smoke: collection built
-    expect(names).toBeGreaterThan(0)
-    expect(services.postBeefServices.services.some(s => s.name === 'ArcadeBeef')).toBe(false)
+    expect(services.arcTaal.apiKey).toBe('legacy-token')
+    expect(services.arcade?.apiKey).toBeUndefined()
+    expect(services.postBeefServices.services.map(p => p.name)).toEqual(['ArcadeBeef', 'TaalArcBeef'])
+  })
+
+  test('a healthy BSV/USD market quote is cached and malformed currency is rejected', async () => {
+    const services = new Services('main')
+    const quote = jest.fn()
+    services.options.fiatExchangeRatesFetch = quote
+    quote.mockResolvedValueOnce(Response.json({ data: { currency: 'BSV', rates: { USD: '2.50' } } }))
+    await expect(services.getBsvExchangeRate()).resolves.toBe(2.5)
+    await expect(services.getBsvExchangeRate()).resolves.toBe(2.5)
+    expect(quote).toHaveBeenCalledTimes(1)
+    expect(quote.mock.calls[0][0].toString()).toBe('https://api.coinbase.com/v2/exchange-rates?currency=BSV')
+    services.options.bsvExchangeRate.timestamp = new Date(0)
+    quote.mockResolvedValueOnce(Response.json({ data: { currency: 'BTC', rates: { USD: '2.50' } } }))
+    await expect(services.getBsvExchangeRate()).rejects.toThrow('currency')
+    quote.mockResolvedValueOnce(Response.json({ data: { currency: 'BSV', rates: { USD: '0x55' } } }))
+    await expect(services.getBsvExchangeRate()).rejects.toThrow('Malformed')
   })
 
   test('TTN enables its public Arcade provider by default', () => {
@@ -49,6 +73,13 @@ describe('Services Arcade wiring', () => {
     expect(services.arcade).toBeInstanceOf(Arcade)
     expect(services.postBeefServices.services[0].name).toBe('ArcadeBeef')
     expect(services.postBeefServices.services.some(s => s.name === 'TaalArcBeef')).toBe(false)
+  })
+
+  test('a legacy TAAL credential on TTN cannot register an adapter without an endpoint', () => {
+    const options = createDefaultWalletServicesOptions('ttn', undefined, undefined, 'legacy-token')
+    const services = new Services(options)
+    expect(services.postBeefServices.services.map(item => item.name)).toEqual(['ArcadeBeef'])
+    expect(services.arcade?.apiKey).toBeUndefined()
   })
 
   test('TTN Arcade can be explicitly disabled', () => {
@@ -83,6 +114,7 @@ describe('Services Arcade wiring', () => {
     expect(options.arcadeUrl).toBe(ARCADE_URL)
     expect(options.arcadeConfig?.callbackToken).toBe('cb-token')
 
+    options.legacyExplorers = { whatsOnChain: true }
     const services = new Services(options)
     expect(services.arcade).toBeInstanceOf(Arcade)
     // Arcade must be the FIRST broadcaster tried under 'UntilSuccess'.

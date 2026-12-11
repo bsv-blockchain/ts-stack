@@ -1,3 +1,4 @@
+import { repairBeefProofs } from '../methods/repairBeefProofs'
 import { Beef } from '@bsv/sdk'
 import type { ValidCreateActionArgs } from '@bsv/sdk/wallet/validationHelpers'
 import type { StorageCreateActionResult, TrxToken } from '../../sdk/WalletStorage.interfaces'
@@ -65,5 +66,5 @@ export async function resumeActionRecoveryPlan(
     })
     beef.mergeBeef(funding)
   }
-  return await recovery.complete({ ...result, inputBeef: Uint8Array.from(beef.toBinary()) })
+  return await recovery.complete({ ...result, inputBeef: (await repairBeefProofs(storage, beef)).toUint8Array() })
 }

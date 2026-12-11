@@ -14,6 +14,19 @@ export const managedChangeOutputFields = {
   purpose: 'change'
 } as const
 
+/** Storage-owned purpose for ordinary BRC-29 change with an unresolved orphan. */
+export const heldChangePurpose = 'change-proof-hold'
+
+export function isProofHeldChange (output: TableOutput | undefined): boolean {
+  return output?.purpose === heldChangePurpose && !!output.change &&
+    output.providedBy === 'storage' && output.type === 'P2PKH'
+}
+
+/** Basket ownership remains with the wallet even while proof recovery excludes selection. */
+export function isWalletControlledChange (output: TableOutput | undefined): boolean {
+  return isManagedChangeOutput(output) || isProofHeldChange(output)
+}
+
 function isNonEmptyString (value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { createHmac } from 'node:crypto'
-import { HD, LockingScript, Transaction, type HttpClient } from '@bsv/sdk'
+import { HD, LockingScript, MerklePath, Transaction, type HttpClient } from '@bsv/sdk'
 import PaymailClient from '../paymailClient/paymailClient.js'
 import {
   MockUser,
@@ -296,6 +296,31 @@ describe('Paymail example wallet authority', () => {
     expect(firstDestination.destinationScript).not.toBe(secondDestination.destinationScript)
   })
 
+  it('accepts a verified start-address receipt once and leaves an empty wallet offline', async () => {
+    const fromReceipt = (beef?: string) =>
+      new MockUser('alice', 'example.com', 'avatar', XPRV, JWT_SECRET, {}, beef)
+    const empty = fromReceipt()
+    const legacy = jest.spyOn(empty, 'syncReference')
+    await empty.initWallet()
+    expect(legacy).not.toHaveBeenCalled()
+    expect(empty.getSatoshiBalance()).toBe(0)
+    const funding = transactionPaying(empty, 'start-0', 1800)
+    funding.merklePath = MerklePath.fromCoinbaseTxidAndHeight(funding.id('hex'), 1)
+    const verify = jest.spyOn(Transaction.prototype, 'verify').mockResolvedValue(false)
+    const funded = fromReceipt(funding.toHexBEEF())
+    await expect(funded.initWallet()).rejects.toThrow(/failed verification/)
+    expect(funded.getSatoshiBalance()).toBe(0)
+    verify.mockResolvedValue(true)
+    await funded.initWallet()
+    await funded.initWallet()
+    expect(verify).toHaveBeenCalledTimes(2)
+    expect(funded.getSatoshiBalance()).toBe(1800)
+    const foreign = transactionPaying(empty, 'p2p-0')
+    foreign.merklePath = MerklePath.fromCoinbaseTxidAndHeight(foreign.id('hex'), 1)
+    await expect(fromReceipt(foreign.toHexBEEF()).initWallet()).rejects.toThrow(/does not pay/)
+    await expect(fromReceipt('abc').initWallet()).rejects.toThrow(/Expected a funding BEEF/)
+  })
+
   it('binds provider UTXOs to txid, index, value, and locally derived script', async () => {
     const template = user()
     const tx = transactionPaying(template, 'p2p-1', 321)
@@ -480,9 +505,13 @@ describe('Paymail example destination cardinality', () => {
     const sender = senderFor(tx)
     const client = clientWithOutputs([{ script: '51' }])
 
+    const parent = tx.inputs[0]!.sourceTransaction!
+    const originalProof = MerklePath.fromCoinbaseTxidAndHeight('ab'.repeat(32), 14)
+    parent.merklePath = originalProof
+
     await runSendP2PBeefExample({ client, sender, receiver } as never)
 
-    expect(tx.inputs[0]?.sourceTransaction?.merklePath).toBeDefined()
+    expect(parent.merklePath).toBe(originalProof)
     expect(client.sendBeefTransactionP2P).toHaveBeenCalledWith(
       'receiver@example.com',
       '010203',

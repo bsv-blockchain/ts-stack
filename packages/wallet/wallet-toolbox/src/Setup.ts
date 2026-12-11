@@ -1,9 +1,7 @@
 import { Knex, knex as makeKnex } from 'knex'
-import { KeyPairAddress, SetupWallet, SetupWalletClient } from './SetupWallet'
+import { KeyPairAddress, SetupWallet, SetupWalletClient, type SetupOutpointOptions } from './SetupWallet'
 import { SetupClient } from './SetupClient'
 import {
-  BEEF,
-  CachedKeyDeriver,
   CreateActionArgs,
   CreateActionOptions,
   CreateActionOutput,
@@ -17,14 +15,13 @@ import {
   WalletInterface
 } from '@bsv/sdk'
 import type { WalletScriptVerifier } from './sdk/WalletScriptVerifier'
-import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints } from './fundWalletP2PKH'
+import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints, type FundingEvidence } from './fundWalletP2PKH'
 import { Chain } from './sdk/types'
 import { randomBytesHex, verifyTruthy } from './utility/utilityHelpers'
 import { WERR_INVALID_OPERATION } from './sdk/WERR_errors'
 import { WalletStorageManager } from './storage/WalletStorageManager'
 import { Services } from './services/Services'
 import { Monitor } from './monitor/Monitor'
-import { PrivilegedKeyManager } from './sdk/PrivilegedKeyManager'
 import { Wallet } from './Wallet'
 import type { ActionBatchMode } from './signer/actionBatch/ActionBatchWorkspace'
 import { StorageClient } from './storage/remoting/StorageClient'
@@ -151,6 +148,9 @@ DEV_KEYS = '{
       chain: args.env.chain,
       rootKeyHex: args.rootKeyHex,
       taalApiKey: args.env.taalApiKey,
+      paidOutpointSources: args.paidOutpointSources,
+      outpointPayments: args.outpointPayments,
+      outpointPaymentWallet: args.outpointPaymentWallet,
       active: args.active,
       backups: args.backups,
       privilegedKeyGetter: args.privilegedKeyGetter,
@@ -167,33 +167,16 @@ DEV_KEYS = '{
    * @param args.storageUrl - Optional. `StorageClient` and `chain` compatible endpoint URL.
    * @param args.privilegedKeyGetter - Optional. Method that will return the privileged `PrivateKey`, on demand.
    */
-  static async createWalletClientNoEnv(args: {
-    chain: Chain
-    rootKeyHex: string
-    storageUrl?: string
-    privilegedKeyGetter?: () => Promise<PrivateKey>
-    scriptVerifier?: WalletScriptVerifier
-  }): Promise<Wallet> {
-    const chain = args.chain
-    const endpointUrl = args.storageUrl || `https://${args.chain !== 'main' ? 'staging-' : ''}storage.babbage.systems`
-    const rootKey = PrivateKey.fromHex(args.rootKeyHex)
-    const keyDeriver = new CachedKeyDeriver(rootKey)
-    const storage = new WalletStorageManager(keyDeriver.identityKey)
-    const services = new Services(chain)
-    const privilegedKeyManager =
-      args.privilegedKeyGetter != null ? new PrivilegedKeyManager(args.privilegedKeyGetter) : undefined
-    const wallet = new Wallet({
-      chain,
-      keyDeriver,
-      storage,
-      services,
-      privilegedKeyManager,
-      scriptVerifier: args.scriptVerifier
-    })
-    const client = new StorageClient(wallet, endpointUrl)
-    await storage.addWalletStorageProvider(client)
-    await storage.makeAvailable()
-    return wallet
+  static async createWalletClientNoEnv(
+    args: {
+      chain: Chain
+      rootKeyHex: string
+      storageUrl?: string
+      privilegedKeyGetter?: () => Promise<PrivateKey>
+      scriptVerifier?: WalletScriptVerifier
+    } & SetupOutpointOptions
+  ): Promise<Wallet> {
+    return await SetupClient.createWalletClientNoEnv(args)
   }
 
   /**
@@ -324,7 +307,7 @@ DEV_KEYS = '{
     wallet: WalletInterface,
     outpoints: string[],
     p2pkhKey: KeyPairAddress,
-    inputBEEF?: BEEF
+    inputBEEF?: FundingEvidence
   ): Promise<Array<{ outpoint: string; txid?: string; success: boolean; error?: string }>> {
     return await _fundWalletFromP2PKHOutpoints(wallet, outpoints, p2pkhKey, Setup.getUnlockP2PKH.bind(Setup), inputBEEF)
   }
@@ -441,7 +424,7 @@ DEV_KEYS = '{
  *
  * Extension `SetupWalletSQLiteArgs` used by `createWalletSQLite` to construct a `SetupWalletKnex`.
  */
-export interface SetupWalletArgs {
+export interface SetupWalletArgs extends SetupOutpointOptions {
   /**
    * Configuration "secrets" typically obtained by `Setup.makeEnv` and `Setup.getEnv` functions.
    */

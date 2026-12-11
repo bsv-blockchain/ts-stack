@@ -245,9 +245,29 @@ uncheckpointed, repairs older checkpoints in empty history, and retains fair
 bounded retries through restart and tip retreat. Custom storage providers may
 override `getProvenTxsReviewStartHeight`; its safe default starts at zero when
 proofs exist, so custom providers can retain a longer initial audit.
-Recent rolling scans and these forward cursors do not establish detection of
-an arbitrary historical reorg below both cursors; deeper ancestry reconciliation
-remains separate work.
+Each run also checks one historical stored proof height below the forward
+cursor. SQL and IndexedDB seek the next populated height using their height
+index. The durable checkpoint records the historical position and unresolved
+heights. After the last populated height the scan wraps, so it can discover a
+subsequently imported proof or a missed old reorganization after restart.
+
+When automatic funding encounters an orphaned ancestor without a verified
+replacement, Storage keeps each affected BRC-29 change output in the
+owner's default basket with the storage purpose `change-proof-hold`.
+Encrypted backups and wallet synchronization preserve the hold with the
+output. A subsequent action can use other eligible change. When funding
+needs held outputs, Storage checks up to 64 at a time, advancing through
+the pending outputs on retries. A two-phase noSend action can name specific
+held outpoints through its existing `noSendChange` option. Storage restores
+the original `change` purpose only after repairing the retained ancestry
+and receiving exact confirmed unspent evidence for that output. Subsequent
+spends use the ordinary funding path. An unavailable proof,
+unknown spend state or an existing reservation leaves the output unavailable for
+automatic funding. Ownership and action history remain visible. Whole-transaction
+`listOutputs` and normal local and authenticated remote actions use the configured
+proof source to repair re-mined transactions. An unresolved proof produces
+`WERR_INVALID_MERKLE_ROOT` with the transaction ID, height and root. After
+restoring provider coverage, retry the same read before attempting to spend.
 
 Coordinate the upgrade of all monitor writers sharing a storage database:
 older versions do not understand compact retry checkpoints and may overwrite
@@ -604,11 +624,13 @@ mutating the original configuration object does not change a live provider.
 
 `Setup.fundWalletFromP2PKHOutpoints` and its client equivalent validate each
 canonical outpoint, fetched transaction ID, P2PKH ownership script, atomic
-signing target, and final wallet transaction before reporting success. Provider
-downloads are deadline-bound, redirect-free, and size-bounded; recursive BEEF
-construction also limits depth, graph size, aggregate source bytes, and the
-number of requested outpoints. If an application already has authenticated
-BEEF, pass it explicitly to avoid relying on public transaction-data services.
+signing target, and final wallet transaction before reporting success. Pass
+the funding BEEF or a configured `getBeefForTxid` source as the fourth argument.
+A Toolbox wallet can use its configured services when this argument is omitted.
+A remote BRC-100 wallet needs the receipt or source supplied by its caller.
+Existing integrations can explicitly pass `'legacy-explorers'` for the deprecated
+recursive GorillaPool Ordinals/WoC lookup. That lookup bounds request time,
+source bytes, depth, graph size and the number of outpoints.
 Do not accept a wallet result that omits the transaction bytes needed for this
 binding.
 
@@ -618,7 +640,7 @@ binding.
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Wallet**         | Full BRC-100 wallet — action creation, signing, certificate management, identity discovery, output tracking                                      |
 | **Storage**        | Pluggable persistence with three backends: **SQLite/MySQL** (via Knex), **IndexedDB** (browser/mobile), and **remote** (client/server over HTTP) |
-| **Services**       | Network layer — ARC transaction broadcasting, chain tracking (Chaintracks), merkle proof verification, UTXO lookups via WhatsOnChain             |
+| **Services**       | Network layer — BSV Broadcaster, ChainTracks, Merkle proofs and configured exact-outpoint providers                                              |
 | **Monitor**        | Background daemon that watches pending transactions, rebroadcasts failures, handles chain reorganizations, and manages proof acquisition         |
 | **Signer**         | `WalletSigner` bridges any BRC-100 wallet to the SDK's `Transaction` signing interface                                                           |
 | **Key Management** | `PrivilegedKeyManager` for secure key storage with Shamir secret sharing and obfuscation; protocol-based key derivation per BRC-42/43            |
@@ -1125,17 +1147,18 @@ are discovered through a bounded compatibility lookup and compared by hostname.
 
 ### ChainTracks sources and networks
 
-Wallet services do not require a WhatsOnChain key for ChainTracks. Node
-runtimes on mainnet, testnet, and TerraTestNet use the public
-Arcade/go-chaintracks v2 HTTP and SSE surfaces by default. Browser and webview
-runtimes on mainnet/testnet temporarily select the legacy CORS-enabled service
-until the v2 edge serves CORS and OPTIONS; `Services.getHeight` also falls back
-to WhatsOnChain on those networks if ChainTracks is unavailable. Bulk batches
-still pass through local serialization, hash,
-continuity, and genesis checks; providers are tried in priority order; and a
-synchronized tracker can continue serving its last-good checked data during a
-provider outage. WhatsOnChain remains a mainnet/testnet fallback and anonymous
-requests are serialized below its documented public rate.
+Node, browser, webview and native runtimes on mainnet, testnet and TerraTestNet
+default to the BSVA Broadcaster and Go ChainTracks v2. Bulk batches pass local
+serialization, hash, continuity and genesis checks. A synchronized tracker can
+serve its last checked headers during a provider outage. On mainnet and testnet
+an existing integration can explicitly set `options.legacyExplorers` to
+`{ whatsOnChain: true }` or `{ bitails: true }` before constructing `Services`.
+A provider's existing API key also enables its adapter. Header and height reads
+use WoC only when its compatibility adapter is enabled.
+
+The default BSV/USD rate uses Coinbase's BSV quote and validates the returned
+currency and decimal USD value before caching it. A quote failure propagates
+to the caller. Fiat-to-fiat conversion uses its independently configured source.
 
 The supported chain identifiers are `main`, `test`, `stn`, `ttn`, `tstn`, and
 `regtest` (`mock` remains available for test utilities). STN, Terra Scaling
@@ -1428,9 +1451,10 @@ gets conclusive spent evidence for at least one exact input; an unavailable or
 unknown UTXO oracle cannot quarantine funds by itself.
 
 Core ChainTracks factories accept a final source-options argument when an
-application must override the defaults. Set `disableChaintracks`, `disableCdn`,
-or `disableWhatsOnChain` to `true` to opt out of an automatic source, or pass an
-explicit `chaintracks` client to retain an existing deployment topology. The
+application must override the defaults. Set `disableChaintracks` or `disableCdn`
+to opt out of that source, or pass an explicit `chaintracks` client. Existing
+integrations can enable the deprecated WoC ingestors with a WoC API key or
+`disableWhatsOnChain: false`. Setting it to true disables even a keyed fallback. The
 same options accept a `bulkFileCache` and `bulkFileDownloadBudget`; all earlier
 positional arguments remain unchanged.
 

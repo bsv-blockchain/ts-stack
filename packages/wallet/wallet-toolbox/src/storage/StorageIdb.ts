@@ -1085,9 +1085,10 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
     if (args.trx == null) await dbTrx.done
   }
 
-  override async getProvenTxsReviewStartHeight(): Promise<number | undefined> {
+  override async getProvenTxsReviewStartHeight(afterHeight?: number): Promise<number | undefined> {
     const dbTrx = this.toDbTrx(['proven_txs'], 'readonly')
-    const cursor = await dbTrx.objectStore('proven_txs').index('height').openKeyCursor()
+    const range = afterHeight == null ? undefined : IDBKeyRange.lowerBound(afterHeight, true)
+    const cursor = await dbTrx.objectStore('proven_txs').index('height').openKeyCursor(range)
     const height = cursor === null ? undefined : Number(cursor.key)
     await dbTrx.done
     return height

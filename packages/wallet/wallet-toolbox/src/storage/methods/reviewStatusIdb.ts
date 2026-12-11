@@ -1,3 +1,4 @@
+import { runInSeries } from '../../utility/runInSeries'
 import type * as sdk from '../../sdk'
 import { StorageIdb } from '../StorageIdb'
 
@@ -32,15 +33,32 @@ async function collectFailedTransactionIds(
   const failedTxs = await storage.findTransactions({ partial: { status: 'failed' }, noRawTx: true })
   const failedTransactionIds = new Set<number>()
   const safeFailedTransactionIds = new Set<number>()
-  for (const tx of failedTxs) {
+  await runInSeries(failedTxs, async tx => {
     failedTransactionIds.add(tx.transactionId)
     let hasBlockingReq = false
     if (tx.txid != null && tx.txid !== '') {
-      const reqs = await storage.findProvenTxReqs({ partial: { txid: tx.txid } })
+      let reqs = await storage.findProvenTxReqs({ partial: { txid: tx.txid } })
+      if (reqs.some(req => req.status === 'unprocessed') && tx.isOutgoing) {
+        const [owner] = await storage.findUsers({ partial: { userId: tx.userId } })
+        if (owner?.activeStorage === storage.getSettings().storageIdentityKey) {
+          const write = await storage.activeWriteTransaction(owner)
+          await write.transaction(async trx => {
+            const current = (
+              await storage.findTransactions({
+                partial: { transactionId: tx.transactionId, userId: tx.userId },
+                noRawTx: true,
+                trx
+              })
+            )[0]
+            if (current?.status === 'failed') await storage.retireAbandonedProofRequest(current, trx)
+          })
+          reqs = await storage.findProvenTxReqs({ partial: { txid: tx.txid } })
+        }
+      }
       hasBlockingReq = reqs.some(req => !provenTxReqStatusesSafeForInputRestore.has(req.status))
     }
     if (!hasBlockingReq) safeFailedTransactionIds.add(tx.transactionId)
-  }
+  })
   return { failedTransactionIds, safeFailedTransactionIds }
 }
 

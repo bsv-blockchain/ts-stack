@@ -8,6 +8,23 @@ BSV BLOCKCHAIN | Software Development Kit for JavaScript and TypeScript
 
 Welcome to the BSV Blockchain Libraries Project, the comprehensive TypeScript SDK designed to provide an updated and unified layer for developing scalable applications on the BSV Blockchain. This SDK addresses the limitations of previous tools by offering a fresh, peer-to-peer approach, adhering to SPV, and ensuring privacy and scalability.
 
+## Default transaction services
+
+`Transaction.verify()` reads active-chain headers from the BSVA mainnet
+ChainTracks v2 service. `Transaction.fee()` uses the BSVA mainnet Broadcaster
+policy and keeps the existing cached/fallback fee behavior. `Transaction.broadcast()`
+submits Extended Format to the BSVA mainnet Broadcaster. Supply each input's
+source transaction, for example by reading a BEEF with its direct parents.
+A transaction without source transactions is still submitted as raw hex, as
+before. The BSVA Broadcaster validates Extended Format only and answers a raw
+transaction with ARC status 460, returned as an ordinary broadcast failure.
+`defaultBroadcaster(true)` selects testnet. Explicit `ChainTracker`,
+`Broadcaster` and `LivePolicy` configurations remain supported.
+
+Existing ARC and WhatsOnChain adapters are deprecated. A nonempty legacy
+configuration passed as the second argument to `defaultBroadcaster` keeps its
+original GorillaPool endpoint, including callback, header and credential routing.
+
 ## Plain HTTP 400 wallet errors
 
 `HTTPWalletJSON` keeps the typed `isError` path for integer wallet-error codes,

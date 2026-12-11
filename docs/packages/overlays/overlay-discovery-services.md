@@ -41,7 +41,7 @@ import {
   isAdvertisableURI,
   isValidTopicOrServiceName
 } from '@bsv/overlay-discovery-services'
-import { WhatsOnChain } from '@bsv/sdk'
+import { defaultChainTracker } from '@bsv/sdk'
 import type { Db } from 'mongodb'
 
 declare const managers: Record<string, TopicManager>
@@ -66,7 +66,7 @@ const engine = new Engine(
     ls_slap: new SLAPLookupService(slapStorage)
   },
   storage,
-  new WhatsOnChain('main'),
+  defaultChainTracker(),
   'https://mynode.example.com',
   ['https://ship.example.com'], // SHIP trackers
   ['https://slap.example.com'] // SLAP trackers
