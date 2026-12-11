@@ -9,6 +9,7 @@ import {
   type AtomicBEEF,
   type BEEF,
   type BasketInsertion,
+  type ChainTracker,
   type CreateActionArgs,
   type CreateActionInput,
   type CreateActionOutput,
@@ -32,6 +33,7 @@ import {
   encryptMetadata,
   maybeDecryptMetadata,
   specOpBasketPrefixOutputs,
+  utils as toolboxUtils,
   type PermissionsModule,
   type PermissionsModuleAction,
   type PermissionsModuleNext,
@@ -934,6 +936,15 @@ export function transactionTokens(
   return { consumed, inputs, outputs, deploy }
 }
 
+/** The assets of a transaction's non-deploy BRC-162 outputs, read as `transactionTokens` reads them, without its inputs. */
+function outputAssetIds(tx: Transaction): string[] {
+  const txid = tx.id('hex')
+  return tx.outputs.flatMap((output, vout) => {
+    const token = readTokenOutput(output.lockingScript, { txid, vout })
+    return token === undefined || token.deploy ? [] : [token.assetId]
+  })
+}
+
 export function deployOperation(token: TokenOutput): ColorOperationName {
   return token.amount > 0n ? 'deploy-fixed' : 'deploy-authority'
 }
@@ -1353,7 +1364,9 @@ export class ColorPermissionModule implements PermissionsModule {
    * Verifies every `p color` receipt and returns the arguments to forward to the wallet, each
    * receipt tagged with a new suffix tag. Without profiles the caller must already have
    * submitted the transaction, and only the suffix tags are added. With profiles, see
-   * `internalizeProfiled`.
+   * `internalizeProfiled`. A transaction `isProven` confirms is judged by its outputs: its inputs,
+   * whose sources a proven subject's Atomic BEEF does not carry (BRC-95), are not checked, nor are
+   * the tokens they consume (BRC-207 Internalization).
    */
   protected async internalizeAction(
     args: InternalizeActionArgs,
@@ -1367,7 +1380,10 @@ export class ColorPermissionModule implements PermissionsModule {
     if (receipts.length === 0) return args
     if (this.profiles.size > 0)
       return await this.internalizeProfiled(args, tx, receipts, originator)
-    await this.assertCompletedTransaction(tx)
+    // A proven transaction's merkle proof is its script evidence (BRC-95, BRC-207 Internalization):
+    // its outputs are read without input sources, and their assets must be supported.
+    if (await this.isProven(tx, originator)) await this.assertSupportedAssets(outputAssetIds(tx))
+    else await this.assertCompletedTransaction(tx)
     const tags = new Map<number, string[]>()
     await eachInOrder(receipts, async ({ outputIndex, remittance }) => {
       await this.verifyReceipt(tx, outputIndex, remittance, originator)
@@ -1405,6 +1421,32 @@ export class ColorPermissionModule implements PermissionsModule {
     await eachInOrder(new Set(assetIds), async assetId => {
       await this.assertSupportedAsset(assetId)
     })
+  }
+
+  /**
+   * Whether a received transaction is proven: its BEEF attaches a merkle path, and the SDK's
+   * `MerklePath.verify` accepts that path for its txid against this wallet's chain. The root the
+   * path gives must be the merkle root of the wallet's block header at the path's height
+   * (`getHeaderForHeight`), and a coinbase must be 100 blocks deep (`getHeight`). The attached
+   * path is the caller's: one the wallet's chain does not confirm refuses the transaction. A
+   * failing wallet call propagates and refuses it too.
+   */
+  protected async isProven(tx: Transaction, originator: string): Promise<boolean> {
+    const path = tx.merklePath
+    if (path === undefined) return false
+    const chain: ChainTracker = {
+      isValidRootForHeight: async (root, height) => {
+        const { header } = await this.wallet.getHeaderForHeight({ height }, originator)
+        return toolboxUtils.deserializeBaseBlockHeader(toArray(header, 'hex')).merkleRoot === root
+      },
+      currentHeight: async () => (await this.wallet.getHeight({}, originator)).height
+    }
+    if (!(await path.verify(tx.id('hex'), chain))) {
+      throw new Error(
+        `BRC-207: the received transaction's merkle path is not confirmed by the block header at height ${path.blockHeight}`
+      )
+    }
+    return true
   }
 
   /** One receipt without profiles (0.1.0): its custody, its output's asset, owner and basket, and overlay admission. */
@@ -1453,8 +1495,9 @@ export class ColorPermissionModule implements PermissionsModule {
    * The receipt path with profiles registered. In order:
    * 1. every receipt's customInstructions is plain custody JSON of at most 1000 bytes; any
    *    `profileData` fails, as in 0.1.0;
-   * 2. every input must unlock, every asset of the transaction resolves against the registered
-   *    profiles, and every token must conform to its deploy;
+   * 2. unless the transaction `isProven`, every input must unlock; every asset of the
+   *    transaction resolves against the registered profiles, and every token must conform to
+   *    its deploy (for a proven transaction, the tokens of its outputs only);
    * 3. basket, role and ownership are checked;
    * 4. per asset, in first-receipt order: when a required profile defines `admitReceipt`, it
    *    decides each receipt (a throw credits nothing); otherwise the receipt must be currently
@@ -1477,9 +1520,10 @@ export class ColorPermissionModule implements PermissionsModule {
         'receipt customInstructions'
       )
     }))
-    for (let index = 0; index < tx.inputs.length; index++) assertUnlocks(tx, index)
+    const proven = await this.isProven(tx, originator)
+    if (!proven) for (let index = 0; index < tx.inputs.length; index++) assertUnlocks(tx, index)
     const txid = tx.id('hex')
-    const { consumed } = transactionTokens(tx, false, this.read)
+    const consumed = proven ? [] : transactionTokens(tx, false, this.read).consumed
     // As in 0.1.0, a new deploy among the outputs is resolved only when it is itself a receipt.
     const outputTokens = tx.outputs.flatMap((output, vout) => {
       const token = this.read(output.lockingScript, { txid, vout })
