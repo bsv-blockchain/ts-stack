@@ -14,9 +14,11 @@ import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { verifyId, verifyOne } from '../../utility/utilityHelpers'
 import { TableOutputTag } from '../schema/tables/TableOutputTag'
 import { TableOutput } from '../schema/tables/TableOutput'
+import { TableProvenTx } from '../schema/tables/TableProvenTx'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { managedChangeOutputFields } from './managedChange'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
+import { EntityProvenTx } from '../schema/entities/EntityProvenTx'
 import {
   withBrc38NativePackedWalletTransaction,
   hydrateBrc38NativePackedWalletRows
@@ -214,16 +216,43 @@ async function loadKnexOutputAssociations(
   return { labelsByTransactionId, tagsByOutputId }
 }
 
+/** What every output on the page shares while it is hydrated. */
+interface KnexOutputPage {
+  labelsByTransactionId: Record<number, string[]>
+  tagsByOutputId: Record<number, string[]>
+  beef: Beef
+  /** The outputs' proven transactions, by txid. */
+  provenTxs: Map<string, TableProvenTx>
+  scriptsReadInView: boolean
+}
+
+async function mergeKnexOutputTransaction(
+  storage: StorageKnex,
+  txid: string,
+  vargs: ValidListOutputsArgs,
+  page: KnexOutputPage,
+  trx?: TrxToken
+): Promise<void> {
+  const proven = page.provenTxs.get(txid)
+  if (proven == null) {
+    await storage.getValidBeefForKnownTxid(txid, page.beef, undefined, vargs.knownTxids, trx)
+    return
+  }
+  // What getValidBeefForKnownTxid does for a proven transaction when no
+  // trustSelf, proof level or chain tracker applies.
+  const merklePath = new EntityProvenTx(proven).getMerklePath()
+  page.beef.mergeRawTx(proven.rawTx)
+  page.beef.mergeBump(merklePath)
+}
+
 async function hydrateKnexWalletOutput(
   storage: StorageKnex,
   output: TableOutput,
   vargs: ValidListOutputsArgs,
-  labelsByTransactionId: Record<number, string[]>,
-  tagsByOutputId: Record<number, string[]>,
-  beef: Beef,
-  trx?: TrxToken,
-  scriptsReadInView = false
+  page: KnexOutputPage,
+  trx?: TrxToken
 ): Promise<WalletOutput> {
+  const { labelsByTransactionId, tagsByOutputId, beef, scriptsReadInView } = page
   const walletOutput: WalletOutput = {
     satoshis: Number(output.satoshis),
     spendable: !!output.spendable,
@@ -245,7 +274,7 @@ async function hydrateKnexWalletOutput(
     }
   }
   if (vargs.includeTransactions && output.txid != null && beef.findTxid(output.txid) == null) {
-    await storage.getValidBeefForKnownTxid(output.txid, beef, undefined, vargs.knownTxids, trx)
+    await mergeKnexOutputTransaction(storage, output.txid, vargs, page, trx)
   }
   return walletOutput
 }
@@ -363,20 +392,30 @@ export async function listOutputs(
     vargs.includeTags
   )
   const beef = new Beef()
-  for (const output of outputs) {
-    result.outputs.push(
-      await hydrateKnexWalletOutput(
-        dsk,
-        output,
-        vargs,
-        labelsByTransactionId,
-        tagsByOutputId,
-        beef,
-        trx,
-        scriptsReadInView
-      )
-    )
+  // Fetch proven transactions in bounded batches to keep large pages within SQL bind limits.
+  const provenTxs = new Map<string, TableProvenTx>()
+  const txids = [...new Set(outputs.map(o => o.txid).filter((txid): txid is string => txid != null && txid !== ''))]
+  if (vargs.includeTransactions) {
+    const chunks = Array.from({ length: Math.ceil(txids.length / 500) }, (_, i) => txids.slice(i * 500, (i + 1) * 500))
+    await chunks.reduce(async (previous, batch) => {
+      await previous
+      for (const proven of await dsk.findProvenTxs({ partial: {}, txids: batch, trx })) {
+        provenTxs.set(proven.txid, proven)
+      }
+    }, Promise.resolve())
   }
+  const page: KnexOutputPage = {
+    labelsByTransactionId,
+    tagsByOutputId,
+    beef,
+    provenTxs,
+    scriptsReadInView
+  }
+  // One output at a time, in order: each may add to the shared BEEF.
+  await outputs.reduce(async (previous, output) => {
+    await previous
+    result.outputs.push(await hydrateKnexWalletOutput(dsk, output, vargs, page, trx))
+  }, Promise.resolve())
   if (vargs.includeTransactions) result.BEEF = beef.toUint8Array()
   return result
 }

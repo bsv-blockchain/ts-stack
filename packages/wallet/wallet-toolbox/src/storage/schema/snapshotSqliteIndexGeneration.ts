@@ -504,7 +504,7 @@ export async function addSnapshotSqliteSourceIndexes(
   const recorded = (await k(metadata).where('id', 0).first('source')) as { source: string }
   const allowed = new Map(
     statements.map(sql => {
-      const match = /^CREATE INDEX ([A-Za-z_][A-Za-z_0-9]*) ON ([A-Za-z_][A-Za-z_0-9]*) \(([^)]+)\)$/.exec(sql)
+      const match = /^CREATE INDEX ([A-Za-z_]\w*) ON ([A-Za-z_]\w*) \(([^)]+)\)$/.exec(sql)
       if (match === null) throw new WERR_INVALID_OPERATION('Invalid owned additive source index')
       return [match[1], { type: 'index', name: match[1], tbl_name: match[2], sql }]
     })
@@ -545,6 +545,70 @@ export async function addSnapshotSqliteSourceIndexes(
     throw new WERR_INVALID_OPERATION('Source index generation changed during migration')
   await validateInstalled(k, after)
 }
+/** Remove only named source-owned indexes while retaining all other source
+ * objects and observers. The caller must hold the SQLite writer transaction
+ * and reconcile any journal receipts bound to the prior source schema. */
+export async function removeSnapshotSqliteSourceIndexes(
+  k: Knex,
+  definitions: readonly string[],
+  apply: () => Promise<void>
+): Promise<void> {
+  if (
+    !k.isTransaction ||
+    (!['sqlite3', 'better-sqlite3'].includes(String(k.client.config.client)) && !isOwnedNativeSqlite(k))
+  )
+    throw new WERR_INVALID_OPERATION('Source index removal requires a SQLite writer transaction')
+  if (!(await k.schema.hasTable(metadata))) {
+    await apply()
+    return
+  }
+  const before = await readPlan(k)
+  await validateInstalled(k, before)
+  const recorded = (await k(metadata).where('id', 0).first('source')) as { source: string }
+  const removed = new Map(
+    definitions.map(sql => {
+      const match = /^CREATE INDEX ([A-Za-z_]\w*) ON ([A-Za-z_]\w*) \(([^)]+)\)$/.exec(sql)
+      if (match === null) throw new WERR_INVALID_OPERATION('Invalid owned source index removal')
+      return [match[1], { type: 'index', name: match[1], tbl_name: match[2], sql }]
+    })
+  )
+  if (removed.size !== definitions.length) throw new WERR_INVALID_OPERATION('Duplicate owned source index removal')
+  const old: Array<{ type: string; name: string; tbl_name: string; sql: string }> = JSON.parse(before.source)
+  for (const expected of removed.values()) {
+    if (!old.some(row => JSON.stringify(row) === JSON.stringify(expected)))
+      throw new WERR_INVALID_OPERATION('Source index removal does not match installed source')
+  }
+  await apply()
+  const remaining = await k('sqlite_master')
+    .whereIn('name', [...removed.keys()])
+    .select('name')
+  if (remaining.length > 0) throw new WERR_INVALID_OPERATION('Source index removal left an index installed')
+  const after = await readPlan(k)
+  if (
+    JSON.stringify([before.ddl, before.triggers, before.identities, before.fieldCollation]) !==
+    JSON.stringify([after.ddl, after.triggers, after.identities, after.fieldCollation])
+  )
+    throw new WERR_INVALID_OPERATION('Source index removal changed snapshot observers or entity identity')
+  const current: Array<{ type: string; name: string; tbl_name: string; sql: string }> = JSON.parse(after.source)
+  if (
+    current.length !== old.length - removed.size ||
+    current.some(row => !old.some(previous => JSON.stringify(previous) === JSON.stringify(row))) ||
+    old.some(row =>
+      removed.has(row.name)
+        ? current.some(actual => actual.name === row.name)
+        : !current.some(actual => JSON.stringify(actual) === JSON.stringify(row))
+    )
+  )
+    throw new WERR_INVALID_OPERATION('Source index removal changed an unowned schema object')
+  if (
+    (await k(metadata)
+      .where({ id: 0, source: recorded.source })
+      .update({ source: persistedSource(k, after.source) })) !== 1
+  )
+    throw new WERR_INVALID_OPERATION('Source index generation changed during migration')
+  await validateInstalled(k, after)
+}
+
 /** Rebind only the fixed redundant spentBy tree of an empty, unpublished
  * private native candidate. Complete old/new plans prove the change; a hash
  * alone cannot adopt schema drift. The caller's existing layout savepoint owns
