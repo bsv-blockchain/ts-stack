@@ -335,7 +335,7 @@
     "@bsv/wallet-toolbox-mobile": "2.19.0",
     "@bsv/wallet-toolbox": "2.19.0",
     "@bsv/output-knowledge": "0.1.1",
-    "@bsv/color-permission-module": "0.2.2",
+    "@bsv/color-permission-module": "0.3.0",
     "@bsv/amountinator-react": "1.0.2",
     "@bsv/brc100-ui-react-components": "0.3.0",
     "@bsv/btms-permission-module-ui": "1.0.1",
