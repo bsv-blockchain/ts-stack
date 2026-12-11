@@ -127,11 +127,24 @@ describe('Wallet.listTransactionDisputes', () => {
 
   test('never asks a storage for more than 100 actions in one call', async () => {
     const wallet = makeWallet(numbered(1500), [])
-    await list.call(wallet, { limit: 50_000, offset: -3 })
+    await list.call(wallet, { limit: 100 })
     expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 100, offset: 1400 })
-    await list.call(wallet, { limit: 0.5 })
+    await list.call(wallet, { limit: 1 })
     expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 1, offset: 1499 })
     for (const [args] of wallet.listFailedActions.mock.calls) expect(args.limit).toBeLessThanOrEqual(100)
+  })
+
+  test.each([
+    ['limit', { limit: 101 }],
+    ['limit', { limit: 500 }],
+    ['limit', { limit: 0 }],
+    ['limit', { limit: 2.5 }],
+    ['offset', { offset: -1 }],
+    ['offset', { offset: 1.5 }]
+  ])('rejects a %s out of range and does not page with another value', async (name, args) => {
+    const wallet = makeWallet(numbered(1500), [])
+    await expect(list.call(wallet, args)).rejects.toMatchObject({ code: 'WERR_INVALID_PARAMETER', parameter: name })
+    expect(wallet.listFailedActions).not.toHaveBeenCalled()
   })
 
   test('reads the page again when an action fails between the count and the page', async () => {

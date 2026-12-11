@@ -312,10 +312,9 @@ describe('transactionDisputeFromReq and the life of a request', () => {
     expect(read(entity)).toEqual(original)
   })
 
-  test('drops the rejection of a request that recovered and is rejected again without detail', async () => {
+  test('drops the rejection of a request that recovered and is rejected again without detail', () => {
     const entity = entityWithRejection()
-    // The review runs minutes after the rejection; keep the notes in separate milliseconds.
-    await new Promise(resolve => setTimeout(resolve, 5))
+    // No wait is needed: the entity dates each status note after every earlier note.
     entity.status = 'unfail'
     entity.status = 'unmined'
     // A later failure by a verdict of the wallet itself is not a dispute.
@@ -326,7 +325,13 @@ describe('transactionDisputeFromReq and the life of a request', () => {
   test('keeps the original rejection when the review status was set without a status note', () => {
     const history = {
       notes: [
-        { when: '2026-12-01T10:00:00.000Z', what: 'arcSSETerminalRejection', statusCode: 466, competingTxs: WINNER },
+        {
+          when: '2026-12-01T10:00:00.000Z',
+          what: 'arcSSETerminalRejection',
+          statusCode: 466,
+          inputConflict: true,
+          competingTxs: WINNER
+        },
         { when: '2026-12-02T10:00:00.000Z', what: 'status', status_was: 'unfail', status_now: 'invalid' },
         { when: '2026-12-02T10:00:00.000Z', what: 'unfailProofRejected' }
       ]
@@ -529,6 +534,140 @@ describe('transactionDisputeFromReq for a rejection by the broadcast call', () =
       reason: 'doubleSpend',
       competingTxs: [WINNER]
     })
+  })
+})
+
+describe('transactionDisputeFromReq and the recorded verdict', () => {
+  const verdict = (newReqStatus: string, when: string): object => ({ when, what: 'aggregateResults', newReqStatus })
+
+  test('text in the detail does not turn a recorded invalid verdict into a double spend', () => {
+    const note = {
+      what: 'arcSSETerminalRejection',
+      statusCode: 461,
+      inputConflict: false,
+      extraInfo: 'txn-mempool-conflict'
+    }
+    expect(transactionDisputeFromReq(req('invalid', [note]))).toMatchObject({
+      reason: 'invalid',
+      detail: 'txn-mempool-conflict'
+    })
+  })
+
+  test('the check of the wallet proves a double spend that the service reported as missing inputs', () => {
+    const notes = [
+      { when: '2026-12-05T10:00:00.000Z', what: 'postRawTxErrorMissingInputs' },
+      {
+        when: '2026-12-05T10:00:00.500Z',
+        what: 'confirmDoubleSpend',
+        inputsSpent: 1,
+        inputsUnspent: 0,
+        competingTxs: WINNER
+      },
+      verdict('doubleSpend', '2026-12-05T10:00:01.000Z')
+    ]
+    expect(transactionDisputeFromReq(req('doubleSpend', notes))).toEqual({
+      txid: TXID,
+      reason: 'doubleSpend',
+      source: 'storage',
+      competingTxs: [WINNER],
+      when: '2026-12-05T10:00:01.000Z'
+    })
+  })
+
+  test('a check of the wallet that found no spent input proves nothing', () => {
+    const notes = [
+      { when: '2026-12-05T10:00:00.500Z', what: 'confirmDoubleSpend', inputsSpent: 0, inputsUnknown: 1 },
+      verdict('doubleSpend', '2026-12-05T10:00:01.000Z')
+    ]
+    expect(transactionDisputeFromReq(req('doubleSpend', notes))).toMatchObject({ reason: 'missingInputs' })
+  })
+
+  test('uses only the notes of the broadcast attempt behind the latest verdict', () => {
+    const notes = [
+      // Attempt 1: a conflict that the wallet did not confirm; it retried.
+      { when: '2026-12-05T10:00:00.000Z', what: 'postRawTxErrorMempoolConflict' },
+      { when: '2026-12-05T10:00:01.000Z', what: 'aggregateResults', newReqStatus: 'sending' },
+      // Attempt 2: another rejection.
+      { when: '2026-12-05T11:00:00.000Z', name: 'ARC', what: 'postRawTxError', status: 461, extraInfo: 'malformed' },
+      verdict('invalid', '2026-12-05T11:00:01.000Z')
+    ]
+    expect(transactionDisputeFromReq(req('invalid', notes))).toEqual({
+      txid: TXID,
+      reason: 'invalid',
+      source: 'storage',
+      statusCode: 461,
+      competingTxs: [],
+      detail: 'malformed',
+      when: '2026-12-05T11:00:01.000Z'
+    })
+  })
+
+  test('does not take the text of a transport or service failure as the detail', () => {
+    const notes = [
+      { when: '2026-12-05T10:00:00.000Z', what: 'postRawsErrorECONNRESET', data: 'ECONNRESET' },
+      { when: '2026-12-05T10:00:00.100Z', what: 'postRawsErrorResultsCount', data: 'count' },
+      { when: '2026-12-05T10:00:00.200Z', what: 'postBeefError', data: 'service error' },
+      { when: '2026-12-05T10:00:00.300Z', what: 'postRawTxError', status: 503, data: 'unavailable' },
+      { when: '2026-12-05T10:00:00.400Z', name: 'ARC', what: 'postRawTxError', status: 461, extraInfo: 'malformed' },
+      verdict('invalid', '2026-12-05T10:00:01.000Z')
+    ]
+    expect(transactionDisputeFromReq(req('invalid', notes))).toMatchObject({ statusCode: 461, detail: 'malformed' })
+    expect(transactionDisputeFromReq(req('invalid', [...notes.slice(0, 4), notes[5]]))).toEqual({
+      txid: TXID,
+      reason: 'invalid',
+      source: 'storage',
+      competingTxs: [],
+      when: '2026-12-05T10:00:01.000Z'
+    })
+  })
+
+  test.each([
+    ['the storage cascade', { what: 'failedParentCascade', parentTxids: PARENT, ancestorDisputed: false }],
+    [
+      'the reconcile verdict',
+      {
+        what: 'proactiveTerminalReconciliation',
+        providerStatus: LOCAL_PARENT_FAILED,
+        parentTxids: PARENT,
+        ancestorDisputed: false
+      }
+    ]
+  ])('a failure from a parent that the network did not reject is not a dispute (%s)', (_name, note) => {
+    expect(transactionDisputeFromReq(req('invalid', [note]))).toBeUndefined()
+    expect(transactionDisputeFromReq(req('invalid', [{ ...note, ancestorDisputed: undefined }]))).toMatchObject({
+      reason: 'ancestorFailed',
+      ancestorTxid: PARENT
+    })
+  })
+
+  test('a recovery by a profile with a slow clock still ends a rejection dated by a fast clock', () => {
+    const entity = new EntityProvenTxReq({
+      created_at: new Date(),
+      updated_at: new Date(),
+      provenTxReqId: 1,
+      txid: TXID,
+      status: 'unfail',
+      attempts: 0,
+      notified: false,
+      // A profile whose clock is two minutes fast wrote the rejection.
+      history: JSON.stringify({
+        notes: [
+          {
+            when: new Date(Date.now() + 120_000).toISOString(),
+            what: 'arcSSETerminalRejection',
+            statusCode: 466,
+            inputConflict: true
+          }
+        ]
+      }),
+      notify: '{}',
+      rawTx: [1]
+    })
+    entity.status = 'unmined'
+    entity.status = 'invalid'
+    expect(
+      transactionDisputeFromReq({ txid: TXID, status: entity.status, history: JSON.stringify(entity.history) })
+    ).toBeUndefined()
   })
 })
 

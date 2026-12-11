@@ -434,7 +434,7 @@ export class TaskArcadeSSE extends WalletMonitorTask {
         })
       const failed: FailedReqSnapshot[] = []
       try {
-        await failCapturedPendingDescendants([req.txid], provider, writes, failed)
+        await failCapturedPendingDescendants([req.txid], provider, writes, { failed })
       } finally {
         // Each descendant commits on its own; report those that did.
         this.monitor.reportFailedDescendants(failed)
@@ -471,7 +471,7 @@ export class TaskArcadeSSE extends WalletMonitorTask {
           await req.updateStorageDynamicProperties(sp, trx)
         }
         written = failedReqSnapshot(req)
-        descendants = await failPendingDescendants([req.txid], sp, trx, failed)
+        descendants = await failPendingDescendants([req.txid], sp, trx, { failed })
       })
     })
     // One storage transaction holds all of these writes. Report after it commits.

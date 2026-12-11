@@ -1670,12 +1670,16 @@ export class Wallet implements WalletInterface, ProtoWallet {
    * A rejection by the broadcast call gives what the broadcast service
    * returned at that time.
    *
-   * The pages are offsets into a list that can grow. If an action fails between
-   * two calls, the next page repeats one action. A transaction leaves the list
-   * while the monitor reviews its rejection, and when the monitor restores it.
+   * The pages are offsets into a list that can change between two calls. If an
+   * action fails in that time, the next page repeats one action. If a failed
+   * action leaves the list, for example because the monitor restores it, the
+   * next page skips one. A dispute is absent while the monitor reviews its
+   * rejection. Read the pages again if `totalFailedActions` changes.
    *
-   * @param args.limit Number of failed actions to examine, 1 to 100. Defaults to 100.
-   * @param args.offset Number of the most recently created failed actions to skip. Defaults to 0.
+   * @param args.limit Number of failed actions to examine: a whole number from 1 to 100. Defaults to 100.
+   *   A value out of that range is an error, so that a caller cannot page with a limit the method did not use.
+   * @param args.offset Number of the most recently created failed actions to skip: a whole number, 0 or more. Defaults to 0.
+   * @throws WERR_INVALID_PARAMETER if `limit` or `offset` is out of range.
    * @returns the disputes of the examined page, most recently created first, and the total number of failed actions.
    */
   async listTransactionDisputes(
@@ -1718,11 +1722,13 @@ const MAX_DISPUTE_PAGE = 100
 /** Requests read in one storage call by `listTransactionDisputes`. */
 const DISPUTE_REQ_PAGE = 10
 
-/** A whole number page argument of `listTransactionDisputes`, within its range. */
+/** A page argument of `listTransactionDisputes`: a whole number in its range, or an error. */
 function disputePageArg(name: string, value: number | undefined, fallback: number, min: number, max: number): number {
   if (value === undefined) return fallback
-  if (!Number.isFinite(value)) throw new WERR_INVALID_PARAMETER(name, 'a finite number')
-  return Math.min(max, Math.max(min, Math.floor(value)))
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new WERR_INVALID_PARAMETER(name, `a whole number from ${min} to ${max}`)
+  }
+  return value
 }
 
 /**
@@ -1754,10 +1760,13 @@ function chunks<T>(items: T[], size: number): T[][] {
 
 /** Run `read` for each input, one call after the other, and join the results. */
 async function readInSeries<I, O>(inputs: I[], read: (input: I) => Promise<O[]>): Promise<O[]> {
-  return await inputs.reduce<Promise<O[]>>(
-    async (previous, input) => [...(await previous), ...(await read(input))],
-    Promise.resolve([])
-  )
+  const results: O[] = []
+  // A promise chain keeps the calls in series without an `await` in a loop.
+  await inputs.reduce<Promise<void>>(async (previous, input) => {
+    await previous
+    results.push(...(await read(input)))
+  }, Promise.resolve())
+  return results
 }
 
 export interface PendingStorageInput {

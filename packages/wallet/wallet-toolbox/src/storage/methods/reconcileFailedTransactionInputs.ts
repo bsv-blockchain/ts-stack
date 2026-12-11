@@ -35,6 +35,23 @@ export function failedReqSnapshot(req: EntityProvenTxReq): FailedReqSnapshot {
   return { txid: req.txid, status: req.status, history: JSON.stringify(req.history) }
 }
 
+/** What a caller of the descendant cascade wants to know, and what it knows of the root. */
+export interface FailedDescendantReport {
+  /** Receives the written state of each descendant failed by the cascade. */
+  failed: FailedReqSnapshot[]
+  /**
+   * False when the transaction at the root of the cascade failed by a verdict
+   * of the wallet itself and not of the network. The cascade records it, so
+   * that the descendants are not reported as disputes. Defaults to true.
+   */
+  ancestorDisputed?: boolean
+}
+
+/** The note field that records a root which the network did not reject. */
+export function ancestorDisputedNote(ancestorDisputed: boolean | undefined): { ancestorDisputed?: false } {
+  return ancestorDisputed === false ? { ancestorDisputed: false } : {}
+}
+
 export interface FailedInputReconciliationResult {
   checked: number
   staleConfirmed: number
@@ -194,9 +211,9 @@ export async function quarantineReqInputsFromFailedParents(
  * becomes `invalid`, its transaction `failed` (which releases its inputs),
  * and only the inputs it took from a failed parent stay quarantined.
  *
- * `failed`, when supplied, receives the written state of each descendant. The
- * writes belong to the caller's storage transaction: read `failed` only after
- * that transaction commits.
+ * `report.failed`, when supplied, receives the written state of each
+ * descendant. The writes belong to the caller's storage transaction: read
+ * `report.failed` only after that transaction commits.
  *
  * @returns the txids of the descendants failed here, in the order failed.
  */
@@ -204,15 +221,15 @@ export async function failPendingDescendants(
   terminalTxids: string[],
   storage: StorageProvider,
   trx?: sdk.TrxToken,
-  failed?: FailedReqSnapshot[]
+  report?: FailedDescendantReport
 ): Promise<string[]> {
   const pending = await storage.findProvenTxReqs({ partial: {}, status: ProvenTxReqNonTerminalStatus, trx })
   const descendants = findPendingDescendants(terminalTxids, pending)
   // Descendants fail one at a time, in order, inside the caller's storage transaction.
   await descendants.reduce<Promise<void>>(async (previous, descendant) => {
     await previous
-    const written = await failDescendant(descendant, storage, trx)
-    failed?.push(written)
+    const written = await failDescendant(descendant, storage, trx, report?.ancestorDisputed)
+    report?.failed.push(written)
   }, Promise.resolve())
   return descendants.map(({ reqApi }) => reqApi.txid)
 }
@@ -226,15 +243,15 @@ export async function pendingDescendantTxids(terminalTxids: string[], storage: S
 /**
  * Reconcile only originally captured descendants, under each profile's original epoch.
  *
- * Each descendant commits on its own. `failed`, when supplied, receives the
- * written state of each descendant as its write commits, so the entries stay
- * valid when a later step throws.
+ * Each descendant commits on its own. `report.failed`, when supplied, receives
+ * the written state of each descendant as its write commits, so the entries
+ * stay valid when a later step throws.
  */
 export async function failCapturedPendingDescendants(
   terminalTxids: string[],
   storage: StorageProvider,
   writes: StorageReqWrite,
-  failed?: FailedReqSnapshot[]
+  report?: FailedDescendantReport
 ): Promise<string[]> {
   writes.assertProvider(storage)
   const pending = await storage.findProvenTxReqs({ partial: {}, status: ProvenTxReqNonTerminalStatus })
@@ -251,13 +268,14 @@ export async function failCapturedPendingDescendants(
       current.addHistoryNote({
         when: terminalNoteWhen(current.history.notes),
         what: FAILED_PARENT_CASCADE_NOTE,
-        parentTxids: parentTxids.join(',')
+        parentTxids: parentTxids.join(','),
+        ...ancestorDisputedNote(report?.ancestorDisputed)
       })
       written = failedReqSnapshot(current)
       return Promise.resolve()
     })
     if (!recorded || written == null) continue
-    failed?.push(written)
+    report?.failed.push(written)
     await applyCapturedTerminalFailure(req, storage, writes, false, parentTxids)
     failedTxids.push(req.txid)
   }
@@ -307,14 +325,16 @@ function sourceTxids(rawTx: number[]): string[] {
 async function failDescendant(
   { reqApi, parentTxids }: PendingDescendant,
   storage: StorageProvider,
-  trx?: sdk.TrxToken
+  trx?: sdk.TrxToken,
+  ancestorDisputed?: boolean
 ): Promise<FailedReqSnapshot> {
   const req = new EntityProvenTxReq(reqApi)
   req.status = 'invalid'
   req.addHistoryNote({
     when: terminalNoteWhen(req.history.notes),
     what: FAILED_PARENT_CASCADE_NOTE,
-    parentTxids: parentTxids.join(',')
+    parentTxids: parentTxids.join(','),
+    ...ancestorDisputedNote(ancestorDisputed)
   })
   await req.updateStorageDynamicProperties(storage, trx)
   const written = failedReqSnapshot(req)

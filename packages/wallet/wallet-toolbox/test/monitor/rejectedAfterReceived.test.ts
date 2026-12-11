@@ -716,4 +716,70 @@ describe('a REJECTED answer after RECEIVED', () => {
       await expectDisputes(jam, monitor, 'reconcile')
     }
   )
+
+  /** Set R to a terminal status in storage, with the given history, before the poll runs. */
+  async function failParent(jam: Jam, status: 'invalid' | 'doubleSpend', notes: object[]): Promise<void> {
+    const req = (await jam.storage.findProvenTxReqs({ partial: { txid: jam.txids.R } }))[0]
+    await jam.storage.updateProvenTxReq(req.provenTxReqId, { status, history: JSON.stringify({ notes }) })
+  }
+
+  function unknownMonitor(jam: Jam, pending: string[]): any {
+    const monitor = reconcileMonitor(jam, pending)
+    monitor.services.getStatusForTxids = jest.fn(async () => ({
+      name: 'Arcade',
+      status: 'success',
+      results: pending.map(txid => ({ txid, status: 'unknown', depth: undefined }))
+    }))
+    return monitor
+  }
+
+  test.each(WRITE_MODES)(
+    'a child of a parent that the wallet itself declared invalid is not a dispute (%s)',
+    async (_name, fenced) => {
+      const aged = new Date(Date.now() - 2 * 60 * 60 * 1000)
+      jam = await seedJam(aged)
+      useWriteMode(jam, fenced)
+      const D = await addGrandchild(jam, aged)
+      // The proof of R never arrived: the wallet, not the network, declared it invalid.
+      await failParent(jam, 'invalid', [
+        { when: '2026-12-01T10:00:00.000Z', what: 'status', status_was: 'unmined', status_now: 'invalid' }
+      ])
+      const monitor = unknownMonitor(jam, [jam.txids.C, D])
+      const task = new TaskReconcilePendingTransactions(monitor, 0, 100, 60, 1)
+
+      await task.runTask()
+
+      expect(await reqStatus(jam, jam.txids.C)).toBe('invalid')
+      expect(await reqStatus(jam, D)).toBe('invalid')
+      expect(monitor.callOnTransactionDisputed).not.toHaveBeenCalled()
+      const reqs = await jam.manager.findProvenTxReqs({ partial: {}, txids: [jam.txids.R, jam.txids.C, D] })
+      expect(reqs).toHaveLength(3)
+      for (const req of reqs) expect(transactionDisputeFromReq(req)).toBeUndefined()
+    }
+  )
+
+  test.each(WRITE_MODES)('a child of a parent that the network rejected is a dispute (%s)', async (_name, fenced) => {
+    const aged = new Date(Date.now() - 2 * 60 * 60 * 1000)
+    jam = await seedJam(aged)
+    useWriteMode(jam, fenced)
+    await failParent(jam, 'doubleSpend', [
+      { when: '2026-12-01T10:00:00.000Z', what: 'arcSSETerminalRejection', statusCode: 466, inputConflict: true }
+    ])
+    const monitor = unknownMonitor(jam, [jam.txids.C])
+    const task = new TaskReconcilePendingTransactions(monitor, 0, 100, 60, 1)
+
+    await task.runTask()
+
+    expect(await reqStatus(jam, jam.txids.C)).toBe('invalid')
+    expect(monitor.callOnTransactionDisputed).toHaveBeenCalledTimes(1)
+    const told = monitor.callOnTransactionDisputed.mock.calls[0][0]
+    expect(told).toMatchObject({
+      txid: jam.txids.C,
+      reason: 'ancestorFailed',
+      source: 'reconcile',
+      ancestorTxid: jam.txids.R
+    })
+    const stored = (await jam.manager.findProvenTxReqs({ partial: {}, txids: [jam.txids.C] }))[0]
+    expect(transactionDisputeFromReq(stored)).toEqual(told)
+  })
 })
