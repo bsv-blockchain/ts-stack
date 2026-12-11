@@ -24,7 +24,8 @@ const REJECTED_OR_IN_REVIEW = new Set(['invalid', 'doubleSpend', 'unfail'])
 const BROADCAST_VERDICT_NOTE = 'aggregateResults'
 /** A broadcast service note that reports a conflict with a transaction in the mempool. */
 const MEMPOOL_CONFLICT_NOTE = 'postRawTxErrorMempoolConflict'
-const BROADCAST_ERROR_NOTE = /^postRawTx(?:DoubleSpend|Error)/
+/** The error notes of the broadcast services: ARC, Arcade, WhatsOnChain and Bitails. */
+const BROADCAST_ERROR_NOTE = /^post(?:RawTx|Raws|Beef)[A-Za-z]*(?:DoubleSpend|Error)/
 const SPENT_INPUT_TEXT = /already spent|utxo[_ ]spent|mempool[- ]conflict|double[- ]?spend/i
 const ARC_INPUT_CONFLICT = 466
 
@@ -128,8 +129,10 @@ interface RejectionEvidence {
 /** The status code of a note. Monitor notes name it `statusCode`; broadcast notes name it `status`. */
 function noteStatusCode(note: ReqHistoryNote): number | undefined {
   if (typeof note.statusCode === 'number') return note.statusCode
+  // Only the ARC validator codes describe a rejection. Another HTTP status,
+  // such as 503, is a transport result and says nothing of the transaction.
   const status = Number(note.status)
-  return note.status != null && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined
+  return note.status != null && Number.isInteger(status) && status >= 460 && status <= 475 ? status : undefined
 }
 
 function noteProviderStatus(note: ReqHistoryNote): string | undefined {
@@ -159,15 +162,20 @@ function evidenceOf(note: ReqHistoryNote): RejectionEvidence {
   }
 }
 
-/** Join the evidence of the broadcast service notes of one broadcast. */
+/**
+ * Join the evidence of the broadcast service notes of one broadcast. Several
+ * services can answer; the notes that prove a spent input give the detail.
+ */
 function joinEvidence(all: RejectionEvidence[]): RejectionEvidence {
-  const statusCode = all.find(one => one.statusCode != null)?.statusCode
-  const detail = all.find(one => one.detail != null)?.detail
+  const proving = all.filter(one => one.provesSpentInput)
+  const from = proving.length > 0 ? proving : all
+  const statusCode = from.find(one => one.statusCode != null)?.statusCode
+  const detail = from.find(one => one.detail != null)?.detail
   return {
     ...(statusCode == null ? {} : { statusCode }),
     ...(detail == null ? {} : { detail }),
-    competingTxs: normalizeCompetingTxids(all.flatMap(one => one.competingTxs)),
-    provesSpentInput: all.some(one => one.provesSpentInput)
+    competingTxs: normalizeCompetingTxids(from.flatMap(one => one.competingTxs)),
+    provesSpentInput: proving.length > 0
   }
 }
 

@@ -464,6 +464,38 @@ describe('transactionDisputeFromReq for a rejection by the broadcast call', () =
     })
   })
 
+  test.each([
+    [
+      'ARC postBeef status of an extra txid',
+      { what: 'postBeefGetTxDataError', txStatus: 'DOUBLE_SPEND_ATTEMPTED' },
+      'doubleSpend'
+    ],
+    ['Bitails missing inputs', { what: 'postRawsErrorMissingInputs' }, 'missingInputs']
+  ])('reads the note of %s', (_name, note, reason) => {
+    expect(transactionDisputeFromReq(req('doubleSpend', [note, verdict('doubleSpend')]))).toMatchObject({ reason })
+  })
+
+  test('takes the status code and the detail from the answer that proves the conflict', () => {
+    const notes = [
+      { name: 'WhatsOnChain', what: 'postRawTxError', status: 503, data: 'service unavailable' },
+      { name: 'ARC', what: 'postRawTxError', status: 466, extraInfo: `already spent by tx ${WINNER}` },
+      verdict('doubleSpend')
+    ]
+    expect(transactionDisputeFromReq(req('doubleSpend', notes))).toMatchObject({
+      reason: 'doubleSpend',
+      statusCode: 466,
+      detail: `already spent by tx ${WINNER}`,
+      competingTxs: [WINNER]
+    })
+  })
+
+  test('does not take a transport status for the status code of the rejection', () => {
+    const notes = [{ name: 'WhatsOnChain', what: 'postRawTxError', status: 503 }, verdict('doubleSpend')]
+    const dispute = transactionDisputeFromReq(req('doubleSpend', notes))
+    expect(dispute).toMatchObject({ reason: 'missingInputs' })
+    expect(dispute).not.toHaveProperty('statusCode')
+  })
+
   test('an invalid verdict of the broadcast services is a dispute', () => {
     const note = { name: 'ARC', what: 'postRawTxError', status: 461, extraInfo: 'malformed' }
     expect(transactionDisputeFromReq(req('invalid', [note, verdict('invalid')]))).toEqual({
