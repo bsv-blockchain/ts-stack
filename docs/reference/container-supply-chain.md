@@ -155,9 +155,9 @@ packages at `1.37.0-r32`; `busybox-binsh` requires that exact `busybox`
 version. The images do not run the BusyBox HTTP daemon, but the scan gate
 rejects every fixed high finding.
 
-Wallet Infrastructure and the frontend images use `nginx=1.30.8-r2`
+Wallet Infrastructure and the frontend images use `nginx=1.30.9-r0`
 from Alpine v3.24 main. That build includes the HTTP/2 fixes for
-CVE-2026-123633 and CVE-2026-123007. Wallet Infrastructure explicitly disables
+CVE-2026-123633 and CVE-2026-123007, and the upstream 1.30.9 security fixes. Wallet Infrastructure explicitly disables
 h2c. The frontend serves HTTP on port 8080. Keep the pins current when Alpine
 replaces a build or the governed base moves to another Alpine branch.
 
@@ -180,6 +180,17 @@ lists `1.30.8-r2`; the upstream nginx version remains `1.30.8`. Both Dockerfiles
 pin the available Alpine revision without changing the Node base or nginx
 configuration. Linux/amd64 image builds, scans, and runtime checks remain the
 qualification gate before publication.
+
+Alpine v3.24 main replaced `1.30.8-r2` with `1.30.9-r0` on December 10, 2026,
+and the former exact-version install then failed in the Wallet Infrastructure
+and frontend image builds. Aports commit
+[`1a45e9aff2d0943d97aebcd7238727c87626622b`](https://gitlab.alpinelinux.org/alpine/aports/-/commit/1a45e9aff2d0943d97aebcd7238727c87626622b)
+is a security upgrade to upstream nginx
+[1.30.9](https://nginx.org/en/CHANGES-1.30), which fixes worker-process memory
+safety issues, including CVE-2026-137663, CVE-2026-141128, CVE-2026-141132,
+CVE-2026-141133, CVE-2026-141135 and CVE-2026-141138. The images keep their
+nginx configuration contract. The other pinned Alpine packages keep their
+versions. Both Dockerfiles pin the new build without changing the Node base.
 
 The frontend build uses the frozen workspace `pnpm-lock.yaml` and builds its
 workspace dependencies from the same checkout. Its `rev-<source-commit>` tag
