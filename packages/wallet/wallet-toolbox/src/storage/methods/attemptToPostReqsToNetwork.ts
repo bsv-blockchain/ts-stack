@@ -287,14 +287,13 @@ async function recordStaleInputEvidence(
 function recordBroadcastDispute(
   req: EntityProvenTxReq,
   ar: AggregatePostBeefTxResult,
-  newReqStatus: sdk.ProvenTxReqStatus,
-  inputsSpent: number
+  newReqStatus: sdk.ProvenTxReqStatus
 ): void {
   if (newReqStatus !== 'doubleSpend' && newReqStatus !== 'invalid') return
   const answers = ar.txidResults.flatMap(result => result.notes ?? [])
   addDisputeRecord(
     req,
-    broadcastRejectionDispute(req.txid, newReqStatus === 'doubleSpend', answers, inputsSpent, ar.competingTxs)
+    broadcastRejectionDispute(req.txid, newReqStatus === 'doubleSpend', answers, ar.inputsSpent ?? 0, ar.competingTxs)
   )
 }
 
@@ -341,9 +340,8 @@ export async function updateReqsFromAggregateResults(
       continue
     }
 
-    let inputsSpent = 0
     if (ar.status === 'doubleSpend' && services != null && trx == null)
-      inputsSpent = await confirmDoubleSpend(ar, r.beef, storage, services, logger)
+      await confirmDoubleSpend(ar, r.beef, storage, services, logger)
 
     const { newReqStatus, newTxStatus } = applyAggregateStatus(req, ar.status)
 
@@ -354,7 +352,7 @@ export async function updateReqsFromAggregateResults(
     req.status = newReqStatus
 
     req.addHistoryNote(note)
-    recordBroadcastDispute(req, ar, newReqStatus, inputsSpent)
+    recordBroadcastDispute(req, ar, newReqStatus)
     await req.updateStorageDynamicProperties(storage, trx)
 
     const ids = req.notify.transactionIds
@@ -429,9 +427,8 @@ async function updateCapturedResults(
     // As in the legacy path, an advanced request preserves this broadcast's
     // actual outcome. Its earlier success cannot turn a negative reply into
     // permission to credit a new recipient.
-    let inputsSpent = 0
     if (!['completed', 'unmined'].includes(req.status) && ar.status === 'doubleSpend' && services != null)
-      inputsSpent = await confirmDoubleSpend(ar, r.beef, storage, services, logger)
+      await confirmDoubleSpend(ar, r.beef, storage, services, logger)
     const observed = req.toApi()
     let financialStatus: sdk.TransactionStatus | undefined
     const applied = await writes.request(req, current => {
@@ -459,7 +456,7 @@ async function updateCapturedResults(
         current.status = newReqStatus
         financialStatus = newTxStatus
         current.addHistoryNote({ ...note, newReqStatus, newTxStatus, newAttempts: current.attempts })
-        recordBroadcastDispute(current, ar, newReqStatus, inputsSpent)
+        recordBroadcastDispute(current, ar, newReqStatus)
       })
     })
     if (applied && financialStatus != null) {
@@ -529,7 +526,6 @@ async function gatherCompetingTxids(
  * @param ar
  * @param storage
  * @param services
- * @returns how many inputs the check found spent
  */
 async function confirmDoubleSpend(
   ar: AggregatePostBeefTxResult,
@@ -537,10 +533,9 @@ async function confirmDoubleSpend(
   storage: StorageProvider,
   services: sdk.WalletServices,
   logger?: WalletLoggerInterface
-): Promise<number> {
+): Promise<void> {
   const req = ar.vreq.req
   const note: ReqHistoryNote = { when: new Date().toISOString(), what: 'confirmDoubleSpend' }
-  let inputsSpent = 0
 
   let known = false
 
@@ -564,7 +559,7 @@ async function confirmDoubleSpend(
     const tx = Transaction.fromBinary(req.rawTx)
     const { spent, unspent, unknown } = await classifyBroadcastInputSpendEvidence(tx, beef, services)
     note.inputsSpent = spent
-    inputsSpent = spent
+    ar.inputsSpent = spent
     note.inputsUnspent = unspent
     note.inputsUnknown = unknown
     if (spent > 0) {
@@ -579,7 +574,6 @@ async function confirmDoubleSpend(
     }
   }
   req.addHistoryNote(note)
-  return inputsSpent
 }
 
 export async function classifyBroadcastInputSpendEvidence(
@@ -678,6 +672,10 @@ export interface AggregatePostBeefTxResult {
    * Any competing double spend txids reported for this txid
    */
   competingTxs: string[]
+  /**
+   * How many inputs the wallet's own check found spent, when that check ran.
+   */
+  inputsSpent?: number
 }
 
 /**
