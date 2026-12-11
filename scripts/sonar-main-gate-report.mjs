@@ -43,29 +43,35 @@ async function readJson(fetchImpl, path) {
   return response.json()
 }
 
-// Returns the analysis id of the task, or undefined when a later task on the
-// project replaced it as the current task before this step could read it.
+// Reads one compute-engine state of the project. Returns { pending: true }
+// while the task waits or runs, and { analysisId } when it is done. The
+// analysisId is undefined when a later task on the project replaced this
+// task as the current task before this step could read it.
+export function taskOutcome({ queue, current }, taskId) {
+  if ((queue ?? []).some(task => task.id === taskId)) return { pending: true }
+  if (current?.id !== taskId) return { analysisId: undefined }
+  if (current.status === 'FAILED' || current.status === 'CANCELED')
+    throw new Error(`SonarQube Cloud ${current.status.toLowerCase()} the main-branch analysis.`)
+  if (current.status !== 'SUCCESS') return { pending: true }
+  if (!current.analysisId) throw new Error('The processed Sonar task has no analysisId.')
+  return { analysisId: current.analysisId }
+}
+
 export async function waitForAnalysis(projectKey, taskId, { fetchImpl, now, sleep, timeoutMs }) {
   const deadline = now() + timeoutMs
-  for (;;) {
-    const { queue, current } = await readJson(
+  const poll = async () => {
+    const state = await readJson(
       fetchImpl,
       `/api/ce/component?component=${encodeURIComponent(projectKey)}`
     )
-    const queued = (queue ?? []).some(task => task.id === taskId)
-    if (!queued && current?.id === taskId) {
-      if (current.status === 'SUCCESS') {
-        if (!current.analysisId) throw new Error('The processed Sonar task has no analysisId.')
-        return current.analysisId
-      }
-      if (current.status === 'FAILED' || current.status === 'CANCELED')
-        throw new Error(`SonarQube Cloud ${current.status.toLowerCase()} the main-branch analysis.`)
-    }
-    if (!queued && current?.id !== taskId) return undefined
+    const outcome = taskOutcome(state, taskId)
+    if (!outcome.pending) return outcome.analysisId
     if (now() >= deadline)
       throw new Error('SonarQube Cloud did not process the main-branch analysis in time.')
     await sleep(POLL_MS)
+    return poll()
   }
+  return poll()
 }
 
 export function formatGate(projectStatus, dashboardUrl) {
@@ -120,8 +126,10 @@ export async function reportMainGate(options = {}) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  reportMainGate().catch(error => {
+  try {
+    await reportMainGate()
+  } catch (error) {
     console.error(`::error title=Sonar analysis::${error.message}`)
     process.exitCode = 1
-  })
+  }
 }
