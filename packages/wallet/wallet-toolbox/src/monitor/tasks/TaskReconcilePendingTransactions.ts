@@ -4,7 +4,7 @@ import { WalletError } from '../../sdk/WalletError'
 import { Transaction } from '@bsv/sdk'
 import { StatusForTxidResult } from '../../sdk/WalletServices.interfaces'
 import { LOCAL_PARENT_FAILED } from '../transactionDispute'
-import { RECONCILE_TERMINAL_NOTE } from '../../utility/terminalReqNotes'
+import { RECONCILE_TERMINAL_NOTE, terminalNoteWhen } from '../../utility/terminalReqNotes'
 import { EntityProvenTxReq } from '../../storage/schema/entities'
 import { TableProvenTxReq } from '../../storage/schema/tables'
 import {
@@ -12,6 +12,7 @@ import {
   failPendingDescendants,
   failCapturedPendingDescendants,
   failedReqSnapshot,
+  FailedInputReconciliationResult,
   FailedReqSnapshot,
   quarantineReqInputs,
   quarantineReqInputsFromFailedParents
@@ -265,7 +266,7 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
 
         req.status = result.inputConflict === true ? 'doubleSpend' : 'invalid'
         req.addHistoryNote({
-          when: new Date().toISOString(),
+          when: terminalNoteWhen(req.history.notes),
           what: RECONCILE_TERMINAL_NOTE,
           provider,
           providerStatus: result.providerStatus,
@@ -327,6 +328,8 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     const req = new EntityProvenTxReq(reqApi)
     let plan: { result: StatusForTxidResult; parents: string[]; written: FailedReqSnapshot } | undefined
     const recorded = await writes.request(req, async (current, trx) => {
+      // An attempt for another profile can precede this one and roll back.
+      plan = undefined
       if (
         !REVIEW_STATUSES.includes(current.status as (typeof REVIEW_STATUSES)[number]) ||
         current.created_at > createdBefore
@@ -343,7 +346,7 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
       current.status = result.inputConflict === true ? 'doubleSpend' : 'invalid'
       current.notified = false
       current.addHistoryNote({
-        when: new Date().toISOString(),
+        when: terminalNoteWhen(current.history.notes),
         what: RECONCILE_TERMINAL_NOTE,
         provider: providerResult?.terminal === true ? (providerName ?? 'transaction-status-provider') : 'local-storage',
         providerStatus: result.providerStatus,
@@ -357,17 +360,18 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     })
     if (!recorded || plan == null) return undefined
     const { result, parents, written } = plan
-    // The verdict is durable now. Report it before the steps that follow,
-    // because the request is terminal and no later poll reviews it.
-    this.reportVerdict(reqApi.txid, result, written)
-    const quarantined = await applyCapturedTerminalFailure(
-      req,
-      provider,
-      writes,
-      result.inputConflict === true,
-      parents,
-      { extraInfo: result.description }
-    )
+    // The verdict is durable now, and no later poll reviews the request:
+    // report it even if the next step throws. That step marks the action
+    // failed, so in the normal case the wallet query lists the transaction
+    // before the application hears of it.
+    let quarantined: FailedInputReconciliationResult
+    try {
+      quarantined = await applyCapturedTerminalFailure(req, provider, writes, result.inputConflict === true, parents, {
+        extraInfo: result.description
+      })
+    } finally {
+      this.reportVerdict(reqApi.txid, result, written)
+    }
     if (result.inputConflict === true || parents.length)
       await writes.request(req, current => {
         return promiseFromSync(() => {

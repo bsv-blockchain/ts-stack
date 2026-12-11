@@ -18,9 +18,14 @@ const TERMINAL_NOTE_SOURCES: ReadonlyMap<string, TransactionDisputeSource> = new
   [FAILED_PARENT_CASCADE_NOTE, 'storage']
 ])
 
-const TERMINAL_STATUSES = new Set(['invalid', 'doubleSpend'])
-const UNFAIL_REJECTED_NOTE = 'unfailProofRejected'
-const SPENT_INPUT_TEXT = /already spent|utxo[_ ]spent|double[- ]?spend/i
+/** Statuses of a rejected request, and of one whose rejection is under review. */
+const REJECTED_OR_IN_REVIEW = new Set(['invalid', 'doubleSpend', 'unfail'])
+/** The note with which the broadcast path records the verdict of the broadcast services. */
+const BROADCAST_VERDICT_NOTE = 'aggregateResults'
+/** A broadcast service note that reports a conflict with a transaction in the mempool. */
+const MEMPOOL_CONFLICT_NOTE = 'postRawTxErrorMempoolConflict'
+const BROADCAST_ERROR_NOTE = /^postRawTx(?:DoubleSpend|Error)/
+const SPENT_INPUT_TEXT = /already spent|utxo[_ ]spent|mempool[- ]conflict|double[- ]?spend/i
 const ARC_INPUT_CONFLICT = 466
 
 function parseNotes(history: unknown): ReqHistoryNote[] {
@@ -51,41 +56,31 @@ function latestNote(notes: ReqHistoryNote[], matches: (note: ReqHistoryNote) => 
 }
 
 /**
- * True for a note that ends the rejection that earlier terminal notes describe:
+ * True for the status note of a request that recovered: it left a rejected
+ * status, or the review of its rejection, for a status that is neither.
  *
- * - the request left a terminal status;
- * - the request left the double spend review for a status that is not terminal;
- * - the double spend review found no proof and returned the request to `invalid`.
- *
- * A request that goes from the review directly to a terminal status with a new
- * terminal note is a new rejection, so that transition is not such a note.
+ * A request that enters the review, and one that the review returns to
+ * `invalid`, did not recover: its rejection still stands.
  */
-function endsEarlierRejection(note: ReqHistoryNote): boolean {
-  if (note.what === UNFAIL_REJECTED_NOTE) return true
+function recovered(note: ReqHistoryNote): boolean {
   if (note.what !== 'status') return false
-  if (TERMINAL_STATUSES.has(String(note.status_was))) return true
-  return note.status_was === 'unfail' && !TERMINAL_STATUSES.has(String(note.status_now))
+  return REJECTED_OR_IN_REVIEW.has(String(note.status_was)) && !REJECTED_OR_IN_REVIEW.has(String(note.status_now))
 }
 
 /**
- * The time at which the last earlier rejection of the request ended, or ''
- * when none did. A terminal note from before that time describes a rejection
- * that no longer applies.
+ * The notes of the current rejection: those written after the request last
+ * recovered. A note from before that time describes a rejection that no
+ * longer applies. Monitor tasks date a terminal note strictly later than every
+ * earlier note of the request, so the comparison is strict.
  */
-function lastLeftTerminalAt(notes: ReqHistoryNote[]): string {
-  let latest = ''
+function currentNotes(notes: ReqHistoryNote[]): ReqHistoryNote[] {
+  let recoveredAt = ''
   for (const note of notes) {
-    const when = endsEarlierRejection(note) ? (text(note.when) ?? '') : ''
-    if (when > latest) latest = when
+    const when = recovered(note) ? (text(note.when) ?? '') : ''
+    if (when > recoveredAt) recoveredAt = when
   }
-  return latest
-}
-
-/** The terminal note that describes the current rejection, if one exists. */
-function currentTerminalNote(notes: ReqHistoryNote[]): ReqHistoryNote | undefined {
-  const leftAt = lastLeftTerminalAt(notes)
-  const isCurrent = (note: ReqHistoryNote): boolean => leftAt === '' || (text(note.when) ?? '') > leftAt
-  return latestNote(notes, note => TERMINAL_NOTE_SOURCES.has(note.what) && isCurrent(note))
+  if (recoveredAt === '') return notes
+  return notes.filter(note => (text(note.when) ?? '') > recoveredAt)
 }
 
 function optionalWhen(note: ReqHistoryNote): { when?: string } {
@@ -122,45 +117,124 @@ function ancestorDispute(txid: string, note: ReqHistoryNote, parents: string[]):
   }
 }
 
-/**
- * True when the recorded evidence shows that another transaction spent an
- * input. A request has status `doubleSpend` for each input conflict, and that
- * includes inputs that the network cannot find.
- */
-function provesSpentInput(note: ReqHistoryNote, competingTxs: string[], detail: string | undefined): boolean {
-  if (competingTxs.length > 0 || note.statusCode === ARC_INPUT_CONFLICT) return true
-  if (note.arcStatus === 'DOUBLE_SPEND_ATTEMPTED' || note.providerStatus === 'DOUBLE_SPEND_ATTEMPTED') return true
-  return detail != null && SPENT_INPUT_TEXT.test(detail)
+/** What one note says of a rejection, with the field names of each note kind made equal. */
+interface RejectionEvidence {
+  statusCode?: number
+  detail?: string
+  competingTxs: string[]
+  provesSpentInput: boolean
 }
 
-function rejectionDispute(txid: string, status: 'doubleSpend' | 'invalid', note: ReqHistoryNote): TransactionDispute {
-  const detail = text(note.extraInfo) ?? text(note.description)
+/** The status code of a note. Monitor notes name it `statusCode`; broadcast notes name it `status`. */
+function noteStatusCode(note: ReqHistoryNote): number | undefined {
+  if (typeof note.statusCode === 'number') return note.statusCode
+  const status = Number(note.status)
+  return note.status != null && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined
+}
+
+function noteProviderStatus(note: ReqHistoryNote): string | undefined {
+  return text(note.arcStatus) ?? text(note.providerStatus) ?? text(note.txStatus)
+}
+
+/**
+ * Read the evidence of one note. `provesSpentInput` is true when the evidence
+ * shows that another transaction spent an input: a request is also recorded
+ * as an input conflict when the network cannot find an input.
+ */
+function evidenceOf(note: ReqHistoryNote): RejectionEvidence {
+  const statusCode = noteStatusCode(note)
+  const detail = text(note.extraInfo) ?? text(note.description) ?? text(note.data)
   const competingTxs = competingTxidsFromRejection(text(note.competingTxs)?.split(','), detail)
-  let reason: TransactionDisputeReason = status
-  if (status === 'doubleSpend' && !provesSpentInput(note, competingTxs, detail)) reason = 'missingInputs'
+  const provesSpentInput =
+    competingTxs.length > 0 ||
+    statusCode === ARC_INPUT_CONFLICT ||
+    noteProviderStatus(note) === 'DOUBLE_SPEND_ATTEMPTED' ||
+    note.what === MEMPOOL_CONFLICT_NOTE ||
+    (detail != null && SPENT_INPUT_TEXT.test(detail))
+  return {
+    ...(statusCode == null ? {} : { statusCode }),
+    ...(detail == null ? {} : { detail }),
+    competingTxs,
+    provesSpentInput
+  }
+}
+
+/** Join the evidence of the broadcast service notes of one broadcast. */
+function joinEvidence(all: RejectionEvidence[]): RejectionEvidence {
+  const statusCode = all.find(one => one.statusCode != null)?.statusCode
+  const detail = all.find(one => one.detail != null)?.detail
+  return {
+    ...(statusCode == null ? {} : { statusCode }),
+    ...(detail == null ? {} : { detail }),
+    competingTxs: normalizeCompetingTxids(all.flatMap(one => one.competingTxs)),
+    provesSpentInput: all.some(one => one.provesSpentInput)
+  }
+}
+
+function conflictReason(evidence: RejectionEvidence): TransactionDisputeReason {
+  return evidence.provesSpentInput ? 'doubleSpend' : 'missingInputs'
+}
+
+/**
+ * True when a monitor verdict note records an input conflict. The note says
+ * so itself; a note from before that field existed follows the request status.
+ */
+function isInputConflict(note: ReqHistoryNote, status: string): boolean {
+  if (typeof note.inputConflict === 'boolean') return note.inputConflict
+  return status === 'doubleSpend'
+}
+
+function rejectionDispute(
+  txid: string,
+  source: TransactionDisputeSource,
+  inputConflict: boolean,
+  evidence: RejectionEvidence,
+  when: { when?: string }
+): TransactionDispute {
   return {
     txid,
-    reason,
-    source: TERMINAL_NOTE_SOURCES.get(note.what) ?? 'storage',
-    ...(typeof note.statusCode === 'number' ? { statusCode: note.statusCode } : {}),
-    competingTxs,
-    ...(detail == null ? {} : { detail }),
-    ...optionalWhen(note)
+    reason: inputConflict || evidence.provesSpentInput ? conflictReason(evidence) : 'invalid',
+    source,
+    ...(evidence.statusCode == null ? {} : { statusCode: evidence.statusCode }),
+    competingTxs: evidence.competingTxs,
+    ...(evidence.detail == null ? {} : { detail: evidence.detail }),
+    ...when
   }
 }
 
 /**
- * Describe why a broadcast request is terminally rejected, from its durable
- * state. Returns undefined unless the request status is `doubleSpend` or
- * `invalid`.
+ * The dispute of a request that no monitor task rejected: the verdict of the
+ * broadcast call, if the history holds one.
+ *
+ * A request can also be `invalid` by a verdict of the wallet itself, such as a
+ * proof that never arrived or request data that fails validation. The network
+ * did not reject such a request, so it is not a dispute.
+ */
+function broadcastDispute(txid: string, status: string, notes: ReqHistoryNote[]): TransactionDispute | undefined {
+  const verdict = latestNote(
+    notes,
+    note =>
+      note.what === BROADCAST_VERDICT_NOTE && (note.newReqStatus === 'doubleSpend' || note.newReqStatus === 'invalid')
+  )
+  if (verdict == null && status !== 'doubleSpend') return undefined
+  const inputConflict = verdict == null ? true : verdict.newReqStatus === 'doubleSpend'
+  const evidence = joinEvidence(notes.filter(note => BROADCAST_ERROR_NOTE.test(note.what)).map(evidenceOf))
+  return rejectionDispute(txid, 'storage', inputConflict, evidence, verdict == null ? {} : optionalWhen(verdict))
+}
+
+/**
+ * Describe why the network terminally rejected a broadcast request, from the
+ * durable state of the request. Returns undefined when the request status is
+ * not `doubleSpend` or `invalid`, and when the request is `invalid` by a
+ * verdict of the wallet itself and not of the network.
  *
  * The monitor builds the `onTransactionDisputed` payload with this function
  * from the request it wrote, and `Wallet.listTransactionDisputes` uses it on
  * the stored request. The two results are equal for the same rejection.
  *
- * A request with no monitor note for its current rejection, for example one
- * that the broadcast call itself rejected, gets its status as the reason and
- * no further detail.
+ * The reason comes from the recorded evidence, not from the request status.
+ * A request that the double spend review returned to `invalid` keeps the
+ * reason of the rejection that the review did not disprove.
  */
 export function transactionDisputeFromReq(req: {
   txid: string
@@ -168,10 +242,11 @@ export function transactionDisputeFromReq(req: {
   history?: unknown
 }): TransactionDispute | undefined {
   if (req.status !== 'doubleSpend' && req.status !== 'invalid') return undefined
-  const notes = parseNotes(req.history)
-  const note = currentTerminalNote(notes)
-  if (note == null) return { txid: req.txid, reason: req.status, source: 'storage', competingTxs: [] }
+  const notes = currentNotes(parseNotes(req.history))
+  const note = latestNote(notes, candidate => TERMINAL_NOTE_SOURCES.has(candidate.what))
+  if (note == null) return broadcastDispute(req.txid, req.status, notes)
   const parents = failedParents(note, notes)
   if (parents != null) return ancestorDispute(req.txid, note, parents)
-  return rejectionDispute(req.txid, req.status, note)
+  const source = TERMINAL_NOTE_SOURCES.get(note.what) ?? 'storage'
+  return rejectionDispute(req.txid, source, isInputConflict(note, req.status), evidenceOf(note), optionalWhen(note))
 }

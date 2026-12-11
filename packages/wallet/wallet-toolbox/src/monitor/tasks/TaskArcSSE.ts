@@ -6,7 +6,8 @@ import { WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { StorageReqWrite } from '../../storage/StorageReqWrite'
 import { ProvenTxReqTerminalStatus, ReqHistoryNote } from '../../sdk/types'
 import { competingTxidsFromRejection } from '../../utility/competingTxids'
-import { ARC_SSE_TERMINAL_NOTE } from '../../utility/terminalReqNotes'
+import type { StorageProvider } from '../../storage/StorageProvider'
+import { ARC_SSE_TERMINAL_NOTE, terminalNoteWhen } from '../../utility/terminalReqNotes'
 import { EntityProvenTx } from '../../storage/schema/entities'
 import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxReq'
 import { ArcSSEClient, ArcSSEEvent } from '../../services/providers/ArcSSEClient'
@@ -19,6 +20,7 @@ import {
   failPendingDescendants,
   failCapturedPendingDescendants,
   failedReqSnapshot,
+  FailedInputReconciliationResult,
   FailedReqSnapshot
 } from '../../storage/methods/reconcileFailedTransactionInputs'
 import { classifyArcadeRejection, type ArcadeRejectionClassification } from '../../services/providers/arcadeStatus'
@@ -391,11 +393,14 @@ export class TaskArcadeSSE extends WalletMonitorTask {
     if (writes != null) {
       let written: FailedReqSnapshot | undefined
       await this.record(req, writes, current => {
+        // An attempt for another profile can precede this one and roll back.
+        written = undefined
         if (current.status === 'completed' || current.provenTxId != null) return false
         current.status = classification.reqStatus
         current.notified = false
         current.addHistoryNote({
           ...note,
+          when: terminalNoteWhen(current.history.notes),
           what: ARC_SSE_TERMINAL_NOTE,
           reason: classification.reason,
           inputConflict: classification.inputConflict
@@ -403,13 +408,20 @@ export class TaskArcadeSSE extends WalletMonitorTask {
         written = failedReqSnapshot(current)
       })
       if (written == null) return `  req ${req.id} retained advanced proof state\n`
-      // The rejection is durable now. Report it before the steps that follow,
-      // because the request is terminal and no later event or poll reports it.
-      this.monitor.reportDisputedReq(written)
-      const provider = await this.storage.runAsStorageProvider(sp => promiseFromSync(() => sp))
-      const quarantined = await applyCapturedTerminalFailure(req, provider, writes, classification.inputConflict, [], {
-        extraInfo: note.extraInfo
-      })
+      // The rejection is durable now, and no later event or poll reports it:
+      // report it even if the next step throws. That step marks the action
+      // failed, so in the normal case the wallet query lists the transaction
+      // before the application hears of it.
+      let provider: StorageProvider
+      let quarantined: FailedInputReconciliationResult
+      try {
+        provider = await this.storage.runAsStorageProvider(sp => promiseFromSync(() => sp))
+        quarantined = await applyCapturedTerminalFailure(req, provider, writes, classification.inputConflict, [], {
+          extraInfo: note.extraInfo
+        })
+      } finally {
+        this.monitor.reportDisputedReq(written)
+      }
       if (classification.inputConflict)
         await this.record(req, writes, current => {
           current.addHistoryNote({
@@ -439,6 +451,7 @@ export class TaskArcadeSSE extends WalletMonitorTask {
         req.status = classification.reqStatus
         req.addHistoryNote({
           ...note,
+          when: terminalNoteWhen(req.history.notes),
           what: ARC_SSE_TERMINAL_NOTE,
           reason: classification.reason,
           inputConflict: classification.inputConflict

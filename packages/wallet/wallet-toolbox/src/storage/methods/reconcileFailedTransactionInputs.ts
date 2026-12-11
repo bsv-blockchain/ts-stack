@@ -10,7 +10,8 @@ import { isTxidHex } from '../../utility/competingTxids'
 import {
   FAILED_PARENT_CASCADE_NOTE,
   FAILED_PARENT_QUARANTINE_NOTE,
-  PROVIDER_TERMINAL_NOTES
+  PROVIDER_TERMINAL_NOTES,
+  terminalNoteWhen
 } from '../../utility/terminalReqNotes'
 import {
   classifyOutputUtxo,
@@ -243,10 +244,12 @@ export async function failCapturedPendingDescendants(
     const req = new EntityProvenTxReq(reqApi)
     let written: FailedReqSnapshot | undefined
     const recorded = await writes.request(req, current => {
+      // An attempt for another profile can precede this one and roll back.
+      written = undefined
       if (!ProvenTxReqNonTerminalStatus.includes(current.status)) return Promise.resolve(false)
       current.status = 'invalid'
       current.addHistoryNote({
-        when: new Date().toISOString(),
+        when: terminalNoteWhen(current.history.notes),
         what: FAILED_PARENT_CASCADE_NOTE,
         parentTxids: parentTxids.join(',')
       })
@@ -309,7 +312,7 @@ async function failDescendant(
   const req = new EntityProvenTxReq(reqApi)
   req.status = 'invalid'
   req.addHistoryNote({
-    when: new Date().toISOString(),
+    when: terminalNoteWhen(req.history.notes),
     what: FAILED_PARENT_CASCADE_NOTE,
     parentTxids: parentTxids.join(',')
   })

@@ -146,7 +146,9 @@ export interface ProvenTransactionStatus {
  * - `invalid`: the network rejected the transaction for another reason.
  * - `ancestorFailed`: an unconfirmed parent transaction failed, so this transaction cannot confirm.
  *
- * The stored request status is `doubleSpend` for `doubleSpend` and `missingInputs`.
+ * The reason comes from the recorded evidence. It can differ from the status of
+ * the stored request: that status is `doubleSpend` for each input conflict, and
+ * `invalid` after a double spend review that found no proof.
  */
 export type TransactionDisputeReason = 'doubleSpend' | 'missingInputs' | 'invalid' | 'ancestorFailed'
 
@@ -166,10 +168,14 @@ export type TransactionDisputeSource = 'arcSSE' | 'reconcile' | 'storage'
  * The Monitor `onTransactionDisputed` callback delivers it when the verdict arrives.
  * `Wallet.listTransactionDisputes` returns the same data from storage.
  *
+ * A dispute describes a rejection by the network. A transaction that the wallet
+ * itself declared invalid, for example for a proof that never arrived, is not one.
+ *
  * A dispute is not final. A later valid proof, or the double spend review of the
  * monitor, can restore the transaction. No callback withdraws a dispute: the
  * transaction leaves `Wallet.listTransactionDisputes` when the review starts, and
- * `onTransactionProven` fires for its txid if a proof arrives.
+ * `onTransactionProven` fires for its txid if a proof arrives. If the review
+ * finds no proof, `onTransactionDisputed` fires again with the original rejection.
  */
 export interface TransactionDispute {
   txid: string

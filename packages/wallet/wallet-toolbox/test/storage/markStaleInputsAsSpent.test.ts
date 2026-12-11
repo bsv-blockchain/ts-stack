@@ -10,6 +10,7 @@ import {
 import { Beef } from '@bsv/sdk'
 import { EntityProvenTxReq } from '../../src/storage/schema/entities'
 import { quarantineReqInputs } from '../../src/storage/methods/reconcileFailedTransactionInputs'
+import { transactionDisputeFromReq } from '../../src/monitor/transactionDispute'
 
 setLogging(false)
 
@@ -75,7 +76,7 @@ describe('markStaleInputsAsSpent', () => {
    *     updateTransactionStatus(failed) ran (i.e. the optimistic
    *     restore the helper is meant to override).
    */
-  async function seedDoubleSpendScenario (storage: StorageProvider): Promise<{
+  async function seedDoubleSpendScenario(storage: StorageProvider): Promise<{
     userId: number
     failedTxId: number
     consumedOutpoint: { txid: string; vout: number }
@@ -142,7 +143,7 @@ describe('markStaleInputsAsSpent', () => {
     }
   }
 
-  function makeAggregateResult (failedReq: EntityProvenTxReq): AggregatePostBeefTxResult {
+  function makeAggregateResult(failedReq: EntityProvenTxReq): AggregatePostBeefTxResult {
     return {
       txid: failedReq.txid,
       txidResults: [],
@@ -157,7 +158,7 @@ describe('markStaleInputsAsSpent', () => {
   }
 
   /** Mock WalletServices that returns a configured, explicit UTXO verdict. */
-  function mockServices (isUtxoFn: (outpoint: string) => boolean | Promise<boolean>): sdk.WalletServices {
+  function mockServices(isUtxoFn: (outpoint: string) => boolean | Promise<boolean>): sdk.WalletServices {
     return {
       hashOutputScript: () => 'ff'.repeat(32),
       getUtxoStatus: async (_hash: string, _format: undefined, outpoint: string) => ({
@@ -169,7 +170,7 @@ describe('markStaleInputsAsSpent', () => {
     } as unknown as sdk.WalletServices
   }
 
-  function mockInconclusiveServices (): sdk.WalletServices {
+  function mockInconclusiveServices(): sdk.WalletServices {
     return {
       hashOutputScript: () => 'ff'.repeat(32),
       getUtxoStatus: async () => ({
@@ -192,9 +193,7 @@ describe('markStaleInputsAsSpent', () => {
 
       expect(result.checked).toBe(1)
       expect(result.staleConfirmed).toBe(1)
-      expect(result.staleOutpoints).toEqual([
-        `${seed.consumedOutpoint.txid}.${seed.consumedOutpoint.vout}`
-      ])
+      expect(result.staleOutpoints).toEqual([`${seed.consumedOutpoint.txid}.${seed.consumedOutpoint.vout}`])
 
       // Critical: the basket entry MUST now be unspendable so the wallet
       // does not pick it again on the next createAction.
@@ -248,12 +247,7 @@ describe('markStaleInputsAsSpent', () => {
       const seed = await seedDoubleSpendScenario(storage)
       const ar = makeAggregateResult(seed.failedReq)
 
-      const result = await markStaleInputsAsSpent(
-        ar,
-        storage as StorageKnex,
-        mockInconclusiveServices(),
-        undefined
-      )
+      const result = await markStaleInputsAsSpent(ar, storage as StorageKnex, mockInconclusiveServices(), undefined)
 
       expect(result.checked).toBe(0)
       expect(result.staleConfirmed).toBe(0)
@@ -271,7 +265,12 @@ describe('markStaleInputsAsSpent', () => {
       jest.spyOn(storage, 'findOutputsByOutpoints').mockResolvedValue(outputs)
       jest.spyOn(storage, 'validateOutputScript').mockRejectedValue(new Error('raw transaction unavailable'))
 
-      const result = await markStaleInputsAsSpent(ar, storage as StorageKnex, mockServices(() => false), undefined)
+      const result = await markStaleInputsAsSpent(
+        ar,
+        storage as StorageKnex,
+        mockServices(() => false),
+        undefined
+      )
 
       expect(result).toEqual({ checked: 0, staleConfirmed: 0, staleOutpoints: [] })
     }
@@ -286,7 +285,12 @@ describe('markStaleInputsAsSpent', () => {
       jest.spyOn(storage, 'findOutputsByOutpoints').mockResolvedValue(outputs)
       jest.spyOn(storage, 'validateOutputScript').mockResolvedValue(undefined)
 
-      const result = await markStaleInputsAsSpent(ar, storage as StorageKnex, mockServices(() => false), undefined)
+      const result = await markStaleInputsAsSpent(
+        ar,
+        storage as StorageKnex,
+        mockServices(() => false),
+        undefined
+      )
 
       expect(result).toEqual({ checked: 0, staleConfirmed: 0, staleOutpoints: [] })
       expect(storage.validateOutputScript).toHaveBeenCalled()
@@ -296,9 +300,7 @@ describe('markStaleInputsAsSpent', () => {
   test('Arcade input-conflict quarantine covers every local user copy without WoC', async () => {
     for (const storage of storages) {
       const seed = await seedDoubleSpendScenario(storage)
-      const firstOutput = verifyOne(
-        await storage.findOutputs({ partial: { outputId: seed.consumedOutputId } })
-      )
+      const firstOutput = verifyOne(await storage.findOutputs({ partial: { outputId: seed.consumedOutputId } }))
       const secondUser = await _tu.insertTestUser(storage)
       const { tx: secondFunding } = await _tu.insertTestTransaction(storage, secondUser, false, {
         status: 'completed',
@@ -466,7 +468,7 @@ describe('markStaleInputsAsSpent', () => {
    * and invalidTx — confirm broadcaster-agnostic wiring.
    */
   describe('integration: updateReqsFromAggregateResults wiring', () => {
-    async function seedForIntegration (storage: StorageProvider): Promise<{
+    async function seedForIntegration(storage: StorageProvider): Promise<{
       failedReq: EntityProvenTxReq
       failedTxId: number
       consumedOutputId: number
@@ -523,7 +525,7 @@ describe('markStaleInputsAsSpent', () => {
       }
     }
 
-    function makeApbrs (
+    function makeApbrs(
       failedReq: EntityProvenTxReq,
       aggStatus: 'doubleSpend' | 'invalidTx'
     ): Record<string, AggregatePostBeefTxResult> {
@@ -542,7 +544,7 @@ describe('markStaleInputsAsSpent', () => {
       }
     }
 
-    function makeResult (failedReq: EntityProvenTxReq): PostReqsToNetworkResult {
+    function makeResult(failedReq: EntityProvenTxReq): PostReqsToNetworkResult {
       return {
         status: 'success',
         beef: new Beef(),
@@ -552,7 +554,7 @@ describe('markStaleInputsAsSpent', () => {
       } as unknown as PostReqsToNetworkResult
     }
 
-    function mockServicesForIntegration (isUtxoFn: () => boolean | Promise<boolean>): sdk.WalletServices {
+    function mockServicesForIntegration(isUtxoFn: () => boolean | Promise<boolean>): sdk.WalletServices {
       return {
         hashOutputScript: () => 'x'.repeat(64),
         getUtxoStatus: async () => ({
@@ -569,7 +571,12 @@ describe('markStaleInputsAsSpent', () => {
           results: [{ txid: 'x'.repeat(64), status: 'unknown' as const }]
         }),
         // gatherCompetingTxids uses these — return empty.
-        getScriptHashHistory: async () => ({ status: 'success' as const, history: [], name: 'mock', error: undefined as never })
+        getScriptHashHistory: async () => ({
+          status: 'success' as const,
+          history: [],
+          name: 'mock',
+          error: undefined as never
+        })
       } as unknown as sdk.WalletServices
     }
 
@@ -598,6 +605,10 @@ describe('markStaleInputsAsSpent', () => {
 
         const after = verifyOne(await storage.findOutputs({ partial: { outputId: seed.consumedOutputId } }))
         expect(after.spendable).toBe(false)
+        // An invalid verdict of the broadcast services is a dispute.
+        const stored = verifyOne(await storage.findProvenTxReqs({ partial: { txid: seed.failedReq.txid } }))
+        expect(stored.status).toBe('invalid')
+        expect(transactionDisputeFromReq(stored)).toMatchObject({ reason: 'invalid', source: 'storage' })
       }
     })
 
@@ -618,7 +629,7 @@ describe('markStaleInputsAsSpent', () => {
     })
   })
 
-  test('skips inputs not in the user\'s basket (does not touch other users\' UTXOs)', async () => {
+  test("skips inputs not in the user's basket (does not touch other users' UTXOs)", async () => {
     for (const storage of storages) {
       const seed = await seedDoubleSpendScenario(storage)
 

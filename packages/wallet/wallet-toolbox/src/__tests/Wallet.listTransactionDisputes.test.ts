@@ -4,7 +4,7 @@ const TXID_A = 'aa'.repeat(32)
 const TXID_B = 'bb'.repeat(32)
 const WINNER = 'cc'.repeat(32)
 
-/** A wallet whose failed actions are `actions`, oldest first, as `listFailedActions` returns them. */
+/** A wallet whose failed actions are `actions`, in creation order, as `listFailedActions` returns them. */
 function makeWallet(actions: Array<{ txid?: string }>, reqs: any[]): any {
   return {
     listFailedActions: jest.fn(async ({ limit, offset }: { limit: number; offset: number }) => ({
@@ -19,14 +19,24 @@ function numbered(count: number): Array<{ txid: string }> {
   return Array.from({ length: count }, (_, i) => ({ txid: i.toString(16).padStart(64, '0') }))
 }
 
+function askedTxids(wallet: any): string[] {
+  return wallet.storage.findProvenTxReqs.mock.calls.flatMap((call: any[]) => call[0].txids)
+}
+
 describe('Wallet.listTransactionDisputes', () => {
   const list = Wallet.prototype.listTransactionDisputes
 
-  test('returns the stored reason and competing txids of failed actions, newest first', async () => {
+  test('returns the stored reason and competing txids of failed actions, most recently created first', async () => {
     const wallet = makeWallet(
       [{ txid: TXID_A }, { txid: TXID_B }],
       [
-        { txid: TXID_B, status: 'invalid', history: JSON.stringify({ notes: [] }) },
+        {
+          txid: TXID_B,
+          status: 'invalid',
+          history: JSON.stringify({
+            notes: [{ what: 'arcSSETerminalRejection', statusCode: 461, inputConflict: false }]
+          })
+        },
         {
           txid: TXID_A,
           status: 'doubleSpend',
@@ -45,46 +55,54 @@ describe('Wallet.listTransactionDisputes', () => {
     expect(result).toEqual({
       totalFailedActions: 2,
       disputes: [
-        { txid: TXID_B, reason: 'invalid', source: 'storage', competingTxs: [] },
+        { txid: TXID_B, reason: 'invalid', source: 'arcSSE', statusCode: 461, competingTxs: [] },
         { txid: TXID_A, reason: 'doubleSpend', source: 'arcSSE', statusCode: 466, competingTxs: [WINNER] }
       ]
     })
   })
 
-  test('the default page holds the newest failed actions of a long history', async () => {
+  test('the default page holds the 100 failed actions created last', async () => {
     const actions = numbered(300)
     const wallet = makeWallet(actions, [])
     await list.call(wallet)
     expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 100, offset: 200 })
-    const asked: string[] = wallet.storage.findProvenTxReqs.mock.calls[0][0].txids
+    const asked = askedTxids(wallet)
     expect(asked).toHaveLength(100)
     expect(asked[0]).toBe(actions[299].txid)
     expect(asked[99]).toBe(actions[200].txid)
   })
 
-  test('reads the requests in pages that every storage profile accepts', async () => {
-    const actions = numbered(250)
+  test('reads the requests a few at a time, one call after the other', async () => {
+    const actions = numbered(25)
     const wallet = makeWallet(actions, [])
-    await list.call(wallet, { limit: 250 })
+    let running = 0
+    let most = 0
+    wallet.storage.findProvenTxReqs.mockImplementation(async () => {
+      most = Math.max(most, ++running)
+      await new Promise(resolve => setTimeout(resolve, 1))
+      running--
+      return []
+    })
+    await list.call(wallet)
     const calls = wallet.storage.findProvenTxReqs.mock.calls.map((call: any[]) => call[0])
-    expect(calls.map((args: any) => args.txids.length)).toEqual([100, 100, 50])
+    expect(calls.map((args: any) => args.txids.length)).toEqual([10, 10, 5])
     expect(calls.map((args: any) => args.paged)).toEqual([
-      { limit: 100, offset: 0 },
-      { limit: 100, offset: 0 },
-      { limit: 50, offset: 0 }
+      { limit: 10, offset: 0 },
+      { limit: 10, offset: 0 },
+      { limit: 5, offset: 0 }
     ])
-    expect(calls.flatMap((args: any) => args.txids)).toEqual(actions.map(action => action.txid).reverse())
+    expect(most).toBe(1)
+    expect(askedTxids(wallet)).toEqual(actions.map(action => action.txid).reverse())
   })
 
-  test('offset skips the newest failed actions, and the last page is short', async () => {
+  test('offset skips the failed actions created last, and the last page is short', async () => {
     const actions = numbered(250)
     const wallet = makeWallet(actions, [])
     await list.call(wallet, { limit: 100, offset: 200 })
     expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 50, offset: 0 })
-    const asked: string[] = wallet.storage.findProvenTxReqs.mock.calls[0][0].txids
+    const asked = askedTxids(wallet)
     expect(asked[0]).toBe(actions[49].txid)
     expect(asked[49]).toBe(actions[0].txid)
-    expect(wallet.storage.findProvenTxReqs.mock.calls[0][0].paged).toEqual({ limit: 50, offset: 0 })
   })
 
   test('an offset at or past the total returns no dispute and reads no request', async () => {
@@ -99,15 +117,38 @@ describe('Wallet.listTransactionDisputes', () => {
       [{ txid: TXID_A, status: 'unmined', history: '{}' }]
     )
     await expect(list.call(wallet)).resolves.toEqual({ totalFailedActions: 4, disputes: [] })
-    expect(wallet.storage.findProvenTxReqs.mock.calls[0][0].txids).toEqual([TXID_B, TXID_A])
+    expect(askedTxids(wallet)).toEqual([TXID_B, TXID_A])
   })
 
-  test('bounds the page to the limits of the storage query', async () => {
+  test('omits a failed action that the wallet itself declared invalid', async () => {
+    const wallet = makeWallet([{ txid: TXID_A }], [{ txid: TXID_A, status: 'invalid', history: '{}' }])
+    await expect(list.call(wallet)).resolves.toEqual({ totalFailedActions: 1, disputes: [] })
+  })
+
+  test('never asks a storage for more than 100 actions in one call', async () => {
     const wallet = makeWallet(numbered(1500), [])
     await list.call(wallet, { limit: 50_000, offset: -3 })
-    expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 1000, offset: 500 })
+    expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 100, offset: 1400 })
     await list.call(wallet, { limit: 0.5 })
     expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 1, offset: 1499 })
+    for (const [args] of wallet.listFailedActions.mock.calls) expect(args.limit).toBeLessThanOrEqual(100)
+  })
+
+  test('reads the page again when an action fails between the count and the page', async () => {
+    const actions = numbered(10)
+    const wallet = makeWallet(actions, [])
+    const original = wallet.listFailedActions.getMockImplementation()
+    let calls = 0
+    wallet.listFailedActions.mockImplementation(async (args: any) => {
+      // A new failed action commits after the count read.
+      if (++calls === 2) actions.push({ txid: 'ff'.repeat(32) })
+      return await original(args)
+    })
+    const result = await list.call(wallet, { limit: 3 })
+    expect(result.totalFailedActions).toBe(11)
+    expect(wallet.listFailedActions).toHaveBeenCalledTimes(3)
+    expect(wallet.listFailedActions).toHaveBeenLastCalledWith({ labels: [], limit: 3, offset: 8 })
+    expect(askedTxids(wallet)).toEqual(['ff'.repeat(32), actions[9].txid, actions[8].txid])
   })
 
   test.each([

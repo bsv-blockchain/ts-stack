@@ -109,10 +109,11 @@ export interface MonitorOptions {
   onTransactionProven?: (txStatus: ProvenTransactionStatus) => Promise<void>
   onTransactionStatusChanged?: (txid: string, newStatus: string) => Promise<void>
   /**
-   * Called once when the monitor records a terminal rejection of a transaction
-   * from an Arcade status event or from its status poll: a double spend, missing
-   * inputs, another network rejection, or the failure of an unconfirmed parent.
-   * The call follows the durable write of the rejection.
+   * Called when the monitor records that the network terminally rejected a
+   * transaction: a double spend, missing inputs, another network rejection, or
+   * the failure of an unconfirmed parent. The monitor learns of it from an
+   * Arcade status event or from its status poll, and calls once for each
+   * verdict, after the durable write.
    *
    * A rejection that the broadcast call itself returns does not fire this callback.
    * `onTransactionBroadcasted` and `WERR_REVIEW_ACTIONS` report that case.
@@ -123,11 +124,13 @@ export interface MonitorOptions {
    *
    * After a restart, `Wallet.listTransactionDisputes` returns the same data from storage.
    *
-   * A dispute is not final, and no callback withdraws it. The double spend review
-   * of the monitor, or a later valid proof, can restore the transaction. It then
-   * leaves `Wallet.listTransactionDisputes`, and `onTransactionProven` fires for
-   * its txid when a proof arrives. An application that showed a warning must
-   * clear it on `onTransactionProven`, or when the query no longer lists the txid.
+   * A dispute is not final, and no callback withdraws it. The monitor reviews a
+   * double spend: while it does, the transaction is not in
+   * `Wallet.listTransactionDisputes`. If the review finds a valid proof, the
+   * monitor restores the transaction and `onTransactionProven` fires for its
+   * txid. If the review finds none, this callback fires again with the original
+   * rejection. An application that showed a warning must clear it on
+   * `onTransactionProven`, and must show it again on a repeated call.
    */
   onTransactionDisputed?: (dispute: TransactionDispute) => Promise<void>
 }
