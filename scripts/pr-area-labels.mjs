@@ -10,6 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const LABEL_COLOR = 'c5def5'
 export const REPOSITORY = 'bsv-blockchain/ts-stack'
+// GitHub writes pagination links with the numeric repository id, for example
+// https://api.github.com/repositories/1220182444/pulls/1840/files?page=2.
+export const REPOSITORY_ID = '1220182444'
 const LABEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$/
 const MANAGED_DESCRIPTION = /^Touches (?:packages|infra)\/(\S+)$/
 const API_ORIGIN = 'https://api.github.com'
@@ -179,8 +182,8 @@ function repositoryParts(repository) {
 
 function assertGitHubUrl(value, owner, repo) {
   const url = new URL(value)
-  const prefix = `/repos/${owner}/${repo}/`
-  if (url.origin !== API_ORIGIN || !url.pathname.startsWith(prefix))
+  const prefixes = [`/repos/${owner}/${repo}/`, `/repositories/${REPOSITORY_ID}/`]
+  if (url.origin !== API_ORIGIN || !prefixes.some(prefix => url.pathname.startsWith(prefix)))
     throw new Error('Refusing a URL outside this repository GitHub API.')
   return url
 }

@@ -414,7 +414,7 @@ test('file pagination, rename paths, retries and the file cap do not remove labe
         filesCalls += 1
         if (filesCalls === 1) {
           return response(200, [{ filename: 'packages/sdk/src/a.ts' }], {
-            link: '<https://api.github.com/repos/bsv-blockchain/ts-stack/pulls/21/files?per_page=100&page=2>; rel="next"'
+            link: '<https://api.github.com/repositories/1220182444/pulls/21/files?per_page=100&page=2>; rel="next"'
           })
         }
         return response(200, [
