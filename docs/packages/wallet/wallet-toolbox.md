@@ -502,6 +502,8 @@ this hook to implement point multiplication under `p ecpm` while keeping
 [@bsv/sigma-permission-module](./sigma-permission-module.md) uses it to
 return statement points and zero-knowledge proofs under `p sigma` through
 `encrypt`.
+[@bsv/rabin-permission-module](./rabin-permission-module.md) uses it to
+return Rabin keys and signatures under `p rabin` through `encrypt`.
 
 ## Action Flow
 

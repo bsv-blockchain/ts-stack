@@ -43,6 +43,7 @@
       "packages/wallet/btms-permission-module/package.json",
       "packages/wallet/ecpm-permission-module/package.json",
       "packages/wallet/color-permission-module/package.json",
+      "packages/wallet/rabin-permission-module/package.json",
       "packages/wallet/sigma-permission-module/package.json",
       "packages/network/chirp/package.json",
       "packages/content/lch/package.json",
@@ -452,6 +453,19 @@
         "invariants": [
           "Applying and then removing one module-derived scalar returns every generated finite input point exactly.",
           "Neither randomized root material nor the corresponding derived scalar is exposed in the wallet result."
+        ]
+      },
+      {
+        "path": "packages/wallet/rabin-permission-module/src/__tests__/RabinPermissionModule.property.test.ts",
+        "manifest": "packages/wallet/rabin-permission-module/package.json",
+        "risk": "critical",
+        "boundary": "Wallet-derived Rabin private keys signing arbitrary caller-supplied messages",
+        "target": "BRC-206 canonical signing and Script-number result encoding across generated messages and integers",
+        "invariants": [
+          "Every generated message yields a deterministic signature that verifies under the module's key result.",
+          "The returned padding is the smallest residue padding and the root is the CRT of the principal roots.",
+          "Neither the derived seed nor a prime factor is exposed in the wallet result.",
+          "Every non-negative integer round-trips through the minimal Script-number encoding."
         ]
       },
       {
