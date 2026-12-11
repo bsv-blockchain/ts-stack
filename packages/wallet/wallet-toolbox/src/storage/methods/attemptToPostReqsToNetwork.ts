@@ -9,6 +9,7 @@ import type { ReqHistoryNote } from '../../sdk/types'
 import { WalletError } from '../../sdk/WalletError'
 import { WERR_INTERNAL } from '../../sdk/WERR_errors'
 import { wait } from '../../utility/utilityHelpers'
+import { addDisputeRecord, broadcastRejectionDispute } from '../../utility/transactionDisputeRecord'
 import { markConfirmedStaleReqInputs } from './reconcileFailedTransactionInputs'
 import { normalizeWalletOutpoint, validateUtxoStatusResult } from '../../services/validateUtxoStatusResult'
 
@@ -278,6 +279,25 @@ async function recordStaleInputEvidence(
   await req.updateStorageDynamicProperties(storage, trx)
 }
 
+/**
+ * Write the dispute record of a broadcast that ended with a rejected request
+ * status. The record states the rejection from the answers of this attempt
+ * and from the wallet's own check of the inputs.
+ */
+function recordBroadcastDispute(
+  req: EntityProvenTxReq,
+  ar: AggregatePostBeefTxResult,
+  newReqStatus: sdk.ProvenTxReqStatus,
+  inputsSpent: number
+): void {
+  if (newReqStatus !== 'doubleSpend' && newReqStatus !== 'invalid') return
+  const answers = ar.txidResults.flatMap(result => result.notes ?? [])
+  addDisputeRecord(
+    req,
+    broadcastRejectionDispute(req.txid, newReqStatus === 'doubleSpend', answers, inputsSpent, ar.competingTxs)
+  )
+}
+
 export async function updateReqsFromAggregateResults(
   txids: string[],
   r: PostReqsToNetworkResult,
@@ -321,8 +341,9 @@ export async function updateReqsFromAggregateResults(
       continue
     }
 
+    let inputsSpent = 0
     if (ar.status === 'doubleSpend' && services != null && trx == null)
-      await confirmDoubleSpend(ar, r.beef, storage, services, logger)
+      inputsSpent = await confirmDoubleSpend(ar, r.beef, storage, services, logger)
 
     const { newReqStatus, newTxStatus } = applyAggregateStatus(req, ar.status)
 
@@ -333,6 +354,7 @@ export async function updateReqsFromAggregateResults(
     req.status = newReqStatus
 
     req.addHistoryNote(note)
+    recordBroadcastDispute(req, ar, newReqStatus, inputsSpent)
     await req.updateStorageDynamicProperties(storage, trx)
 
     const ids = req.notify.transactionIds
@@ -407,8 +429,9 @@ async function updateCapturedResults(
     // As in the legacy path, an advanced request preserves this broadcast's
     // actual outcome. Its earlier success cannot turn a negative reply into
     // permission to credit a new recipient.
+    let inputsSpent = 0
     if (!['completed', 'unmined'].includes(req.status) && ar.status === 'doubleSpend' && services != null)
-      await confirmDoubleSpend(ar, r.beef, storage, services, logger)
+      inputsSpent = await confirmDoubleSpend(ar, r.beef, storage, services, logger)
     const observed = req.toApi()
     let financialStatus: sdk.TransactionStatus | undefined
     const applied = await writes.request(req, current => {
@@ -436,6 +459,7 @@ async function updateCapturedResults(
         current.status = newReqStatus
         financialStatus = newTxStatus
         current.addHistoryNote({ ...note, newReqStatus, newTxStatus, newAttempts: current.attempts })
+        recordBroadcastDispute(current, ar, newReqStatus, inputsSpent)
       })
     })
     if (applied && financialStatus != null) {
@@ -505,6 +529,7 @@ async function gatherCompetingTxids(
  * @param ar
  * @param storage
  * @param services
+ * @returns how many inputs the check found spent
  */
 async function confirmDoubleSpend(
   ar: AggregatePostBeefTxResult,
@@ -512,9 +537,10 @@ async function confirmDoubleSpend(
   storage: StorageProvider,
   services: sdk.WalletServices,
   logger?: WalletLoggerInterface
-): Promise<void> {
+): Promise<number> {
   const req = ar.vreq.req
   const note: ReqHistoryNote = { when: new Date().toISOString(), what: 'confirmDoubleSpend' }
+  let inputsSpent = 0
 
   let known = false
 
@@ -538,6 +564,7 @@ async function confirmDoubleSpend(
     const tx = Transaction.fromBinary(req.rawTx)
     const { spent, unspent, unknown } = await classifyBroadcastInputSpendEvidence(tx, beef, services)
     note.inputsSpent = spent
+    inputsSpent = spent
     note.inputsUnspent = unspent
     note.inputsUnknown = unknown
     if (spent > 0) {
@@ -552,6 +579,7 @@ async function confirmDoubleSpend(
     }
   }
   req.addHistoryNote(note)
+  return inputsSpent
 }
 
 export async function classifyBroadcastInputSpendEvidence(

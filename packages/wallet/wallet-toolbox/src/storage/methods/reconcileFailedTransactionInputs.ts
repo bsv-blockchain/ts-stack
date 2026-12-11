@@ -3,10 +3,11 @@ import { Transaction, WalletLoggerInterface } from '@bsv/sdk'
 import type * as sdk from '../../sdk'
 import { StorageProvider } from '../StorageProvider'
 import { EntityProvenTxReq } from '../schema/entities'
-import { ProvenTxReqNonTerminalStatus } from '../../sdk/types'
+import { ProvenTxReqNonTerminalStatus, TransactionDispute } from '../../sdk/types'
 import { TableOutput, TableProvenTxReq } from '../schema/tables'
 import { verifyId } from '../../utility/utilityHelpers'
 import { isTxidHex } from '../../utility/competingTxids'
+import { addDisputeRecord, ancestorFailedDispute } from '../../utility/transactionDisputeRecord'
 import {
   FAILED_PARENT_CASCADE_NOTE,
   FAILED_PARENT_QUARANTINE_NOTE,
@@ -50,6 +51,16 @@ export interface FailedDescendantReport {
 /** The note field that records a root which the network did not reject. */
 export function ancestorDisputedNote(ancestorDisputed: boolean | undefined): { ancestorDisputed?: false } {
   return ancestorDisputed === false ? { ancestorDisputed: false } : {}
+}
+
+/** The dispute of a descendant failed by the cascade, or undefined when the network did not reject the root. */
+function cascadeDispute(
+  txid: string,
+  parentTxids: string[],
+  ancestorDisputed: boolean | undefined
+): TransactionDispute | undefined {
+  if (ancestorDisputed === false) return undefined
+  return ancestorFailedDispute(txid, 'storage', parentTxids.find(isTxidHex))
 }
 
 export interface FailedInputReconciliationResult {
@@ -271,6 +282,7 @@ export async function failCapturedPendingDescendants(
         parentTxids: parentTxids.join(','),
         ...ancestorDisputedNote(report?.ancestorDisputed)
       })
+      addDisputeRecord(current, cascadeDispute(current.txid, parentTxids, report?.ancestorDisputed))
       written = failedReqSnapshot(current)
       return Promise.resolve()
     })
@@ -336,6 +348,7 @@ async function failDescendant(
     parentTxids: parentTxids.join(','),
     ...ancestorDisputedNote(ancestorDisputed)
   })
+  addDisputeRecord(req, cascadeDispute(req.txid, parentTxids, ancestorDisputed))
   await req.updateStorageDynamicProperties(storage, trx)
   const written = failedReqSnapshot(req)
   let transactionIds = req.notify.transactionIds ?? []

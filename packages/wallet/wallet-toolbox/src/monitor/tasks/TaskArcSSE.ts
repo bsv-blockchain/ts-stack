@@ -4,10 +4,11 @@ import { promiseFromSync, awaitFromSync, awaitVoidFromSync } from '../../utility
 import { WalletError } from '../../sdk/WalletError'
 import { WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { StorageReqWrite } from '../../storage/StorageReqWrite'
-import { ProvenTxReqTerminalStatus, ReqHistoryNote } from '../../sdk/types'
+import { ProvenTxReqTerminalStatus, ReqHistoryNote, TransactionDispute } from '../../sdk/types'
 import { competingTxidsFromRejection } from '../../utility/competingTxids'
 import type { StorageProvider } from '../../storage/StorageProvider'
 import { ARC_SSE_TERMINAL_NOTE, terminalNoteWhen } from '../../utility/terminalReqNotes'
+import { addDisputeRecord, evidenceOf, rejectionDispute } from '../../utility/transactionDisputeRecord'
 import { EntityProvenTx } from '../../storage/schema/entities'
 import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxReq'
 import { ArcSSEClient, ArcSSEEvent } from '../../services/providers/ArcSSEClient'
@@ -36,6 +37,15 @@ interface ArcadeStatusNote extends ReqHistoryNote {
   extraInfo?: string
   /** Comma-separated txids of the transactions that spend the same inputs. */
   competingTxs?: string
+}
+
+/** The dispute that a terminal rejection event means. */
+function sseDispute(
+  txid: string,
+  note: ArcadeStatusNote,
+  classification: ArcadeRejectionClassification
+): TransactionDispute {
+  return rejectionDispute(txid, 'arcSSE', classification.inputConflict, evidenceOf(note))
 }
 
 /**
@@ -405,6 +415,7 @@ export class TaskArcadeSSE extends WalletMonitorTask {
           reason: classification.reason,
           inputConflict: classification.inputConflict
         })
+        addDisputeRecord(current, sseDispute(current.txid, note, classification))
         written = failedReqSnapshot(current)
       })
       if (written == null) return `  req ${req.id} retained advanced proof state\n`
@@ -456,6 +467,7 @@ export class TaskArcadeSSE extends WalletMonitorTask {
           reason: classification.reason,
           inputConflict: classification.inputConflict
         })
+        addDisputeRecord(req, sseDispute(req.txid, note, classification))
         await req.updateStorageDynamicProperties(sp, trx)
         const ids = req.notify.transactionIds
         if (ids != null) await sp.updateTransactionsStatus(ids, 'failed', trx)

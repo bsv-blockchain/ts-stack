@@ -8,6 +8,13 @@ import {
   normalizeCompetingTxids,
   transactionDisputeFromReq
 } from '../transactionDispute'
+import {
+  addDisputeRecord,
+  broadcastRejectionDispute,
+  evidenceOf,
+  rejectionDispute,
+  TRANSACTION_DISPUTE_NOTE
+} from '../../utility/transactionDisputeRecord'
 
 const TXID = 'aa'.repeat(32)
 const WINNER = 'bb'.repeat(32)
@@ -700,5 +707,161 @@ describe('terminalNoteWhen', () => {
     const before = Date.now()
     expect(Date.parse(terminalNoteWhen(undefined))).toBeGreaterThanOrEqual(before)
     expect(Date.parse(terminalNoteWhen([{ when: '2020-01-01T00:00:00.000Z' }]))).toBeGreaterThanOrEqual(before)
+  })
+})
+
+describe('the dispute record', () => {
+  const RECORD = {
+    what: TRANSACTION_DISPUTE_NOTE,
+    when: '2026-12-10T10:05:00.002Z',
+    disputed: true,
+    reason: 'doubleSpend',
+    source: 'arcSSE',
+    statusCode: 466,
+    competingTxs: WINNER,
+    detail: `utxo already spent by tx ${WINNER}`
+  }
+  const EXPECTED: TransactionDispute = {
+    txid: TXID,
+    reason: 'doubleSpend',
+    source: 'arcSSE',
+    statusCode: 466,
+    competingTxs: [WINNER],
+    detail: `utxo already spent by tx ${WINNER}`,
+    when: RECORD.when
+  }
+
+  test('is what the reader returns', () => {
+    expect(transactionDisputeFromReq(req('doubleSpend', [RECORD]))).toEqual(EXPECTED)
+  })
+
+  test('decides alone: other notes with any name, content or time do not change the result', () => {
+    const others = [
+      // A verdict note that the reader of older requests reads as "invalid".
+      { what: 'arcSSETerminalRejection', when: '2026-12-10T10:05:00.001Z', statusCode: 461, inputConflict: false },
+      // Broadcast notes from a writer whose clock runs a day ahead.
+      { what: 'aggregateResults', when: '2026-12-11T10:05:00.000Z', newReqStatus: 'invalid' },
+      { what: 'postRawTxError', when: '2026-12-11T10:04:00.000Z', status: 461, data: 'script failed' },
+      // A provider note with a name that no list holds.
+      { what: 'postRawTxSomeNewName', when: '2026-12-10T10:04:00.000Z', competingTxs: PARENT },
+      { what: 'failedParentCascade', when: '2026-12-10T10:04:30.000Z', parentTxids: PARENT }
+    ]
+    expect(transactionDisputeFromReq(req('doubleSpend', [...others, RECORD]))).toEqual(EXPECTED)
+    expect(transactionDisputeFromReq(req('invalid', [RECORD, ...others]))).toEqual(EXPECTED)
+  })
+
+  test('of a verdict of the wallet itself is not a dispute, whatever the other notes say', () => {
+    const notes = [
+      { what: 'failedParentCascade', when: '2026-12-10T10:05:00.000Z', parentTxids: PARENT },
+      { what: TRANSACTION_DISPUTE_NOTE, when: '2026-12-10T10:05:00.001Z', disputed: false }
+    ]
+    expect(transactionDisputeFromReq(req('invalid', notes))).toBeUndefined()
+  })
+
+  test('from before the request recovered no longer applies', () => {
+    const notes = [
+      RECORD,
+      { what: 'status', when: '2026-12-10T11:00:00.000Z', status_was: 'doubleSpend', status_now: 'unmined' },
+      { what: 'status', when: '2026-12-10T12:00:00.000Z', status_was: 'unmined', status_now: 'invalid' }
+    ]
+    expect(transactionDisputeFromReq(req('invalid', notes))).toBeUndefined()
+  })
+
+  test('stands while the double spend review does not disprove it', () => {
+    const notes = [
+      RECORD,
+      { what: 'status', when: '2026-12-10T11:00:00.000Z', status_was: 'doubleSpend', status_now: 'unfail' },
+      { what: 'status', when: '2026-12-10T12:00:00.000Z', status_was: 'unfail', status_now: 'invalid' },
+      { what: 'unfailProofRejected', when: '2026-12-10T12:00:00.001Z' }
+    ]
+    expect(transactionDisputeFromReq(req('invalid', notes))).toEqual(EXPECTED)
+  })
+
+  test.each([
+    ['an unknown reason', { reason: 'stolen' }],
+    ['an unknown source', { source: 'rumour' }],
+    ['no reason', { reason: undefined }],
+    ['a disputed field that is not true', { disputed: 'yes' }]
+  ])('with %s is not a dispute and does not fall back to the other notes', (_name, change) => {
+    const notes = [
+      { what: 'arcSSETerminalRejection', when: '2026-12-10T10:05:00.001Z', statusCode: 466, inputConflict: true },
+      { ...RECORD, ...change }
+    ]
+    expect(transactionDisputeFromReq(req('doubleSpend', notes))).toBeUndefined()
+  })
+
+  test('drops values that are not txids and never throws on a malformed record', () => {
+    const dispute = transactionDisputeFromReq(
+      req('doubleSpend', [
+        { ...RECORD, competingTxs: `nope,${WINNER},${WINNER}`, ancestorTxid: 'zz', statusCode: '466' }
+      ])
+    )
+    expect(dispute).toEqual({ ...EXPECTED, statusCode: undefined })
+    expect(dispute).not.toHaveProperty('ancestorTxid')
+  })
+
+  test('is dated later than every note of the request, also one from a clock that runs ahead', () => {
+    const future = new Date(Date.now() + 60_000).toISOString()
+    const entity = new EntityProvenTxReq({
+      ...({} as any),
+      txid: TXID,
+      status: 'doubleSpend',
+      history: JSON.stringify({ notes: [{ what: 'postRawTxError', when: future, status: 461 }] }),
+      notify: '{}',
+      rawTx: [1]
+    })
+    addDisputeRecord(entity, rejectionDispute(TXID, 'arcSSE', true, evidenceOf({ what: 'x', statusCode: 466 })))
+    const record = entity.history.notes!.find(note => note.what === TRANSACTION_DISPUTE_NOTE)!
+    expect(Date.parse(record.when!)).toBe(Date.parse(future) + 1)
+    expect(entity.history.notes!.at(-1)).toBe(record)
+    expect(
+      transactionDisputeFromReq({ txid: TXID, status: 'doubleSpend', history: JSON.stringify(entity.history) })
+    ).toMatchObject({ reason: 'doubleSpend', source: 'arcSSE', statusCode: 466 })
+  })
+})
+
+describe('broadcastRejectionDispute', () => {
+  const ORPHAN = { what: 'postRawTxDoubleSpend', txStatus: 'SEEN_IN_ORPHAN_MEMPOOL', extraInfo: 'orphan' }
+
+  test('is a double spend when the wallet found an input spent', () => {
+    expect(broadcastRejectionDispute(TXID, true, [ORPHAN], 1, [WINNER])).toEqual({
+      txid: TXID,
+      reason: 'doubleSpend',
+      source: 'storage',
+      competingTxs: [WINNER]
+    })
+  })
+
+  test('is a double spend when a service names the competing transaction', () => {
+    const answer = { what: 'postRawTxDoubleSpend', txStatus: 'DOUBLE_SPEND_ATTEMPTED', competingTxs: WINNER }
+    expect(broadcastRejectionDispute(TXID, true, [answer], 0, [])).toMatchObject({
+      reason: 'doubleSpend',
+      competingTxs: [WINNER]
+    })
+  })
+
+  test('is missing inputs when no answer proves a spent input', () => {
+    expect(broadcastRejectionDispute(TXID, true, [ORPHAN], 0, [])).toEqual({
+      txid: TXID,
+      reason: 'missingInputs',
+      source: 'storage',
+      competingTxs: []
+    })
+  })
+
+  test('stays invalid when the verdict is not an input conflict, and takes no detail from a service failure', () => {
+    const answers = [
+      { what: 'postRawTxError', status: 461, extraInfo: 'script failed' },
+      { what: 'postRawTxCatch', data: 'double spend of the connection' },
+      { what: 'postRawsErrorECONNRESET', data: 'already spent' }
+    ]
+    expect(broadcastRejectionDispute(TXID, false, answers, 0, [])).toEqual({
+      txid: TXID,
+      reason: 'invalid',
+      source: 'storage',
+      statusCode: 461,
+      competingTxs: [],
+      detail: 'script failed'
+    })
   })
 })

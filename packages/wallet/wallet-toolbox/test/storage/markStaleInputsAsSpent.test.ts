@@ -609,6 +609,13 @@ describe('markStaleInputsAsSpent', () => {
         const stored = verifyOne(await storage.findProvenTxReqs({ partial: { txid: seed.failedReq.txid } }))
         expect(stored.status).toBe('invalid')
         expect(transactionDisputeFromReq(stored)).toMatchObject({ reason: 'invalid', source: 'storage' })
+        // The broadcast path wrote the dispute record with its verdict.
+        const records = JSON.parse(stored.history).notes.filter(
+          (note: { what: string }) => note.what === 'transactionDispute'
+        )
+        expect(records).toEqual([
+          { what: 'transactionDispute', when: expect.any(String), disputed: true, reason: 'invalid', source: 'storage' }
+        ])
       }
     })
 

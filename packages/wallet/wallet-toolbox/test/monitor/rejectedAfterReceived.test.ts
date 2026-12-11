@@ -6,6 +6,7 @@ import { TaskArcadeSSE } from '../../src/monitor/tasks/TaskArcSSE'
 import { TaskReconcilePendingTransactions } from '../../src/monitor/tasks/TaskReconcilePendingTransactions'
 import { failPendingDescendants } from '../../src/storage/methods/reconcileFailedTransactionInputs'
 import { transactionDisputeFromReq } from '../../src/monitor/transactionDispute'
+import { TRANSACTION_DISPUTE_NOTE } from '../../src/utility/transactionDisputeRecord'
 import { specOpFailedActions, TransactionDispute } from '../../src/sdk/types'
 import { WERR_NOT_ACTIVE } from '../../src/sdk/WERR_errors'
 import { StorageReqWrite } from '../../src/storage/StorageReqWrite'
@@ -283,6 +284,19 @@ async function expectDisputes(
   const reqs = await jam.manager.findProvenTxReqs({ partial: {}, txids })
   const stored = txids.map(txid => transactionDisputeFromReq(reqs.find(req => req.txid === txid)!))
   expect(stored).toEqual(told)
+
+  // Each verdict wrote one dispute record, and the record is what the reader
+  // returns: `when` is the time of the record. Without the record, the reader
+  // of older requests rebuilds the same dispute from the other notes.
+  for (const [index, txid] of txids.entries()) {
+    const req = reqs.find(candidate => candidate.txid === txid)!
+    const notes: Array<{ what: string; when?: string }> = JSON.parse(req.history).notes
+    const records = notes.filter(note => note.what === TRANSACTION_DISPUTE_NOTE)
+    expect(records).toHaveLength(1)
+    expect(records[0].when).toBe(told[index].when)
+    const older = { ...req, history: JSON.stringify({ notes: notes.filter(note => !records.includes(note)) }) }
+    expect(transactionDisputeFromReq(older)).toEqual({ ...told[index], when: expect.any(String) })
+  }
 
   const wallet: any = {
     storage: jam.manager,
