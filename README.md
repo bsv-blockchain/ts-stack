@@ -1,15 +1,160 @@
+<div align="center">
+
+<br/>
+
+<img src="docs/assets/images/bsva-linear-blue.png" alt="BSV Association" width="320">
+
 # ts-stack
 
-BSV TypeScript monorepo for the SDK, wallet tooling, overlays, messaging, middleware, helpers, infra services, docs, and cross-language conformance vectors.
+**BSV TypeScript monorepo for the SDK, wallet tooling, overlays, messaging, middleware, helpers, infra services, docs, and cross-language conformance vectors.**
 
-[![Build and Test](https://github.com/bsv-blockchain/ts-stack/actions/workflows/ci.yml/badge.svg?label=build%20%2B%20test)](https://github.com/bsv-blockchain/ts-stack/actions/workflows/ci.yml)
-[![Conformance](https://github.com/bsv-blockchain/ts-stack/actions/workflows/conformance.yml/badge.svg)](https://github.com/bsv-blockchain/ts-stack/actions/workflows/conformance.yml)
-[![codecov](https://codecov.io/gh/bsv-blockchain/ts-stack/branch/main/graph/badge.svg)](https://codecov.io/gh/bsv-blockchain/ts-stack)
-[![Security](https://sonarcloud.io/api/project_badges/measure?project=bsv-blockchain_ts-stack&metric=security_rating)](https://sonarcloud.io/component_measures?metric=security_rating&id=bsv-blockchain_ts-stack)
-[![Reliability](https://sonarcloud.io/api/project_badges/measure?project=bsv-blockchain_ts-stack&metric=reliability_rating)](https://sonarcloud.io/component_measures?metric=reliability_rating&id=bsv-blockchain_ts-stack)
-[![Maintainability](https://sonarcloud.io/api/project_badges/measure?project=bsv-blockchain_ts-stack&metric=sqale_rating)](https://sonarcloud.io/component_measures?metric=sqale_rating&id=bsv-blockchain_ts-stack)
+Most applications should start with `@bsv/simple` or `@bsv/sdk`.<br/>
+Wallet builders usually start with `@bsv/wallet-toolbox`. Service operators usually start with the overlay, messaging, middleware, or infra packages.
 
-## What Lives Here
+<br/>
+
+<a href="#-installation"><img src="https://img.shields.io/badge/node-%3E%3D24.11-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 24.11"></a>
+<a href="#-installation"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript"></a>
+<a href="./LICENSE"><img src="https://img.shields.io/github/license/bsv-blockchain/ts-stack?style=flat-square" alt="License"></a>
+
+<br/>
+
+<table align="center" border="0">
+  <tr>
+    <td align="right">
+       <code>CI / CD</code> &nbsp;&nbsp;
+    </td>
+    <td align="left">
+       <a href="https://github.com/bsv-blockchain/ts-stack/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bsv-blockchain/ts-stack/ci.yml?branch=main&label=build%20%2B%20test&logo=github&style=flat-square" alt="Build and Test"></a>
+       <a href="https://github.com/bsv-blockchain/ts-stack/actions/workflows/conformance.yml"><img src="https://img.shields.io/github/actions/workflow/status/bsv-blockchain/ts-stack/conformance.yml?branch=main&label=conformance&logo=github&style=flat-square" alt="Conformance"></a>
+       <a href="https://github.com/bsv-blockchain/ts-stack/commits/main"><img src="https://img.shields.io/github/last-commit/bsv-blockchain/ts-stack?style=flat-square&logo=git&logoColor=white&label=last%20update" alt="Last Commit"></a>
+    </td>
+    <td align="right">
+       &nbsp;&nbsp;&nbsp;&nbsp; <code>Quality</code> &nbsp;&nbsp;
+    </td>
+    <td align="left">
+       <a href="https://codecov.io/gh/bsv-blockchain/ts-stack"><img src="https://codecov.io/gh/bsv-blockchain/ts-stack/branch/main/graph/badge.svg?style=flat-square" alt="codecov"></a>
+       <a href="https://sonarcloud.io/component_measures?metric=reliability_rating&id=bsv-blockchain_ts-stack"><img src="https://sonarcloud.io/api/project_badges/measure?project=bsv-blockchain_ts-stack&metric=reliability_rating" alt="Reliability"></a>
+       <a href="https://sonarcloud.io/component_measures?metric=sqale_rating&id=bsv-blockchain_ts-stack"><img src="https://sonarcloud.io/api/project_badges/measure?project=bsv-blockchain_ts-stack&metric=sqale_rating" alt="Maintainability"></a>
+    </td>
+  </tr>
+
+  <tr>
+    <td align="right">
+       <code>Security</code> &nbsp;&nbsp;
+    </td>
+    <td align="left">
+       <a href="https://scorecard.dev/viewer/?uri=github.com/bsv-blockchain/ts-stack"><img src="https://api.scorecard.dev/projects/github.com/bsv-blockchain/ts-stack/badge?style=flat-square" alt="Scorecard"></a>
+       <a href="https://github.com/bsv-blockchain/ts-stack/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/bsv-blockchain/ts-stack/codeql.yml?branch=main&label=codeql&logo=github&style=flat-square" alt="CodeQL"></a>
+       <a href="https://sonarcloud.io/component_measures?metric=security_rating&id=bsv-blockchain_ts-stack"><img src="https://sonarcloud.io/api/project_badges/measure?project=bsv-blockchain_ts-stack&metric=security_rating" alt="Security"></a>
+       <a href="./.github/SECURITY.md"><img src="https://img.shields.io/badge/policy-active-success?style=flat-square&logo=security&logoColor=white" alt="Security policy"></a>
+    </td>
+    <td align="right">
+       &nbsp;&nbsp;&nbsp;&nbsp; <code>Community</code> &nbsp;&nbsp;
+    </td>
+    <td align="left">
+       <a href="https://github.com/bsv-blockchain/ts-stack/graphs/contributors"><img src="https://img.shields.io/github/contributors/bsv-blockchain/ts-stack?style=flat-square&color=orange" alt="Contributors"></a>
+    </td>
+  </tr>
+</table>
+
+</div>
+
+<br/>
+<br/>
+
+<div align="center">
+
+### <code>Project Navigation</code>
+
+</div>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+       🚀&nbsp;<a href="#-installation"><code>Installation</code></a>
+    </td>
+    <td align="center" width="33%">
+       ⚡&nbsp;<a href="#-quick-start"><code>Quick&nbsp;Start</code></a>
+    </td>
+    <td align="center" width="33%">
+       ✨&nbsp;<a href="#-features"><code>Features</code></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+       🧭&nbsp;<a href="#-how-it-works"><code>How&nbsp;It&nbsp;Works</code></a>
+    </td>
+    <td align="center">
+       📚&nbsp;<a href="#-documentation"><code>Documentation</code></a>
+    </td>
+    <td align="center">
+       🧰&nbsp;<a href="#-development"><code>Development</code></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+       🧪&nbsp;<a href="#-examples--tests"><code>Examples&nbsp;&&nbsp;Tests</code></a>
+    </td>
+    <td align="center">
+       🔐&nbsp;<a href="#-security"><code>Security</code></a>
+    </td>
+    <td align="center">
+       🤝&nbsp;<a href="#-contributing"><code>Contributing</code></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+       👥&nbsp;<a href="#-maintainers"><code>Maintainers</code></a>
+    </td>
+    <td align="center" colspan="2">
+       📝&nbsp;<a href="#-license"><code>License</code></a>
+    </td>
+  </tr>
+</table>
+
+<br/>
+<br/>
+
+**ts-stack is the BSV TypeScript monorepo for the SDK, wallet tooling, overlays, messaging, middleware, helpers, infra services, docs, and cross-language conformance vectors.** Most applications should start with `@bsv/simple` or `@bsv/sdk`. Wallet builders usually start with `@bsv/wallet-toolbox`. Service operators usually start with the overlay, messaging, middleware, or infra packages.
+
+<br/>
+
+## 🚀 Installation
+
+Repository development uses Node.js >= 24.11. Published packages support Node.js >= 22.
+pnpm >= 10; this repo is pinned to `pnpm@10.33.2`.
+
+```sh
+pnpm install
+```
+
+<br/>
+
+## ⚡ Quick Start
+
+```sh
+pnpm install
+pnpm build
+pnpm test
+```
+
+To work on one package:
+
+```sh
+pnpm --filter @bsv/sdk build
+pnpm --filter @bsv/sdk test
+pnpm --filter @bsv/sdk run test:coverage
+```
+
+Required tests exclude governed manual, live-network, and resource-intensive
+suites. See [Test Quality and Skip Governance](docs/reference/test-quality-governance.md)
+before running one of those suites. The full root command list is under
+[Development](#-development).
+
+<br/>
+
+## ✨ Features
 
 | Area        | Path                   | Purpose                                                                                                |
 | ----------- | ---------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -24,73 +169,9 @@ BSV TypeScript monorepo for the SDK, wallet tooling, overlays, messaging, middle
 | Docs        | `docs/`, `docs-site/`  | Source docs and the Vite/React documentation site                                                      |
 | Infra       | `infra/`               | Deployable servers kept outside the pnpm workspace                                                     |
 
-Most applications should start with `@bsv/simple` or `@bsv/sdk`. Wallet builders usually start with `@bsv/wallet-toolbox`. Service operators usually start with the overlay, messaging, middleware, or infra packages.
+<br/>
 
-## Wallet recovery resources
-
-Wallet builders need both recoverable root key material and wallet records,
-including derivation metadata. Start with [Wallet backup and recovery](docs/guides/wallet-backup-recovery.md),
-then use the [BRC-38/39 integration guide](docs/guides/wallet-data-portability.md),
-[recovery drill](docs/guides/wallet-recovery-drill.md) and
-[AI-agent implementation brief](docs/guides/wallet-recovery-agent-brief.md).
-
-## Contributing
-
-The entire stack follows one [contribution policy](./CONTRIBUTING.md), one
-[agent doctrine](./AGENTS.md), one [code of conduct](./CODE_OF_CONDUCT.md), and
-the root [security policy](./.github/SECURITY.md). Package-level `AGENTS.md`
-files point back to these root rules; packages do not define competing
-conventions.
-
-Use the root issue and pull request templates. Run strict local checks before
-using hosted CI, then keep a pull request in draft and remain responsible for
-its exact head until all applicable checks pass with zero new Sonar or CodeQL
-findings.
-
-## Quick Start
-
-Prerequisites:
-
-- Node.js >= 24.11 for repository development (published packages support Node.js >= 22)
-- pnpm >= 10; this repo is pinned to `pnpm@10.33.2`
-
-```sh
-pnpm install
-pnpm build
-pnpm test
-```
-
-Useful root commands:
-
-| Command                | What it does                                                                          |
-| ---------------------- | ------------------------------------------------------------------------------------- |
-| `pnpm build`           | Builds every workspace package except the private root package                        |
-| `pnpm test`            | Runs every workspace package test script                                              |
-| `pnpm lint`            | Lints every authored JS/TS file with a repository-wide zero-warning gate              |
-| `pnpm format:check`    | Verifies repository and workspace formatting without changing files                   |
-| `pnpm health:check`    | Enforces repository profiles, package metadata, licensing, and policy synchronization |
-| `pnpm test:governance` | Verifies required skips, manual/live suites, empty-test policy, and conformance gaps  |
-| `pnpm test:property`   | Builds once and fuzzes all governed parser, codec, integrity, and trust boundaries    |
-| `pnpm check-versions`  | Verifies cross-package dependency references                                          |
-| `pnpm sync-versions`   | Updates stale cross-package dependency references                                     |
-| `pnpm conformance`     | Runs the structural conformance vector runner                                         |
-| `pnpm docs:dev`        | Starts the documentation site                                                         |
-| `pnpm docs:build`      | Builds and validates the documentation site                                           |
-| `pnpm docs:asyncapi`   | Regenerates bundled AsyncAPI HTML assets                                              |
-
-To work on one package:
-
-```sh
-pnpm --filter @bsv/sdk build
-pnpm --filter @bsv/sdk test
-pnpm --filter @bsv/sdk run test:coverage
-```
-
-Required tests exclude governed manual, live-network, and resource-intensive
-suites. See [Test Quality and Skip Governance](docs/reference/test-quality-governance.md)
-before running one of those suites.
-
-## Package Map
+## 🧭 How It Works
 
 ### SDK
 
@@ -170,23 +251,9 @@ These deployable projects are not included in `pnpm-workspace.yaml`; they keep t
 | [`infra/wab`](infra/wab)                                           | `@bsv/wab-server` private                                                            | Wallet Authentication Backend                                            |
 | [`infra/webrtpay-relay`](infra/webrtpay-relay)                     | `@bsv/webrtpay-relay` private                                                        | WebRTPay signalling relay for direct WebRTC payments                     |
 
-## Conformance Vectors
+<br/>
 
-The conformance corpus is the portable contract for other BSV libraries and nodes to test against. Vectors live under [`conformance/vectors`](conformance/vectors), use [`conformance/schema/vector.schema.json`](conformance/schema/vector.schema.json), and are indexed by [`conformance/META.json`](conformance/META.json).
-
-Important entry points:
-
-| Path or command                                                | Purpose                                                   |
-| -------------------------------------------------------------- | --------------------------------------------------------- |
-| `pnpm conformance`                                             | Runs the structural vector runner                         |
-| `pnpm conformance --validate-only`                             | Validates vector files without executing behavior         |
-| `pnpm --filter @bsv/conformance-runner-ts test`                | Runs the TypeScript/Jest dispatcher for supported vectors |
-| [`conformance/VECTOR-FORMAT.md`](conformance/VECTOR-FORMAT.md) | Vector envelope and field rules                           |
-| [`docs/conformance`](docs/conformance)                         | User-facing conformance docs                              |
-
-CI publishes the `conformance-vectors` artifact from `main` so downstream SDKs can consume the same vector set.
-
-## Documentation
+## 📚 Documentation
 
 Documentation source lives in [`docs`](docs). The local site lives in [`docs-site`](docs-site).
 
@@ -198,7 +265,37 @@ pnpm docs:preview
 
 Package-level docs start at [`docs/packages/index.md`](docs/packages/index.md). Architecture docs start at [`docs/architecture/index.md`](docs/architecture/index.md).
 
-## Quality Gates
+### Wallet recovery resources
+
+Wallet builders need both recoverable root key material and wallet records,
+including derivation metadata. Start with [Wallet backup and recovery](docs/guides/wallet-backup-recovery.md),
+then use the [BRC-38/39 integration guide](docs/guides/wallet-data-portability.md),
+[recovery drill](docs/guides/wallet-recovery-drill.md) and
+[AI-agent implementation brief](docs/guides/wallet-recovery-agent-brief.md).
+
+<br/>
+
+## 🧰 Development
+
+Useful root commands:
+
+| Command                | What it does                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------- |
+| `pnpm build`           | Builds every workspace package except the private root package                        |
+| `pnpm test`            | Runs every workspace package test script                                              |
+| `pnpm lint`            | Lints every authored JS/TS file with a repository-wide zero-warning gate              |
+| `pnpm format:check`    | Verifies repository and workspace formatting without changing files                   |
+| `pnpm health:check`    | Enforces repository profiles, package metadata, licensing, and policy synchronization |
+| `pnpm test:governance` | Verifies required skips, manual/live suites, empty-test policy, and conformance gaps  |
+| `pnpm test:property`   | Builds once and fuzzes all governed parser, codec, integrity, and trust boundaries    |
+| `pnpm check-versions`  | Verifies cross-package dependency references                                          |
+| `pnpm sync-versions`   | Updates stale cross-package dependency references                                     |
+| `pnpm conformance`     | Runs the structural conformance vector runner                                         |
+| `pnpm docs:dev`        | Starts the documentation site                                                         |
+| `pnpm docs:build`      | Builds and validates the documentation site                                           |
+| `pnpm docs:asyncapi`   | Regenerates bundled AsyncAPI HTML assets                                              |
+
+### Quality gates
 
 For this repository, **quality gate passed** means that every required check
 has passed on the current pull-request head, including the repository-owned
@@ -233,7 +330,7 @@ Every LCOV report is normalized to repo-root paths by
 configuration lives in [`codecov.yml`](codecov.yml) and
 [`sonar-project.properties`](sonar-project.properties).
 
-## Releases
+### Releases
 
 Releases use GitHub Actions with npm OIDC provenance; no static npm token is required. Push a tag matching `<package-path>/v*` for a package release, or `v*` for a rare monorepo-wide release. Package tags publish the package at the tagged path; monorepo-wide tags publish packages changed since `origin/main`.
 
@@ -244,7 +341,7 @@ Each published package must be configured as an npm trusted publisher:
 - Workflow: `release.yaml`
 - Environment: leave blank
 
-## Updating Imported Packages
+### Updating imported packages
 
 Many packages were imported with `git subtree` and retain their upstream history. When pulling upstream changes, use the actual prefix from the package map:
 
@@ -254,7 +351,77 @@ git subtree pull --prefix=packages/sdk <remote> <branch>
 
 Keep unrelated package history and generated artifacts out of the same change when possible.
 
-## License
+<br/>
+
+## 🧪 Examples & Tests
+
+Run the workspace tests, or one package:
+
+```sh
+pnpm test
+pnpm --filter @bsv/sdk test
+pnpm --filter @bsv/sdk run test:coverage
+```
+
+Required tests exclude governed manual, live-network, and resource-intensive
+suites. See [Test Quality and Skip Governance](docs/reference/test-quality-governance.md)
+before running one of those suites.
+
+`pnpm test:property` builds once and fuzzes all governed parser, codec, integrity, and trust boundaries.
+`pnpm test:governance` verifies required skips, manual/live suites, empty-test policy, and conformance gaps.
+
+### Conformance vectors
+
+The conformance corpus is the portable contract for other BSV libraries and nodes to test against. Vectors live under [`conformance/vectors`](conformance/vectors), use [`conformance/schema/vector.schema.json`](conformance/schema/vector.schema.json), and are indexed by [`conformance/META.json`](conformance/META.json).
+
+Important entry points:
+
+| Path or command                                                | Purpose                                                   |
+| -------------------------------------------------------------- | --------------------------------------------------------- |
+| `pnpm conformance`                                             | Runs the structural vector runner                         |
+| `pnpm conformance --validate-only`                             | Validates vector files without executing behavior         |
+| `pnpm --filter @bsv/conformance-runner-ts test`                | Runs the TypeScript/Jest dispatcher for supported vectors |
+| [`conformance/VECTOR-FORMAT.md`](conformance/VECTOR-FORMAT.md) | Vector envelope and field rules                           |
+| [`docs/conformance`](docs/conformance)                         | User-facing conformance docs                              |
+
+CI publishes the `conformance-vectors` artifact from `main` so downstream SDKs can consume the same vector set.
+
+<br/>
+
+## 🔐 Security
+
+Report vulnerabilities through the root [security policy](./.github/SECURITY.md).
+
+Pull-request security evidence is part of [Quality gates](#quality-gates): the repository-owned exact-head Sonar check requires zero new issue findings and zero unreviewed security hotspots. OpenSSF Scorecard results are published from [`.github/workflows/scorecard.yml`](./.github/workflows/scorecard.yml), and CodeQL runs from [`.github/workflows/codeql.yml`](./.github/workflows/codeql.yml).
+
+<br/>
+
+## 🤝 Contributing
+
+The entire stack follows one [contribution policy](./CONTRIBUTING.md), one
+[agent doctrine](./AGENTS.md), one [code of conduct](./CODE_OF_CONDUCT.md), and
+the root [security policy](./.github/SECURITY.md). Package-level `AGENTS.md`
+files point back to these root rules; packages do not define competing
+conventions.
+
+Use the root issue and pull request templates. Run strict local checks before
+using hosted CI, then keep a pull request in draft and remain responsible for
+its exact head until all applicable checks pass with zero new Sonar or CodeQL
+findings.
+
+<br/>
+
+## 👥 Maintainers
+
+Code ownership is recorded in [`.github/CODEOWNERS`](./.github/CODEOWNERS). `@sirdeggen` is the default owner. Package and conformance paths are co-owned by `@sirdeggen`, `@ty-everett`, `@BraydenLangley`, and `@tonesnotes`. CI, release, dependency, and analysis controls are co-owned by `@sirdeggen` and `@ty-everett`.
+
+| [<img src="https://github.com/sirdeggen.png" width="80" alt="sirdeggen">](https://github.com/sirdeggen) | [<img src="https://github.com/ty-everett.png" width="80" alt="ty-everett">](https://github.com/ty-everett) | [<img src="https://github.com/BraydenLangley.png" width="80" alt="BraydenLangley">](https://github.com/BraydenLangley) | [<img src="https://github.com/tonesnotes.png" width="80" alt="tonesnotes">](https://github.com/tonesnotes) |
+| :----------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------: |
+|                                [sirdeggen](https://github.com/sirdeggen)                                |                                [ty-everett](https://github.com/ty-everett)                                 |                                [BraydenLangley](https://github.com/BraydenLangley)                                     |                                [tonesnotes](https://github.com/tonesnotes)                                 |
+
+<br/>
+
+## 📝 License
 
 Current TS Stack first-party contributions are licensed under the
 [Apache License 2.0](./LICENSE). Historical grants and incorporated

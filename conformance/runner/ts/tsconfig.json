@@ -20,6 +20,9 @@
       "@bsv/sdk/primitives/*": ["../../../packages/sdk/dist/types/src/primitives/*.d.ts"],
       "@bsv/sdk/storage": ["../../../packages/sdk/dist/types/src/storage/index.d.ts"],
       "@wallet-toolbox/Wallet": ["../../../packages/wallet/wallet-toolbox/out/src/Wallet.d.ts"],
+      "@wallet-toolbox/WalletPermissionsManager": [
+        "../../../packages/wallet/wallet-toolbox/out/src/WalletPermissionsManager.d.ts"
+      ],
       "@wallet-toolbox/storage/WalletStorageManager": [
         "../../../packages/wallet/wallet-toolbox/out/src/storage/WalletStorageManager.d.ts"
       ],

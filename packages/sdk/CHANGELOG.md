@@ -911,6 +911,12 @@ replay, payment authorization, wire change or consumer migration is introduced.
 
 ---
 
+## [4.2.3] - 2026-12-10
+
+- HTTPWalletJSON deserializes a code 5 answer from internalizeAction as WERR_REVIEW_ACTIONS. The review is bound to the transaction bytes captured when the call is issued, so a later change to the caller's args does not rebind it, and the review does not accept tx or noSendChange.
+
+  Migration: No consumer migration is required. Callers of internalizeAction that previously saw an invalid error-code exception for this answer now receive WERR_REVIEW_ACTIONS.
+
 ## [4.2.2] - 2026-12-03
 
 - Transaction.verify() and the default Spend interpreter reject a signature whose sighash omits SIGHASH_FORKID, the same requirement the node enforces. Callers that pass verifyFlags keep the previous rule: the bit is required only when that set includes it. Signatures produced by the SDK, public types and wallet wire formats are unchanged.

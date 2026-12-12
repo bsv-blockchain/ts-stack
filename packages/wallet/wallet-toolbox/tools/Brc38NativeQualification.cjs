@@ -1082,7 +1082,7 @@ module.exports = {
   bootstrapBrc38NativeCandidate,
   qualificationFailureData
 }
-if (require.main === module) {
+if (require.main?.filename === __filename) {
   Promise.resolve()
     .then(() => {
       const args = process.argv.slice(2)
