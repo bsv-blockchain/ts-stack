@@ -1,4 +1,6 @@
-# Identity-key DIDs
+# Resolve a DID
+
+## Identity-key DIDs
 
 Simple implements the proposed BRC-202 identity-key subset of `did:key` through `@bsv/did`. It encodes the user's selected compressed secp256k1 identity key and resolves offline. A DID document supplies a deterministic key representation, not proof of live control, issuer trust, a legal identity, or authorization.
 
@@ -22,3 +24,37 @@ Authenticate live control separately with an appropriate challenge-bound BRC-103
 Changing the identity key changes the DID. This profile has no in-place creation transaction, update, recovery, rotation, or deactivation. Certificate revocation does not stop its subject DID resolving. Reusing an identity key links contexts; spelling it as a DID adds no unlinkability.
 
 See [migration guidance](identity-credential-migration.md) and the [API reference](../api-reference/did.md). The profile is proposed, and passing its local vectors is not W3C certification or general DID-method interoperability.
+
+## Resolve a did:bsv identifier
+
+The [`did:bsv` method](https://bsvblockchain.com/docs/did/) keeps the same identifier
+when keys rotate. Use `wallet.resolveBsvDID(did)` for a read-only lookup. The resolver
+sees the DID and any requested version, so get consent before looking up someone
+else's identifier. The request sends no wallet credentials.
+
+Try this public example with an existing server wallet. The default resolver,
+`https://did.bsvblockchain.com`, does not allow cross-origin browser requests.
+For a browser wallet, set `resolverUrl` to a trusted public HTTPS resolver that
+allows your origin through CORS.
+
+```typescript
+const exampleDid = 'did:bsv:665e37443a885965495a123608fbf518832b54474974371a8904c11f8782aec2'
+const { didDocument, didDocumentMetadata, didResolutionMetadata } =
+  await wallet.resolveBsvDID(exampleDid)
+
+if (didDocumentMetadata.deactivated) {
+  console.log('DID deactivated')
+} else if (didResolutionMetadata.error || !didDocument) {
+  console.log('No usable document')
+} else {
+  console.log(didDocument.id, didDocumentMetadata.versionId)
+}
+```
+
+Pass `{ versionId }` as the second argument to read an earlier document. Always check the error and
+deactivation fields. A current lookup can return HTTP 410 after deactivation,
+while a historical lookup can return HTTP 200 with `deactivated: true`.
+
+The wallet relies on the resolver for chain history and status. It does not
+verify transactions locally. Before authenticating anyone, check the current
+document, the key's permitted use and fresh proof of control.
