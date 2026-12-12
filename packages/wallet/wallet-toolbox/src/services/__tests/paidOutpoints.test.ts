@@ -254,6 +254,7 @@ test('authenticated transport keeps Request bytes, headers, method and signal, a
   expect(config).toMatchObject({
     expectedIdentityKey: primary.identityKey,
     requireMutualAuth: true,
+    retryPaidServiceUnavailable: true,
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream', 'x-source': 'original' },
     body: Uint8Array.of(0, 255)
@@ -267,6 +268,7 @@ test('authenticated transport keeps Request bytes, headers, method and signal, a
   })
   const overridden = authenticated.mock.calls[1][1]
   expect(overridden?.method).toBe('PUT')
+  expect(overridden?.retryPaidServiceUnavailable).toBe(false)
   expect(overridden?.headers).toEqual({ 'x-replacement': 'new' })
   expect(overridden?.body).toEqual(Uint8Array.of(4))
   controller.abort()
@@ -282,6 +284,25 @@ test('authenticated transport keeps Request bytes, headers, method and signal, a
     'request too large'
   )
   expect(authenticated).toHaveBeenCalledTimes(3)
+})
+
+test.each([false, true])('only fails over a 503 before wallet submission, submitted=%s', async submitted => {
+  const visited: string[] = []
+  jest.spyOn(AuthFetch, 'withPaymentAuthorization').mockImplementation(
+    (payer, _authorize, host) =>
+      ({
+        fetch: async () => {
+          visited.push(String(host))
+          if (submitted)
+            await payer.createAction({ description: 'Submit query payment', options: { sendWith: [point.txid] } })
+          return new Response(null, { status: 503 })
+        }
+      }) as unknown as AuthFetch
+  )
+  const { wallet } = userWallet(setup(), 18)
+  const [result] = await wallet.getServices().getOutpointStatuses!([point])
+  expect(result.status).toBe('unknown')
+  expect(visited).toEqual(submitted ? ['primary.example'] : ['primary.example', 'recovery.example'])
 })
 
 test('a pinned peer cannot spend above a per-request ceiling, at another origin, or for another identity', async () => {

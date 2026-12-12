@@ -181,6 +181,12 @@ the most recent 1,000 entries. Simplified authenticated HTTP frames, bodies,
 headers, signatures, request IDs, and certificate-request headers have fixed
 size/count limits and redirects are rejected.
 
+For an idempotent paid service that records receipts by transaction ID,
+set `expectedIdentityKey` and `retryPaidServiceUnavailable: true` to retry
+the first authenticated HTTP 503 once after one second. The retry carries
+the same submitted payment and counts toward `paymentRetryAttempts`.
+Other callers keep the existing behavior of returning the 503 directly.
+
 Ordinary HTTP fallback preserves native fetch body semantics: text, URLSearchParams,
 typed Blob and FormData retain their generated media types and serialization.
 Mutable inputs are snapshotted before discovery; authenticated payment retries

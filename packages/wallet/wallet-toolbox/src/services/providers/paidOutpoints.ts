@@ -36,6 +36,7 @@ function queryPayer(wallet: WalletInterface, policy?: OutpointPaymentLimits, sig
     throw new RangeError('Outpoint payment limits must be nonnegative integer satoshis')
   let stopped = false
   let pending = 0
+  let awaitingReceipt = false
   // A declined or still-pending wallet operation ends failover. Never present a second
   // operator prompt for an operation the user has just denied or is still considering.
   const payer = new Proxy({} as WalletInterface, {
@@ -45,6 +46,13 @@ function queryPayer(wallet: WalletInterface, policy?: OutpointPaymentLimits, sig
       return async (...args: unknown[]) => {
         if ((stopped || signal?.aborted) && property !== 'abortAction')
           throw new Error('Outpoint wallet request stopped')
+        // A submitted payment can still settle after a timeout. Keep this
+        // query from buying another answer until the operator responds.
+        if (
+          property === 'createAction' &&
+          (args[0] as { options?: { sendWith?: string[] } })?.options?.sendWith?.length
+        )
+          awaitingReceipt = true
         pending++
         try {
           return await Reflect.apply(method, wallet, args)
@@ -59,7 +67,10 @@ function queryPayer(wallet: WalletInterface, policy?: OutpointPaymentLimits, sig
   })
   return {
     payer,
-    canRequest: () => !stopped && pending === 0 && !signal?.aborted,
+    canRequest: () => !stopped && !awaitingReceipt && pending === 0 && !signal?.aborted,
+    received() {
+      awaitingReceipt = false
+    },
     reserve(amount: number) {
       if (
         stopped ||
@@ -103,25 +114,28 @@ function outpointTransport(
   client: AuthFetch,
   identity: string,
   authenticatedEvidence: boolean,
-  canRequest: () => boolean
+  budget: ReturnType<typeof queryPayer>
 ): typeof fetch {
   const statusPath = stripTrailingSlash(root.pathname) + '/utxos/status'
   return async (input, init) => {
-    if (!canRequest()) throw new Error('Outpoint wallet request stopped')
+    if (!budget.canRequest()) throw new Error('Outpoint wallet request stopped')
     const url = new URL(isFetchRequest(input) ? input.url : input)
     if (url.origin !== root.origin || url.username || url.password) throw new Error('Outpoint provider origin changed')
     if (url.pathname !== statusPath && !authenticatedEvidence)
       return await globalThis.fetch(input, { ...init, credentials: 'omit', redirect: 'error' })
     const options = await authenticatedRequestOptions(input, init)
-    return await client.fetch(url.href, {
+    const response = await client.fetch(url.href, {
       expectedIdentityKey: identity,
       requireMutualAuth: true,
       allowPayments: true,
+      retryPaidServiceUnavailable: url.pathname === statusPath && options.method === 'POST',
       signal: options.signal ?? undefined,
       method: options.method,
       headers: Object.fromEntries(new Headers(options.headers).entries()),
       body: options.body
     })
+    if (response.ok) budget.received()
+    return response
   }
 }
 
@@ -161,13 +175,7 @@ export function paidOutpointProviders(
         responseTimeoutMs: 5000
       }
     )
-    const transport = outpointTransport(
-      root,
-      client,
-      identity,
-      source.authenticatedEvidence === true,
-      budget.canRequest
-    )
+    const transport = outpointTransport(root, client, identity, source.authenticatedEvidence === true, budget)
     return new TeranodeOutpointProvider(source.name, root.href, transport, 'anchored', true)
   })
 }

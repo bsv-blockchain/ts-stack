@@ -71,6 +71,12 @@ interface SimplifiedFetchRequestOptions {
   retryCounter?: number
   paymentContext?: PaymentRetryContext
   paymentRetryAttempts?: number
+  /**
+   * Retry the first signed 503 once with the same submitted payment. Requires
+   * expectedIdentityKey and a service that deduplicates by payment transaction.
+   * Off by default. The normal attempt limit and cancellation still apply.
+   */
+  retryPaidServiceUnavailable?: boolean
   /** BRC-118 wire limits. Infeasible payments are refused before broadcast. */
   paymentTransport?: PaymentTransportLimits
   /** Cancellation before broadcast releases the prepared action when the wallet permits. */
@@ -1016,6 +1022,19 @@ export class AuthFetch {
   ): Promise<Response | null> {
     try {
       const response = await this.fetch(url, nextConfig)
+      if (
+        response.status === 503 &&
+        nextConfig.retryPaidServiceUnavailable === true &&
+        nextConfig.expectedIdentityKey === paymentContext.serverIdentityKey &&
+        paymentContext.state === 'submitted' &&
+        paymentContext.attempts === 1 &&
+        paymentContext.maxAttempts > 1
+      ) {
+        // Re-enter with the original quote and submitted context. Never
+        // request another authorization or broadcast a second transaction.
+        await this.wait(1000)
+        return this.handlePaymentAndRetry(url, nextConfig, originalResponse)
+      }
       if (response.status === 413 || response.status === 431) {
         throw new PaymentTransportError(
           'ERR_PAYMENT_SIZE',

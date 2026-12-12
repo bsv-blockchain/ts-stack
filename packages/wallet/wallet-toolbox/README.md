@@ -229,6 +229,14 @@ and remote Storage separately; a source candidate is not a deployed release.
 For a previously rejected receipt, reconcile the original TXID before retrying the
 original import. Do not create a replacement payment or rebroadcast a mined one.
 
+## Paid outpoint recovery
+
+A configured Teranode status provider can retry an authenticated HTTP 503
+once with the same payment when paired with the supporting SDK. An unanswered
+submission stops paid failover for that query. Reconcile it before starting a
+new paid query. An unavailable provider before payment can still fall back to
+the next configured operator. The BRC-100 wallet controls spending.
+
 ## Reorg proof recovery
 
 `TaskReorg` compares the latest 12 heights after each processed tip, including

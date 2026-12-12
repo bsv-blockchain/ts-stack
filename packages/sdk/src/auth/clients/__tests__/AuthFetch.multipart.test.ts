@@ -83,6 +83,46 @@ describe('AuthFetch prepared BRC-118 payments', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    ['opted in', true, identity, 503, 2],
+    ['default', undefined, identity, 503, 1],
+    ['unpinned', true, undefined, 503, 1],
+    ['refusal', true, identity, 400, 1],
+    ['expired', true, identity, 409, 1]
+  ] as const)('handles paid service recovery for %s', async (_, retry, pin, status, attempts) => {
+    const authorize = jest.fn(async () => true)
+    const { pay, wallet, send } = setup(0, authorize)
+    send.mockResolvedValue(new Response(null, { status }))
+    const result = await pay({ expectedIdentityKey: pin, retryPaidServiceUnavailable: retry })
+    expect(result.status).toBe(status)
+    expect(send).toHaveBeenCalledTimes(attempts)
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(wallet.createAction).toHaveBeenCalledTimes(2)
+    if (attempts === 2) {
+      expect(send.mock.calls[1][1]!.headers).toEqual(send.mock.calls[0][1]!.headers)
+      expect(send.mock.calls[1][1]!.body).toBe(send.mock.calls[0][1]!.body)
+    }
+  })
+
+  it('respects cancellation and the payment attempt limit during service recovery', async () => {
+    for (const cancel of [false, true]) {
+      const controller = new AbortController()
+      const { pay, send, internal, wallet } = setup()
+      send.mockResolvedValue(new Response(null, { status: 503 }))
+      internal.wait.mockImplementation(async () => controller.abort())
+      const result = pay({
+        signal: controller.signal,
+        retryPaidServiceUnavailable: true,
+        expectedIdentityKey: identity,
+        paymentRetryAttempts: cancel ? 2 : 1
+      })
+      if (cancel) await expect(result).rejects.toMatchObject({ code: 'ERR_PAYMENT_CANCELLED' })
+      else await expect(result).resolves.toMatchObject({ status: 503 })
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(wallet.createAction).toHaveBeenCalledTimes(2)
+    }
+  })
+
   it.each(['denied', 'cancelled', 'throw'])(
     'does not prepare a payment when approval is %s',
     async outcome => {
