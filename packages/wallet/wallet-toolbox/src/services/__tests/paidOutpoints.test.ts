@@ -86,7 +86,7 @@ function userWallet(services: Services, id: number, maximum?: number) {
   return { wallet, approve }
 }
 
-function simulateOperator(now: () => string | undefined = () => String(Date.now())) {
+function simulateOperator(now: () => string | undefined = () => String(Date.now()), settleMs = 0) {
   const wire: string[] = []
   const charges: number[] = []
   const factory = jest.spyOn(AuthFetch, 'withPaymentAuthorization').mockImplementation((payer, authorize, host) => {
@@ -111,6 +111,7 @@ function simulateOperator(now: () => string | undefined = () => String(Date.now(
         if (route === 'tx') return new Response(Uint8Array.from(sourceTx.toBinary()))
         if (route === 'merkle_proof')
           return new Response(Uint8Array.from(MerklePath.fromCoinbaseTxidAndHeight(point.txid, 8).toBinary()))
+        if (settleMs) await new Promise(resolve => setTimeout(resolve, settleMs))
         const timestamp = now()
         return Response.json(
           {
@@ -149,6 +150,46 @@ test.each([
     }
   }
 )
+
+test('a delayed payee can return a fresh observation, but an earlier caller cancellation still wins', async () => {
+  jest.useFakeTimers()
+  try {
+    const { factory, wire } = simulateOperator(undefined, 18_000)
+    const { wallet } = userWallet(setup([recovery]), 15)
+    const services = wallet.getServices()
+    const query = services.getOutpointStatuses!([point])
+    await jest.advanceTimersByTimeAsync(18_100)
+    expect((await query)[0].status).toBe('unspent')
+    const options = factory.mock.calls[0][3]
+    expect(options?.requestTimeoutMs).toBeGreaterThan(30_000)
+    expect(options?.responseTimeoutMs).toBeGreaterThan(30_000)
+
+    const controller = new AbortController()
+    const cancelled = services.getOutpointStatuses!([point], controller.signal)
+    await jest.advanceTimersByTimeAsync(5000)
+    controller.abort()
+    expect((await cancelled)[0].status).toBe('unknown')
+    await jest.advanceTimersByTimeAsync(18_000)
+    expect(wire.slice(3)).toEqual(['recovery.example:utxos'])
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('a stalled payee gets only one settlement allowance across the query', async () => {
+  jest.useFakeTimers()
+  try {
+    const { wire } = simulateOperator(undefined, 60_000)
+    const { wallet } = userWallet(setup([recovery]), 15)
+    const query = wallet.getServices().getOutpointStatuses!([point])
+    await jest.advanceTimersByTimeAsync(55_000)
+    expect((await query)[0].status).toBe('unknown')
+    await jest.advanceTimersByTimeAsync(60_000)
+    expect(wire).toEqual(['recovery.example:utxos'])
+  } finally {
+    jest.useRealTimers()
+  }
+})
 
 test('two wallets share a backend without assigning either payer to unscoped or other-user funding work', async () => {
   const { charges } = simulateOperator()

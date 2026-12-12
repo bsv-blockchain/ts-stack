@@ -1,6 +1,6 @@
 import { readTeranodeBody } from './readTeranodeBody'
 import { stripTrailingSlash } from '../networkConfig'
-import { throwIfAborted } from '../requestDeadline'
+import { PAID_STATUS_TIMEOUT_MS, throwIfAborted } from '../requestDeadline'
 import { MerklePath } from '@bsv/sdk'
 import { toArray, toHex, ReaderUint8Array } from '@bsv/sdk/primitives/utils'
 import type { GetMerklePathResult, GetRawTxResult, WalletServices } from '../../sdk/WalletServices.interfaces'
@@ -218,7 +218,7 @@ export class TeranodeOutpointProvider implements OutpointProvider {
     const abort = () => controller.abort()
     if (signal?.aborted) throw new Error('Teranode request cancelled')
     signal?.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(abort, 5000)
+    const timer = setTimeout(abort, body && this.requireObservationTime ? PAID_STATUS_TIMEOUT_MS : 5000)
     try {
       const response = await this.fetchImpl(this.root + '/' + path, {
         method: body ? 'POST' : 'GET',

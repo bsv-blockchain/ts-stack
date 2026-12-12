@@ -237,6 +237,11 @@ submission stops paid failover for that query. Reconcile it before starting a
 new paid query. An unavailable provider before payment can still fall back to
 the next configured operator. The BRC-100 wallet controls spending.
 
+An authorized status quote allows up to 45 extra seconds for settlement and
+recovery. Observations expire after ten seconds, measured from the server's
+signed observation time. Shorter caller deadlines still cancel the query.
+Wallet UTXO review keeps its five-second limit.
+
 ## Reorg proof recovery
 
 `TaskReorg` compares the latest 12 heights after each processed tip, including

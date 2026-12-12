@@ -1,5 +1,5 @@
 import { runInSeries } from '../utility/runInSeries'
-import { throwIfAborted, withDeadline } from './requestDeadline'
+import { settlingProviders, throwIfAborted, withDeadline } from './requestDeadline'
 import { Transaction } from '@bsv/sdk'
 import type { GetMerklePathResult, GetRawTxResult, WalletServices } from '../sdk/WalletServices.interfaces'
 import { asString } from '../utility/utilityHelpers.noBuffer'
@@ -250,7 +250,8 @@ export async function queryOutpointStatuses(
         const rows = await withDeadline(
           Math.floor(deadlineMsecs / providers.length),
           sourceSignal => readSource(services, provider, batch, tip, sourceSignal),
-          signal
+          signal,
+          () => settlingProviders.has(provider)
         )
         rows.forEach((row, index) => {
           results[unresolved[index]] = row
@@ -268,7 +269,11 @@ export async function queryOutpointStatuses(
     )
   }
   try {
-    return inRequestOrder(await withDeadline(deadlineMsecs, query, cancel))
+    return inRequestOrder(
+      await withDeadline(deadlineMsecs, query, cancel, () =>
+        providers.some(provider => settlingProviders.has(provider))
+      )
+    )
   } catch {
     return inRequestOrder(unknown(source))
   }

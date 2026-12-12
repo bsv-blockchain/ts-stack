@@ -6,6 +6,7 @@ import type { Chain } from '../../sdk/types'
 import type { WalletServices } from '../../sdk/WalletServices.interfaces'
 import { TeranodeOutpointProvider } from './TeranodeOutpointProvider'
 import { readTeranodeBody } from './readTeranodeBody'
+import { PAID_RESPONSE_TIMEOUT_MS, settlingProviders } from '../requestDeadline'
 import { MAX_OUTPOINT_BATCH } from '../outpointStatus'
 
 /** Independently provisioned BRC-103 identity for one network's HTTPS Asset API root. */
@@ -166,17 +167,21 @@ export function paidOutpointProviders(
         )
           return false
         payerNetwork ??= budget.payer.getNetwork({}, root.hostname)
-        return (await payerNetwork).network === toWalletNetwork(source.chain)
+        if ((await payerNetwork).network !== toWalletNetwork(source.chain) || signal?.aborted) return false
+        if (new URL(quote.url).pathname === stripTrailingSlash(root.pathname) + '/utxos/status')
+          settlingProviders.add(provider)
+        return true
       },
       root.hostname,
       {
         maxResponseBytes: source.authenticatedEvidence ? MAX_RAW_TRANSACTION_BYTES : 65 * 1024,
-        requestTimeoutMs: 5000,
-        responseTimeoutMs: 5000
+        requestTimeoutMs: PAID_RESPONSE_TIMEOUT_MS,
+        responseTimeoutMs: PAID_RESPONSE_TIMEOUT_MS
       }
     )
     const transport = outpointTransport(root, client, identity, source.authenticatedEvidence === true, budget)
-    return new TeranodeOutpointProvider(source.name, root.href, transport, 'anchored', true)
+    const provider = new TeranodeOutpointProvider(source.name, root.href, transport, 'anchored', true)
+    return provider
   })
 }
 
