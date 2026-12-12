@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 const intro = jest.fn()
 const outro = jest.fn()
@@ -36,8 +36,30 @@ jest.mock('@clack/prompts', () => ({
 import { interactiveConfigPrompt } from '../prompts'
 
 describe('interactiveConfigPrompt', () => {
+  const tty = process.stdin.isTTY
   beforeEach(() => {
     jest.clearAllMocks()
+    process.stdin.isTTY = true
+  })
+  afterEach(() => {
+    process.stdin.isTTY = tty
+  })
+
+  test('with no terminal it fails without prompting', async () => {
+    process.stdin.isTTY = false
+    await expect(interactiveConfigPrompt({ existing: null, flags: {} })).rejects.toThrow(
+      'no terminal: use --yes or --file'
+    )
+    expect(intro).not.toHaveBeenCalled()
+  })
+
+  test('offers the starter catalogue and spells the network label as the docs do', async () => {
+    await interactiveConfigPrompt({ existing: null, flags: {} })
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ message: 'Starting point' }))
+    const network = select.mock.calls
+      .map(([opts]) => opts as { message: string; options?: Array<{ label: string }> })
+      .find(opts => opts.message === 'Default network')
+    expect(network?.options?.map(o => o.label)).toContain('Teratestnet')
   })
 
   test('maps every prompt type into a complete configuration', async () => {

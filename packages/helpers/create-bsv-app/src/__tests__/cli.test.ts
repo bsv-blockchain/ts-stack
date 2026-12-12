@@ -118,6 +118,21 @@ describe('parseArgs', () => {
     expect(a.draft.capabilities).toEqual(['wallet-login', 'another-cap'])
   })
 
+  test('--capabilities trims spaces around each id', () => {
+    expect(parseArgs(['--capabilities', 'tx-core, wallet-login ,']).draft.capabilities).toEqual([
+      'tx-core',
+      'wallet-login'
+    ])
+  })
+
+  test('an unknown capability lists the valid ids', async () => {
+    await expect(
+      run(['new', join(dir, 'app'), '--frontend', 'react', '--capabilities', 'nope', '--yes'])
+    ).rejects.toThrow(
+      'unknown capability: nope (valid: wallet-connect, wallet-login, signed-requests, tx-core)'
+    )
+  })
+
   test('--network main sets draft.network=main', () => {
     const a = parseArgs(['--network', 'main'])
     expect(a.draft.network).toBe('main')
@@ -145,6 +160,12 @@ describe('parseArgs', () => {
 })
 
 describe('run --yes new (flags)', () => {
+  test('with no stack flags, the error names the flags that pick a stack', async () => {
+    await expect(run(['new', join(dir, 'app'), '--yes'])).rejects.toThrow(
+      'a new project needs at least a frontend or a backend: pass --starter full-stack (or --frontend react --backend express)'
+    )
+  })
+
   test('modern new <dir> form derives the project name from the target', async () => {
     const target = join(dir, 'friendly-name')
     await run(['new', target, '--starter', 'express', '--skip-install', '--yes'], undefined, {
@@ -346,6 +367,45 @@ describe('run --yes add (existing manifest)', () => {
 })
 
 describe('run --file (direct manifest door)', () => {
+  test('warns for each flag the file overrides and each unknown key', async () => {
+    const cfgPath = join(dir, 'config.json')
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        mode: 'new',
+        name: 'demo',
+        stack: { backend: { framework: 'express' } },
+        install: false,
+        netwrk: 'main'
+      }),
+      'utf8'
+    )
+    const warnings: string[] = []
+    const res = await run(
+      [
+        '--dir',
+        join(dir, 'app'),
+        '--file',
+        cfgPath,
+        '--mode',
+        'new',
+        '--install',
+        '--network',
+        'main',
+        '--no-glue'
+      ],
+      undefined,
+      { runCommand: () => {}, warn: line => warnings.push(line) }
+    )
+    expect(warnings).toEqual([
+      '--no-glue is ignored: --file is authoritative (set "glue" in the file)',
+      '--install is ignored: --file is authoritative (set "install" in the file)',
+      '--network is ignored: --file is authoritative (set "network" in the file)',
+      'unknown key in the --file config: "netwrk"'
+    ])
+    expect(res.installed).toBe(false)
+  })
+
   test('new-mode config file scaffolds via fake runCommand', async () => {
     const calls: string[][] = []
     const fake: RunCommand = (command, args) => {
@@ -620,6 +680,49 @@ describe('run --file add mode with an existing manifest', () => {
 })
 
 describe('run interactive (no --yes)', () => {
+  // scripted answers through the real prompt flow; records the keys asked
+  function answers(name: string, asked: string[]): ConfigProvider {
+    const ask: Ask = async (field, _options, initial) => {
+      asked.push(field.key)
+      if (field.key === 'name') return name
+      if (field.key === 'frontend') return 'none'
+      return initial
+    }
+    return async ctx => await runPrompts(ctx, ask)
+  }
+
+  describe('with no target directory', () => {
+    const cwd = process.cwd()
+    beforeEach(() => process.chdir(dir))
+    afterEach(() => process.chdir(cwd))
+
+    test('scaffolds into a folder named after the project', async () => {
+      const res = await run(['--skip-install'], answers('my-app', []), { runCommand: () => {} })
+      expect(res.targetDir).toBe('my-app')
+      expect(existsSync(join(dir, 'my-app', 'bsv-scaffold.json'))).toBe(true)
+      expect(existsSync(join(dir, 'bsv-scaffold.json'))).toBe(false)
+    })
+
+    test('stops right after the name when that folder is not empty', async () => {
+      mkdirSync(join(dir, 'my-app'))
+      writeFileSync(join(dir, 'my-app', 'keep.txt'), 'x')
+      const asked: string[] = []
+      await expect(run([], answers('my-app', asked), { runCommand: () => {} })).rejects.toThrow(
+        /target directory is not empty: my-app/
+      )
+      expect(asked).toEqual(['starter', 'name'])
+    })
+  })
+
+  test('a non-empty target directory fails before any question', async () => {
+    writeFileSync(join(dir, 'keep.txt'), 'x')
+    const asked: string[] = []
+    await expect(run(['new', dir], answers('demo', asked))).rejects.toThrow(
+      /target directory is not empty/
+    )
+    expect(asked).toEqual([])
+  })
+
   test('throws if no provider given', async () => {
     await expect(run(['--dir', dir])).rejects.toThrow(/interactive run requires a config provider/)
   })

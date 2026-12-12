@@ -1,7 +1,12 @@
 // src/scaffold/new-project.ts
-import { existsSync, readdirSync, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
-import type { ProjectConfig, Layout } from '../config/model.js'
+import { existsSync, readdirSync, mkdirSync, rmdirSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import type { ProjectConfig, Layout, PulledCapability } from '../config/model.js'
+
+type BeforeInstall = (report: {
+  pulled: PulledCapability[]
+  dependencyChanges: DependencyChange[]
+}) => void
 import { layoutOf, targetFolder } from '../config/model.js'
 import { planPlacement, writeFiles, type TargetKey } from '../engine.js'
 import { resolveCapabilities } from '../registry.js'
@@ -20,13 +25,16 @@ import { getStarter } from '../starters.js'
 import { scaffoldRepositoryStarter } from './repository.js'
 import { writeRootRunner } from './root-runner.js'
 import { installProject } from './install.js'
+import { renderReadme } from './readme.js'
+import { readUtf8FileIfExists, writeUtf8FileAtomic } from '../file-system.js'
 
 // Entries that don't count against an "empty" target dir:
 // - .git: a fresh `git init` (or cloned empty repo) is a common pre-scaffold step.
 // - bsv-scaffold.json: the spec a new project can be reproduced from; rewritten at the end.
 const IGNORED_WHEN_EMPTY = new Set(['.git', MANIFEST_FILE])
 
-function ensureEmpty(dir: string): void {
+/** Throws unless `dir` is missing or holds only entries a new project may scaffold over. */
+export function ensureEmpty(dir: string): void {
   if (!existsSync(dir)) return
   const blocking = readdirSync(dir).filter(e => !IGNORED_WHEN_EMPTY.has(e))
   if (blocking.length > 0) {
@@ -53,12 +61,33 @@ function scaffoldFrameworks(
       join(targetDir, targetFolder(config, 'client')),
       opts
     )
-  if (be != null)
-    scaffolderFor('express').scaffold(
-      { kind: 'backend', target: be },
-      join(targetDir, targetFolder(config, 'server')),
-      opts
-    )
+  if (be != null) {
+    // A server at the project root is the project, so it takes the project's name (not the folder's, e.g. ".").
+    const folder = targetFolder(config, 'server')
+    scaffolderFor('express').scaffold({ kind: 'backend', target: be }, join(targetDir, folder), {
+      ...opts,
+      name: folder === '' ? config.name : basename(folder)
+    })
+  }
+}
+
+const escapeHtml = (text: string): string =>
+  text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+
+// create-vite titles the page after its folder ("client"); use the project name.
+function setPageTitle(config: ProjectConfig, targetDir: string): void {
+  if (config.stack.frontend == null) return
+  const file = join(targetDir, targetFolder(config, 'client'), 'index.html')
+  const html = readUtf8FileIfExists(file)
+  if (html === undefined) return
+  writeUtf8FileAtomic(
+    file,
+    html.replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtml(config.name)}</title>`)
+  )
 }
 
 function resolveClientDir(
@@ -112,24 +141,48 @@ function writeBaseAppGlue(
 export function scaffoldNewProject(
   config: ProjectConfig,
   targetDir: string,
-  deps: { runCommand?: RunCommand } = {}
+  deps: { runCommand?: RunCommand; beforeInstall?: BeforeInstall } = {}
 ): {
   written: string[]
   deps: Record<TargetKey, Record<string, string>>
   dependencyChanges: DependencyChange[]
 } {
   const runCommand = deps.runCommand ?? defaultRunCommand
+  if (getStarter(config.starter) === undefined)
+    throw new Error(`unknown starter: ${config.starter}`)
+
+  ensureEmpty(targetDir)
+  const created = !existsSync(targetDir)
+  mkdirSync(targetDir, { recursive: true })
+  try {
+    return scaffoldInto(config, targetDir, runCommand, deps.beforeInstall)
+  } catch (error) {
+    // a failed generator (e.g. create-vite) leaves nothing behind in a folder this run made
+    if (created && readdirSync(targetDir).length === 0) rmdirSync(targetDir)
+    throw error
+  }
+}
+
+function scaffoldInto(
+  config: ProjectConfig,
+  targetDir: string,
+  runCommand: RunCommand,
+  beforeInstall: BeforeInstall | undefined
+): {
+  written: string[]
+  deps: Record<TargetKey, Record<string, string>>
+  dependencyChanges: DependencyChange[]
+} {
   const layout = layoutOf(config.stack)
   const starter = getStarter(config.starter)
   if (starter === undefined) throw new Error(`unknown starter: ${config.starter}`)
-
-  ensureEmpty(targetDir)
-  mkdirSync(targetDir, { recursive: true })
   if (starter.kind === 'repository') {
     const source = scaffoldRepositoryStarter(starter, targetDir, runCommand)
     const manifest = manifestFromConfig(config, source)
     writeProjectManifest(targetDir, manifest)
-    installProject(config, targetDir, runCommand)
+    installProject(config, targetDir, runCommand, () =>
+      beforeInstall?.({ pulled: [], dependencyChanges: [] })
+    )
     return {
       written: [MANIFEST_FILE],
       deps: { root: {}, client: {}, server: {} },
@@ -138,6 +191,7 @@ export function scaffoldNewProject(
   }
 
   scaffoldFrameworks(config, targetDir, runCommand)
+  setPageTitle(config, targetDir)
   const rootRunner =
     layout === 'monorepo' ? writeRootRunner(config.name, targetDir, config.packageManager) : []
 
@@ -145,8 +199,12 @@ export function scaffoldNewProject(
   const placement = planPlacement(config, caps)
   const util = writeFiles(placement.utilFiles, targetDir, { force: false })
   const glue = writeFiles(placement.glueFiles, targetDir, { force: true })
+  // README.md replaces create-vite's stock one in a frontend-only project (the client is the root).
   const agents = writeFiles(
-    [{ path: 'AGENTS.md', content: renderAgentsMd(config, caps) }],
+    [
+      { path: 'AGENTS.md', content: renderAgentsMd(config, caps) },
+      { path: 'README.md', content: renderReadme(config, caps) }
+    ],
     targetDir,
     { force: true }
   )
@@ -165,7 +223,9 @@ export function scaffoldNewProject(
   })
   written.push(MANIFEST_FILE)
   const dependencyChanges = applyCapabilityDeps(targetDir, config, placement.deps)
-  installProject(config, targetDir, runCommand)
+  installProject(config, targetDir, runCommand, () =>
+    beforeInstall?.({ pulled: config.pulled ?? [], dependencyChanges })
+  )
 
   return { written, deps: placement.deps, dependencyChanges }
 }
