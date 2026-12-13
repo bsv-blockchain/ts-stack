@@ -1,14 +1,8 @@
+import { operatorServiceOptions } from '../operatorServices'
 import type { Chain } from '../../out/src'
 import type { ProvenTxReqStatus } from '../../out/src/sdk/types.js'
 import { OperatorCommand, OperatorEvidence } from '../contracts'
-import {
-  booleanOption,
-  environmentName,
-  optionInteger,
-  optionString,
-  parseChain,
-  requiredEnvironment
-} from '../safety'
+import { booleanOption, environmentName, optionInteger, optionString, parseChain, requiredEnvironment } from '../safety'
 
 type ReviewStatus = 'doubleSpend' | 'invalid'
 type WalletModule = typeof import('../../out/src/index.js')
@@ -140,7 +134,6 @@ export const walletReviewProofRequestsCommand: OperatorCommand = {
     const startedAt = new Date().toISOString()
     const chain = plan.parameters.chain as Chain
     const databaseEnvironment = plan.parameters.databaseEnvironment as string
-    const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
     const status = plan.parameters.status as ReviewStatus
     const initialOffset = plan.parameters.offset as number
     const pageSize = plan.parameters.pageSize as number
@@ -152,9 +145,7 @@ export const walletReviewProofRequestsCommand: OperatorCommand = {
       chain,
       knex: Setup.createMySQLKnex(requiredEnvironment(databaseEnvironment))
     })
-    const servicesOptions = Services.createDefaultOptions(chain)
-    servicesOptions.whatsOnChainApiKey = process.env[whatsonchainApiKeyEnvironment]
-    const services = new Services(servicesOptions)
+    const services = new Services(await operatorServiceOptions(chain, _options, plan))
     storage.setServices(services)
 
     let review: Awaited<ReturnType<typeof findUnfailCandidates>>

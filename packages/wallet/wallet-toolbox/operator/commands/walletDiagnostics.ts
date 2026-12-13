@@ -1,3 +1,4 @@
+import { inspectOutpoints, operatorServiceOptions } from '../operatorServices'
 import path from 'node:path'
 
 import type { Chain } from '../../out/src'
@@ -111,38 +112,18 @@ async function inputUtxoReport(
   if (transaction.inputs.length > maxRecords) {
     throw new Error(`Transaction has ${transaction.inputs.length} inputs, exceeding --max-records ${maxRecords}`)
   }
-  const sourceTransactions = new Map<string, InstanceType<SdkModule['Transaction']>>()
-  for (const input of transaction.inputs) {
-    if (input.sourceTXID === undefined) {
-      throw new Error('Transaction input is missing its source transaction ID')
-    }
-    if (sourceTransactions.has(input.sourceTXID)) continue
-    const source = await services.getRawTx(input.sourceTXID)
-    if (source.rawTx === undefined) {
-      throw new Error(`Source transaction ${input.sourceTXID} was not available`)
-    }
-    sourceTransactions.set(input.sourceTXID, sdk.Transaction.fromBinary(source.rawTx))
-  }
-  const results = []
-  for (const input of transaction.inputs) {
-    const sourceTxid = input.sourceTXID as string
-    const output = sourceTransactions.get(sourceTxid)?.outputs[input.sourceOutputIndex]
-    if (output === undefined) {
-      throw new Error(`Source output ${sourceTxid}.${input.sourceOutputIndex} was not available`)
-    }
-    const outpoint = `${sourceTxid}.${input.sourceOutputIndex}`
-    const status = await services.getUtxoStatus(
-      services.hashOutputScript(output.lockingScript.toHex()),
-      undefined,
-      outpoint
-    )
-    results.push({
-      outpoint,
-      isUtxo: status.isUtxo === true,
-      status: status.status,
-      provider: status.name
-    })
-  }
+  const points = transaction.inputs.map(input => {
+    if (input.sourceTXID === undefined) throw new Error('Transaction input is missing its source transaction ID')
+    return { txid: input.sourceTXID, vout: input.sourceOutputIndex }
+  })
+  const results = (await inspectOutpoints(services, points)).map(row => ({
+    outpoint: `${row.txid}.${row.vout}`,
+    isUtxo: row.status === 'unknown' ? null : row.status === 'unspent',
+    status: row.status,
+    provider: row.source,
+    ...(row.status === 'spent' ? { spender: row.spender, vin: row.vin } : {}),
+    ...(row.status === 'unknown' && row.observation ? { observation: row.observation } : {})
+  }))
   return { transactionId: transaction.id('hex'), inputs: results }
 }
 
@@ -317,16 +298,13 @@ export const walletDiagnosticsCommand: OperatorCommand = {
     const startedAt = new Date().toISOString()
     const chain = plan.parameters.chain as Chain
     const databaseEnvironment = plan.parameters.databaseEnvironment as string
-    const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
     const report = plan.parameters.report as Report
     const userId = plan.parameters.userId as number
     const txids = plan.parameters.txids === '' ? [] : parseTxids(plan.parameters.txids as string)
     const rawTransactionFile = plan.parameters.rawTransactionFile as string
     const maxRecords = plan.parameters.maxRecords as number
 
-    const servicesOptions = Services.createDefaultOptions(chain)
-    servicesOptions.whatsOnChainApiKey = process.env[whatsonchainApiKeyEnvironment]
-    const services = new Services(servicesOptions)
+    const services = new Services(await operatorServiceOptions(chain, _options, plan))
     let reportData: unknown
 
     if (report === 'input-utxos') {

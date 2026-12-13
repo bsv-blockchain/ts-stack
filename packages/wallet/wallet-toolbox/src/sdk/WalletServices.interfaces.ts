@@ -1,5 +1,6 @@
 import type { WalletInterface } from '@bsv/sdk'
 import type { OutpointPaymentLimits, PaidOutpointSource } from '../services/providers/paidOutpoints'
+import type { RetainedOutpointEvidence } from '../services/outpointEvidence'
 import type { KnownOutpoint, OutpointProvider, OutpointStatus } from '../services/outpointStatus'
 import {
   Beef,
@@ -39,9 +40,14 @@ export interface WalletServices {
   readonly hasOutpointProvider?: boolean
   /**
    * Resolve a bounded batch of exact outpoints using configured sources and canonical proofs.
+   * Supply `retained` to check local funding or spender evidence before downloading a copy.
    * After the optional `signal` aborts, an implementation starts no further source request or payment.
    */
-  getOutpointStatuses?: (points: readonly KnownOutpoint[], signal?: AbortSignal) => Promise<OutpointStatus[]>
+  getOutpointStatuses?: (
+    points: readonly KnownOutpoint[],
+    signal?: AbortSignal,
+    retained?: RetainedOutpointEvidence
+  ) => Promise<OutpointStatus[]>
 
   /**
    * The chain being serviced.

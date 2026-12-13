@@ -259,6 +259,9 @@ export class BASMRemote {
       contentType !== null &&
       contentType !== undefined &&
       contentType.includes('/') &&
+      // The Go BRC-136 server can label its JSON bytes as octet-stream.
+      // Apply the same bounded decoder and method-specific validation below.
+      contentType.toLowerCase() !== 'application/octet-stream' &&
       !/^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(contentType)
     ) {
       void response.body?.cancel().catch(() => {})

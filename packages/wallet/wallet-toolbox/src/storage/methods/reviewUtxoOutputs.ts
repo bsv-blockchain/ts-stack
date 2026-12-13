@@ -1,3 +1,4 @@
+import { retainedOutpointLookup } from './retainedOutpointLookup'
 import { outpointServicesForUser } from '../../services/providers/paidOutpoints'
 import { awaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite, StorageWriterAdmission } from '../StorageActiveWrite'
@@ -226,12 +227,11 @@ function classifyCandidates(
   return awaitFromSync(() => {
     const services = outpointServicesForUser(storage.getServices(), identity)
     const candidates = outputs.filter(output => output.basketId != null)
-    if (services.getOutpointStatuses != null)
-      return classifyKnownOutputs(
-        services.getOutpointStatuses.bind(services),
-        candidates,
-        UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS
-      ).then(statuses => candidates.map((output, index) => ({ output, status: statuses[index] })))
+    const lookup = retainedOutpointLookup(storage, services)
+    if (lookup)
+      return classifyKnownOutputs(lookup, candidates, UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS).then(statuses =>
+        candidates.map((output, index) => ({ output, status: statuses[index] }))
+      )
     return classifyByScriptLookup(storage, services, candidates)
   })
 }

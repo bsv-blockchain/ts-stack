@@ -51,7 +51,13 @@ import { trace, SpanStatusCode } from '@opentelemetry/api'
 import packageJson from '../package.json' with { type: 'json' }
 import { log } from './logger.js'
 import { createOverlayLifecycle, type OverlayLifecycle } from './lifecycle.js'
-import { readBooleanEnv, readMandalaRuntimeConfiguration } from './securityConfig.js'
+import {
+  readBooleanEnv,
+  readMandalaRuntimeConfiguration,
+  readPropagationConfig,
+  configureProofRecovery,
+  type ProofRecoveryHost
+} from './securityConfig.js'
 import { readDiscoveryRuntimeConfiguration } from './discoveryConfig.js'
 config()
 
@@ -101,21 +107,6 @@ const networkEnv = (): 'main' | 'test' | 'ttn' => {
   return network
 }
 
-const requirePropagationProvider = (
-  network: 'main' | 'test' | 'ttn',
-  arcApiKey: string | undefined,
-  arcadeUrl: string | undefined
-): void => {
-  if (network === 'ttn' && arcadeUrl === undefined) {
-    throw new TypeError('TTN requires ARCADE_URL; ARC is not a TerraTestNet broadcaster')
-  }
-  if (arcApiKey === undefined && arcadeUrl === undefined) {
-    throw new TypeError(
-      'Configure at least one transaction propagation provider: ARC_API_KEY or ARCADE_URL'
-    )
-  }
-}
-
 const overlayLogArgs = (args: unknown[]): { message: string; fields: Record<string, unknown> } => {
   const [first, ...rest] = args
   if (typeof first === 'string') {
@@ -157,26 +148,6 @@ const overlayLogger = {
   }
 }
 
-type OverlayProviderConfigMethods = OverlayExpress & {
-  configureArcade?: (
-    url: string,
-    config?: {
-      apiKey?: string
-      deploymentId?: string
-      chaintracksApiPrefix?: string
-    }
-  ) => void
-  configureChaintracks?: (
-    url: string,
-    config?: {
-      apiPrefix?: string
-      reorgStream?: boolean
-      scanDepth?: number
-    }
-  ) => void
-  configureUnprovenMaintenance?: (config: { intervalMs?: number; thresholdBlocks?: number }) => void
-}
-
 const configureUMPServices = (server: OverlayExpress): void => {
   const MongoUMPIdentityStore = (
     overlayTopics as unknown as {
@@ -212,12 +183,11 @@ const main = async () => {
   const SERVER_PRIVATE_KEY = requireEnv('SERVER_PRIVATE_KEY')
   const HOSTING_URL = requireEnv('HOSTING_URL')
   const WALLET_STORAGE_URL = requireEnv('WALLET_STORAGE_URL')
-  const ARC_API_KEY = optionalEnv('ARC_API_KEY')
   const ARC_CALLBACK_TOKEN = optionalSecretEnv('ARC_CALLBACK_TOKEN', 32)
-  const configuredArcadeUrl = optionalEnv('ARCADE_URL')
+  if (!ARC_CALLBACK_TOKEN)
+    throw new TypeError('Missing required environment variable: ARC_CALLBACK_TOKEN')
   const ARCADE_API_KEY = optionalEnv('ARCADE_API_KEY')
   const ARCADE_DEPLOYMENT_ID = optionalEnv('ARCADE_DEPLOYMENT_ID')
-  const CHAINTRACKS_URL = optionalEnv('CHAINTRACKS_URL')
   const CHAINTRACKS_API_PREFIX = optionalEnv('CHAINTRACKS_API_PREFIX') ?? '/chaintracks/v2'
   const KNEX_URL = requireEnv('KNEX_URL')
   const MONGO_URL = requireEnv('MONGO_URL')
@@ -225,10 +195,18 @@ const main = async () => {
   const mandalaConfig = readMandalaRuntimeConfiguration(process.env, SERVER_PRIVATE_KEY)
 
   const NETWORK = networkEnv()
-  const ARCADE_URL =
-    configuredArcadeUrl ??
-    (NETWORK === 'ttn' ? 'https://arcade-v2-ttn-us-1.bsvblockchain.tech' : undefined)
-  requirePropagationProvider(NETWORK, ARC_API_KEY, ARCADE_URL)
+  const {
+    arcadeUrl: ARCADE_URL,
+    chaintracksUrl,
+    arcApiKey: ARC_API_KEY
+  } = readPropagationConfig(process.env, NETWORK)
+  if (
+    ARC_CALLBACK_TOKEN === ADMIN_TOKEN ||
+    ARC_CALLBACK_TOKEN === ARCADE_API_KEY ||
+    ARC_CALLBACK_TOKEN === optionalEnv('ARC_API_KEY')
+  ) {
+    throw new TypeError('ARC_CALLBACK_TOKEN must be independent of admin and provider credentials')
+  }
 
   // We'll make a new server for our overlay node.
   const server = new OverlayExpress(
@@ -245,7 +223,6 @@ const main = async () => {
     ADMIN_TOKEN
   )
   overlayLifecycle = createOverlayLifecycle(server)
-  const providerServer = server as OverlayProviderConfigMethods
   server.configureLogger(overlayLogger as unknown as typeof console)
 
   const discovery = readDiscoveryRuntimeConfiguration(process.env, NETWORK, HOSTING_URL)
@@ -265,20 +242,12 @@ const main = async () => {
     throwOnBroadcastFailure: boolEnv('THROW_ON_BROADCAST_FAIL', true)
   })
 
-  // Runtime support is supplied by the package releases produced from this change.
-  server.configureNetwork(NETWORK as 'main' | 'test')
+  server.configureNetwork(NETWORK)
 
-  if (ARC_CALLBACK_TOKEN !== undefined) {
-    server.configureArcCallbackToken(ARC_CALLBACK_TOKEN)
-  }
+  server.configureArcCallbackToken(ARC_CALLBACK_TOKEN)
 
   if (ARCADE_URL !== undefined) {
-    if (typeof providerServer.configureArcade !== 'function') {
-      throw new TypeError(
-        'ARCADE_URL requires an @bsv/overlay-express version with configureArcade support'
-      )
-    }
-    providerServer.configureArcade(ARCADE_URL, {
+    server.configureArcade(ARCADE_URL, {
       apiKey: ARCADE_API_KEY,
       deploymentId: ARCADE_DEPLOYMENT_ID,
       chaintracksApiPrefix: CHAINTRACKS_API_PREFIX
@@ -289,54 +258,41 @@ const main = async () => {
     server.configureArcApiKey(ARC_API_KEY)
   }
 
-  const chaintracksUrl =
-    CHAINTRACKS_URL ??
-    (boolEnv('USE_ARCADE_CHAINTRACKS', ARCADE_URL !== undefined) ? ARCADE_URL : undefined)
-  if (chaintracksUrl !== undefined) {
-    if (typeof providerServer.configureChaintracks !== 'function') {
-      throw new TypeError(
-        'CHAINTRACKS_URL/USE_ARCADE_CHAINTRACKS requires an @bsv/overlay-express version with configureChaintracks support'
-      )
-    }
-    providerServer.configureChaintracks(chaintracksUrl, {
-      apiPrefix: CHAINTRACKS_API_PREFIX,
-      reorgStream: boolEnv('BASM_REORG_STREAM_ENABLED', true),
-      scanDepth: numberEnv('BASM_REORG_SCAN_DEPTH')
-    })
-  }
-
-  server.configureEnableBASMSync(boolEnv('BASM_ENABLED', false))
-  const basmBlockPollIntervalMs = numberEnv('BASM_BLOCK_POLL_INTERVAL_MS')
-  if (basmBlockPollIntervalMs !== undefined) {
-    server.configureBASMBlockPollInterval(basmBlockPollIntervalMs)
-  }
-  const unprovenMaintenanceIntervalMs = numberEnv('UNPROVEN_MAINTENANCE_INTERVAL_MS') ?? 0
-  const unprovenEvictionBlocks = numberEnv('UNPROVEN_EVICTION_BLOCKS')
-  if (unprovenMaintenanceIntervalMs > 0 || unprovenEvictionBlocks !== undefined) {
-    if (typeof providerServer.configureUnprovenMaintenance !== 'function') {
-      throw new TypeError(
-        'Unproven maintenance configuration requires an @bsv/overlay-express version with configureUnprovenMaintenance support'
-      )
-    }
-    providerServer.configureUnprovenMaintenance({
-      intervalMs: unprovenMaintenanceIntervalMs,
-      thresholdBlocks: unprovenEvictionBlocks
-    })
-  }
+  const reorgStream = boolEnv('BASM_REORG_STREAM_ENABLED', true)
+  const basmEnabled = boolEnv('BASM_ENABLED', false)
+  const basmBlockPollIntervalMs = numberEnv('BASM_BLOCK_POLL_INTERVAL_MS') ?? 600_000
+  server.configureChaintracks(chaintracksUrl, {
+    apiPrefix: CHAINTRACKS_API_PREFIX,
+    reorgStream,
+    scanDepth: numberEnv('BASM_REORG_SCAN_DEPTH') ?? 144
+  })
+  server.configureEnableBASMSync(basmEnabled)
+  server.configureBASMBlockPollInterval(basmBlockPollIntervalMs)
+  const unprovenEvictionBlocks = numberEnv('UNPROVEN_EVICTION_BLOCKS') ?? 144
+  server.configureUnprovenEviction({ thresholdBlocks: unprovenEvictionBlocks })
+  const fallbackUrl = optionalEnv('OVERLAY_PROOF_FALLBACK_URL')
+  const unprovenMaintenanceIntervalMs = configureProofRecovery(
+    server as OverlayExpress & ProofRecoveryHost,
+    ARCADE_URL !== undefined,
+    numberEnv('UNPROVEN_MAINTENANCE_INTERVAL_MS'),
+    fallbackUrl,
+    overlayLogger.warn
+  )
 
   server.configureHealth({
     contextProvider: () => ({
       providers: {
         arc: ARC_API_KEY !== undefined,
         arcade: ARCADE_URL !== undefined,
-        chaintracks: chaintracksUrl !== undefined
+        chaintracks: true,
+        proofFallback: fallbackUrl !== undefined
       },
       broadcast: {
         throwOnBroadcastFailure: boolEnv('THROW_ON_BROADCAST_FAIL', true)
       },
       basm: {
-        enabled: boolEnv('BASM_ENABLED', false),
-        reorgStreamEnabled: boolEnv('BASM_REORG_STREAM_ENABLED', true),
+        enabled: basmEnabled,
+        reorgStreamEnabled: reorgStream && (basmEnabled || unprovenMaintenanceIntervalMs > 0),
         blockPollIntervalMs: basmBlockPollIntervalMs,
         unprovenMaintenanceIntervalMs,
         unprovenEvictionBlocks

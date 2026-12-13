@@ -1,3 +1,4 @@
+import { retainedOutpointLookup } from './retainedOutpointLookup'
 import { awaitFromSync, awaitVoidFromSync, promiseFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite, StorageWriterAdmission } from '../StorageActiveWrite'
 import { StorageReqWrite } from '../StorageReqWrite'
@@ -797,8 +798,9 @@ async function requestRevocation(
 async function reclaimAnchorIsUnspent(storage: StorageProvider, anchor: TableOutput): Promise<boolean | undefined> {
   try {
     const services = storage.getServices()
-    if (services.getOutpointStatuses != null) {
-      const [status] = await classifyKnownOutputs(services.getOutpointStatuses.bind(services), [anchor])
+    const lookup = retainedOutpointLookup(storage, services)
+    if (lookup) {
+      const [status] = await classifyKnownOutputs(lookup, [anchor])
       if (status.verdict === 'unknown') return undefined
       return status.verdict === 'unspent'
     }

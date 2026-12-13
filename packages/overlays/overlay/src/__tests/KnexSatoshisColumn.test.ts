@@ -1,4 +1,8 @@
 import { knex as createKnex, type Knex } from 'knex'
+import {
+  up as addProofIndexes,
+  down as dropProofIndexes
+} from '../storage/knex/migrations/2026-12-12-001-proof-recovery-indexes.js'
 import allMigrations from '../storage/knex/all-migrations.js'
 import { down, up } from '../storage/knex/migrations/2026-11-22-001-widen-satoshis-column.js'
 
@@ -21,6 +25,7 @@ function recordingKnex(
     }),
     {
       client: dialect.client,
+      raw: async (statement: string) => sql.push(statement),
       schema: {
         hasColumn: async (table: string, column: string) =>
           hasColumn && table === 'outputs' && column === 'satoshis',
@@ -39,8 +44,11 @@ function recordingKnex(
 }
 
 describe('outputs.satoshis column width migration', () => {
-  it('is registered as the newest Knex migration', () => {
-    expect(allMigrations[allMigrations.length - 1]).toEqual({ up, down })
+  it('is registered immediately before the new proof recovery indexes', () => {
+    expect(allMigrations.slice(-2)).toEqual([
+      { up, down },
+      { up: addProofIndexes, down: dropProofIndexes }
+    ])
   })
 
   it.each(['mysql', 'mysql2'])(
@@ -96,4 +104,23 @@ describe('outputs.satoshis column width migration', () => {
     await down(knex)
     expect(sql).toEqual([])
   })
+})
+
+describe('cross-topic proof recovery indexes', () => {
+  it.each(['mysql', 'mysql2', 'pg', 'sqlite3', 'better-sqlite3'])(
+    'reverses only its indexes on %s',
+    async client => {
+      const { knex, sql } = recordingKnex(client)
+      await addProofIndexes(knex)
+      const added = sql.splice(0)
+      await dropProofIndexes(knex)
+      expect(added).toHaveLength(client.startsWith('mysql') ? 1 : 3)
+      expect(sql).toHaveLength(added.length)
+      for (const key of ['page', 'height', 'block']) {
+        expect(added.join(' ')).toContain('idx_applied_proof_' + key)
+        expect(sql.join(' ')).toContain('idx_applied_proof_' + key)
+      }
+      expect(sql.join(' ')).not.toMatch(/drop (table|column)|delete from/i)
+    }
+  )
 })

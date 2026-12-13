@@ -148,13 +148,19 @@ proof-request pipeline. Both changes are read back and verified. An optional
 execution requires `--allow-production`, and all execution requires
 `--apply --confirm wallet-reconcile-stuck`.
 
+### Chain evidence for operator work
+
+Set `WALLET_STORAGE_OUTPOINT_CONNECTIONS` to the same ordered JSON configuration used by the Wallet Storage service on this network. Use a separate operator entitlement for unattended checks. Keep bearer credentials in the environment and out of commands and reports. Use an anchored operator to confirm unspent outputs. Bulk coverage can only identify candidate spenders.
+
+Inherited explorer keys alone do not activate the deprecated compatibility readers. Existing integrations that still need legacy access must explicitly supply the corresponding `--whatsonchain-api-key-env`, `--taal-api-key-env` or `--bitails-api-key-env` option on commands that support it. Exact-outpoint diagnostics and custom output restoration never scan scripts.
+
 ### Read-only wallet diagnostics
 
 `wallet-diagnostics` replaces hard-coded forensic Jest cases with four bounded
 reports: `recent-transactions`, `merged-beef`, `downstream-spends`, and
 `input-utxos`. Each report accepts only its required selector (`--user-id`,
 `--txids`, or `--raw-transaction-file`) and rejects ambiguous combinations.
-The result is structured evidence rather than assertion-free console output.
+For `input-utxos`, `status` is `spent`, `unspent` or `unknown`. A confirmed spend includes `spender` and `vin`. Unknown state has `isUtxo: null` and may include a pending or conflicting observation.
 
 ### Proven-transaction proof repair
 
@@ -169,7 +175,7 @@ record.
 `wallet-review-custom-outputs` scans completed custom outputs marked
 unspendable using stable output-ID pagination. It checks their current UTXO
 status and remains read-only unless `--restore` is supplied. Restored rows are
-read back and verified individually.
+read back and verified individually. Unknown, spent and changed rows have separate counters. Restoration rechecks ownership, completion, reservation and observation freshness under a database lock.
 
 ### BRC-29 export recovery
 

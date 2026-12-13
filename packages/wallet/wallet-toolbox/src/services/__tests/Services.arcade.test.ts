@@ -124,9 +124,8 @@ describe('Services Arcade wiring', () => {
     // Arcade is also a getMerklePath provider (proof acquisition), ahead of WhatsOnChain.
     expect(services.getMerklePathServices.services[0].name).toBe('Arcade')
     expect(services.getMerklePathServices.services.some(s => s.name === 'WhatsOnChain')).toBe(true)
-    // Existing explorer status remains first; Arcade is the independent
-    // fallback and is the only status provider on explorer-free networks.
-    expect(services.getStatusForTxidsServices.services.map(s => s.name)).toEqual(['WhatsOnChain', 'Arcade'])
+    // Even an explicitly enabled legacy explorer is only a fallback.
+    expect(services.getStatusForTxidsServices.services.map(s => s.name)).toEqual(['Arcade', 'WhatsOnChain'])
   })
 
   test('isUtxo rejects an inconclusive provider result instead of treating it as spent', async () => {
@@ -234,4 +233,22 @@ describe('Services Arcade wiring', () => {
       results: [{ txid: TARGET_TXID, status: 'mined', depth: 1 }]
     })
   })
+})
+
+test('tracked results stay with Broadcaster across requests even with a legacy key', async () => {
+  const options = createDefaultWalletServicesOptions('test')
+  options.legacyExplorers = { whatsOnChain: true }
+  const services = new Services(options)
+  const [primary, fallback] = services.getStatusForTxidsServices.services
+  primary.service = jest.fn(async txids => ({
+    name: 'Arcade',
+    status: 'success' as const,
+    results: txids.map(txid => ({ txid, status: 'known' as const, depth: 0 }))
+  }))
+  fallback.service = jest.fn()
+  for (const txid of [LOSER_TXID, TARGET_TXID]) {
+    expect((await services.getStatusForTxids([txid])).results[0].status).toBe('known')
+  }
+  expect(primary.service).toHaveBeenCalledTimes(2)
+  expect(fallback.service).not.toHaveBeenCalled()
 })

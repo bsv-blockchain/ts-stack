@@ -28,6 +28,11 @@ const suites = [
   [
     'packages/wallet/wallet-toolbox',
     [
+      'operator/commands/operatorBehavior.test.ts',
+      'operator/commands/operatorExecution.test.ts',
+      'src/monitor/tasks/__tests__/TaskReviewConfirmedSpends.test.ts',
+      'src/monitor/tasks/__tests/TaskArcSSE.test.ts',
+      'src/services/chaintracker/chaintracks/Ingest/__tests/LiveIngestorChaintracksSSE.test.ts',
       'src/monitor/tasks/__tests/TaskReviewProvenTxs.storage.test.ts',
       'src/services/__tests/Services.arcade.test.ts',
       'src/services/__tests/Services.chaintracksNetworks.test.ts',
@@ -45,8 +50,26 @@ const suites = [
     'packages/overlays/topics',
     ['src/btms/__tests/BTMSTopicManager.test.ts', 'src/btms/__tests/BTMSLookupService.test.ts']
   ],
+  [
+    'packages/overlays/overlay',
+    [
+      'src/__tests/Engine.test.ts',
+      'src/__tests/BASMTipReconciliation.test.ts',
+      'src/__tests/BASMReconciliation.test.ts',
+      'src/__tests/KnexStorage.security.test.ts'
+    ]
+  ],
   ['packages/overlays/overlay-express', ['src/__tests__/OverlayExpress.test.ts']]
 ]
+
+function run(label, cwd, args) {
+  const result = spawnSync(process.execPath, args, { cwd, env, stdio: 'inherit' })
+  if (result.error) throw result.error
+  const attempts = readFileSync(log, 'utf8').trim()
+  if (attempts)
+    throw new Error(label + ' attempted legacy access to ' + attempts.replaceAll('\n', ', '))
+  if (result.status !== 0) throw new Error(label + ' qualification failed')
+}
 
 try {
   const controls = [
@@ -70,34 +93,36 @@ try {
     throw new Error('Outbound fetch, HTTP or DNS controls failed')
   }
   writeFileSync(log, '')
+  run('provider recovery', root, ['e2e/explorer-migration/provider-recovery.mjs'])
+  run('reference service configuration', root, [
+    '--test',
+    'scripts/container-runtime-contract.test.mjs',
+    'scripts/wallet-storage-outpoint-config.test.mjs'
+  ])
   for (const [project, paths] of suites) {
     const cwd = join(root, project)
     const usesVmModules = [
       'packages/messaging/message-box-client',
       'packages/overlays/topics',
+      'packages/overlays/overlay',
       'packages/overlays/overlay-express'
     ].includes(project)
-    const result = spawnSync(
-      process.execPath,
-      [
-        ...(usesVmModules ? ['--experimental-vm-modules'] : []),
-        join(cwd, 'node_modules/jest/bin/jest.js'),
-        '--runInBand',
-        '--watchman=false',
-        '--runTestsByPath',
-        ...paths
-      ],
-      {
-        cwd,
-        env,
-        stdio: 'inherit'
-      }
-    )
-    if (result.error) throw result.error
-    const attempts = readFileSync(log, 'utf8').trim()
-    if (attempts)
-      throw new Error(project + ' attempted legacy access to ' + attempts.replaceAll('\n', ', '))
-    if (result.status !== 0) throw new Error(project + ' qualification failed')
+    run(project, cwd, [
+      ...(usesVmModules ? ['--experimental-vm-modules'] : []),
+      join(cwd, 'node_modules/jest/bin/jest.js'),
+      '--runInBand',
+      '--watchman=false',
+      '--runTestsByPath',
+      ...paths
+    ])
+  }
+  if (process.argv[2]) {
+    run('standalone MySQL Wallet Storage', root, [
+      'e2e/explorer-migration/mysql-proof-recovery.mjs',
+      process.argv[2]
+    ])
+  } else {
+    console.log('Standalone MySQL qualification requires the built service directory argument.')
   }
   console.log('All selected reference scenarios passed with zero attempted legacy requests.')
 } finally {

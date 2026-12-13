@@ -295,6 +295,7 @@ interface BASMCapableEngine extends Engine {
     thresholdBlocks?: number
   }) => Promise<any>
   refreshUnprovenTransactionProofs: (options: {
+    scheduled?: boolean
     topic?: string
     thresholdBlocks?: number
     proofProvider: (
@@ -562,11 +563,14 @@ export default class OverlayExpress {
   // Handle for the BASM block-poll timer so it can be stopped.
   private basmBlockPollTimer?: ReturnType<typeof setInterval>
 
-  // How often (ms) to refresh proofs for old unproven rows and then evict rows
-  // that still have no proof. Set to 0 to disable background maintenance.
+  // How often (ms) to retry unproven rows. Zero disables background maintenance.
   unprovenMaintenanceIntervalMs: number = 0
 
   private unprovenMaintenanceTimer?: ReturnType<typeof setInterval>
+  private proofRecoveryEnabled = false
+  private proofFallback?: ArcadeProvider
+  private proofRefresh?: Promise<void>
+  private anchorReview?: Promise<void>
 
   // Optional go-chaintracks (Arcade) reorg SSE URL (e.g. `<base>/v2/reorg/stream`).
   // When set, reorgs are reconciled in real time; the block poll also runs a
@@ -1306,8 +1310,11 @@ export default class OverlayExpress {
         merkleRoot: header.merkleRoot
       }
     })
+    if (config.scanDepth !== undefined) this.reorgScanDepth = config.scanDepth
     if (config.reorgStream !== false) {
       this.configureReorgStream(client.reorgStreamUrl(), config.scanDepth, config.allowPrivateHosts)
+    } else {
+      this.reorgStreamUrl = undefined
     }
     this.logger.log(chalk.blue('go-chaintracks provider has been configured.'))
   }
@@ -1379,9 +1386,20 @@ export default class OverlayExpress {
   }
 
   /**
-   * Configures periodic unproven maintenance. Each run first tries configured
-   * proof providers, then evicts rows that are still unproven past the threshold.
+   * Follow local proof anchors independently of peer sync and retry missed
+   * callbacks after one block. The fallback receives only a txid and no
+   * primary provider credentials, callback or deployment configuration.
    */
+  configureProofRecovery(config: { intervalMs: number; fallbackUrl?: string }): void {
+    assertConfigurationObject(config, 'Proof recovery configuration')
+    assertIntegerOption(config.intervalMs, 'Proof recovery intervalMs', 0, 0x7fffffff)
+    const fallback = config.fallbackUrl === undefined ? undefined : new ArcadeProvider(config.fallbackUrl)
+    this.unprovenMaintenanceIntervalMs = config.intervalMs
+    this.proofRecoveryEnabled = config.intervalMs > 0
+    this.proofFallback = fallback
+  }
+
+  /** Retry proofs at the configured age. Only explicit eviction can remove aged rows. */
   configureUnprovenMaintenance(config: { intervalMs?: number; thresholdBlocks?: number }): void {
     if (config.intervalMs !== undefined) {
       if (
@@ -1828,8 +1846,10 @@ export default class OverlayExpress {
     return this.arcadeProvider
   }
 
-  private async fetchArcadeProof(txid: string): Promise<ArcadeMerkleProof | undefined> {
-    const provider = this.ensureArcadeProvider()
+  private async fetchArcadeProof(
+    txid: string,
+    provider: ArcadeProvider | undefined
+  ): Promise<ArcadeMerkleProof | undefined> {
     if (provider === undefined) return undefined
     const proof = await provider.fetchMerkleProof(txid)
     if (proof === undefined) return undefined
@@ -1856,12 +1876,16 @@ export default class OverlayExpress {
   private async fetchConfiguredMerkleProof(
     txid: string
   ): Promise<{ merklePath: MerklePath; blockHeight?: number } | undefined> {
-    const proof = await this.fetchArcadeProof(txid)
-    if (proof === undefined) return undefined
-    return {
-      merklePath: proof.merklePath,
-      blockHeight: proof.blockHeight
+    try {
+      const proof = await this.fetchArcadeProof(txid, this.ensureArcadeProvider())
+      if (proof !== undefined) return { merklePath: proof.merklePath, blockHeight: proof.blockHeight }
+    } catch (error) {
+      if (!this.proofFallback) throw error
+      this.logger.warn({ operation: 'overlay.unproven_maintenance', outcome: 'retry_with_fallback' })
     }
+    if (!this.proofFallback || this.closePromise) return undefined
+    const fallback = await this.fetchArcadeProof(txid, this.proofFallback)
+    return fallback && { merklePath: fallback.merklePath, blockHeight: fallback.blockHeight }
   }
 
   /** Build the BASM block header resolver. */
@@ -3850,7 +3874,7 @@ export default class OverlayExpress {
     )
 
     /**
-     * Admin route to refresh proofs first, then evict rows that remain unproven.
+     * Retry proofs while preserving unresolved admissions and the historical report format.
      */
     registerJsonRoute(
       '/admin/maintainUnproven',
@@ -3999,7 +4023,7 @@ export default class OverlayExpress {
             })
           })
 
-    await closeServer
+    await Promise.all([closeServer, this.proofRefresh, this.anchorReview])
     await Promise.all([
       this.knex?.destroy() ?? Promise.resolve(),
       this.mongoClient?.close() ?? Promise.resolve()
@@ -4057,38 +4081,37 @@ export default class OverlayExpress {
     }
   }
 
-  /** Attempt a BASM sync at startup when enabled, then begin tip-following. */
+  /** Peer synchronization is optional. Local proof recovery also tracks reorgs. */
   private async runBasmStartupSync(): Promise<void> {
-    if (!(this.enableBASMSync || this.engineConfig.enableBASMSync === true)) {
-      return
+    const syncPeers = this.enableBASMSync || this.engineConfig.enableBASMSync === true
+    if (!syncPeers && !this.proofRecoveryEnabled) return
+    if (syncPeers) {
+      try {
+        this.logger.log(chalk.green('Starting BASM sync...'))
+        const report = await (this.engine as BASMCapableEngine | undefined)?.startBASMSync()
+        this.logger.log(chalk.green('BASM sync complete!'), report)
+      } catch (e) {
+        console.error(chalk.red('Failed to BASM sync'), e)
+      }
     }
-    try {
-      this.logger.log(chalk.green('Starting BASM sync...'))
-      const report = await (this.engine as BASMCapableEngine | undefined)?.startBASMSync()
-      this.logger.log(chalk.green('BASM sync complete!'), report)
-    } catch (e) {
-      console.error(chalk.red('Failed to BASM sync'), e)
+    await this.reviewAnchors(syncPeers)
+    if (this.closePromise) return
+    if (this.basmBlockPollIntervalMs > 0) {
+      this.basmBlockPollTimer = setInterval(() => {
+        void this.reviewAnchors(syncPeers)
+      }, this.basmBlockPollIntervalMs)
+      this.basmBlockPollTimer.unref?.()
     }
-
-    // Extend each topic's anchor chain to the current tip on startup, then keep
-    // it following the tip so the cumulative TAC advances after each new block.
-    await this.advanceBASMAnchorChains()
-    this.startBASMBlockPolling()
     this.startBASMReorgStream()
   }
 
-  /** Poll for new blocks to advance anchor chains and detect reorgs. */
-  private startBASMBlockPolling(): void {
-    if (this.basmBlockPollIntervalMs <= 0) {
-      return
-    }
-    this.basmBlockPollTimer = setInterval(() => {
-      void this.advanceBASMAnchorChains()
-      // Fallback reorg detection for chain trackers without a reorg stream,
-      // and a safety net even when the SSE adapter is active.
-      void this.revalidateBASMAnchors()
-    }, this.basmBlockPollIntervalMs)
-    this.basmBlockPollTimer.unref?.()
+  private async reviewAnchors(advance: boolean): Promise<void> {
+    if (this.closePromise) return
+    this.anchorReview ??= (async () => {
+      await this.revalidateBASMAnchors()
+      if (advance && !this.closePromise) await this.advanceBASMAnchorChains()
+    })().finally(() => { this.anchorReview = undefined })
+    await this.anchorReview
   }
 
   /** Real-time reorg reconciliation via the go-chaintracks (Arcade) reorg SSE. */
@@ -4134,25 +4157,34 @@ export default class OverlayExpress {
     }
   }
 
+  private async refreshProofPage(): Promise<void> {
+    try {
+      const report = await (this.engine as BASMCapableEngine | undefined)?.refreshUnprovenTransactionProofs({
+        scheduled: true,
+        thresholdBlocks: this.proofRecoveryEnabled
+          ? 1
+          : this.engineConfig.unprovenEvictionBlocks ?? this.unprovenEvictionBlocks,
+        proofProvider: async txid => this.closePromise ? undefined : await this.fetchConfiguredMerkleProof(txid)
+      })
+      this.logger.log({
+        operation: 'overlay.unproven_maintenance',
+        outcome: report?.failedProofs > 0 || report?.missingProofs > 0 ? 'incomplete' : 'ok',
+        refreshed: report?.refreshedTransactions,
+        failed: report?.failedProofs,
+        missing: report?.missingProofs
+      })
+    } catch (error) {
+      this.logger.error({ operation: 'overlay.unproven_maintenance', outcome: 'error', error: serializeErrorForLog(error) })
+    }
+  }
+
   private startUnprovenMaintenance(): void {
     const intervalMs =
       this.engineConfig.unprovenMaintenanceIntervalMs ?? this.unprovenMaintenanceIntervalMs
-    if (intervalMs <= 0) return
+    if (intervalMs <= 0 || this.closePromise) return
     const run = (): void => {
-      void (async () => {
-        try {
-          const report = await (
-            this.engine as BASMCapableEngine | undefined
-          )?.maintainUnprovenTransactions({
-            thresholdBlocks:
-              this.engineConfig.unprovenEvictionBlocks ?? this.unprovenEvictionBlocks,
-            proofProvider: async txid => await this.fetchConfiguredMerkleProof(txid)
-          })
-          this.logger.log(chalk.green('Unproven transaction maintenance complete'), report)
-        } catch (e) {
-          console.error(chalk.red('Failed to maintain unproven transactions'), e)
-        }
-      })()
+      if (this.closePromise || this.proofRefresh) return
+      this.proofRefresh = this.refreshProofPage().finally(() => { this.proofRefresh = undefined })
     }
     run()
     this.unprovenMaintenanceTimer = setInterval(run, intervalMs)

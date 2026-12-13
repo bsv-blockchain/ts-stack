@@ -3,7 +3,8 @@ import OverlayExpress, { type RegisteredRouterFactory } from '../OverlayExpress.
 import Knex from 'knex'
 import { MongoClient } from 'mongodb'
 import { Engine, TopicManager, LookupService, serializeErrorForLog, serializeLogValue } from '@bsv/overlay'
-import { ChainTracker } from '@bsv/sdk'
+import { ChainTracker, type MerklePath } from '@bsv/sdk'
+import { ArcadeProvider } from '../ArcadeProvider.js'
 import * as DiscoveryServices from '@bsv/overlay-discovery-services'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { createOutputLookupRouter } from '../OutputLookupRoutes.js'
@@ -750,6 +751,116 @@ describe('OverlayExpress', () => {
     it('should disable GASP sync', () => {
       overlayExpress.configureEnableGASPSync(false)
       expect(overlayExpress.enableGASPSync).toBe(false)
+    })
+  })
+
+  describe('background proof recovery', () => {
+    it('revalidates without peer sync, coalesces slow refreshes and drains before closing storage', async () => {
+      jest.useFakeTimers()
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const refresh = jest.fn(async (_options: unknown) => {
+        await promise
+        return { missingProofs: 1 }
+      })
+      const revalidate = jest.fn(async (_depth: number) => undefined)
+      const advance = jest.fn()
+      const destroy = jest.fn(async () => undefined)
+      const evict = jest.fn()
+      overlayExpress.engine = {
+        refreshUnprovenTransactionProofs: refresh,
+        revalidateRecentAnchors: revalidate,
+        advanceTopicAnchorChains: advance,
+        maintainUnprovenTransactions: evict,
+        evictUnprovenTransactions: evict
+      } as unknown as Engine
+      overlayExpress.knex = { destroy } as unknown as NonNullable<OverlayExpress['knex']>
+      overlayExpress.configureChaintracks('https://headers.example', {
+        reorgStream: false,
+        scanDepth: 12
+      })
+      overlayExpress.configureBASMBlockPollInterval(1000)
+      overlayExpress.configureProofRecovery({ intervalMs: 1000 })
+      const host = overlayExpress as unknown as {
+        runBasmStartupSync(): Promise<void>
+        startUnprovenMaintenance(): void
+      }
+      try {
+        await host.runBasmStartupSync()
+        host.startUnprovenMaintenance()
+        await jest.advanceTimersByTimeAsync(2000)
+        expect(revalidate).toHaveBeenCalledWith(12)
+        expect(revalidate).toHaveBeenCalledTimes(3)
+        expect(advance).not.toHaveBeenCalled()
+        expect(refresh).toHaveBeenCalledTimes(1)
+        expect(refresh).toHaveBeenCalledWith(
+          expect.objectContaining({ scheduled: true, thresholdBlocks: 1 })
+        )
+        const closing = overlayExpress.close()
+        await jest.advanceTimersByTimeAsync(1000)
+        expect(destroy).not.toHaveBeenCalled()
+        resolve()
+        await closing
+        expect(destroy).toHaveBeenCalledTimes(1)
+        expect(evict).not.toHaveBeenCalled()
+      } finally {
+        resolve()
+        await overlayExpress.close()
+        jest.useRealTimers()
+      }
+    })
+
+    it.each(['unknown', 'offline', 'stale'])(
+      'uses an independent proof reader on %s and rechecks the root',
+      async reason => {
+        const txid = '12'.repeat(32)
+        const merklePath = { blockHeight: 800000 } as MerklePath
+        const recovered = { txid, merklePath, merkleRoot: '22'.repeat(32) }
+        const read = jest.spyOn(ArcadeProvider.prototype, 'fetchMerkleProof')
+        const valid = jest.fn(
+          async (root: string, _height: number) => root === recovered.merkleRoot
+        )
+        overlayExpress.configureChainTracker({
+          currentHeight: async () => 800000,
+          isValidRootForHeight: valid
+        })
+        overlayExpress.configureArcade('https://primary.example', { apiKey: 'primary-only' })
+        overlayExpress.configureProofRecovery({
+          intervalMs: 60000,
+          fallbackUrl: 'https://recovery.example'
+        })
+        if (reason === 'offline') read.mockRejectedValueOnce(new Error('offline'))
+        else
+          read.mockResolvedValueOnce(
+            reason === 'stale' ? { txid, merklePath, merkleRoot: '33'.repeat(32) } : undefined
+          )
+        read.mockResolvedValueOnce(recovered)
+        const host = overlayExpress as unknown as {
+          fetchConfiguredMerkleProof(txid: string): Promise<unknown>
+        }
+        try {
+          await expect(host.fetchConfiguredMerkleProof(txid)).resolves.toEqual({
+            merklePath,
+            blockHeight: 800000
+          })
+          expect(read.mock.calls).toEqual([[txid], [txid]])
+          expect(read.mock.contexts[1]).toMatchObject({ baseUrl: 'https://recovery.example' })
+          expect(read.mock.contexts[1]).not.toMatchObject({ config: { apiKey: 'primary-only' } })
+          expect(valid).toHaveBeenCalledWith(recovered.merkleRoot, 800000)
+          read
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce({ txid, merklePath, merkleRoot: '44'.repeat(32) })
+          await expect(host.fetchConfiguredMerkleProof(txid)).rejects.toThrow('did not match')
+        } finally {
+          read.mockRestore()
+        }
+      }
+    )
+
+    it('rejects malformed recovery intervals and private fallback URLs', () => {
+      expect(() => overlayExpress.configureProofRecovery({ intervalMs: -1 })).toThrow('intervalMs')
+      expect(() =>
+        overlayExpress.configureProofRecovery({ intervalMs: 1000, fallbackUrl: 'http://127.0.0.1' })
+      ).toThrow()
     })
   })
 

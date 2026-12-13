@@ -264,12 +264,10 @@ async function main() {
   const resourceProfile = readResourceProfile('CHAINTRACKS')
   const port = Number.parseInt(process.env.PORT || '3011', 10)
   const cdnPort = port + 1 // CDN runs on next port
-  const whatsonchainApiKey = process.env.WHATSONCHAIN_API_KEY || ''
-
-  // A configured key or an explicit false selects the deprecated main/test ingestor.
-  const legacySetting = process.env.CHAINTRACKS_DISABLE_WHATSONCHAIN
-  const useLegacyHeaders = (chain === 'main' || chain === 'test') &&
-    (legacySetting === 'false' || (legacySetting == null && whatsonchainApiKey !== ''))
+  // Old deployment secrets can outlive their integrations. Never pass one to a disabled ingestor.
+  const useLegacyHeaders =
+    (chain === 'main' || chain === 'test') && process.env.CHAINTRACKS_DISABLE_WHATSONCHAIN === 'false'
+  const whatsonchainApiKey = useLegacyHeaders ? process.env.WHATSONCHAIN_API_KEY || '' : ''
 
   // SOURCE_CDN_URL: Remote CDN to download headers FROM (if local files don't exist)
   const defaultSourceCdnUrl =

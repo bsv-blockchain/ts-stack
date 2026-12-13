@@ -235,6 +235,7 @@
       "readinessPath": "/health/ready",
       "configuration": {
         "required": [
+          "ARC_CALLBACK_TOKEN",
           "HOSTING_URL",
           "KNEX_URL",
           "MONGO_URL",
@@ -249,8 +250,9 @@
           "ARCADE_DEPLOYMENT_ID",
           "ARCADE_URL",
           "ARC_API_KEY",
-          "ARC_CALLBACK_TOKEN",
           "CHAINTRACKS_URL",
+          "OVERLAY_LEGACY_PROVIDERS_ENABLED",
+          "OVERLAY_PROOF_FALLBACK_URL",
           "GASP_ENABLED",
           "DISCOVERY_ROOT"
         ],
@@ -552,6 +554,7 @@
           "TAAL_API_KEY",
           "WALLET_STORAGE_BIND_HOST",
           "WALLET_STORAGE_GORILLAPOOL_ARC_ENABLED",
+          "WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED",
           "WALLET_STORAGE_OUTPOINT_CONNECTIONS",
           "WALLET_STORAGE_MONITOR_START_TASKS",
           "WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE",

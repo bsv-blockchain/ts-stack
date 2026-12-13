@@ -1,4 +1,4 @@
-import type { Services } from '@bsv/wallet-toolbox'
+import type { MonitorStartupTaskMode, Services } from '@bsv/wallet-toolbox'
 
 // Standalone images use published packages. Resolve the additive constructor only when
 // the operator configures this capability, so an older image can report the missing upgrade.
@@ -10,88 +10,27 @@ type ProviderConstructor<T extends object> = new (
   mode: OutpointMode
 ) => T
 
-export function configuredOutpointProviders<T extends object>(
-  setting: string | undefined,
-  Provider: ProviderConstructor<T> | undefined
-): T[] {
-  if (!setting) return []
-  if (setting.length > 32768)
-    throw new Error('Outpoint provider configuration is too large')
-  if (!setting.trim()) return []
-  if (typeof Provider !== 'function')
-    throw new Error(
-      'Upgrade Wallet Toolbox before configuring WALLET_STORAGE_OUTPOINT_CONNECTIONS'
-    )
-  let entries: unknown
-  try {
-    entries = JSON.parse(setting)
-  } catch {
-    throw new Error('Expected JSON in WALLET_STORAGE_OUTPOINT_CONNECTIONS')
+export function readMonitorStartupTaskMode(
+  env: NodeJS.ProcessEnv
+): MonitorStartupTaskMode {
+  const mode = (
+    env.WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE ??
+    env.MONITOR_STARTUP_TASK_MODE ??
+    'multiuser'
+  )
+    .trim()
+    .toLowerCase()
+  if (
+    mode === 'none' ||
+    mode === 'default' ||
+    mode === 'multiuser' ||
+    mode === 'alltoother'
+  ) {
+    return mode
   }
-  if (!Array.isArray(entries) || !entries.length || entries.length > 4)
-    throw new Error('Configure one to four named outpoint operators')
-  const names = new Set<string>()
-  return entries.map((entry: unknown) => {
-    if (!entry || Array.isArray(entry) || typeof entry !== 'object')
-      throw new Error('Invalid outpoint operator')
-    const {
-      name,
-      url,
-      mode = 'bulk',
-      bearerToken
-    } = entry as Record<string, unknown>
-    if (
-      typeof name !== 'string' ||
-      !name.trim() ||
-      name.length > 128 ||
-      names.has(name) ||
-      /\p{Cc}/u.test(name) ||
-      typeof url !== 'string' ||
-      (mode !== 'bulk' && mode !== 'anchored')
-    )
-      throw new Error(
-        'Outpoint operators require distinct names, API roots and a valid mode'
-      )
-    names.add(name)
-    if (
-      bearerToken !== undefined &&
-      (typeof bearerToken !== 'string' ||
-        !bearerToken.length ||
-        /[^!-~]/.test(bearerToken))
-    )
-      throw new Error('Invalid outpoint operator token')
-    let root: URL
-    try {
-      root = new URL(url)
-    } catch {
-      throw new Error('Invalid outpoint operator API root')
-    }
-    if (
-      root.username ||
-      root.password ||
-      root.search ||
-      root.hash ||
-      (root.protocol !== 'https:' &&
-        !(
-          root.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '[::1]'].includes(root.hostname)
-        ))
-    )
-      throw new Error('Outpoint operators require HTTPS, or HTTP on loopback')
-    const origin = root.origin
-    const transport: typeof fetch = async (input, init) => {
-      const target = new URL(input instanceof Request ? input.url : input)
-      if (target.origin !== origin)
-        throw new Error('Unexpected outpoint operator origin')
-      const headers = new Headers(
-        init?.headers ?? (input instanceof Request ? input.headers : undefined)
-      )
-      if (typeof bearerToken === 'string')
-        headers.set('Authorization', 'Bearer ' + bearerToken)
-      return await fetch(input, { ...init, headers, redirect: 'error' })
-    }
-    return new Provider(name, url, transport, mode)
-  })
+  throw new Error(
+    'WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE must be none, default, multiuser, or alltoother'
+  )
 }
 
 export function readBoolean(
@@ -107,11 +46,21 @@ export function readBoolean(
 }
 
 export function readWalletProviderConfig(env: NodeJS.ProcessEnv) {
+  const legacyEnabled = readBoolean(
+    'WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED',
+    false,
+    env
+  )
+  const taal = env.WALLET_STORAGE_TAAL_API_KEY ?? env.TAAL_API_KEY
+  const woc =
+    env.WALLET_STORAGE_WHATSONCHAIN_API_KEY ?? env.WHATSONCHAIN_API_KEY
+  const bitails = env.WALLET_STORAGE_BITAILS_API_KEY ?? env.BITAILS_API_KEY
   return {
-    taalApiKey: env.WALLET_STORAGE_TAAL_API_KEY ?? env.TAAL_API_KEY,
-    whatsOnChainApiKey:
-      env.WALLET_STORAGE_WHATSONCHAIN_API_KEY ?? env.WHATSONCHAIN_API_KEY,
-    bitailsApiKey: env.WALLET_STORAGE_BITAILS_API_KEY ?? env.BITAILS_API_KEY,
+    legacyEnabled,
+    hasLegacyKeys: Boolean(taal || woc || bitails),
+    taalApiKey: legacyEnabled ? taal : undefined,
+    whatsOnChainApiKey: legacyEnabled ? woc : undefined,
+    bitailsApiKey: legacyEnabled ? bitails : undefined,
     arcadeUrl: env.WALLET_STORAGE_ARCADE_URL ?? env.ARCADE_URL,
     arcadeApiKey: env.WALLET_STORAGE_ARCADE_API_KEY ?? env.ARCADE_API_KEY,
     arcadeCallbackToken:
@@ -129,7 +78,43 @@ type InstalledOutpointProvider = NonNullable<
   })['outpointProviders']
 >[number]
 export interface WalletToolboxProviders {
+  StorageKnex?: { prototype: { reviewExternalSpendBatch?: unknown } }
   TeranodeOutpointProvider?: ProviderConstructor<InstalledOutpointProvider>
+  configuredOutpointProviders?: (
+    setting: string,
+    Provider: ProviderConstructor<InstalledOutpointProvider>
+  ) => InstalledOutpointProvider[]
+}
+
+export function supportsScannerFreeDefaults(
+  toolbox: WalletToolboxProviders
+): boolean {
+  return (
+    typeof toolbox.configuredOutpointProviders === 'function' &&
+    typeof toolbox.TeranodeOutpointProvider === 'function' &&
+    typeof toolbox.StorageKnex?.prototype?.reviewExternalSpendBatch ===
+      'function'
+  )
+}
+
+function readOutpointConnections(
+  setting: string | undefined,
+  toolbox: WalletToolboxProviders
+) {
+  if (!setting) return []
+  if (setting.length > 32768)
+    throw new Error('Outpoint provider configuration is too large')
+  if (!setting.trim()) return []
+  const { configuredOutpointProviders, TeranodeOutpointProvider } = toolbox
+  if (
+    !supportsScannerFreeDefaults(toolbox) ||
+    !configuredOutpointProviders ||
+    !TeranodeOutpointProvider
+  )
+    throw new Error(
+      'Upgrade Wallet Toolbox before configuring WALLET_STORAGE_OUTPOINT_CONNECTIONS'
+    )
+  return configuredOutpointProviders(setting, TeranodeOutpointProvider)
 }
 
 /** Apply explicit operator configuration to defaults from the installed toolbox. */
@@ -140,9 +125,19 @@ export function configureWalletServiceOptions(
   providerConfig = readWalletProviderConfig(env)
 ) {
   const chain = options.chain
-  const providers = configuredOutpointProviders(
+  // Published images resolve their own lockfile. An explicit scanner-free
+  // deployment cannot accidentally start with an older explorer-first Toolbox.
+  if (
+    env.WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED === 'false' &&
+    !supportsScannerFreeDefaults(toolbox)
+  ) {
+    throw new Error(
+      'Upgrade Wallet Toolbox to a release with configuredOutpointProviders, TeranodeOutpointProvider and StorageKnex.reviewExternalSpendBatch before launching with WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED=false'
+    )
+  }
+  const providers = readOutpointConnections(
     env.WALLET_STORAGE_OUTPOINT_CONNECTIONS,
-    toolbox.TeranodeOutpointProvider
+    toolbox
   )
   if (providerConfig.taalApiKey) {
     if (!options.arcUrl && chain === 'main')
@@ -172,7 +167,9 @@ function configureBroadcastOverrides(
   providerConfig: ReturnType<typeof readWalletProviderConfig>
 ): void {
   const chain = options.chain
-  if (env.WALLET_STORAGE_TAAL_ARC_URL) {
+  const allowLegacyOverrides =
+    env.WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED !== 'false'
+  if (allowLegacyOverrides && env.WALLET_STORAGE_TAAL_ARC_URL) {
     options.arcUrl = env.WALLET_STORAGE_TAAL_ARC_URL
   }
   const gorillaPoolDefault = readBoolean('GORILLAPOOL_ARC_ENABLED', false, env)
@@ -181,10 +178,11 @@ function configureBroadcastOverrides(
     gorillaPoolDefault,
     env
   )
-  if (!gorillaPoolEnabled) options.arcGorillaPoolUrl = undefined
+  if (!allowLegacyOverrides || !gorillaPoolEnabled)
+    options.arcGorillaPoolUrl = undefined
   else if (chain === 'main')
     options.arcGorillaPoolUrl ??= 'https://arc.gorillapool.io'
-  if (env.WALLET_STORAGE_GORILLAPOOL_ARC_URL) {
+  if (allowLegacyOverrides && env.WALLET_STORAGE_GORILLAPOOL_ARC_URL) {
     options.arcGorillaPoolUrl = env.WALLET_STORAGE_GORILLAPOOL_ARC_URL
   }
   if (providerConfig.arcadeUrl) {

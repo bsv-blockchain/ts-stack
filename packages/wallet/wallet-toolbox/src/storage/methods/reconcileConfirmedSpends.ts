@@ -1,10 +1,13 @@
+import { retainedOutpointLookup } from './retainedOutpointLookup'
 import { EntityProvenTx } from '../schema/entities/EntityProvenTx'
 import { runInSeries } from '../../utility/runInSeries'
 import { Transaction } from '@bsv/sdk'
+import { MAX_OUTPOINT_BATCH, type OutpointStatus } from '../../services/outpointStatus'
 import type { StorageKnex } from '../StorageKnex'
 import type {
   ConfirmedSpendCursor,
   ConfirmedSpendPage,
+  ExternalSpendPage,
   ConfirmedSpendRecoveryPage,
   StorageWriterAdmission
 } from '../StorageActiveWrite'
@@ -13,7 +16,7 @@ import type { WalletServices } from '../../sdk/WalletServices.interfaces'
 import { WalletError } from '../../sdk/WalletError'
 import type { TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { sameSyncProof, validateSyncProof } from './validateSyncProof'
-import { classifyOutputUtxo } from '../../services/classifyOutputUtxo'
+import { classifyKnownOutputs, classifyOutputUtxo } from '../../services/classifyOutputUtxo'
 import { doubleSha256BE } from '../../utility/utilityHelpers'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 
@@ -171,8 +174,79 @@ export async function reviewExternalSpendPage(
   tipHeight: number,
   admission: StorageWriterAdmission
 ): Promise<number> {
+  return (await reviewExternalSpendBatch(storage, after, tipHeight, admission))?.after ?? 0
+}
+
+interface ExternalSpendTarget extends ConfirmedSpendTarget {
+  vin: number
+  blockHeight: number
+}
+
+// A client may be offline for longer than the operator retains a spender. Save a
+// canonical proof immediately. Only the independent 100-block rule in
+// reconcileConfirmedSpender may allow updates to durable spendability.
+async function retainExternalSpender(
+  storage: StorageKnex,
+  services: WalletServices,
+  txid: string,
+  group: ExternalSpendTarget[],
+  admission: StorageWriterAdmission
+): Promise<TableProvenTx | undefined> {
+  const proof = (await EntityProvenTx.fromTxid(txid, services)).proven?.toApi()
+  if (!proof) return undefined
+  const inputs = inputOutpoints(proof)
+  if (
+    !group.every(
+      target =>
+        Number.isSafeInteger(target.vin) &&
+        target.blockHeight === proof.height &&
+        inputs.get(`${target.txid}.${target.vout}`) === target.vin
+    )
+  )
+    return undefined
+  await validateSyncProof(storage, proof)
+  return await admission(() =>
+    storage.transaction(async trx => {
+      const { proven } = await storage.findOrInsertProvenTx(proof, trx)
+      if (sameSyncProof(proven, proof)) return proven
+      if (!(await storage.compareAndSetProvenTxProof(proven, proof, trx))) return undefined
+      await storage.invalidatePreparedBeefs(trx)
+      return { ...proof, provenTxId: proven.provenTxId }
+    })
+  )
+}
+
+function collectSpenders(targets: ConfirmedSpendTarget[], statuses: OutpointStatus[]) {
+  const spenders = new Map<string, ExternalSpendTarget[]>()
+  let unavailable = 0
+  for (const [index, target] of targets.entries()) {
+    const row = statuses[index]
+    if (row?.txid !== target.txid || row.vout !== target.vout || (row.status !== 'spent' && row.status !== 'unspent')) {
+      unavailable++
+      continue
+    }
+    if (row.status !== 'spent') continue
+    const group = spenders.get(row.spender) ?? []
+    group.push({ ...target, vin: row.vin, blockHeight: row.blockHeight })
+    spenders.set(row.spender, group)
+  }
+  return { spenders, unavailable }
+}
+
+/** A fixed upper bound lets even a continuously growing store wrap its cursor.
+ * Network reads run outside the writer. SQL commits still recheck ownership. */
+export async function reviewExternalSpendBatch(
+  storage: StorageKnex,
+  after: number,
+  tipHeight: number,
+  admission: StorageWriterAdmission,
+  through?: number
+): Promise<ExternalSpendPage | undefined> {
   const services = storage.getServices()
-  if (!services.getOutpointStatuses || services.hasOutpointProvider === false) return 0
+  const lookup = retainedOutpointLookup(storage, services)
+  if (!lookup || services.hasOutpointProvider === false) return undefined
+  const end =
+    through ?? Number((await storage.knex('outputs').orderBy('outputId', 'desc').first('outputId'))?.outputId ?? 0)
   const targets = await storage
     .knex('outputs as o')
     .join('users as u', 'u.userId', 'o.userId')
@@ -184,45 +258,36 @@ export async function reviewExternalSpendPage(
     .whereNotNull('o.basketId')
     .whereNull('o.spentBy')
     .where('o.outputId', '>', after)
+    .where('o.outputId', '<=', end)
     .orderBy('o.outputId')
-    .limit(matchLimit)
+    .limit(MAX_OUTPOINT_BATCH)
     .select<ConfirmedSpendTarget[]>('o.outputId', 'o.userId', 'o.txid', 'o.vout')
-  if (!targets.length) return 0
-  const statuses = await services.getOutpointStatuses(targets.map(({ txid, vout }) => ({ txid, vout })))
-  const spenders = new Map<string, ConfirmedSpendTarget[]>()
-  for (const [i, row] of statuses.entries()) {
-    const target = targets[i]
-    if (
-      row.status !== 'spent' ||
-      row.txid !== target?.txid ||
-      row.vout !== target.vout ||
-      row.blockHeight + minimumDepth > tipHeight
-    )
-      continue
-    const group = spenders.get(row.spender) ?? []
-    group.push(target)
-    spenders.set(row.spender, group)
+  const last = targets.at(-1)?.outputId ?? 0
+  const page: ExternalSpendPage = {
+    after: targets.length === MAX_OUTPOINT_BATCH && last < end ? last : 0,
+    through: end,
+    examined: targets.length,
+    unavailable: 0,
+    repaired: 0
   }
+  if (!targets.length) return page
+  const points = targets.map(({ txid, vout }) => ({ txid, vout }))
+  const statuses = await lookup(points)
+  const { spenders, unavailable } = collectSpenders(targets, statuses)
+  page.unavailable = unavailable
   await runInSeries(spenders, async ([txid, group]) => {
-    const proof = (await EntityProvenTx.fromTxid(txid, services)).proven?.toApi()
-    if (!proof || proof.height + minimumDepth > tipHeight) return
-    const inputs = inputOutpoints(proof)
-    if (!group.every(target => inputs.has(`${target.txid}.${target.vout}`))) return
-    // Cache only a bound and validated spender. The financial update below independently
-    // rechecks the stored row, selected outputs and current primary ownership.
-    await validateSyncProof(storage, proof)
-    const stored = await admission(() =>
-      storage.transaction(async trx => {
-        const { proven } = await storage.findOrInsertProvenTx(proof, trx)
-        if (sameSyncProof(proven, proof)) return proven
-        if (!(await storage.compareAndSetProvenTxProof(proven, proof, trx))) return undefined
-        await storage.invalidatePreparedBeefs(trx)
-        return { ...proof, provenTxId: proven.provenTxId }
-      })
-    )
-    if (stored != null) await reconcileConfirmedSpender(storage, stored, group, tipHeight, admission)
+    const stored = await retainExternalSpender(storage, services, txid, group, admission)
+    if (stored == null) {
+      page.unavailable += group.length
+      return
+    }
+    const parts: ConfirmedSpendTarget[][] = []
+    for (let start = 0; start < group.length; start += matchLimit) parts.push(group.slice(start, start + matchLimit))
+    await runInSeries(parts, async part => {
+      page.repaired += await reconcileConfirmedSpender(storage, stored, part, tipHeight, admission)
+    })
   })
-  return targets.length === matchLimit ? targets[targets.length - 1].outputId : 0
+  return page
 }
 
 const outpointsPerBatch = 128
@@ -462,7 +527,10 @@ async function reviewSpendReceipt(
   await validateSyncProof(storage, funding)
   const scripted = await storage.findOutputById(receipt.outputId)
   if (scripted == null || !stillQuarantined(scripted, receipt)) return 0
-  const verdict = await classifyOutputUtxo(services, scripted)
+  const lookup = retainedOutpointLookup(storage, services)
+  const verdict = lookup
+    ? (await classifyKnownOutputs(lookup, [scripted]))[0]
+    : await classifyOutputUtxo(services, scripted)
   if (verdict.verdict !== 'unspent') return 0
   const recheck = await services.getHeaderForHeight(receipt.height)
   if (recheck.length !== 80 || asString(doubleSha256BE(recheck)) !== activeHash) return 0

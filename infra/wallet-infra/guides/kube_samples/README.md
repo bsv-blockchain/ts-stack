@@ -33,11 +33,13 @@ expected to sit directly in front of it. Set
 hop count for a different topology. Never trust an arbitrary forwarding chain.
 It also sets `WALLET_STORAGE_BIND_HOST=0.0.0.0` because nginx is disabled and a
 Kubernetes Service must reach the application over the pod's IPv4 address.
-It also uses the existing official-image `default` monitor task profile. A
-multi-user provider should set
-`WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE=multiuser`, keep exactly one monitor
-leader, and supply matching Arcade URL/callback-token configuration when SSE
-status delivery is enabled.
+The sample uses `WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE=multiuser`.
+Keep exactly one monitor leader and supply matching Broadcaster URL and
+callback token configuration for SSE. Include `WALLET_STORAGE_OUTPOINT_CONNECTIONS`
+in `wallet-secrets` for the monitor and API roles. Use independent operator
+connections with anchored status and evidence access. Verify the SQL
+checkpoint and [external spend coverage](../../README.md#exact-outpoint-reconciliation)
+before declaring the migration complete.
 
 The ConfigMap retains the standard managed-change work budgets: at most eight
 new change outputs and four fee-positive legacy migration inputs per action,

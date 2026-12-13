@@ -1,3 +1,4 @@
+import { retainedOutpointLookup } from './retainedOutpointLookup'
 import { StorageReqWrite } from '../StorageReqWrite'
 import { Transaction, WalletLoggerInterface } from '@bsv/sdk'
 import type * as sdk from '../../sdk'
@@ -322,10 +323,12 @@ export async function markConfirmedStaleReqInputs(
     if (!uniqueInputs.has(key)) uniqueInputs.set(key, localInput)
   }
 
-  if (services.getOutpointStatuses != null) {
+  // Avoid a second independent read while a caller already holds a SQL transaction.
+  const lookup = trx == null ? retainedOutpointLookup(storage, services) : services.getOutpointStatuses?.bind(services)
+  if (lookup) {
     const inputs = [...uniqueInputs.values()]
     const statuses = await classifyKnownOutputs(
-      services.getOutpointStatuses.bind(services),
+      lookup,
       inputs.map(input => input.outpoint)
     )
     const classifications = { spent: 'stale', unspent: 'utxo', unknown: 'inconclusive' } as const

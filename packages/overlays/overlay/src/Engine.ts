@@ -85,6 +85,8 @@ const MAX_SUBMISSION_BEEF_BYTES = 64 * 1024 * 1024
 const MAX_OFF_CHAIN_VALUES = 100_000
 const MAX_EVICTION_OUTPUTS = 100_000
 const MAX_EVICTION_REASON_BYTES = 1024
+const PROOF_RECOVERY_PAGE_SIZE = 128
+const PROOF_RECOVERY_READS = 4
 const MAX_UNPROVEN_CANDIDATES = 10_000
 const MAX_UNPROVEN_THRESHOLD_BLOCKS = 10_000_000
 const MAX_REORG_ORPHAN_HASHES = 10_000
@@ -412,6 +414,16 @@ function findSpendingInputIndex(tx: Transaction, output: Output): number {
   })
 }
 
+// Parallelize only independent network reads. Admission writes may share a
+// descendant BEEF or topic anchor, so apply each result in stable order.
+async function* readProofs<T>(txids: string[], width: number, read: (txid: string) => Promise<T>) {
+  for (let offset = 0; offset < txids.length; offset += width) {
+    const page = txids.slice(offset, offset + width)
+    const reads = await Promise.allSettled(page.map(async txid => await read(txid)))
+    for (const [index, result] of reads.entries()) yield { txid: page[index], result }
+  }
+}
+
 function requireBASMDefined<T>(value: T | undefined, aligned: boolean, message: string): T {
   requireBASM(aligned, message)
   requireBASM(value !== undefined, message)
@@ -432,6 +444,7 @@ export class Engine {
 
   private submissionTail: Promise<void> = Promise.resolve()
   private basmFetchImpl?: typeof fetch
+  private proofRecoveryCursor?: string
 
   /**
    * Creates a new Overlay Services Engine
@@ -1071,6 +1084,9 @@ export class Engine {
     let minAffected = Number.POSITIVE_INFINITY
 
     const seenRows = new Set<string>()
+    // Admissions in one block usually share a hash and root. Reuse checks only
+    // within this sweep so a later reorg always causes a fresh validation.
+    const anchors = new Map<string, 'invalid-proof' | 'stale-block' | false | undefined>()
     for (const [index, row] of rows.entries()) {
       if (typeof row !== 'object' || row === null) {
         throw new TypeError(`Storage returned an invalid revalidation row at index ${index}`)
@@ -1091,7 +1107,10 @@ export class Engine {
       if (row.blockHash === undefined) {
         continue
       }
-      const stale = await this.isProvenAnchorStale(row, chainTracker)
+      const anchorKey = `${row.blockHeight}:${row.blockHash}:${row.merkleRoot ?? ''}`
+      if (!anchors.has(anchorKey))
+        anchors.set(anchorKey, await this.isProvenAnchorStale(row, chainTracker))
+      const stale = anchors.get(anchorKey)
       if (stale !== false && stale !== undefined) {
         const blockHash = row.blockHash.toLowerCase()
         orphaned.add(blockHash)
@@ -3375,7 +3394,50 @@ export class Engine {
     }
   }
 
+  private async proofRefreshTargets(
+    cutoffHeight: number,
+    topic: string | undefined,
+    scheduled: boolean
+  ): Promise<{ txids: string[]; count: number }> {
+    if (scheduled && topic === undefined && this.storage.findUnprovenTransactionIds) {
+      const txids = await this.storage.findUnprovenTransactionIds(
+        cutoffHeight,
+        this.proofRecoveryCursor,
+        PROOF_RECOVERY_PAGE_SIZE
+      )
+      if (!Array.isArray(txids) || txids.length > PROOF_RECOVERY_PAGE_SIZE) {
+        throw new TypeError('Storage returned an invalid or oversized proof recovery page')
+      }
+      let previous = this.proofRecoveryCursor
+      for (const txid of txids) {
+        assertHash(txid, 'Proof recovery txid')
+        if (txid !== txid.toLowerCase() || (previous !== undefined && txid <= previous)) {
+          throw new TypeError('Proof recovery page must be strictly ordered')
+        }
+        previous = txid
+      }
+      // Advance even on an unavailable proof. The unproven admission is the
+      // durable retry record and remains eligible when the cursor wraps.
+      this.proofRecoveryCursor = txids.length === PROOF_RECOVERY_PAGE_SIZE ? previous : undefined
+      return { txids, count: txids.length }
+    }
+    if (typeof this.storage.findUnprovenAppliedTransactions !== 'function') {
+      throw new TypeError('Storage does not support unproven transaction lookup')
+    }
+    const candidates = await this.storage.findUnprovenAppliedTransactions(cutoffHeight, topic, {
+      maxCandidates: MAX_UNPROVEN_CANDIDATES,
+      maxOutputs: MAX_EVICTION_OUTPUTS
+    })
+    this.validateUnprovenCandidates(candidates, cutoffHeight, topic)
+    return {
+      txids: [...new Set(candidates.map(candidate => candidate.txid))],
+      count: candidates.length
+    }
+  }
+
   async refreshUnprovenTransactionProofs(options: {
+    /** Use a rotating page for scheduled global recovery where storage supports it. */
+    scheduled?: boolean
     topic?: string
     thresholdBlocks?: number
     proofProvider: (
@@ -3389,9 +3451,6 @@ export class Engine {
     failedProofs: number
     failures: Array<{ txid: string; error: string }>
   }> {
-    if (typeof this.storage.findUnprovenAppliedTransactions !== 'function') {
-      throw new TypeError('Storage does not support unproven transaction lookup')
-    }
     if (this.chainTracker === 'scripts only') {
       throw new Error('Unproven proof refresh requires a ChainTracker to determine block age')
     }
@@ -3409,42 +3468,47 @@ export class Engine {
     const currentHeight = await this.chainTracker.currentHeight()
     assertNonnegativeInteger(currentHeight, 'Current chain height')
     const cutoffHeight = currentHeight - thresholdBlocks
-    const candidates = await this.storage.findUnprovenAppliedTransactions(
+    const { txids, count } = await this.proofRefreshTargets(
       cutoffHeight,
       options.topic,
-      { maxCandidates: MAX_UNPROVEN_CANDIDATES, maxOutputs: MAX_EVICTION_OUTPUTS }
+      options.scheduled === true
     )
-    this.validateUnprovenCandidates(candidates, cutoffHeight, options.topic)
-    const txids = [...new Set(candidates.map(candidate => candidate.txid))]
     let refreshedTransactions = 0
     let missingProofs = 0
-    let failedProofs = 0
     const failures: Array<{ txid: string; error: string }> = []
+    const recordFailure = (txid: string, error: unknown) => {
+      failures.push({
+        txid,
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 1024)
+      })
+    }
 
-    for (const txid of txids) {
+    const width = options.scheduled === true ? PROOF_RECOVERY_READS : 1
+    const reads = readProofs(txids, width, txid => options.proofProvider(txid))
+    for await (const { txid, result } of reads) {
+      if (result.status === 'rejected') {
+        recordFailure(txid, result.reason)
+        continue
+      }
+      const proof = result.value
+      if (proof === undefined) {
+        missingProofs++
+        continue
+      }
       try {
-        const proof = await options.proofProvider(txid)
-        if (proof === undefined) {
-          missingProofs++
-          continue
-        }
         await this.handleNewMerkleProof(txid, proof.merklePath, proof.blockHeight)
         refreshedTransactions++
       } catch (error) {
-        failedProofs++
-        failures.push({
-          txid,
-          error: (error instanceof Error ? error.message : String(error)).slice(0, 1024)
-        })
+        recordFailure(txid, error)
       }
     }
 
     return {
       cutoffHeight,
-      candidates: candidates.length,
+      candidates: count,
       refreshedTransactions,
       missingProofs,
-      failedProofs,
+      failedProofs: failures.length,
       failures
     }
   }
@@ -3522,6 +3586,10 @@ export class Engine {
     }
   }
 
+  /** Retry eligible proofs while retaining the historical report shape.
+   * Missing, invalid and unavailable proofs are never evidence for deletion.
+   * Explicit age-based removal remains available via evictUnprovenTransactions.
+   */
   async maintainUnprovenTransactions(options: {
     topic?: string
     thresholdBlocks?: number
@@ -3545,11 +3613,15 @@ export class Engine {
     }
   }> {
     const refresh = await this.refreshUnprovenTransactionProofs(options)
-    const eviction = await this.evictUnprovenTransactions({
-      topic: options.topic,
-      thresholdBlocks: options.thresholdBlocks
-    })
-    return { refresh, eviction }
+    return {
+      refresh,
+      eviction: {
+        cutoffHeight: refresh.cutoffHeight,
+        candidates: 0,
+        evictedTransactions: 0,
+        evictedOutputs: 0
+      }
+    }
   }
 
   async evictAppliedTransaction(

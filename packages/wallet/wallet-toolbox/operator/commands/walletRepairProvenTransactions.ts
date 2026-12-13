@@ -1,13 +1,7 @@
+import { operatorServiceOptions } from '../operatorServices'
 import type { Chain } from '../../out/src'
 import { OperatorCommand, OperatorEvidence } from '../contracts'
-import {
-  booleanOption,
-  environmentName,
-  optionInteger,
-  optionString,
-  parseChain,
-  requiredEnvironment
-} from '../safety'
+import { booleanOption, environmentName, optionInteger, optionString, parseChain, requiredEnvironment } from '../safety'
 
 async function loadSdk() {
   return await import('@bsv/sdk')
@@ -181,7 +175,6 @@ export const walletRepairProvenTransactionsCommand: OperatorCommand = {
     const startedAt = new Date().toISOString()
     const chain = plan.parameters.chain as Chain
     const databaseEnvironment = plan.parameters.databaseEnvironment as string
-    const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
     const heightStart = plan.parameters.heightStart as number
     const heightEnd = plan.parameters.heightEnd as number
     const maxRecords = plan.parameters.maxRecords as number
@@ -192,9 +185,7 @@ export const walletRepairProvenTransactionsCommand: OperatorCommand = {
       chain,
       knex: Setup.createMySQLKnex(requiredEnvironment(databaseEnvironment))
     })
-    const servicesOptions = Services.createDefaultOptions(chain)
-    servicesOptions.whatsOnChainApiKey = process.env[whatsonchainApiKeyEnvironment]
-    const services = new Services(servicesOptions)
+    const services = new Services(await operatorServiceOptions(chain, _options, plan))
     storage.setServices(services)
 
     let counts: ProofCounts

@@ -1,3 +1,4 @@
+import { operatorServiceOptions } from '../operatorServices'
 import type { Chain } from '../../out/src'
 import { OperatorCommand, OperatorEvidence } from '../contracts'
 import { booleanOption, environmentName, optionString, parseChain, requiredEnvironment } from '../safety'
@@ -121,7 +122,6 @@ export const walletReviewOutputsCommand: OperatorCommand = {
     const startedAt = new Date().toISOString()
     const chain = plan.parameters.chain as Chain
     const databaseEnvironment = plan.parameters.databaseEnvironment as string
-    const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
     const userIds = parseUserIds(plan.parameters.userIds as string)
     const scope = plan.parameters.scope as 'all' | 'change'
     const release = plan.parameters.release as boolean
@@ -131,9 +131,7 @@ export const walletReviewOutputsCommand: OperatorCommand = {
       chain,
       knex: Setup.createMySQLKnex(requiredEnvironment(databaseEnvironment))
     })
-    const servicesOptions = Services.createDefaultOptions(chain)
-    servicesOptions.whatsOnChainApiKey = process.env[whatsonchainApiKeyEnvironment]
-    const services = new Services(servicesOptions)
+    const services = new Services(await operatorServiceOptions(chain, _options, plan))
     storage.setServices(services)
 
     let invalidOutputs = 0

@@ -1,7 +1,14 @@
 import { AuthFetch, type WalletInterface } from '@bsv/sdk'
 import { paidOutpointProviders, paidSourcesForChain, type OutpointPaymentLimits } from './providers/paidOutpoints'
 import { throwIfAborted } from './requestDeadline'
-import { queryOutpointStatuses, type KnownOutpoint, type OutpointStatus } from './outpointStatus'
+import {
+  outpointOperatorNames,
+  retainEvidence,
+  retainedProof,
+  retainedTransaction,
+  type RetainedOutpointEvidence
+} from './outpointEvidence'
+import { queryOutpointStatuses, type OutpointProvider, type KnownOutpoint, type OutpointStatus } from './outpointStatus'
 import { awaitFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import {
   Transaction as BsvTransaction,
@@ -13,10 +20,18 @@ import {
 } from '@bsv/sdk'
 import { Writer, toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { ServiceCollection, ServiceToCall } from './ServiceCollection'
-import { legacyTaalUrl, legacyGorillaPoolUrl, createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
+import {
+  legacyTaalUrl,
+  legacyGorillaPoolUrl,
+  createDefaultWalletServicesOptions
+} from './createDefaultWalletServicesOptions'
 import { WalletToolboxWhatsOnChainConfig, WhatsOnChainBackend as WhatsOnChain } from './providers/WhatsOnChain'
 import { waitForWhatsOnChainPublicRate, waitOrAbort } from './providers/whatsOnChainPublicRate'
-import { updateBsvMarketRate, updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
+import {
+  updateBsvMarketRate,
+  updateChaintracksFiatExchangeRates,
+  updateExchangeratesapi
+} from './providers/exchangeRates'
 import { ARCBackend as ARC } from './providers/ARC'
 import { Arcade } from './providers/Arcade'
 import { BitailsBackend as Bitails } from './providers/Bitails'
@@ -47,6 +62,7 @@ import type { ArcConfig } from './providers/arcProviderConfig'
 import type { FiatCurrencyCode } from '../sdk/WalletServices.interfaces'
 import { Chain } from '../sdk/types'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
+import { deserializeBlockHeader } from './chaintracker/chaintracks/util/blockHeaderUtilities'
 import { ChaintracksChainTracker } from './chaintracker/ChaintracksChainTracker'
 import { WalletError } from '../sdk/WalletError'
 import { doubleSha256BE, sha256Hash } from '../utility/utilityHelpers'
@@ -237,25 +253,20 @@ export class Services implements WalletServices {
       // prettier-ignore
       this.getMerklePathServices.add({ name: 'Arcade', service: this.arcade.getMerklePath.bind(this.arcade) })
     }
-    for (const provider of this.options.outpointProviders ?? []) {
-      if (provider.getMerklePath)
-        this.getMerklePathServices.add({ name: provider.name, service: provider.getMerklePath.bind(provider) })
-    }
+    this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
+    this.addEvidenceReaders(this.options.outpointProviders ?? [])
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getMerklePathServices
         .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getMerklePath.bind(providers.whatsonchain) })
     }
     if (hasBitails && providers.bitails != null) {
-      this.getMerklePathServices.add({ name: 'Bitails', service: providers.bitails.getMerklePath.bind(providers.bitails) })
+      this.getMerklePathServices.add({
+        name: 'Bitails',
+        service: providers.bitails.getMerklePath.bind(providers.bitails)
+      })
     }
 
-    this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
-    for (const provider of this.options.outpointProviders ?? []) {
-      const getRawTx = provider.getRawTx?.bind(provider)
-      if (getRawTx)
-        this.getRawTxServices.add({ name: provider.name, service: (txid, _chain, signal) => getRawTx(txid, signal) })
-    }
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getRawTxServices
@@ -270,21 +281,17 @@ export class Services implements WalletServices {
     }
 
     this.getStatusForTxidsServices = new ServiceCollection<GetStatusForTxidsService>('getStatusForTxids')
-    if (hasWhatsOnChain) {
-      // prettier-ignore
-      this.getStatusForTxidsServices
-        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getStatusForTxids.bind(providers.whatsonchain) })
-    }
     if (this.arcade != null) {
-      // Arcade's lifecycle store keeps status reconciliation available when
-      // the explorer is disabled or unavailable. Keep the existing explorer
-      // first when configured because a successful `unknown` is a valid,
-      // conservative answer and the shared collection does not merge partial
-      // results from multiple providers.
       this.getStatusForTxidsServices.add({
         name: 'Arcade',
         service: this.arcade.getStatusForTxids.bind(this.arcade)
       })
+    }
+
+    if (hasWhatsOnChain) {
+      // prettier-ignore
+      this.getStatusForTxidsServices
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getStatusForTxids.bind(providers.whatsonchain) })
     }
 
     this.getScriptHashHistoryServices = new ServiceCollection<GetScriptHashHistoryService>('getScriptHashHistory')
@@ -292,6 +299,16 @@ export class Services implements WalletServices {
       // prettier-ignore
       this.getScriptHashHistoryServices
         .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getScriptHashHistory.bind(providers.whatsonchain) })
+    }
+  }
+
+  private addEvidenceReaders(providers: readonly OutpointProvider[]): void {
+    for (const provider of providers) {
+      if (provider.getMerklePath)
+        this.getMerklePathServices.add({ name: provider.name, service: provider.getMerklePath.bind(provider) })
+      const getRawTx = provider.getRawTx?.bind(provider)
+      if (getRawTx)
+        this.getRawTxServices.add({ name: provider.name, service: (txid, _chain, signal) => getRawTx(txid, signal) })
     }
   }
 
@@ -491,8 +508,10 @@ export class Services implements WalletServices {
       return 1
     }
 
-    for (let tries = 0; tries < services.count; tries++) {
-      const stc = services.serviceToCall
+    const calls = services.allServicesToCall
+    const start = services.index
+    for (let tries = 0; tries < calls.length; tries++) {
+      const stc = calls[(start + tries) % calls.length]
       try {
         const requestedTxids = [...unresolved]
         if (requestedTxids.length === 0) break
@@ -506,7 +525,6 @@ export class Services implements WalletServices {
             if (current == null || rank(result) > rank(current)) resultsByTxid.set(result.txid, result)
             if (result.status === 'mined' || result.status === 'known') unresolved.delete(result.txid)
           }
-          services.next()
           continue
         }
         fallback = r
@@ -517,7 +535,6 @@ export class Services implements WalletServices {
         fallback = { name: stc.providerName, status: 'error', error: e, results: [] }
         services.addServiceCallError(stc, e)
       }
-      services.next()
     }
 
     if (!successfulProvider) return fallback
@@ -562,51 +579,79 @@ export class Services implements WalletServices {
     return hash
   }
 
+  // Only wallet views have a payer. Never put a paying reader into the shared
+  // collections or hand an already spent budget to an independent call.
+  private readPaidEvidence?: <T>(
+    cancel: AbortSignal | undefined,
+    read: (services: Services, signal: AbortSignal) => Promise<T>
+  ) => Promise<T | undefined>
+
   /** Bind a payer to this wallet view. Explicit ordinary sources keep their original priority. */
   withOutpointPayments(wallet: WalletInterface, policy?: OutpointPaymentLimits, signal?: AbortSignal): WalletServices {
     const sources = paidSourcesForChain(this.chain, this.options.paidOutpointSources).map(source => ({ ...source }))
     if (!sources.length || typeof AuthFetch?.withPaymentAuthorization !== 'function') return this
+    outpointOperatorNames([...(this.options.outpointProviders ?? []), ...sources])
     const limits = policy && { ...policy }
     let active = false
-    // Preserve any custom service implementations and mutable service collections installed by the host.
-    return Object.create(this, {
-      hasOutpointProvider: { get: () => true },
-      getOutpointStatuses: {
-        value: async (points: readonly KnownOutpoint[], cancel?: AbortSignal) => {
-          const ordinary = this.options.outpointProviders ?? []
-          if (active || signal?.aborted) return await queryOutpointStatuses(this, ordinary, points, cancel)
-          active = true
-          // The payer stops with the wallet's lifetime or with this one call, whichever ends first.
-          const stop = new AbortController()
-          const abort = (): void => stop.abort()
-          signal?.addEventListener('abort', abort, { once: true })
-          cancel?.addEventListener('abort', abort, { once: true })
-          if (cancel?.aborted) abort()
-          try {
-            return await queryOutpointStatuses(
-              this,
-              [...ordinary, ...paidOutpointProviders(sources, wallet, limits, stop.signal)],
-              points,
-              cancel
-            )
-          } finally {
-            signal?.removeEventListener('abort', abort)
-            cancel?.removeEventListener('abort', abort)
-            // The answer is final. A request this query left behind can no longer authorize a payment.
-            stop.abort()
-            active = false
-          }
-        }
+    const query = async <T>(
+      cancel: AbortSignal | undefined,
+      run: (providers: OutpointProvider[], stop: AbortSignal) => Promise<T>
+    ): Promise<T | undefined> => {
+      if (active || signal?.aborted || cancel?.aborted) return undefined
+      active = true
+      const stop = new AbortController()
+      const abort = (): void => stop.abort()
+      signal?.addEventListener('abort', abort, { once: true })
+      cancel?.addEventListener('abort', abort, { once: true })
+      try {
+        return await run(paidOutpointProviders(sources, wallet, limits, stop.signal), stop.signal)
+      } finally {
+        signal?.removeEventListener('abort', abort)
+        cancel?.removeEventListener('abort', abort)
+        // The answer is final. No outstanding wallet operation may authorize a new payment.
+        stop.abort()
+        active = false
       }
-    }) as WalletServices
+    }
+    // Preserve custom service implementations and mutable collections installed by the host.
+    const available = () => (signal?.aborted ? 0 : sources.length)
+    const view = Object.create(this, {
+      hasOutpointProvider: { get: () => available() > 0 || this.hasOutpointProvider },
+      getProofsCount: { get: () => this.getProofsCount + available() },
+      getRawTxsCount: { get: () => this.getRawTxsCount + available() }
+    }) as Services
+    view.getChainTracker = async () => await this.getChainTracker()
+    view.getOutpointStatuses = async (points, cancel, retained) => {
+      const ordinary = this.options.outpointProviders ?? []
+      const result = await query(
+        cancel,
+        async (paid, stop) => await queryOutpointStatuses(view, [...ordinary, ...paid], points, stop, retained)
+      )
+      return result ?? (await queryOutpointStatuses(view, ordinary, points, cancel, retained))
+    }
+    view.readPaidEvidence = async (cancel, read) =>
+      await query(cancel, async (paid, stop) => {
+        const readers = Object.create(this) as Services
+        readers.readPaidEvidence = undefined
+        readers.getChainTracker = view.getChainTracker
+        readers.getMerklePathServices = new ServiceCollection<GetMerklePathService>('getMerklePath')
+        readers.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
+        readers.addEvidenceReaders(paid)
+        return await read(readers, stop)
+      })
+    return view
   }
 
   get hasOutpointProvider(): boolean {
     return (this.options.outpointProviders?.length ?? 0) > 0
   }
 
-  async getOutpointStatuses(points: readonly KnownOutpoint[], cancel?: AbortSignal): Promise<OutpointStatus[]> {
-    return await queryOutpointStatuses(this, this.options.outpointProviders ?? [], points, cancel)
+  async getOutpointStatuses(
+    points: readonly KnownOutpoint[],
+    cancel?: AbortSignal,
+    retained?: RetainedOutpointEvidence
+  ): Promise<OutpointStatus[]> {
+    return await queryOutpointStatuses(this, this.options.outpointProviders ?? [], points, cancel, retained)
   }
 
   /** @deprecated Use getOutpointStatuses for explicit unknown results and chain context. */
@@ -859,14 +904,20 @@ export class Services implements WalletServices {
 
   async getRawTx(txid: string, useNext?: boolean, signal?: AbortSignal): Promise<GetRawTxResult> {
     const normalizedTxid = normalizeTxid(txid)
+    throwIfAborted(signal)
+    const retained = !useNext && retainedTransaction(this, normalizedTxid)
+    if (retained) return retained
     const services = this.getRawTxServices
     if (useNext === true && services.count > 0) services.next()
 
     const r0: GetRawTxResult = { txid: normalizedTxid }
 
-    await firstProviderResult(services.count, async () => {
+    // Concurrent evidence readers must not rotate one another past a recovery provider.
+    const calls = services.allServicesToCall
+    const start = services.index
+    await firstProviderResult(calls.length, async i => {
       throwIfAborted(signal)
-      const stc = services.serviceToCall
+      const stc = calls[(start + i) % calls.length]
       try {
         const result = validateRawTxResult(
           await stc.service(normalizedTxid, this.chain, signal),
@@ -878,10 +929,15 @@ export class Services implements WalletServices {
       } catch (error_: unknown) {
         services.addServiceCallError(stc, WalletError.fromUnknown(error_))
       }
-      services.next()
       return undefined
     })
-    return r0
+    if (r0.rawTx || !this.readPaidEvidence) return r0
+    const paid = await this.readPaidEvidence(
+      signal,
+      async (readers, stop) => await readers.getRawTx(normalizedTxid, undefined, stop)
+    )
+    if (paid?.rawTx && paid.name) retainEvidence(this, normalizedTxid, paid.rawTx, undefined, paid.name)
+    return paid ?? r0
   }
 
   private applyRawTxResult(
@@ -1095,6 +1151,35 @@ export class Services implements WalletServices {
     return false
   }
 
+  private async currentRetainedProof(
+    txid: string,
+    signal?: AbortSignal,
+    validate?: (result: GetMerklePathResult) => Promise<void>
+  ): Promise<GetMerklePathResult | undefined> {
+    const retained = retainedProof(this, txid)
+    if (!retained?.merklePath) return undefined
+    try {
+      await validateCanonicalMerklePathResult(txid, retained, await this.getChainTracker(), signal)
+      // SQL evidence carries BUMP and transaction bytes. Resolve its header
+      // locally through ChainTracks rather than buying another copy of the proof.
+      if (!retained.header) {
+        const height = retained.merklePath.blockHeight
+        const bytes = await this.getHeaderForHeight(height, signal)
+        if (bytes.length !== 80) return undefined
+        retained.header = deserializeBlockHeader(bytes, height)
+      }
+      const proof = await this.authenticateProviderMerklePath(txid, retained, signal)
+      const result = { name: retained.name, merklePath: proof.merklePath, header: proof.header }
+      throwIfAborted(signal)
+      await validate?.(result)
+      return result
+    } catch {
+      // A reorg may have replaced this proof. Ask the configured readers.
+      throwIfAborted(signal)
+      return undefined
+    }
+  }
+
   async getMerklePath(
     txid: string,
     useNext?: boolean,
@@ -1102,20 +1187,31 @@ export class Services implements WalletServices {
     signal?: AbortSignal
   ): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
+    throwIfAborted(signal)
+    const retained = !useNext && (await this.currentRetainedProof(normalizedTxid, signal))
+    if (retained) return retained
     const services = this.getMerklePathServices
     if (useNext === true && services.count > 0) services.next()
 
     const result: GetMerklePathResult = { notes: [] }
 
     logger?.group('services getMerklePath')
-    await firstProviderResult(services.count, async () => {
+    const calls = services.allServicesToCall
+    const start = services.index
+    await firstProviderResult(calls.length, async i => {
       throwIfAborted(signal)
-      if (await this.tryMerklePathProvider(normalizedTxid, services.serviceToCall, result, logger, signal)) return true
-      services.next()
+      const call = calls[(start + i) % calls.length]
+      if (await this.tryMerklePathProvider(normalizedTxid, call, result, logger, signal)) return true
       return undefined
     })
     logger?.groupEnd?.()
-    return result
+    if (result.merklePath || !this.readPaidEvidence) return result
+    const paid = await this.readPaidEvidence(
+      signal,
+      async (readers, stop) => await readers.getMerklePath(normalizedTxid, undefined, logger, stop)
+    )
+    if (paid?.merklePath && paid.name) retainEvidence(this, normalizedTxid, undefined, paid, paid.name)
+    return paid ?? result
   }
 
   async getValidatedMerklePath(
@@ -1124,6 +1220,9 @@ export class Services implements WalletServices {
     signal?: AbortSignal
   ): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
+    throwIfAborted(signal)
+    const retained = await this.currentRetainedProof(normalizedTxid, signal, validate)
+    if (retained) return retained
     const services = this.getMerklePathServices
     const calls = services.allServicesToCall
     const start = services.index
@@ -1166,7 +1265,12 @@ export class Services implements WalletServices {
         return undefined
       }
     })
-    return accepted ?? { error, notes: [] }
+    if (accepted) return accepted
+    const paid = await this.readPaidEvidence?.(
+      signal,
+      async (readers, stop) => await readers.getValidatedMerklePath(normalizedTxid, validate, stop)
+    )
+    return paid ?? { error, notes: [] }
   }
 
   async updateFiatExchangeRates(

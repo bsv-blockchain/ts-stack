@@ -247,6 +247,27 @@ has matching declarations. Published artifacts contain compiled output, the
 README, and the license only—tests, compiler caches, workspace source, and lock
 files are excluded.
 
+## Proof recovery
+
+`maintainUnprovenTransactions` retains admissions and outputs when a proof is
+missing, unavailable or invalid. The report keeps its eviction fields at zero.
+Use `evictUnprovenTransactions` separately only for an authorized retention
+decision. Validate recoverability before deleting records.
+
+Pass `scheduled: true` to `refreshUnprovenTransactionProofs` for bounded global
+recovery. The Knex adapter returns up to 128 distinct transaction IDs per page
+in key order, including admissions without a first-seen height. Each pass
+advances past unavailable proofs and wraps after the last page. Restarting
+resets the cursor. Unproven admissions remain the durable retry records.
+Custom stores can implement `findUnprovenTransactionIds` or continue using
+the existing candidate lookup. The engine verifies recovered paths against
+the active chain before updating stored BEEF. Scheduled recovery reads up to
+four proofs concurrently and writes results in order. Apply the indexes-only
+Knex migration after the satoshi column widening. The indexes cover unproven
+transaction IDs, recent proof heights and orphaned block hashes. Reverse the
+index migration with the current migration source before restoring an older
+image that lacks its registration.
+
 ## Security and operations
 
 The engine is transport-neutral. Authentication, CORS, CSP, body limits,
@@ -372,6 +393,11 @@ are configurable local acceptance limits, not consensus rules. Standard fetch
 bodies are bounded while streaming; legacy injected `text()` implementations
 are checked after buffering. Classified errors expose `code`, including
 `BASM_UNSUPPORTED`, `BASM_RESOURCE_LIMIT`, and `BASM_TIMEOUT`.
+
+BRC-136 peers should label JSON responses as `application/json`. The client
+also handles JSON bytes labeled `application/octet-stream` by Go Overlay
+Services v1.3.8. Both media types undergo the same bounded JSON parsing and
+method-specific validation.
 
 Reconciliation requires a canonical header resolver as well as a ChainTracker.
 An optional `TopicAnchorHeader.blockTransactionCount` must come independently

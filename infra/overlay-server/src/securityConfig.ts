@@ -17,6 +17,67 @@ export const readBooleanEnv = (
   throw new TypeError(`${name} must be one of true, false, 1, 0, yes, or no`)
 }
 
+const broadcasterOrigins = {
+  main: 'https://arcade-v2-us-1.bsvblockchain.tech',
+  test: 'https://arcade-v2-testnet-us-1.bsvblockchain.tech',
+  ttn: 'https://arcade-v2-ttn-us-1.bsvblockchain.tech'
+}
+
+export function readPropagationConfig(
+  environment: Environment,
+  network: keyof typeof broadcasterOrigins
+) {
+  const explicit = environment.ARCADE_URL || undefined
+  const legacy = readBooleanEnv(environment, 'OVERLAY_LEGACY_PROVIDERS_ENABLED', false)
+  const arcKey = environment.ARC_API_KEY || undefined
+  if (legacy && (!arcKey || network === 'ttn')) {
+    throw new TypeError('Deprecated ARC requires ARC_API_KEY and a main or test network')
+  }
+  if (!explicit && environment.ARCADE_API_KEY) {
+    throw new TypeError('Set ARCADE_URL explicitly before supplying ARCADE_API_KEY')
+  }
+  if (!explicit && arcKey && !legacy) {
+    throw new TypeError(
+      'Remove ARC_API_KEY and rotate ARC_CALLBACK_TOKEN before using the public Broadcaster, or explicitly enable legacy ARC'
+    )
+  }
+  const origin = broadcasterOrigins[network]
+  // An explicit ARC-only installation keeps its callback token on that provider.
+  const arcadeUrl = explicit ?? (legacy ? undefined : origin)
+  const chaintracksUrl =
+    environment.CHAINTRACKS_URL ||
+    (readBooleanEnv(environment, 'USE_ARCADE_CHAINTRACKS', true) ? arcadeUrl : undefined) ||
+    origin
+  return { arcadeUrl, chaintracksUrl, arcApiKey: legacy ? arcKey : undefined }
+}
+
+export interface ProofRecoveryHost {
+  configureProofRecovery?: (config: { intervalMs: number; fallbackUrl?: string }) => void
+}
+
+export function configureProofRecovery(
+  host: ProofRecoveryHost,
+  hasBroadcaster: boolean,
+  intervalMs: number | undefined,
+  fallbackUrl: string | undefined,
+  warn: (message: string) => void
+): number {
+  const requested = intervalMs ?? (hasBroadcaster || fallbackUrl ? 60_000 : 0)
+  if (typeof host.configureProofRecovery === 'function') {
+    if (requested > 0 && !hasBroadcaster && !fallbackUrl)
+      throw new TypeError('Proof recovery needs a Broadcaster or fallback URL')
+    host.configureProofRecovery({ intervalMs: requested, fallbackUrl })
+    return requested
+  }
+  if (fallbackUrl || (intervalMs !== undefined && intervalMs !== 0)) {
+    throw new TypeError('Upgrade @bsv/overlay-express before enabling automatic proof recovery')
+  }
+  // Earlier releases evict records when refresh fails. Never arm that timer.
+  if (requested > 0)
+    warn('Automatic proof recovery is unavailable until @bsv/overlay-express is upgraded')
+  return 0
+}
+
 const requireValue = (environment: Environment, name: string): string => {
   const value = environment[name]
   if (value === undefined || value === '') {

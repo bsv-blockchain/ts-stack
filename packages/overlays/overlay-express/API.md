@@ -2710,6 +2710,10 @@ export default class OverlayExpress {
     configureUnprovenEviction(config: {
         thresholdBlocks?: number;
     }): void
+    configureProofRecovery(config: {
+        intervalMs: number;
+        fallbackUrl?: string;
+    }): void
     configureUnprovenMaintenance(config: {
         intervalMs?: number;
         thresholdBlocks?: number;
@@ -3233,10 +3237,21 @@ configureUnprovenEviction(config: {
 }): void
 ```
 
+#### Method configureProofRecovery
+
+Follow local proof anchors independently of peer sync and retry missed
+callbacks after one block. The optional fallback receives only a transaction ID.
+
+```ts
+configureProofRecovery(config: {
+    intervalMs: number;
+    fallbackUrl?: string;
+}): void
+```
+
 #### Method configureUnprovenMaintenance
 
-Configures periodic unproven maintenance. Each run first tries configured
-proof providers, then evicts rows that are still unproven past the threshold.
+Retry proofs at the configured age. Only explicit eviction can remove aged rows.
 
 ```ts
 configureUnprovenMaintenance(config: {

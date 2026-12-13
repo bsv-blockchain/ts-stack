@@ -97,7 +97,7 @@ Your server can become a CDN node:
 - Subsequent runs reuse the verified persistent cache
 - Automatically exports new headers
 - Other servers can use you as a source
-- Existing mainnet/testnet operators can explicitly enable the deprecated WhatsOnChain fallback
+- Existing mainnet/testnet operators can explicitly enable the deprecated WhatsOnChain fallback with `CHAINTRACKS_DISABLE_WHATSONCHAIN=false`. An inherited `WHATSONCHAIN_API_KEY` alone no longer enables it.
 
 Remote headers pass through local serialization, hash, continuity, genesis,
 chain-work, and proof-of-work checks before storage. Source failures fall

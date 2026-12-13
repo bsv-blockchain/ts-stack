@@ -1,3 +1,4 @@
+import { retainedOutpointLookup } from './retainedOutpointLookup'
 import { outpointServicesForUser } from '../../services/providers/paidOutpoints'
 import { runInSeries } from '../../utility/runInSeries'
 import type { Beef } from '@bsv/sdk'
@@ -110,8 +111,9 @@ async function qualifyHeldFunding(
   const current = new Set(proofs.filter(proof => proof.error == null).map(proof => proof.txid))
   const proven = points.filter(point => current.has(point.txid))
   const approved: Outpoint[] = []
+  const lookup = retainedOutpointLookup(storage, outpointServicesForUser(storage.getServices(), identity))
   await runInSeries(outpointBatches(proven), async batch => {
-    const states = await outpointServicesForUser(storage.getServices(), identity).getOutpointStatuses?.(batch)
+    const states = await lookup?.(batch)
     for (const point of batch) {
       const observations = states?.filter(item => item.txid === point.txid && item.vout === point.vout)
       if (observations?.length === 1 && observations[0].status === 'unspent') approved.push(point)

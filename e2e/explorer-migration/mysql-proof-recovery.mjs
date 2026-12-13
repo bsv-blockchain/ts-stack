@@ -29,6 +29,11 @@ const {
   Wallet,
   WalletStorageManager
 } = requireService('@bsv/wallet-toolbox')
+assert.equal(
+  typeof StorageKnex.prototype.reviewExternalSpendBatch,
+  'function',
+  'Rebuild the service with the candidate Wallet Toolbox'
+)
 const { knex } = requireService('knex')
 const connection = {
   host: '127.0.0.1',
@@ -66,6 +71,12 @@ async function serve() {
       stdio: ['ignore', 'inherit', 'inherit'],
       env: {
         PATH: process.env.PATH,
+        ...(process.env.TS_STACK_LEGACY_LOG
+          ? {
+              NODE_OPTIONS: process.env.NODE_OPTIONS,
+              TS_STACK_LEGACY_LOG: process.env.TS_STACK_LEGACY_LOG
+            }
+          : {}),
         NODE_ENV: 'test',
         OTEL_SDK_DISABLED: 'true',
         HTTP_PORT: String(port),
@@ -157,7 +168,62 @@ async function fund(wallet, network) {
     ]
   })
   assert.equal(result.accepted, true)
-  return { txid, height: proof.blockHeight }
+  return { txid, height: proof.blockHeight, payment, template, keys }
+}
+
+// Spend a new receipt completely outside Wallet Storage. No callback, action or
+// local transaction row tells the monitor who spent it.
+async function externalSpend(wallet, network, monitorOptions) {
+  const { txid, payment, template, keys } = await fund(wallet, network)
+  const original = await db('outputs').where({ txid, vout: 0 }).first()
+  assert.equal(Boolean(original.spendable), true)
+  const external = new Transaction()
+  external.addInput({
+    sourceTransaction: payment,
+    sourceOutputIndex: 0,
+    unlockingScriptTemplate: template.unlock(keys.privateKey, keys.publicKey),
+    sequence: 0xffffffff
+  })
+  external.addOutput({ satoshis: 990000, lockingScript: Script.fromHex('51') })
+  await external.sign()
+  const spender = external.id('hex')
+  const submission = new Beef()
+  submission.mergeRawTx(
+    payment.toUint8Array(),
+    submission.mergeBump((await network.getMerklePath(txid)).merklePath)
+  )
+  submission.mergeRawTx(external.toUint8Array())
+  assert.equal((await network.postBeef(submission, [spender]))[0].status, 'success')
+  await network.mineBlock()
+  assert.equal(await db('transactions').where({ txid: spender }).first(), undefined)
+  async function review() {
+    const monitor = new Monitor({ ...monitorOptions, startupTaskMode: 'multiuser' })
+    monitor.lastNewHeader = await network.storage.getChainTip()
+    return await monitor.runTask('ReviewConfirmedSpends')
+  }
+  const first = await review()
+  assert.match(first, /external=complete/)
+  assert.ok(await db('proven_txs').where({ txid: spender }).first(), 'retain proof before pruning')
+  const readCoin = () => db('outputs').where({ outputId: original.outputId }).first()
+  assert.equal(Boolean((await readCoin()).spendable), true, 'respect the confirmation horizon')
+  for (let count = 0; count < 100; count++) await network.mineBlock()
+  // The restarted monitor must reconcile its local proof without asking for it again.
+  const lookup = network.getOutpointStatuses
+  network.getOutpointStatuses = async () => {
+    throw new Error('original operator offline')
+  }
+  try {
+    await review()
+    const final = await readCoin()
+    assert.equal(Boolean(final.spendable), false)
+    assert.equal(final.userId, original.userId)
+    assert.equal(final.basketId, original.basketId)
+  } finally {
+    network.getOutpointStatuses = lookup
+  }
+  console.log(
+    'PASS: retained an external spender while the wallet was offline and reconciled after restart without the original provider.'
+  )
 }
 
 try {
@@ -217,7 +283,7 @@ try {
   const manager = new WalletStorageManager(serverIdentityKey, storage)
   await manager.makeAvailable()
   manager.setServices(network)
-  const monitor = new Monitor({
+  const monitorOptions = {
     chain: 'mock',
     storage: manager,
     services: network,
@@ -229,7 +295,8 @@ try {
     unprovenAttemptsLimitMain: 144,
     maxRebroadcastAttempts: 0,
     startupTaskMode: 'default'
-  })
+  }
+  const monitor = new Monitor(monitorOptions)
   await monitor.runTask('FailAbandoned')
   assert.equal(
     (await db('transactions').where({ transactionId: failed.transactionId }).first()).status,
@@ -261,6 +328,7 @@ try {
   console.log(
     `PASS: authenticated MySQL Wallet Storage rejected the orphan, retained the hold through cleanup, recovered the proof at ${height + 1} and spent it.`
   )
+  await externalSpend(reopened, network, monitorOptions)
 } finally {
   if (child?.exitCode === null && child.signalCode === null) {
     const stopped = once(child, 'exit')

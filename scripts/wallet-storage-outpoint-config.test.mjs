@@ -1,13 +1,34 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { configureWalletServiceOptions } from '../infra/wallet-infra/src/outpointProviders.ts'
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import {
+  configureWalletServiceOptions,
+  readMonitorStartupTaskMode,
+  readWalletProviderConfig
+} from '../infra/wallet-infra/src/outpointProviders.ts'
+
+// The Toolbox is compiled to CommonJS during release. Exercise its source in
+// this pre-build contract, using Node's TypeScript erasure for this ESM test.
+const parser = new URL(
+  '../packages/wallet/wallet-toolbox/src/utility/configuredOutpointProviders.ts',
+  import.meta.url
+)
+const source = stripTypeScriptTypes(readFileSync(parser, 'utf8'))
+const { configuredOutpointProviders } = await import(
+  'data:text/javascript,' + encodeURIComponent(source)
+)
 
 class CaptureProvider {
   constructor(name, url, transport, mode) {
     Object.assign(this, { name, url, transport, mode })
   }
 }
-const toolbox = { TeranodeOutpointProvider: CaptureProvider }
+const toolbox = {
+  TeranodeOutpointProvider: CaptureProvider,
+  configuredOutpointProviders,
+  StorageKnex: { prototype: { reviewExternalSpendBatch: async () => undefined } }
+}
 const defaults = (chain = 'main') => ({
   chain,
   arcConfig: {},
@@ -126,6 +147,7 @@ test('explorer, legacy ARC, and rate credentials require explicit options and re
   ])
     assert.equal(disabled[field], undefined, field)
   const legacy = configureWalletServiceOptions(defaults('test'), toolbox, {
+    WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED: 'true',
     TAAL_API_KEY: 'fixture-taal',
     WHATSONCHAIN_API_KEY: 'old-woc',
     WALLET_STORAGE_WHATSONCHAIN_API_KEY: 'configured-woc',
@@ -154,4 +176,65 @@ test('explorer, legacy ARC, and rate credentials require explicit options and re
       }),
     /must be true or false/
   )
+})
+
+test('hosted storage schedules external reconciliation by default and preserves explicit profiles', () => {
+  assert.equal(readMonitorStartupTaskMode({}), 'multiuser')
+  assert.equal(readMonitorStartupTaskMode({ MONITOR_STARTUP_TASK_MODE: 'none' }), 'none')
+  assert.equal(
+    readMonitorStartupTaskMode({
+      MONITOR_STARTUP_TASK_MODE: 'none',
+      WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE: 'default'
+    }),
+    'default'
+  )
+  assert.throws(
+    () => readMonitorStartupTaskMode({ WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE: 'wrong' }),
+    /must be/
+  )
+})
+
+test('an inherited explorer credential alone cannot enable a deprecated provider', () => {
+  const env = {
+    TAAL_API_KEY: 'test-taal',
+    WALLET_STORAGE_BITAILS_API_KEY: 'test-bitails',
+    WHATSONCHAIN_API_KEY: 'test-woc',
+    WALLET_STORAGE_ARCADE_URL: 'https://broadcast.example',
+    WALLET_STORAGE_ARCADE_CALLBACK_TOKEN: 'callback'
+  }
+  const configured = readWalletProviderConfig(env)
+  assert.equal(configured.hasLegacyKeys, true)
+  assert.equal(configured.legacyEnabled, false)
+  const opts = configureWalletServiceOptions(defaults(), toolbox, env)
+  for (const field of ['arcUrl', 'taalApiKey', 'whatsOnChainApiKey', 'bitailsApiKey'])
+    assert.equal(opts[field], undefined)
+  assert.equal(opts.arcadeConfig.callbackToken, 'callback')
+  assert.throws(
+    () => readWalletProviderConfig({ WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED: 'typo' }),
+    /must be/
+  )
+})
+
+test('a scanner-free deployment rejects an older Toolbox before starting instead of silently retaining legacy defaults', () => {
+  const env = {
+    WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED: 'false',
+    WALLET_STORAGE_TAAL_ARC_URL: 'https://old.example',
+    WALLET_STORAGE_GORILLAPOOL_ARC_URL: 'https://old.example',
+    GORILLAPOOL_ARC_ENABLED: 'true'
+  }
+  for (const peer of [
+    {},
+    { TeranodeOutpointProvider: CaptureProvider },
+    { configuredOutpointProviders },
+    { configuredOutpointProviders, TeranodeOutpointProvider: CaptureProvider }
+  ]) {
+    assert.throws(
+      () => configureWalletServiceOptions(defaults(), peer, env),
+      /Upgrade Wallet Toolbox/
+    )
+  }
+  const options = configureWalletServiceOptions(defaults(), toolbox, env)
+  assert.equal(options.arcUrl, undefined)
+  assert.equal(options.arcGorillaPoolUrl, undefined)
+  assert.equal(options.arcadeUrl, 'https://broadcaster.example')
 })

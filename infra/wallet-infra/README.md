@@ -130,8 +130,11 @@ behavior, rollout checks, and direct-library configuration.
 `WALLET_INFRA_ROLE=all` or `monitor` starts monitor work by default. Set
 `WALLET_STORAGE_MONITOR_START_TASKS=false` to keep that work disabled, or
 choose `default`, `multiuser`, `alltoother`, or `none` with
-`WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE`. The default profile preserves the
-existing official-image behavior. The historical `MONITOR_START_TASKS` and
+`WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE`. Hosted storage defaults to
+`multiuser` so that the single monitor leader reconciles external spends.
+An existing explicit `default` setting retains the single-user profile and
+omits this scheduled task. For an upgrade, change that setting to `multiuser`
+and verify the checkpoint below. The historical `MONITOR_START_TASKS` and
 `MONITOR_STARTUP_TASK_MODE` names remain accepted for migration compatibility.
 
 When both `WALLET_STORAGE_ARCADE_URL` (or `ARCADE_URL`) and
@@ -205,7 +208,51 @@ configured origin. The default bulk route can identify spenders. Choose
 anchored mode only for a deployment qualified to report its chain tip and
 current UTXO view. A missed or pruned output has unknown spend state.
 
-Pin an image built with the Toolbox release exposing
-`TeranodeOutpointProvider` before setting this option. Qualify each operator
-on the target network and rehearse loss of the primary with historical spends.
-See the [migration guide](../../docs/reference/explorer-migration.md).
+Use an operator account that can read status, transaction bodies and proofs
+on both roles. A hosted monitor cannot charge a customer's BRC-100 wallet in
+the background. Configure free access or a separately provisioned operator
+entitlement. A paid-only customer endpoint is insufficient. Pin an image
+whose Toolbox provides `configuredOutpointProviders`,
+`TeranodeOutpointProvider` and `StorageKnex.reviewExternalSpendBatch`. The reference templates explicitly set
+`WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED=false`. A service with an older
+Toolbox rejects that setting and configured connections at startup. When
+neither is supplied it warns that the older package can contact explorers.
+Before promotion test the built image with the strict setting, configure
+both sources, and verify a real monitor checkpoint after restart.
+
+For each network supply the independent service roots through secret management.
+The following is an example only.
+
+```json
+[
+  { "name": "primary", "url": "https://primary.example/api/v1", "mode": "anchored" },
+  { "name": "recovery", "url": "https://backup.example/api/v1", "mode": "anchored" }
+]
+```
+
+Monitor the `monitor.spend_review` logs and the `ReviewConfirmedSpends` row in
+`monitor_checkpoints`. Its `externalState` is `disabled` without a source,
+`degraded` on errors or unresolved observations, `running` during a healthy
+sweep and `complete` after all selected outputs were checked conclusively.
+The service can still serve retained wallet data while a provider is down.
+Alert on degraded coverage, non-advancing `externalAfter` during a sweep,
+or an `externalFinishedAt` older than your retention budget. A healthy
+process probe alone cannot establish spend coverage.
+
+Each turn starts up to eight pages of 64 wallet outputs. It stops starting
+pages after 1.5 seconds or an entirely unresolved response. The current page
+can still finish. New output IDs beyond the starting upper bound enter the
+next sweep. Restart resumes the saved cursor. A complete sweep restarts
+after an hour. Inconclusive sweeps retry after 15 minutes. The monitor
+retains verified spenders when it first sees them and waits for a
+100-block separation before changing spendability. Measure full sweep time
+and outage catch-up against both operators' historical coverage. Rehearse a
+restart with the user offline, loss of the primary and reorg of a known spend.
+
+Explorer and TAAL keys, including historical environment aliases, require
+`WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED=true` for deprecated compatibility
+access. Existing explicit ARC URL overrides and GorillaPool enable flags
+select those deprecated integrations directly when the compatibility flag
+is omitted. Setting it to `false` disables these overrides as well. Keep the
+independent replacement connection and retained evidence
+available for rollback. See the [migration guide](../../docs/reference/explorer-migration.md).

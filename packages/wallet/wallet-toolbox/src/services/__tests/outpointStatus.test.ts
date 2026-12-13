@@ -8,6 +8,8 @@ import {
   type KnownOutpoint,
   type OutpointProvider
 } from '../outpointStatus'
+import { serialEvidenceProviders } from '../outpointEvidence'
+import { settlingProviders } from '../requestDeadline'
 import { toBinaryBaseBlockHeader } from '../Services'
 import { TeranodeOutpointProvider } from '../providers/TeranodeOutpointProvider'
 
@@ -441,3 +443,124 @@ test('the original observation must still be fresh when the final header and pro
     clock.mockRestore()
   }
 })
+
+test('a full ordinary batch finishes under the freshness deadline with bounded in-flight evidence', async () => {
+  jest.useFakeTimers()
+  try {
+    const rows = Array.from({ length: 64 }, (_, i) => {
+      const tx = new Transaction()
+      tx.addInput({ sourceTXID: point.txid, sourceOutputIndex: i, unlockingScript: new UnlockingScript() })
+      tx.addOutput({ satoshis: i + 1, lockingScript: LockingScript.fromBinary([0x51]) })
+      return { txid: tx.id('hex'), rawTx: tx.toBinary(), height: i + 1 }
+    })
+    const byId = new Map(rows.map(row => [row.txid, row]))
+    const services = makeServices()
+    services.getHeight.mockResolvedValue(100)
+    services.getChainTracker.mockResolvedValue({
+      isValidRootForHeight: async (root, height) => byId.get(root)?.height === height
+    })
+    let active = 0
+    let peak = 0
+    const delay = async () => {
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setTimeout(resolve, 85))
+      active--
+    }
+    const candidate = provider({ status: 'unspent' })
+    candidate.lookup = async points => ({
+      observedAt: Date.now(),
+      tip: { ...tip, height: 100 },
+      results: points.map(p => ({ ...p, status: 'unspent' as const }))
+    })
+    candidate.getRawTx = jest.fn(async txid => {
+      await delay()
+      return { txid, rawTx: byId.get(txid)!.rawTx }
+    })
+    candidate.getMerklePath = jest.fn(async txid => {
+      await delay()
+      return { merklePath: MerklePath.fromCoinbaseTxidAndHeight(txid, byId.get(txid)!.height) }
+    })
+    const query = queryOutpointStatuses(
+      services as unknown as WalletServices,
+      [candidate],
+      rows.map(({ txid }) => ({ txid, vout: 0 }))
+    )
+    await jest.advanceTimersByTimeAsync(10_000)
+    expect((await query).map(r => r.status)).toEqual(Array(64).fill('unspent'))
+    expect(peak).toBe(4)
+    expect(candidate.getRawTx).toHaveBeenCalledTimes(64)
+    expect(candidate.getMerklePath).toHaveBeenCalledTimes(64)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('non-adjacent siblings and a repeated query reuse verified evidence but request fresh spend observations', async () => {
+  const siblingTx = new Transaction()
+  siblingTx.addInput({ sourceTXID: point.txid, sourceOutputIndex: 4, unlockingScript: new UnlockingScript() })
+  for (let i = 1; i <= 2; i++) siblingTx.addOutput({ satoshis: i, lockingScript: LockingScript.fromBinary([0x51]) })
+  const txid = siblingTx.id('hex')
+  const services = makeServices()
+  services.getChainTracker.mockResolvedValue({
+    isValidRootForHeight: async (root, height) => (root === txid || root === point.txid) && height === 8
+  })
+  const candidate = provider({ status: 'unspent', blockHash: tip.hash })
+  const retained = jest.fn(async (id: string) => ({
+    rawTx: (id === txid ? siblingTx : source).toBinary(),
+    merklePath: MerklePath.fromCoinbaseTxidAndHeight(id, 8)
+  }))
+  const requested = [{ txid, vout: 0 }, point, { txid, vout: 1 }]
+  const view = services as unknown as WalletServices
+  for (const query of [retained, undefined]) {
+    const statuses = await queryOutpointStatuses(view, [candidate], requested, undefined, query)
+    expect(statuses.map(s => s.status)).toEqual(['unspent', 'unspent', 'unspent'])
+  }
+  expect(retained).toHaveBeenCalledTimes(2)
+  expect(candidate.lookup).toHaveBeenCalledTimes(2)
+  expect(services.getHeaderForHeight).toHaveBeenCalledTimes(6)
+  expect(services.getRawTx).not.toHaveBeenCalled()
+  expect(services.getMerklePath).not.toHaveBeenCalled()
+  services.getChainTracker.mockResolvedValue({ isValidRootForHeight: async () => false })
+  const afterReorg = await queryOutpointStatuses(view, [candidate], [point])
+  expect(afterReorg[0].status).toBe('unknown')
+  expect(services.getRawTx).not.toHaveBeenCalled()
+  expect(services.getMerklePath).toHaveBeenCalledTimes(1)
+})
+
+test.each([false, true])(
+  'a stalled sibling cannot erase a verified row or promote an observed conflict (settlement %s)',
+  async paid => {
+    jest.useFakeTimers()
+    try {
+      const provider = {
+        name: 'slow',
+        lookup: async (points: readonly KnownOutpoint[]) => ({
+          observedAt: Date.now(),
+          tip,
+          results: points.map((p, i) => ({ ...p, status: i === 2 ? ('conflicting' as const) : ('unspent' as const) }))
+        }),
+        getRawTx: async (id: string) => {
+          if (id !== point.txid) await new Promise(() => {})
+          return { txid: id, rawTx: source.toBinary() }
+        }
+      }
+      if (paid) {
+        serialEvidenceProviders.add(provider)
+        settlingProviders.add(provider)
+      }
+      const query = queryOutpointStatuses(
+        makeServices() as unknown as WalletServices,
+        [provider],
+        [point, { txid: spender, vout: 0 }, { txid: spender, vout: 1 }]
+      )
+      await jest.advanceTimersByTimeAsync(10_000)
+      expect(await query).toMatchObject([
+        { status: 'unspent' },
+        { status: 'unknown' },
+        { status: 'unknown', observation: 'conflicting' }
+      ])
+    } finally {
+      jest.useRealTimers()
+    }
+  }
+)

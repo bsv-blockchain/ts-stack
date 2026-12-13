@@ -52,8 +52,8 @@ All critical configuration is supplied through environment variables. Create a `
 | `HOSTING_URL`                  | `https://my.overlay.network`             | Public URL where your node is reachable.                                                                                            |
 | `ADMIN_TOKEN`                  | `at-least-32-random-characters`          | Random token of at least 32 characters required to access the admin API.                                                            |
 | `WALLET_STORAGE_URL`           | `https://store-us-1.bsvb.tech`           | Wallet storage endpoint where advertisement tokens will be kept, and from where funds will be drawn.                                |
-| `NETWORK`                      | `main`, `test`, or `ttn`                 | BSV Blockchain network your node operates on. TTN uses the public TTN Arcade endpoint by default and Arcade-backed ChainTracks.     |
-| `ARC_API_KEY`                  | —                                        | Your ARC key for transaction broadcasting.                                                                                          |
+| `NETWORK`                      | `main`, `test`, or `ttn`                 | BSV Blockchain network your node operates on. Selects public BSV Broadcaster and ChainTracks endpoints.                             |
+| `ARC_API_KEY`                  | —                                        | Deprecated. Requires explicit OVERLAY_LEGACY_PROVIDERS_ENABLED=true.                                                                |
 | `ARC_CALLBACK_TOKEN`           | `independent-32-character-random-secret` | Separate random secret of at least 32 characters required to authenticate `/arc-ingest` callbacks.                                  |
 | `MONGO_URL`                    | `mongodb://root:example@localhost:27017` | MongoDB connection string.                                                                                                          |
 | `KNEX_URL`                     | `mysql://user:pass@localhost:3306/appdb` | MySQL connection string used by Knex.                                                                                               |
@@ -63,6 +63,18 @@ All critical configuration is supplied through environment variables. Create a `
 | `MANDALA_VERIFIER_PRIVATE_KEY` | required when enabled                    | Dedicated 32-byte hex linkage-verifier root, distinct from the node and Mandala admin roots.                                        |
 | `MANDALA_ADMIN_PRIVATE_KEY`    | required when enabled                    | Dedicated 32-byte hex root, distinct from the node and verifier roots. Its compressed public key is the sole trusted issuer.        |
 | `MANDALA_STATIC_DENYLIST_JSON` | `[]`                                     | Explicit JSON array of canonical compressed identity keys for reference/local screening.                                            |
+
+Use the network defaults or set `ARCADE_URL` and `CHAINTRACKS_URL` explicitly.
+Generate a fresh, independent `ARC_CALLBACK_TOKEN` before startup. The callback
+route requires this even when the legacy adapter is disabled. An `ARCADE_API_KEY`
+requires an explicit origin. Do not forward old ARC credentials to a new origin.
+
+A supported Overlay Express release retries missed proofs every minute and
+revalidates recent anchors independently of GASP and BASM. Set
+`OVERLAY_PROOF_FALLBACK_URL` for an independent Broadcaster-compatible proof
+reader. Missing proofs remain recoverable. Confirm the deployed image reports a
+nonzero maintenance interval and test the [recovery procedure](../../docs/infrastructure/overlay-server.md)
+before cutover. The wrapper leaves older refresh-and-evict timers off.
 
 A complete example can be found in `docker-compose.yml`.
 

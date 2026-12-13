@@ -64,6 +64,54 @@ spec:
                 configMapKeyRef:
                   name: overlay-config
                   key: gasp-enabled
+            - name: ARCADE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: arcade-url
+                  optional: true
+            - name: CHAINTRACKS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: chaintracks-url
+                  optional: true
+            - name: OVERLAY_PROOF_FALLBACK_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: proof-fallback-url
+                  optional: true
+            - name: BASM_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: basm-enabled
+                  optional: true
+            - name: BASM_REORG_STREAM_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: basm-reorg-stream-enabled
+                  optional: true
+            - name: BASM_REORG_SCAN_DEPTH
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: basm-reorg-scan-depth
+                  optional: true
+            - name: BASM_BLOCK_POLL_INTERVAL_MS
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: basm-block-poll-interval-ms
+                  optional: true
+            - name: UNPROVEN_MAINTENANCE_INTERVAL_MS
+              valueFrom:
+                configMapKeyRef:
+                  name: overlay-config
+                  key: unproven-maintenance-interval-ms
+                  optional: true
             - name: MANDALA_ENABLED
               valueFrom:
                 configMapKeyRef:
@@ -101,11 +149,17 @@ spec:
                   name: overlay-secrets
                   key: mandala-admin-private-key
                   optional: true
-            - name: ARC_API_KEY
+            - name: ARC_CALLBACK_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: overlay-secrets
-                  key: arc-api-key
+                  key: arc-callback-token
+            - name: ARCADE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: overlay-secrets
+                  key: arcade-api-key
+                  optional: true
             - name: ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:

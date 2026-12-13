@@ -1,19 +1,13 @@
-import type { Chain } from '../../out/src'
+import { inspectOutpoints, operatorServiceOptions } from '../operatorServices'
+import type { Chain, OutpointStatus } from '../../out/src'
 import { OperatorCommand, OperatorEvidence } from '../contracts'
 import { findOutputWithoutScript } from '../outputLookup'
-import {
-  booleanOption,
-  environmentName,
-  optionInteger,
-  optionString,
-  parseChain,
-  requiredEnvironment
-} from '../safety'
+import { booleanOption, environmentName, optionInteger, optionString, parseChain, requiredEnvironment } from '../safety'
 
 type WalletModule = typeof import('../../out/src/index.js')
 type StorageInstance = InstanceType<WalletModule['StorageKnex']>
 type ServicesInstance = InstanceType<WalletModule['Services']>
-type CustomOutputOutcome = 'not-utxo' | 'restored' | 'unavailable-script' | 'verified-utxo'
+type CustomOutputOutcome = 'unknown' | 'spent' | 'changed' | 'restored' | 'unavailable-script' | 'verified-utxo'
 
 interface CustomOutputCounts {
   recoveredScripts: number
@@ -21,14 +15,17 @@ interface CustomOutputCounts {
   reviewed: number
   unavailableScripts: number
   verifiedUtxos: number
+  unknown: number
+  spent: number
+  changed: number
 }
 
 export async function reviewCustomOutput(
   storage: StorageInstance,
   services: ServicesInstance,
-  toHex: (value: number[]) => string,
   outputId: number,
-  restore: boolean
+  restore: boolean,
+  observed?: OutpointStatus
 ): Promise<{ outcome: CustomOutputOutcome; recoveredScript: boolean }> {
   const output = await storage.findOutputById(outputId)
   if (output === undefined || output.txid === undefined) {
@@ -43,14 +40,38 @@ export async function reviewCustomOutput(
     }
     recoveredScript = true
   }
-  const outpoint = `${output.txid}.${output.vout}`
-  const status = await services.getUtxoStatus(services.hashOutputScript(toHex(lockingScript)), undefined, outpoint)
-  if (status.status !== 'success' || status.isUtxo !== true) {
-    return { outcome: 'not-utxo', recoveredScript }
-  }
+  const { txid, vout } = output
+  const row = observed ?? (await inspectOutpoints(services, [{ txid, vout }]))[0]
+  if (row.txid !== txid || row.vout !== vout) return { outcome: 'changed', recoveredScript }
+  if (row.status !== 'unspent') return { outcome: row.status, recoveredScript }
   if (!restore) return { outcome: 'verified-utxo', recoveredScript }
 
-  await storage.updateOutput(output.outputId, { spendable: true })
+  // Recheck after remote I/O. Never overwrite a concurrent spend, reservation or reassignment.
+  const restored = await storage.transaction(async trx => {
+    const candidate = await storage
+      .toDb(trx)('outputs as o')
+      .join('transactions as t', 'o.transactionId', 't.transactionId')
+      .where({
+        'o.outputId': outputId,
+        'o.txid': txid,
+        'o.vout': vout,
+        'o.userId': output.userId,
+        'o.transactionId': output.transactionId,
+        'o.satoshis': output.satoshis,
+        'o.type': 'custom',
+        'o.spendable': false,
+        't.status': 'completed',
+        't.txid': txid,
+        't.userId': output.userId
+      })
+      .whereNull('o.spentBy')
+      .forUpdate()
+      .first('o.outputId')
+    const age = Date.now() - row.observedAt
+    if (!candidate || !Number.isSafeInteger(row.observedAt) || age < 0 || age >= 10_000) return false
+    return (await storage.updateOutput(outputId, { spendable: true }, trx)) === 1
+  })
+  if (!restored) return { outcome: 'changed', recoveredScript }
   const persisted = await findOutputWithoutScript(storage, output.outputId)
   if (persisted?.spendable !== true) {
     throw new Error(`Restored output ${output.outputId} did not persist as spendable`)
@@ -61,6 +82,8 @@ export async function reviewCustomOutput(
 function recordCustomOutput(counts: CustomOutputCounts, result: Awaited<ReturnType<typeof reviewCustomOutput>>): void {
   counts.reviewed++
   if (result.recoveredScript) counts.recoveredScripts++
+  if (result.outcome === 'changed' || result.outcome === 'unknown' || result.outcome === 'spent')
+    counts[result.outcome]++
   if (result.outcome === 'unavailable-script') counts.unavailableScripts++
   if (result.outcome === 'verified-utxo' || result.outcome === 'restored') counts.verifiedUtxos++
   if (result.outcome === 'restored') counts.restored++
@@ -69,7 +92,6 @@ function recordCustomOutput(counts: CustomOutputCounts, result: Awaited<ReturnTy
 async function reviewCustomOutputPages(
   storage: StorageInstance,
   services: ServicesInstance,
-  toHex: (value: number[]) => string,
   initialAfterOutputId: number,
   pageSize: number,
   maxRecords: number,
@@ -80,13 +102,16 @@ async function reviewCustomOutputPages(
     restored: 0,
     reviewed: 0,
     unavailableScripts: 0,
-    verifiedUtxos: 0
+    verifiedUtxos: 0,
+    unknown: 0,
+    spent: 0,
+    changed: 0
   }
   let afterOutputId = initialAfterOutputId
   while (counts.reviewed < maxRecords) {
-    const limit = Math.min(pageSize, maxRecords - counts.reviewed)
+    const limit = Math.min(64, pageSize, maxRecords - counts.reviewed)
     const rows = await storage
-      .toDb()<{ outputId: number }>('outputs as o')
+      .toDb()<{ outputId: number; txid: string; vout: number }>('outputs as o')
       .join('transactions as t', 'o.transactionId', 't.transactionId')
       .where('o.outputId', '>', afterOutputId)
       .where('o.type', 'custom')
@@ -95,11 +120,16 @@ async function reviewCustomOutputPages(
       .where('t.status', 'completed')
       .orderBy('o.outputId', 'asc')
       .limit(limit)
-      .select('o.outputId')
+      .whereNotNull('o.txid')
+      .select('o.outputId', 'o.txid', 'o.vout')
 
-    for (const row of rows) {
+    const statuses = await inspectOutpoints(
+      services,
+      rows.map(({ txid, vout }) => ({ txid, vout }))
+    )
+    for (const [i, row] of rows.entries()) {
       afterOutputId = row.outputId
-      const result = await reviewCustomOutput(storage, services, toHex, row.outputId, restore)
+      const result = await reviewCustomOutput(storage, services, row.outputId, restore, statuses[i])
       recordCustomOutput(counts, result)
     }
     if (rows.length < limit) break
@@ -166,11 +196,9 @@ export const walletReviewCustomOutputsCommand: OperatorCommand = {
   },
   async execute(_options, plan): Promise<OperatorEvidence> {
     const { Services, Setup, StorageKnex } = await import('../../out/src/index.js')
-    const { Utils } = await import('@bsv/sdk')
     const startedAt = new Date().toISOString()
     const chain = plan.parameters.chain as Chain
     const databaseEnvironment = plan.parameters.databaseEnvironment as string
-    const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
     const initialAfterOutputId = plan.parameters.afterOutputId as number
     const pageSize = plan.parameters.pageSize as number
     const maxRecords = plan.parameters.maxRecords as number
@@ -181,23 +209,13 @@ export const walletReviewCustomOutputsCommand: OperatorCommand = {
       chain,
       knex: Setup.createMySQLKnex(requiredEnvironment(databaseEnvironment))
     })
-    const servicesOptions = Services.createDefaultOptions(chain)
-    servicesOptions.whatsOnChainApiKey = process.env[whatsonchainApiKeyEnvironment]
-    const services = new Services(servicesOptions)
+    const services = new Services(await operatorServiceOptions(chain, _options, plan))
     storage.setServices(services)
 
     let review: Awaited<ReturnType<typeof reviewCustomOutputPages>>
     try {
       await storage.makeAvailable()
-      review = await reviewCustomOutputPages(
-        storage,
-        services,
-        value => Utils.toHex(value),
-        initialAfterOutputId,
-        pageSize,
-        maxRecords,
-        restore
-      )
+      review = await reviewCustomOutputPages(storage, services, initialAfterOutputId, pageSize, maxRecords, restore)
     } finally {
       await storage.destroy()
     }

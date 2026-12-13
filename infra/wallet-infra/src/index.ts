@@ -10,7 +10,6 @@ import {
   Monitor,
   MonitorDaemon,
   AdminServer,
-  type MonitorStartupTaskMode,
   KnexSessionManager,
   WalletLogger,
   type WalletLoggerLevel,
@@ -29,7 +28,9 @@ import { log } from './logger.js'
 import {
   configureWalletServiceOptions,
   readBoolean,
+  readMonitorStartupTaskMode,
   readWalletProviderConfig,
+  supportsScannerFreeDefaults,
   type WalletToolboxProviders
 } from './outpointProviders.js'
 import { KnexPaymentReplayStore } from './KnexPaymentReplayStore.js'
@@ -188,27 +189,6 @@ function readRole(): WalletInfraRole {
     throw new Error('WALLET_INFRA_ROLE must be all, api, or monitor')
   }
   return role
-}
-
-function readMonitorStartupTaskMode(): MonitorStartupTaskMode {
-  const mode = (
-    process.env.WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE ??
-    process.env.MONITOR_STARTUP_TASK_MODE ??
-    'default'
-  )
-    .trim()
-    .toLowerCase()
-  if (
-    mode === 'none' ||
-    mode === 'default' ||
-    mode === 'multiuser' ||
-    mode === 'alltoother'
-  ) {
-    return mode
-  }
-  throw new Error(
-    'WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE must be none, default, multiuser, or alltoother'
-  )
 }
 
 function readMonitorTasksEnabled(): boolean {
@@ -376,7 +356,7 @@ async function createServicesAndMonitorOptions(
   knex: Knex,
   storage: WalletStorageManager
 ) {
-  const startupTaskMode = readMonitorStartupTaskMode()
+  const startupTaskMode = readMonitorStartupTaskMode(process.env)
   if (chain === 'mock') {
     const services = new MockServices(knex)
     await services.initialize()
@@ -397,14 +377,38 @@ async function createServicesAndMonitorOptions(
       }
     }
   }
+  const toolbox = createRequire(import.meta.url)(
+    '@bsv/wallet-toolbox'
+  ) as WalletToolboxProviders
   const options = configureWalletServiceOptions(
     Services.createDefaultOptions(chain),
-    createRequire(import.meta.url)(
-      '@bsv/wallet-toolbox'
-    ) as WalletToolboxProviders,
+    toolbox,
     process.env,
     providerConfig
   )
+  if (!supportsScannerFreeDefaults(toolbox)) {
+    log.warn(
+      { operation: 'storage.providers', outcome: 'degraded' },
+      'Installed Wallet Toolbox can use legacy providers by default. Upgrade the image before scanner-free cutover.'
+    )
+  }
+  if (providerConfig.hasLegacyKeys) {
+    log.warn(
+      {
+        operation: 'storage.providers',
+        legacy_enabled: providerConfig.legacyEnabled
+      },
+      providerConfig.legacyEnabled
+        ? 'Deprecated provider credentials explicitly enabled'
+        : 'Ignored deprecated credentials. Use WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED only for compatibility.'
+    )
+  }
+  if (!process.env.WALLET_STORAGE_OUTPOINT_CONNECTIONS?.trim()) {
+    log.warn(
+      { operation: 'storage.providers', outcome: 'degraded' },
+      'External spend reconciliation unavailable. Configure WALLET_STORAGE_OUTPOINT_CONNECTIONS on API and monitor roles.'
+    )
+  }
   const services = new Services(options)
   const monitorOptions = Monitor.createDefaultWalletMonitorOptions(
     chain,
@@ -413,6 +417,26 @@ async function createServicesAndMonitorOptions(
     undefined,
     startupTaskMode
   )
+  // Only forward aggregate reconciliation results. Other monitor messages can
+  // carry user data or transport errors and stay in authenticated storage.
+  monitorOptions.logging = message => {
+    if (
+      typeof message !== 'string' ||
+      !message.startsWith('TaskReviewConfirmedSpends external=')
+    )
+      return
+    if (
+      message.includes('external=degraded') ||
+      message.includes('external=disabled')
+    ) {
+      log.warn(
+        { operation: 'monitor.spend_review', outcome: 'degraded' },
+        message
+      )
+    } else {
+      log.info({ operation: 'monitor.spend_review', outcome: 'ok' }, message)
+    }
+  }
   if (providerConfig.arcadeUrl && providerConfig.arcadeCallbackToken) {
     monitorOptions.callbackToken = providerConfig.arcadeCallbackToken
     monitorOptions.EventSourceClass = EventSource

@@ -12,6 +12,7 @@ import { Wallet } from '../../Wallet'
 import { WalletPermissionsManager } from '../../WalletPermissionsManager'
 import { WalletStorageManager } from '../../storage/WalletStorageManager'
 import { Services, toBinaryBaseBlockHeader } from '../Services'
+import { deserializeBlockHeader } from '../chaintracker/chaintracks/util/blockHeaderUtilities'
 import { outpointServicesForUser, paidOutpointProviders, type PaidOutpointSource } from '../providers/paidOutpoints'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { doubleSha256BE, sha256Hash } from '../../utility/utilityHelpers'
@@ -409,4 +410,101 @@ test('a host-supplied payer for another network cannot submit a payment', async 
   expect(getNetwork).toHaveBeenCalledWith({}, 'recovery.example')
   expect(createAction).not.toHaveBeenCalled()
   expect(charges).toEqual([])
+})
+
+test('only the scoped wallet can retrieve missing historical bytes and proofs, then reuse them for a fresh status', async () => {
+  const shared = setup([recovery])
+  shared.getMerklePathServices.services = []
+  shared.hashToHeader = jest.fn(async () => deserializeBlockHeader(fundingHeader, 8))
+  const { charges, wire } = simulateOperator()
+  const { wallet } = userWallet(shared, 17)
+  const view = wallet.getServices()
+  const raw = await view.getRawTx(point.txid)
+  expect(raw.rawTx).toEqual(sourceTx.toBinary())
+  const proof = await view.getMerklePath(point.txid)
+  expect(proof.merklePath?.computeRoot(point.txid)).toBe(point.txid)
+  expect(charges).toEqual([2, 3])
+  raw.rawTx!.fill(0)
+  proof.merklePath!.blockHeight = 12
+  expect((await view.getRawTx(point.txid)).rawTx).toEqual(sourceTx.toBinary())
+  expect((await view.getMerklePath(point.txid)).merklePath?.blockHeight).toBe(8)
+  expect((await view.getOutpointStatuses!([point]))[0].status).toBe('unspent')
+  expect((await shared.getRawTx(point.txid)).rawTx).toBeUndefined()
+  expect((await shared.getMerklePath(point.txid)).merklePath).toBeUndefined()
+  expect(wire).toEqual(['recovery.example:tx', 'recovery.example:merkle_proof', 'recovery.example:utxos'])
+  expect(charges).toEqual([2, 3, 2])
+})
+
+test('the storage proof reader reuses a status proof and rejects it after a reorg', async () => {
+  const shared = setup([recovery])
+  shared.getMerklePathServices.services = []
+  shared.hashToHeader = jest.fn(async () => deserializeBlockHeader(fundingHeader, 8))
+  const { charges } = simulateOperator()
+  const { wallet } = userWallet(shared, 17)
+  const view = wallet.getServices()
+  expect((await view.getOutpointStatuses!([point]))[0].status).toBe('unspent')
+  expect((await view.getRawTx(point.txid)).rawTx).toEqual(sourceTx.toBinary())
+  expect((await view.getMerklePath(point.txid)).merklePath?.blockHeight).toBe(8)
+  expect(charges).toEqual([2, 2, 3])
+  shared.getChainTracker = async () => ({
+    currentHeight: async () => tip.height,
+    isValidRootForHeight: async () => false
+  })
+  expect((await view.getMerklePath(point.txid)).merklePath).toBeUndefined()
+  expect(charges).toEqual([2, 2, 3, 3])
+})
+
+test('a declined direct evidence request stops paid failover and cancellation prevents further charges', async () => {
+  const shared = setup()
+  const { wire } = simulateOperator()
+  const { wallet, approve } = userWallet(shared, 19)
+  approve.mockRejectedValueOnce(new Error('Declined'))
+  const view = wallet.getServices()
+  expect((await view.getRawTx(point.txid)).rawTx).toBeUndefined()
+  expect(approve).toHaveBeenCalledTimes(1)
+  const controller = new AbortController()
+  controller.abort()
+  await expect(view.getRawTx(point.txid, undefined, controller.signal)).rejects.toThrow('cancelled')
+  await wallet.destroy()
+  expect((await view.getRawTx(point.txid)).rawTx).toBeUndefined()
+  expect(wire).toEqual(['primary.example:tx'])
+})
+
+test('retained SQL evidence recovers the full proof using the active header without another purchase', async () => {
+  const shared = setup([recovery])
+  shared.getMerklePathServices.services = []
+  shared.hashToHeader = jest.fn(async () => deserializeBlockHeader(fundingHeader, 8))
+  const { charges } = simulateOperator()
+  const { wallet } = userWallet(shared, 17)
+  const view = wallet.getServices()
+  const retained = async () => ({
+    rawTx: sourceTx.toBinary(),
+    merklePath: MerklePath.fromCoinbaseTxidAndHeight(point.txid, 8)
+  })
+  const [state] = await view.getOutpointStatuses!([point], undefined, retained)
+  expect(state.status).toBe('unspent')
+  const validator = jest.fn(async () => {})
+  const proof = await view.getValidatedMerklePath!(point.txid, validator)
+  expect(validator).toHaveBeenCalledTimes(1)
+  expect(proof.header?.hash).toBe(qualifiedRow.funding.blockHash)
+  expect(proof.merklePath?.blockHeight).toBe(8)
+  expect(charges).toEqual([2])
+})
+
+test('concurrent ordinary readers keep independent provider order and never pay when recovery succeeds', async () => {
+  const shared = setup([recovery])
+  const { wire } = simulateOperator()
+  const { wallet } = userWallet(shared, 17)
+  const missing = jest.fn(async (txid: string) => ({ txid }))
+  const available = jest.fn(async (txid: string) => ({ txid, rawTx: sourceTx.toBinary() }))
+  shared.getRawTxServices.services = [
+    { name: 'pruned', service: missing },
+    { name: 'archive', service: available }
+  ]
+  const view = wallet.getServices()
+  const results = await Promise.all([view.getRawTx(point.txid), view.getRawTx(point.txid)])
+  expect(results.map(r => r.name)).toEqual(['archive', 'archive'])
+  expect(missing).toHaveBeenCalledTimes(2)
+  expect(available).toHaveBeenCalledTimes(2)
+  expect(wire).toEqual([])
 })

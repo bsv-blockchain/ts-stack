@@ -174,6 +174,7 @@ const MAX_AUTH_PROOF_REQUEST_TXIDS = 1_000
 import type {
   ConfirmedSpendCursor,
   ConfirmedSpendPage,
+  ExternalSpendPage,
   ConfirmedSpendRecoveryPage,
   StorageActiveWrite,
   StorageStatusReviewArgs,
@@ -1976,6 +1977,14 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
   /** An indexed store can page known wallet outputs for an explicitly configured exact-outpoint source. */
   reviewExternalSpendPage?(after: number, tipHeight: number, admission: StorageWriterAdmission): Promise<number>
 
+  /** Undefined means external reconciliation is unavailable. A zero cursor alone cannot convey that. */
+  reviewExternalSpendBatch?(
+    after: number,
+    tipHeight: number,
+    admission: StorageWriterAdmission,
+    through?: number
+  ): Promise<ExternalSpendPage | undefined>
+
   reviewConfirmedSpendRecoveries(
     _after: number,
     _admission?: StorageWriterAdmission,
@@ -2202,7 +2211,8 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
   }
 
   /**
-   * For each spendable output in the 'default' basket of the authenticated user,
+   * @deprecated Full-store diagnostic. Review a bounded page of known outputs using getOutpointStatuses.
+   * For each spendable output in the 'default' basket of each user,
    * verify that the output script, satoshis, vout and txid match that of an output
    * still in the mempool of at least one service provider.
    *

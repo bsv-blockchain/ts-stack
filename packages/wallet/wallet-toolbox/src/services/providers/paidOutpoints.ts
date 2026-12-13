@@ -8,6 +8,7 @@ import { TeranodeOutpointProvider } from './TeranodeOutpointProvider'
 import { readTeranodeBody } from './readTeranodeBody'
 import { PAID_RESPONSE_TIMEOUT_MS, settlingProviders } from '../requestDeadline'
 import { MAX_OUTPOINT_BATCH } from '../outpointStatus'
+import { serialEvidenceProviders } from '../outpointEvidence'
 
 /** Independently provisioned BRC-103 identity for one network's HTTPS Asset API root. */
 export interface PaidOutpointSource {
@@ -181,6 +182,7 @@ export function paidOutpointProviders(
     )
     const transport = outpointTransport(root, client, identity, source.authenticatedEvidence === true, budget)
     const provider = new TeranodeOutpointProvider(source.name, root.href, transport, 'anchored', true)
+    if (source.authenticatedEvidence) serialEvidenceProviders.add(provider)
     return provider
   })
 }

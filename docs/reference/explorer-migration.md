@@ -28,15 +28,15 @@ Keep transaction bodies, parent outputs, payment remittances and proofs alongsid
 
 ## Exact-outpoint sources
 
-Configure only endpoints authorized for the network and data being queried. For example, on a server using Wallet Toolbox:
+Configure only endpoints authorized for the network and data being queried. This example assumes two qualified anchored operators for a server using Wallet Toolbox.
 
 ```ts
 import { Services, TeranodeOutpointProvider } from '@bsv/wallet-toolbox'
 
 const options = Services.createDefaultOptions('main')
 options.outpointProviders = [
-  new TeranodeOutpointProvider('primary', primaryAssetApi),
-  new TeranodeOutpointProvider('recovery', recoveryAssetApi)
+  new TeranodeOutpointProvider('primary', primaryAssetApi, fetch, 'anchored'),
+  new TeranodeOutpointProvider('recovery', recoveryAssetApi, fetch, 'anchored')
 ]
 const services = new Services(options)
 const [answer] = await services.getOutpointStatuses([{ txid, vout }])
@@ -57,6 +57,26 @@ The [paid Teranode extension](https://github.com/bsv-blockchain/teranode/pull/24
 Operators are paid for answering a valid query, including an answer of `unknown` when data has been pruned. A quote conveys no guarantee about retention. The paid response includes the original observation time. Replaying the same accepted payment and request can recover the same observation during its ten-second lifetime. A later check needs a fresh observation. Confirm the spending input and validate its inclusion in the active chain before updating wallet state. [BRC-105](https://github.com/bsv-blockchain/BRCs/blob/master/payments/0105.md)
 
 The BSVA Broadcaster and ChainTracks URLs are already packaged. Paid Asset Service defaults require a separately confirmed HTTPS root, identity and coverage per network. Applications can supply that list once for all their users. The packaged paid list is empty pending BSVA operator qualification. Without a qualified source the wallet reports unresolved external outpoints as `unknown`. [BSVA network endpoints](https://bsvblockchain.com/docs/reference/networks/)
+
+## Keeping a deployment in sync
+
+| Work                    | Normal operation                                                                                                                      | Recovery after downtime                                                                                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Send and receive        | Save BEEF, input bodies, remittances and the output index. Keep the submitting Broadcaster and transaction ID with each submission.   | Replay receipts idempotently. Ask the submitting Broadcaster for lifecycle state and proof. A second Broadcaster can be unaware of that submission.                                  |
+| Verify inclusion        | Check the Merkle path against active ChainTracks headers.                                                                             | Revalidate affected heights. Retry missing transaction bodies and proofs through an authorized independent archive. A missing proof keeps the output on hold.                        |
+| Observe external spends | Ask for exact known outputs. Require a current anchored assertion for unspent and a matching input with verified inclusion for spent. | Retain the spender proof as soon as it is available. Resume the local checkpoint after restart. Pending, conflicting, refused, unavailable and pruned answers cannot release funds.  |
+| Synchronize an overlay  | Keep admission records and token lineage. Follow header changes and refresh outstanding proofs independently of peer synchronization. | Resume proof recovery, reconcile affected anchors and use configured topic peers to refill missed admissions. Provider failure and proof age alone never justify automatic deletion. |
+| Restore a wallet        | Keep an encrypted portable backup and protect its decryption material separately.                                                     | Import on a clean store, verify identity, baskets, reservations, orphan holds and spendability. Validate a new spend without the original device, store or proof provider.           |
+
+Keep the server and customer payment authorities separate. For Wallet Storage, configure the same network-specific `WALLET_STORAGE_OUTPOINT_CONNECTIONS` on API and monitor roles with operator-authorized access. The server can use an origin-bound bearer entitlement. It never selects a customer wallet to pay for background checks. A paid-only customer session cannot supply unattended coverage. A scoped wallet can obtain missing bodies and paths through the providers authorized for that wallet.
+
+Use one active hosted monitor in the default `multiuser` profile. Set the Broadcaster URL and matching callback token for status streaming. Checkpoint replay and bounded SQL reconciliation cover missed events. Alert on disabled or degraded coverage, stalled progress and a last complete sweep older than the operator's retention budget. Include outage duration when sizing that budget. The monitor retains shallow spender proofs for later review and waits for 100 blocks of separation before changing durable spendability. See [Wallet Storage operations](../infrastructure/wallet-infra.md) and [overlay operations](../infrastructure/overlay-server.md).
+
+### Upgrading a reference deployment
+
+Remove inherited explorer and ARC credentials. Wallet Storage and the overlay server expose deprecated key compatibility through `WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED=true` and `OVERLAY_LEGACY_PROVIDERS_ENABLED=true` respectively. Remove explicit legacy URL overrides and enable flags as well. ChainTracks requires `CHAINTRACKS_DISABLE_WHATSONCHAIN=false` to enable its deprecated ingestor. Check the chain, independent operator identities and coverage before switching. Preserve any existing callback secrets only within their original trust boundary.
+
+For Toolbox operators, `wallet-diagnostics --report input-utxos` reports the status of each input and the confirmed spender and input index when available. `isUtxo` is null for unknown state. `wallet-review-custom-outputs` separates unavailable, changed and spent records. Restoration requires a fresh anchored response and a matching unreserved row. Both commands use the same named outpoint configuration as storage. No script-history scan is needed.
 
 ## Why generic discovery stops scaling
 
@@ -79,6 +99,10 @@ For historical external spends, establish how long the operator retains spender 
 
 Run `node e2e/explorer-migration/qualify.mjs` from a built checkout with the locked dependencies and native wallet test tooling. The suite exercises wallet sends, receipts, proof repair, external spends, messaging and token/overlay flows with legacy destinations denied. Record the candidate SHA, package versions or image digests and network. TS Stack tests the browser and native package contracts. Downstream wallet teams qualify their installed builds separately. Check both directions of published-client interoperability.
 
-To reproduce #545 against the standalone Wallet Storage process, build the service with the candidate SDK and Toolbox. Use a disposable loopback MySQL 8 server and run `MYSQL_PORT=3306 node e2e/explorer-migration/mysql-proof-recovery.mjs /path/to/built/wallet-infra`. The test account needs permission to create and drop its temporary schema. The driver uses authenticated RPC and the service's mock network, orphans the funded output, runs failed-action cleanup, restarts the wallet client and spends after re-mining. The optional directory defaults to `infra/wallet-infra` and tests the dependencies installed there.
+The suite also runs two independent loopback HTTP origins with distinct bearer credentials. It checks a full 64-output batch, verifies that warm reads reuse bodies and proofs while refreshing status, withdraws both operators, then verifies recovery through a fresh client. Set `EVIDENCE_LATENCY_MS=85` to add 85 ms per evidence read. This fixture uses synthetic regtest headers and measures client behavior only.
+
+To reproduce #545 against the standalone Wallet Storage process, build the service with the candidate SDK and Toolbox. Use a disposable loopback MySQL 8 server and run `MYSQL_PORT=3306 node e2e/explorer-migration/mysql-proof-recovery.mjs /path/to/built/wallet-infra`. The test account needs permission to create and drop its temporary schema. The driver uses authenticated RPC and the service's mock network, orphans the funded output, runs failed-action cleanup, restarts the wallet client and spends after re-mining. It also spends a second receipt outside Wallet Storage and verifies that a restarted monitor reconciles the retained spender proof after the operator goes offline. Run `MYSQL_PORT=3306 node e2e/explorer-migration/qualify.mjs /absolute/path/to/built/wallet-infra` to include the service and its child process in the same explorer-denied qualification. Omission of the directory runs the package and reference configuration tests only.
+
+Before publication, build a clean copy of the service with the locked dependency tree and the packed candidate SDK and Toolbox. After publication, use the [release reconciliation workflow](release-operations.md#4-post-publication-reconciliation) to synchronize infrastructure locks and rebuild images. Repeat qualification against those artifacts. Record the source commit, exact tarball and image digests, network, coverage and results. Roll back with compatible readers, retained evidence and the qualified secondary provider. Keep the prior backup until a clean restore has spent successfully.
 
 For each production network, test the **named primary and independently operated recovery source** against the same known historical funding and externally created spender, a pruned or absent outpoint, a pending spend and a reorg. Verify authorization, retention and tip freshness. Repeat with the primary unavailable. Restore an encrypted wallet archive on another device or store, use its retained proofs and the recovery source, and complete a spend. Roll back using a working replacement configuration and the same retained records. Keep deprecated public adapters for existing callers subject to the project's compatibility contract. [Compatibility](../about/compatibility.md) · [Release procedure](release-operations.md)

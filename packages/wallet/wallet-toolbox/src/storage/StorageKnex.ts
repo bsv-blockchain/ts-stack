@@ -188,7 +188,12 @@ import { listActions } from './methods/listActionsKnex'
 import { listOutputs } from './methods/listOutputsKnex'
 import { DBType } from './StorageReader'
 import { reviewStatus, reviewStatusPage } from './methods/reviewStatus'
-import { reviewConfirmedSpendPage, reviewConfirmedSpendRecoveries, reviewExternalSpendPage } from './methods/reconcileConfirmedSpends'
+import {
+  reviewConfirmedSpendPage,
+  reviewConfirmedSpendRecoveries,
+  reviewExternalSpendPage,
+  reviewExternalSpendBatch
+} from './methods/reconcileConfirmedSpends'
 import { ServicesCallHistory, WalletServices } from '../sdk/WalletServices.interfaces'
 import {
   AuthId,
@@ -4359,6 +4364,15 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
     admission: StorageWriterAdmission
   ): Promise<number> {
     return reviewExternalSpendPage(this, after, tipHeight, admission)
+  }
+
+  override reviewExternalSpendBatch(
+    after: number,
+    tipHeight: number,
+    admission: StorageWriterAdmission,
+    through?: number
+  ) {
+    return reviewExternalSpendBatch(this, after, tipHeight, admission, through)
   }
 
   override reviewConfirmedSpendRecoveries(

@@ -229,6 +229,12 @@ and remote Storage separately; a source candidate is not a deployed release.
 For a previously rejected receipt, reconcile the original TXID before retrying the
 original import. Do not create a replacement payment or rebroadcast a mined one.
 
+## Recovering known outpoints
+
+Use `getOutpointStatuses` for named outputs. A provider assertion expires, even when the transaction and proof can be reused. The service groups sibling outputs, bounds ordinary evidence reads to four in flight and serializes authenticated evidence requests. Cached proofs are checked against the active chain again. A wallet-scoped provider can also recover a missing transaction body or Merkle path. Unscoped monitor work uses operator-authorized sources only.
+
+Hosted SQL monitors use a checkpointed spend review in the `multiuser` profile. An incomplete sweep remains visible as disabled or degraded. Monitor operators should compare completion time with actual provider retention. See the [migration guide](../../../docs/reference/explorer-migration.md) for configurations, scope and recovery tests.
+
 ## Paid outpoint recovery
 
 A configured Teranode status provider can retry an authenticated HTTP 503
