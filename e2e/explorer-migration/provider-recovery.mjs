@@ -110,14 +110,22 @@ async function operator(name) {
       return
     }
     assert.equal(req.method, 'GET')
-    assert.ok(category === 'tx' || category === 'merkle_proof')
-    counts[category]++
-    if (!state.online || !records.has(id)) {
+    const record = records.get(id)
+    let bytes
+    if (category === 'tx') {
+      counts.tx++
+      bytes = record?.tx
+    } else {
+      assert.equal(category, 'merkle_proof')
+      counts.merkle_proof++
+      bytes = record?.merkle_proof
+    }
+    if (!state.online || !bytes) {
       res.writeHead(404).end()
       return
     }
     await delay(lag)
-    res.end(records.get(id)[category])
+    res.end(bytes)
   }
   server.listen(0, '127.0.0.1')
   servers.push(server)
