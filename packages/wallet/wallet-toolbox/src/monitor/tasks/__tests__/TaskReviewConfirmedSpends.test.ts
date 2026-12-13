@@ -122,7 +122,7 @@ test('external reconciliation limits each burst and resumes against a fixed high
   const restarted = new TaskReviewConfirmedSpends(monitor)
   expect(await restarted.runTask()).toContain('external=complete checked=600')
   expect(provider.reviewExternalSpendBatch).toHaveBeenNthCalledWith(9, 512, 142, expect.any(Function), 600)
-  expect((await restarted.runTask()).length).toBe(0)
+  expect(await restarted.runTask()).toHaveLength(0)
   expect(provider.reviewExternalSpendBatch).toHaveBeenCalledTimes(10)
 })
 

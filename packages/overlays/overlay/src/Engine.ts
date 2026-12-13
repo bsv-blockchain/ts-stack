@@ -414,12 +414,24 @@ function findSpendingInputIndex(tx: Transaction, output: Output): number {
   })
 }
 
+// Pull the next item only after the consumer finishes applying this result.
+async function* readInOrder<T, R>(items: Iterable<T>, read: (item: T) => Promise<R>) {
+  for (const item of items) yield read(item)
+}
+
 // Parallelize only independent network reads. Admission writes may share a
 // descendant BEEF or topic anchor, so apply each result in stable order.
 async function* readProofs<T>(txids: string[], width: number, read: (txid: string) => Promise<T>) {
-  for (let offset = 0; offset < txids.length; offset += width) {
-    const page = txids.slice(offset, offset + width)
-    const reads = await Promise.allSettled(page.map(async txid => await read(txid)))
+  function* pages() {
+    for (let offset = 0; offset < txids.length; offset += width) {
+      yield txids.slice(offset, offset + width)
+    }
+  }
+  const batches = readInOrder(pages(), async page => ({
+    page,
+    reads: await Promise.allSettled(page.map(async txid => await read(txid)))
+  }))
+  for await (const { page, reads } of batches) {
     for (const [index, result] of reads.entries()) yield { txid: page[index], result }
   }
 }
@@ -1087,7 +1099,7 @@ export class Engine {
     // Admissions in one block usually share a hash and root. Reuse checks only
     // within this sweep so a later reorg always causes a fresh validation.
     const anchors = new Map<string, 'invalid-proof' | 'stale-block' | false | undefined>()
-    for (const [index, row] of rows.entries()) {
+    const checks = readInOrder(rows.entries(), async ([index, row]) => {
       if (typeof row !== 'object' || row === null) {
         throw new TypeError(`Storage returned an invalid revalidation row at index ${index}`)
       }
@@ -1104,24 +1116,25 @@ export class Engine {
       const key = `${row.txid.toLowerCase()}.${row.topic}`
       if (seenRows.has(key)) throw new TypeError('Storage returned duplicate revalidation rows')
       seenRows.add(key)
-      if (row.blockHash === undefined) {
-        continue
-      }
+      if (row.blockHash === undefined) return undefined
       const anchorKey = `${row.blockHeight}:${row.blockHash}:${row.merkleRoot ?? ''}`
       if (!anchors.has(anchorKey))
         anchors.set(anchorKey, await this.isProvenAnchorStale(row, chainTracker))
       const stale = anchors.get(anchorKey)
-      if (stale !== false && stale !== undefined) {
-        const blockHash = row.blockHash.toLowerCase()
-        orphaned.add(blockHash)
-        if (stale === 'invalid-proof') {
-          independentlyInvalidProofRows.add(`${row.txid.toLowerCase()}\0${row.topic}`)
-        }
-        if (orphaned.size > MAX_REORG_ORPHAN_HASHES) {
-          throw new TypeError('Revalidation produced too many orphaned block hashes')
-        }
-        minAffected = Math.min(minAffected, row.blockHeight)
+      if (stale === false || stale === undefined) return undefined
+      return { row, blockHash: row.blockHash.toLowerCase(), stale }
+    })
+    for await (const check of checks) {
+      if (check === undefined) continue
+      const { row, blockHash, stale } = check
+      orphaned.add(blockHash)
+      if (stale === 'invalid-proof') {
+        independentlyInvalidProofRows.add(`${row.txid.toLowerCase()}\0${row.topic}`)
       }
+      if (orphaned.size > MAX_REORG_ORPHAN_HASHES) {
+        throw new TypeError('Revalidation produced too many orphaned block hashes')
+      }
+      minAffected = Math.min(minAffected, row.blockHeight)
     }
 
     if (orphaned.size === 0) {

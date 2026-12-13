@@ -29,9 +29,10 @@ export async function operatorServiceOptions(
 
 /** The service verifies the current tip and evidence. Bind its ordered answers to this exact request. */
 export async function inspectOutpoints(services: Services, points: KnownOutpoint[]): Promise<OutpointStatus[]> {
+  const { runInSeries } = await import('../out/src/utility/runInSeries.js')
+  const { outpointBatches } = await import('../out/src/services/outpointStatus.js')
   const results: OutpointStatus[] = []
-  for (let offset = 0; offset < points.length; offset += 64) {
-    const batch = points.slice(offset, offset + 64)
+  await runInSeries(outpointBatches(points), async batch => {
     const statuses = await services.getOutpointStatuses(batch)
     if (
       statuses.length !== batch.length ||
@@ -39,6 +40,6 @@ export async function inspectOutpoints(services: Services, points: KnownOutpoint
     )
       throw new Error('Incomplete or mismatched outpoint status response')
     results.push(...statuses)
-  }
+  })
   return results
 }

@@ -334,11 +334,11 @@ async function verifyBatch(
   groups.delete('')
   // A worker owns one decoded transaction at a time, including non-adjacent
   // siblings. Avoid retaining up to 64 large decoded transactions in a Map.
+  // Each worker pulls its next group from the same iterator when ready.
   const jobs = groups.entries()
-  const run = async () => {
-    for (let job = jobs.next(); !job.done; job = jobs.next()) {
+  const run = () =>
+    runInSeries(jobs, async ([txid, indexes]) => {
       throwIfAborted(signal)
-      const [txid, indexes] = job.value
       const evidence = await confirmedTransaction(request, txid).catch(() => undefined)
       await runInSeries(indexes, async i => {
         throwIfAborted(signal)
@@ -351,8 +351,7 @@ async function verifyBatch(
         throwIfAborted(signal)
         record(result, i)
       })
-    }
-  }
+    })
   const workers = serialEvidenceProviders.has(provider) ? 1 : 4
   await Promise.all(Array.from({ length: Math.min(workers, groups.size) }, run))
 }

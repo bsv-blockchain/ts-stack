@@ -104,15 +104,16 @@ async function serve() {
   return waitUntilReady(0)
 }
 
+async function mineBlocks(network, count) {
+  if (count <= 0) return
+  await network.mineBlock()
+  return mineBlocks(network, count - 1)
+}
+
 // Mine a wallet payment and deliver its BRC-29 receipt through the authenticated API.
 async function fund(wallet, network) {
   const height = await network.getHeight()
-  async function mineRemaining(count) {
-    if (count <= 0) return
-    await network.mineBlock()
-    return mineRemaining(count - 1)
-  }
-  await mineRemaining(105 - height)
+  await mineBlocks(network, 105 - height)
   const coinbase = await db('mockchain_utxos')
     .where({ isCoinbase: true, spentByTxid: null })
     .where('blockHeight', '<=', (await network.getHeight()) - 100)
@@ -206,7 +207,7 @@ async function externalSpend(wallet, network, monitorOptions) {
   assert.ok(await db('proven_txs').where({ txid: spender }).first(), 'retain proof before pruning')
   const readCoin = () => db('outputs').where({ outputId: original.outputId }).first()
   assert.equal(Boolean((await readCoin()).spendable), true, 'respect the confirmation horizon')
-  for (let count = 0; count < 100; count++) await network.mineBlock()
+  await mineBlocks(network, 100)
   // The restarted monitor must reconcile its local proof without asking for it again.
   const lookup = network.getOutpointStatuses
   network.getOutpointStatuses = async () => {

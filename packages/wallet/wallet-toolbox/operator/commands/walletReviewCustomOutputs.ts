@@ -107,9 +107,11 @@ async function reviewCustomOutputPages(
     spent: 0,
     changed: 0
   }
+  const { runInSeries } = await import('../../out/src/utility/runInSeries.js')
+  const { MAX_OUTPOINT_BATCH } = await import('../../out/src/services/outpointStatus.js')
   let afterOutputId = initialAfterOutputId
   while (counts.reviewed < maxRecords) {
-    const limit = Math.min(64, pageSize, maxRecords - counts.reviewed)
+    const limit = Math.min(MAX_OUTPOINT_BATCH, pageSize, maxRecords - counts.reviewed)
     const rows = await storage
       .toDb()<{ outputId: number; txid: string; vout: number }>('outputs as o')
       .join('transactions as t', 'o.transactionId', 't.transactionId')
@@ -127,11 +129,11 @@ async function reviewCustomOutputPages(
       services,
       rows.map(({ txid, vout }) => ({ txid, vout }))
     )
-    for (const [i, row] of rows.entries()) {
+    await runInSeries(rows.entries(), async ([i, row]) => {
       afterOutputId = row.outputId
       const result = await reviewCustomOutput(storage, services, row.outputId, restore, statuses[i])
       recordCustomOutput(counts, result)
-    }
+    })
     if (rows.length < limit) break
   }
   return { counts, finalOutputId: afterOutputId }
