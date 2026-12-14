@@ -106,6 +106,11 @@ describe('WalletPermissionsManager signAction binding', () => {
   test.each([
     ['an input the template does not have', { 1: { unlockingScript: '51' } }, 'Signed input index is invalid.'],
     [
+      'an empty unlocking script',
+      { 0: { unlockingScript: '' } },
+      'Wallet finalization substituted an authorized unlocking script.'
+    ],
+    [
       'an oversized unlocking script',
       { 0: { unlockingScript: '5151' } },
       'Spend exceeds the declared unlockingScriptLength.'
@@ -128,6 +133,22 @@ describe('WalletPermissionsManager signAction binding', () => {
     expect(signAction).not.toHaveBeenCalled()
     expect(broadcasts).toHaveLength(0)
     expect(error.message).toBe(message)
+    expect(abortAction).toHaveBeenCalledWith({ reference: REFERENCE })
+    expect(manager.listUnresolvedSubmissions()).toEqual([])
+  })
+
+  test.each<[string, object]>([
+    ['an array of spends', { spends: [{ unlockingScript: '51' }] }],
+    ['an accessor spend', { spends: { 0: Object.defineProperty({}, 'unlockingScript', { get: () => '51' }) } }],
+    ['duplicate sendWith entries', { spends: {}, options: { sendWith: ['ab'.repeat(32), 'ab'.repeat(32)] } }],
+    [
+      'a full sendWith without room for this transaction',
+      { spends: {}, options: { sendWith: Array.from({ length: 1000 }, (_, i) => i.toString(16).padStart(64, '0')) } }
+    ]
+  ])('aborts before handoff when SDK validation would reject %s', async (_, args) => {
+    const { manager, signAction, abortAction } = standIn()
+    await expect(manager.signAction({ reference: REFERENCE, ...args }, ORIGINATOR)).rejects.toThrow()
+    expect(signAction).not.toHaveBeenCalled()
     expect(abortAction).toHaveBeenCalledWith({ reference: REFERENCE })
     expect(manager.listUnresolvedSubmissions()).toEqual([])
   })

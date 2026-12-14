@@ -1,6 +1,6 @@
-import { promiseFromSync, awaitFromSync, mapAwaitFromSync } from '../../utility/promiseFromSync'
+import { awaitFromSync, mapAwaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite } from '../StorageActiveWrite'
-import { StorageReqWrite } from '../StorageReqWrite'
+import { resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
 import { repairBeefProofs } from './repairBeefProofs'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import {
@@ -20,14 +20,7 @@ import {
   StorageProcessActionResults
 } from '../../sdk/WalletStorage.interfaces'
 import { stampLog } from '../../utility/stampLog'
-import {
-  randomBytesBase64,
-  verifyId,
-  verifyInteger,
-  verifyOne,
-  verifyOneOrNone,
-  verifyTruthy
-} from '../../utility/utilityHelpers'
+import { verifyId, verifyInteger, verifyOne, verifyOneOrNone, verifyTruthy } from '../../utility/utilityHelpers'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { TableProvenTxReq } from '../schema/tables/TableProvenTxReq'
@@ -366,13 +359,13 @@ export async function shareReqsWithWorld(
   writes?.assertRequests(readyToSendReqs)
   const readyToSendReqIds = readyToSendReqs.map(r => r.id)
 
-  const batch = txids.length > 1 ? randomBytesBase64(16) : undefined
   if (isDelayed) {
     // Delayed sends rebuild BEEF when the monitor sends the req. Do not fail a committed
     // transaction here because the current aggregate BEEF is only a scheduling artifact.
     if (readyToSendReqIds.length > 0) {
       if (writes == null) {
         await storage.transaction(async trx => {
+          const batch = await resolveSubmissionBatch(storage, readyToSendReqs, trx)
           await storage.updateProvenTxReq(readyToSendReqIds, { status: 'unsent', batch }, trx)
           await storage.updateTransaction(
             readyToSendReqs.flatMap(req => req.notify.transactionIds ?? []),
@@ -380,7 +373,7 @@ export async function shareReqsWithWorld(
             trx
           )
         })
-      } else await writes.enqueueGroup(readyToSendReqs, batch)
+      } else await writes.enqueueGroup(readyToSendReqs)
     }
     return { swr, ndr }
   }
@@ -389,18 +382,14 @@ export async function shareReqsWithWorld(
 
   await verifyMergedBeef(storage, r, readyToSendReqs, logger)
 
-  if (batch) {
-    if (writes == null) {
+  // Captured writers assign the group atomically with the submission
+  // marker after proof assembly. Older serialized providers write it here.
+  if (writes == null) {
+    const batch = await resolveSubmissionBatch(storage, readyToSendReqs)
+    if (batch) {
       for (const req of readyToSendReqs) req.batch = batch
       await storage.updateProvenTxReq(readyToSendReqIds, { batch })
-    } else
-      for (const req of readyToSendReqs) {
-        await writes.request(req, current => {
-          return promiseFromSync(() => {
-            current.batch = batch
-          })
-        })
-      }
+    }
   }
 
   const prtn =

@@ -1,5 +1,5 @@
 import { promiseFromSync, awaitFromSync } from '../../utility/promiseFromSync'
-import { StorageReqWrite } from '../StorageReqWrite'
+import { resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
 import { Beef, Transaction, WalletLoggerInterface } from '@bsv/sdk'
 import { repairBeefProofs } from './repairBeefProofs'
 import { StorageProvider } from '../StorageProvider'
@@ -36,8 +36,12 @@ export async function attemptToPostReqsToNetwork(
       : undefined)
   writes?.assertProvider(storage)
   writes?.assertRequests(reqs)
-  if (beforeScheduledPost == null) await writes?.assertCurrent()
-  else await writes?.assertScheduledOwners()
+  if (beforeScheduledPost == null) {
+    await writes?.assertCurrent()
+    // A direct retry must not post a subset or retire it on a local merge
+    // failure. The monitor already expands and checks its own selection.
+    if (reqs.some(req => req.batch != null)) await resolveSubmissionBatch(storage, reqs, trx)
+  } else await writes?.assertScheduledOwners()
   // initialize results, validate reqs ready to post, txids are of the transactions in the beef that we care about.
 
   const { r, vreqs, txids } = await validateReqsAndMergeBeefs(storage, reqs, trx, writes)
@@ -83,7 +87,7 @@ export async function attemptToPostReqsToNetwork(
 
 function invalidateUnsentRequest(req: EntityProvenTxReq, grouped: boolean): void {
   // Retiring just one member would let the monitor post the rest on its next pass.
-  if (grouped) return
+  if (grouped || req.batch != null) return
   // Legacy immediate sends can lack a history note even after handoff.
   if (req.status !== 'unprocessed' && !req.submissionAttempted && !req.wasBroadcast) req.status = 'invalid'
 }

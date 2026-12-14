@@ -1,6 +1,12 @@
 import { readUMPActionReceipt, registerUMPActionReceiptReader } from './utility/umpActionReceipt'
 import { awaitFromSync, promiseFromSync, mapAwaitFromSync } from './utility/promiseFromSync'
-import { validateCreateActionArgs, validateSatoshis } from '@bsv/sdk/wallet/validationHelpers'
+import { isPlainRecord, isUnsafeRecordKey } from '@bsv/sdk/primitives/SafeRecord'
+import {
+  MAXIMUM_SEND_WITH_TRANSACTIONS,
+  validateCreateActionArgs,
+  validateSatoshis,
+  validateSignActionOptions
+} from '@bsv/sdk/wallet/validationHelpers'
 import {
   WalletInterface,
   PushDrop,
@@ -179,6 +185,17 @@ function deepEqual(object1: any, object2: any): boolean {
   }
 
   return true
+}
+
+function assertSpendRecord(value: unknown): void {
+  if (!isPlainRecord(value)) throw new Error('Spends must be plain records.')
+  const keys = Reflect.ownKeys(value)
+  if (keys.length > 100_000) throw new Error('Too many spend properties.')
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (typeof key !== 'string' || isUnsafeRecordKey(key) || !descriptor || !('value' in descriptor))
+      throw new Error('Spends must have ordinary data properties.')
+  }
 }
 
 function isObject(object: any): boolean {
@@ -5774,7 +5791,7 @@ export class WalletPermissionsManager implements WalletInterface {
       if (!Number.isSafeInteger(index) || authorized.inputs[index] == null) {
         throw new Error('Signed input index is invalid.')
       }
-      if (typeof spend?.unlockingScript !== 'string' || !/^(?:[0-9a-f]{2})*$/i.test(spend.unlockingScript)) {
+      if (typeof spend?.unlockingScript !== 'string' || !/^(?:[0-9a-f]{2})+$/i.test(spend.unlockingScript)) {
         throw new Error('Wallet finalization substituted an authorized unlocking script.')
       }
       if (spend.sequenceNumber !== undefined) {
@@ -5861,13 +5878,18 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private beginSubmission(reference: string, args: SignActionArgs): void {
-    if (args.reference !== reference) throw new WERR_UNAUTHORIZED('The action reference changed before signing.')
-    this.validateSigningInputs(reference, args.spends)
+    this.validateSigningInputs(reference, args)
     this.submittingReferences.add(reference)
   }
 
   /** Mirror the signer's checks while the original unsigned action can still be aborted. */
-  private validateSigningInputs(reference: string, spends: SignActionArgs['spends']): void {
+  private validateSigningInputs(reference: string, args: SignActionArgs): void {
+    if (args.reference !== reference) throw new WERR_UNAUTHORIZED('The action reference changed before signing.')
+    const { spends, options } = args
+    assertSpendRecord(spends)
+    for (const spend of Object.values(spends)) assertSpendRecord(spend)
+    if (validateSignActionOptions(options).sendWith.length >= MAXIMUM_SEND_WITH_TRANSACTIONS)
+      throw new Error('sendWith must leave room for the signed transaction.')
     const { authorized } = this.authorizedSpendSequences(reference, spends)
     const limits = this.pendingSpendLimits.get(reference)
     for (const [index, spend] of Object.entries(spends)) {
@@ -6069,7 +6091,7 @@ export class WalletPermissionsManager implements WalletInterface {
         originator
       )
       if (beforeSubmit) {
-        this.validateSigningInputs(reference, signArgs.spends)
+        this.validateSigningInputs(reference, signArgs)
         await beforeSubmit()
       }
       this.beginSubmission(reference, signArgs)

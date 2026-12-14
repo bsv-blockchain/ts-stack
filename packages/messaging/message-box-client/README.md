@@ -474,6 +474,14 @@ is cancelled only while the original wallet and network are still selected.
   Use protected storage with immutable records and read-after-write consistency.
   A token hash alone cannot authenticate a changed journal. Keep unresolved
   reservations across restarts. Never log tokens or signable references.
+- **Reconcile an unsigned proposal.** If the wallet cannot confirm an abort
+  before checkpointing, `prepareRecoverablePayment` throws
+  `PeerPayCleanupRequiredError`. Store its `reference` privately alongside
+  the original intent. Return to the same sender, network and originator,
+  confirm the action is still unsigned and abort that reference only.
+  Keep the reservation until reconciliation is complete. The reference is
+  omitted from the serialized error. Never log or transmit it. A switch
+  after checkpointing instead leaves the original checkpoint in the journal.
 - **Recover a lost signing response.** If `load(id)` is empty after an
   interruption, call `recoverOriginalPayment(intent, journal, readOriginal)`.
   The client checks one outgoing action labelled with the ID, its transaction ID,

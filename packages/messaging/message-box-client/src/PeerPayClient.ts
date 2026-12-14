@@ -92,6 +92,26 @@ export class PeerPaySettlementError extends Error {
   }
 }
 
+/** The original unsigned proposal could not be confirmed cancelled. Never send its reference to a peer. */
+export class PeerPayCleanupRequiredError extends PeerPaySettlementError {
+  readonly #reference: string
+
+  constructor(reference: string) {
+    super(
+      'Reconcile the unsigned payment in the original wallet.',
+      'peerpay.cleanup_required',
+      'wallet-abort'
+    )
+    this.name = 'PeerPayCleanupRequiredError'
+    this.#reference = reference
+  }
+
+  /** For protected local storage only. Omitted from the message, stack and serialized error. */
+  get reference(): string {
+    return this.#reference
+  }
+}
+
 function settlementFailure(
   module: Brc29RemittanceModule,
   original: unknown
@@ -755,13 +775,15 @@ export class PeerPayClient extends MessageBoxClient {
     if ((await journal.reserve(intent)) !== true)
       throw new Error('PeerPay intent already reserved. Reconcile the original payment.')
     await recovery.identity(intent.sender)
-    const token = normalizePaymentToken(
-      await this.buildPaymentToken(
-        intent,
-        intent.id,
-        recovery.fundingWallet(intent, this.messageBox, journal)
-      )
-    )
+    const funding = recovery.fundingWallet(intent, this.messageBox, journal)
+    let token: PaymentToken
+    try {
+      token = normalizePaymentToken(await this.buildPaymentToken(intent, intent.id, funding.wallet))
+    } catch (error) {
+      const reference = funding.unsignedReference()
+      if (reference !== undefined) throw new PeerPayCleanupRequiredError(reference)
+      throw error
+    }
     const payment = await recovery.original(intent, token, this.messageBox)
     await journal.save(payment)
     return payment

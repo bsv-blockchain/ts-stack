@@ -300,15 +300,21 @@ export class PeerPayRecovery {
     intent: PeerPayIntent,
     messageBox: string,
     journal: PeerPayJournal
-  ): WalletInterface {
+  ): { wallet: WalletInterface; unsignedReference: () => string | undefined } {
     let pending: PeerPayCheckpoint | undefined
+    let unsigned: string | undefined
     let signing = false
     let cancelled = false
     const cancel = async (reference: string, origin?: string) => {
       if (signing || cancelled) return { aborted: false }
       cancelled = true
       await this.identity(intent.sender)
-      return await this.wallet.abortAction({ reference }, origin)
+      const result = validateWalletResult(
+        'abortAction',
+        await this.wallet.abortAction({ reference }, origin)
+      )
+      if (result.aborted) unsigned = undefined
+      return result
     }
     const create = async (args: CreateActionArgs, origin?: string) => {
       const output = args.outputs?.[0]
@@ -335,6 +341,7 @@ export class PeerPayRecovery {
         origin
       )
       const reference = unsignedReference(proposal)
+      unsigned = reference
       try {
         const result = validateWalletResult('createAction', proposal, args)
         const signable = result.signableTransaction
@@ -360,10 +367,11 @@ export class PeerPayRecovery {
       // Keep the checkpoint on a wallet switch. Even if an older SDK then
       // requests an abort, the original reference must stay recoverable.
       signing = true
+      unsigned = undefined
       await this.identity(intent.sender)
       return await this.wallet.signAction(args, origin)
     }
-    return new Proxy(this.wallet, {
+    const wallet = new Proxy(this.wallet, {
       get(target, property) {
         if (property === 'createAction') return create
         if (property === 'signAction') return sign
@@ -377,6 +385,8 @@ export class PeerPayRecovery {
         return typeof value === 'function' ? value.bind(target) : value
       }
     })
+    // Keep the reference local to this attempt. BRC-29 intentionally strips raw wallet errors.
+    return { wallet, unsignedReference: () => unsigned }
   }
 
   private async verifyOriginalProof(tx: Transaction, sender: string): Promise<void> {

@@ -12,7 +12,11 @@ import {
 } from '@bsv/sdk'
 import { encryptedBodyFits, MAX_MESSAGE_BODY_BYTES } from '../messageBodySize.js'
 import { MessageBoxClient } from '../MessageBoxClient.js'
-import { PeerPayClient } from '../PeerPayClient.js'
+import {
+  PeerPayCleanupRequiredError,
+  PeerPayClient,
+  PeerPaySettlementError
+} from '../PeerPayClient.js'
 import type {
   PeerPayCredit,
   PeerPayIntent,
@@ -536,7 +540,11 @@ test('does not sign or abort through a different network after checkpointing', a
     await save(checkpoint)
     payer.getNetwork.mockResolvedValue({ network: 'testnet' })
   }
-  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+  const failure = await makeClient()
+    .prepareRecoverablePayment(intent, journal)
+    .catch(error => error)
+  expect(failure).toBeInstanceOf(PeerPaySettlementError)
+  expect(failure).not.toBeInstanceOf(PeerPayCleanupRequiredError)
   expect(payer.signAction).not.toHaveBeenCalled()
   expect(payer.abortAction).not.toHaveBeenCalled()
   expect(await journal.loadCheckpoint(id)).toMatchObject({
@@ -551,7 +559,11 @@ test('refuses two matching outputs before requesting a signature', async () => {
   payer.createAction.mockImplementationOnce(async args => {
     return await create({ ...args, outputs: [args.outputs![0], args.outputs![0]] })
   })
-  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+  const failure = await makeClient()
+    .prepareRecoverablePayment(intent, journal)
+    .catch(error => error)
+  expect(failure).toBeInstanceOf(PeerPaySettlementError)
+  expect(failure).not.toBeInstanceOf(PeerPayCleanupRequiredError)
   expect(payer.signAction).not.toHaveBeenCalled()
   expect(payer.abortAction).toHaveBeenCalledTimes(1)
   expect(payer.abortAction).toHaveBeenCalledWith({ reference: 'cGVlcnBheS11bml0' }, undefined)
@@ -663,10 +675,67 @@ test('a wallet switch during an invalid proposal cannot abort another identityâ€
     jest.spyOn(payer, 'getPublicKey').mockResolvedValue({ publicKey: recipient })
     return result
   })
-  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toMatchObject({
+    name: 'PeerPayCleanupRequiredError',
+    reference: 'cGVlcnBheS11bml0'
+  })
   expect(payer.signAction).not.toHaveBeenCalled()
   expect(payer.abortAction).not.toHaveBeenCalled()
 })
+
+test.each(['refused', 'lost reply', 'network switch', 'checkpoint unavailable'])(
+  'retains the unsigned reference locally when cancellation is unconfirmed (%s)',
+  async fault => {
+    const { payer, journal, send } = setup()
+    const reference = 'cGVlcnBheS11bml0'
+    const client = new PeerPayClient({ walletClient: payer, enableLogging: true })
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {})
+    const logger = await import('../Utils/logger.js')
+    try {
+      if (fault === 'checkpoint unavailable') {
+        journal.checkpoint = async () => {
+          throw new Error('private journal failure')
+        }
+      } else {
+        payer.createAction.mockImplementationOnce(async () => {
+          if (fault === 'network switch') payer.getNetwork.mockResolvedValue({ network: 'testnet' })
+          return { signableTransaction: { reference, tx: [0] } }
+        })
+      }
+      if (fault === 'lost reply')
+        payer.abortAction.mockRejectedValueOnce(new Error('private wallet failure'))
+      else payer.abortAction.mockResolvedValueOnce({ aborted: false })
+      const failure: unknown = await client
+        .prepareRecoverablePayment(intent, journal)
+        .catch(reason => reason)
+      expect(failure).toBeInstanceOf(PeerPaySettlementError)
+      expect(failure).toBeInstanceOf(PeerPayCleanupRequiredError)
+      if (!(failure instanceof PeerPayCleanupRequiredError))
+        throw new Error('Missing local cleanup error')
+      expect(failure.code).toBe('peerpay.cleanup_required')
+      expect(failure.reference).toBe(reference)
+      expect(failure.cause).toBeUndefined()
+      const output = JSON.stringify([
+        failure,
+        failure.message,
+        failure.stack,
+        log.mock.calls,
+        warn.mock.calls,
+        error.mock.calls
+      ])
+      expect(output).not.toMatch(/cGVlcnBheS11bml0|private wallet failure|private journal failure/)
+      expect(payer.abortAction).toHaveBeenCalledTimes(fault === 'network switch' ? 0 : 1)
+      expect(payer.signAction).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+      expect(await journal.loadCheckpoint(id)).toBeUndefined()
+      expect(await journal.reserve(intent)).toBe(false)
+    } finally {
+      logger.disable()
+    }
+  }
+)
 
 test('refuses a compact signing preview with an unreported grandparent', async () => {
   const { makeClient, payer, journal } = setup()

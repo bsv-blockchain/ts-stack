@@ -257,6 +257,81 @@ test('a stale delayed member rolls back the whole queue and every sender status'
   }
 })
 
+test('overlapping delayed or immediate submissions cannot split a queued group', async () => {
+  const ctx = await _tu.createLegacyWalletSQLiteCopy('overlapping-send-groups', 'legacy')
+  try {
+    await _tu.installOfflineLegacyChainTracker(ctx)
+    const { activeStorage: storage, userId } = ctx
+    const post = jest.spyOn(ctx.services, 'postBeef').mockResolvedValue([])
+    const txids: string[] = []
+    for (const satoshis of [741, 742, 743]) {
+      const payment = await ctx.wallet.createAction({
+        description: 'scheduled group membership',
+        outputs: [{ satoshis, lockingScript: '51', outputDescription: 'synthetic payment' }],
+        options: { noSend: true, randomizeOutputs: false }
+      })
+      txids.push(payment.txid!)
+    }
+    const [a, b, c] = txids
+    const load = async (txid: string) => (await EntityProvenTxReq.fromStorageTxid(storage, txid))!
+    await shareReqsWithWorld(storage, userId, [a, b], true)
+    const original = (await load(a)).batch
+    expect(original).toBeTruthy()
+    await expect(storage.attemptToPostReqsToNetwork([await load(b)])).rejects.toMatchObject({
+      code: 'WERR_INVALID_OPERATION'
+    })
+    for (const delayed of [true, false]) {
+      for (const proposed of [[c, b], [b], [a, b, c]]) {
+        await expect(shareReqsWithWorld(storage, userId, proposed, delayed)).rejects.toMatchObject({
+          code: 'WERR_INVALID_OPERATION'
+        })
+      }
+      for (const txid of [a, b]) {
+        expect(await load(txid)).toMatchObject({ batch: original, status: 'unsent' })
+      }
+      expect((await load(c)).batch).toBeUndefined()
+      expect((await load(c)).status).toBe('nosend')
+      expect(post).not.toHaveBeenCalled()
+    }
+    // Order does not change membership. Replaying the exact group must retain
+    // the original batch identifier, including when it is submitted immediately.
+    await shareReqsWithWorld(storage, userId, [b, a], true)
+    expect((await load(b)).batch).toBe(original)
+    await shareReqsWithWorld(storage, userId, [a, b], false)
+    expect((await load(a)).batch).toBe(original)
+    expect((await load(b)).batch).toBe(original)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls[0][1].slice().sort()).toEqual([a, b].sort())
+
+    // A later partial acceptance removes the accepted member from retries.
+    await storage.updateProvenTxReq((await load(a)).id, { status: 'unmined' })
+    await shareReqsWithWorld(storage, userId, [b, a], false)
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(post.mock.calls[1][1]).toEqual([b])
+    expect((await load(b)).batch).toBe(original)
+
+    // A recipient can independently obtain evidence for an already accepted
+    // member without disturbing its outstanding sibling.
+    const { user: recipient } = await storage.findOrInsertUser('02' + '22'.repeat(32))
+    const accepted = await load(a)
+    const proof = await storage.getReqsAndBeefToShareWithWorld([a], [])
+    await storage.mergeReqToBeefToShareExternally(accepted.toApi(), proof.beef, [])
+    post.mockRejectedValueOnce(new Error('recipient reply lost'))
+    await expect(
+      storage.internalizeAction(recipient, {
+        tx: proof.beef.toBinaryAtomic(a),
+        description: 'recipient submission',
+        outputs: [{ outputIndex: 0, protocol: 'basket insertion', insertionRemittance: { basket: 'received' } }]
+      })
+    ).rejects.toThrow('recipient reply lost')
+    expect(post.mock.calls[2][1]).toEqual([a])
+    expect(await load(a)).toMatchObject({ batch: original, status: 'unmined' })
+    expect((await load(b)).batch).toBe(original)
+  } finally {
+    await ctx.wallet.destroy()
+  }
+})
+
 test('a lost recipient submission protects the original sender even when the chain reports unknown', async () => {
   const ctx = await _tu.createLegacyWalletSQLiteCopy('recipient-post-lost', 'legacy')
   try {

@@ -6,13 +6,44 @@ import type { TransactionStatus } from '../sdk/types'
 import { EntityProvenTxReq } from './schema/entities/EntityProvenTxReq'
 import { WalletError } from '../sdk/WalletError'
 import { WERR_INVALID_OPERATION, WERR_NOT_ACTIVE, WERR_UNAUTHORIZED } from '../sdk/WERR_errors'
-import { verifyOne } from '../utility/utilityHelpers'
+import { randomBytesBase64, verifyOne } from '../utility/utilityHelpers'
 
 // Only this pre-submission owner fence may defer a group without failing the task.
 export class NoActiveRequestProfile extends WERR_NOT_ACTIVE {
   constructor() {
     super('No captured participating wallet profile is still active')
   }
+}
+
+/** A new sendWith must not detach a pending member from an earlier group.
+ * Accepted members need no further submission. Exact retries, in any order,
+ * keep their batch ID so the monitor still sees the same set. */
+export async function resolveSubmissionBatch(
+  storage: StorageProvider,
+  reqs: EntityProvenTxReq[],
+  trx?: TrxToken
+): Promise<string | undefined> {
+  // A recipient may independently prove credit by re-posting just the
+  // already accepted transaction. Its pending siblings remain untouched.
+  if (reqs.length === 1 && reqs[0].status === 'unmined') return reqs[0].batch
+  const existing = reqs.find(req => req.batch != null)?.batch
+  if (existing == null) return reqs.length > 1 ? randomBytesBase64(16) : undefined
+
+  const members = await storage.findProvenTxReqs({
+    partial: { batch: existing },
+    status: ['unsent', 'sending', 'unprocessed', 'nosend'],
+    paged: { limit: reqs.length + 1, offset: 0 },
+    trx
+  })
+  const ids = new Set(reqs.map(req => req.id))
+  if (
+    reqs.some(req => req.batch !== existing) ||
+    members.length !== ids.size ||
+    members.some(member => !ids.has(member.provenTxReqId))
+  ) {
+    throw new WERR_INVALID_OPERATION('Cannot change a pending broadcast group')
+  }
+  return existing
 }
 
 /** @internal Captures real participating profiles before asynchronous work.
@@ -218,12 +249,11 @@ export class StorageReqWrite {
 
   /** No member of a delayed sendWith can become monitor-visible until
    * every request and its sender transaction have committed together. */
-  async enqueueGroup(reqs: EntityProvenTxReq[], batch?: string): Promise<void> {
+  async enqueueGroup(reqs: EntityProvenTxReq[]): Promise<void> {
     this.assertRequests(reqs)
     await this.writeActorGroup(reqs, (req, current) => {
       this.assertUnchanged(req, current)
       current.status = 'unsent'
-      if (batch != null) current.batch = batch
     })
   }
 
@@ -251,10 +281,12 @@ export class StorageReqWrite {
     const committed = await this.admit(
       async () =>
         await actor.write.transaction(async trx => {
+          const batch = await resolveSubmissionBatch(this.storage, reqs, trx)
           const rows: EntityProvenTxReq[] = []
           for (const req of reqs) {
             const current = await EntityProvenTxReq.fromStorageId(this.storage, req.id, trx)
             prepare(req, current)
+            if (batch != null) current.batch = batch
             await this.markSenderRows(actor.userId, req.txid, trx)
             await current.updateStorageDynamicProperties(this.storage, trx)
             rows.push(current)
