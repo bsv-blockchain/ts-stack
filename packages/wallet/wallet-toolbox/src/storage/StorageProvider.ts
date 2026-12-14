@@ -1,4 +1,4 @@
-import { isSignedPending } from './methods/pendingSubmission'
+import { isSignedPending, isUnclaimedQueueEntry } from './methods/pendingSubmission'
 import { recoverInputProofs } from './methods/recoverInputProofs'
 import { promiseFromSync, awaitFromSync, awaitVoidFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import type { ValidateResolvedActionInput } from '../utility/adminOriginator'
@@ -1053,7 +1053,10 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
         }
         // A missing post reply cannot establish that a signed transaction
         // never left this wallet. Keep its original request and reservations.
-        if (isSignedPending(tx)) return { aborted: false }
+        if (isSignedPending(tx)) {
+          const request = await EntityProvenTxReq.fromStorageTxid(this, tx.txid!, trx)
+          if (!isUnclaimedQueueEntry(tx, request)) return { aborted: false }
+        }
         // Chain-status protection for signed nosend txs.
         //
         // Background: a nosend tx (created via createAction({noSend:true}))

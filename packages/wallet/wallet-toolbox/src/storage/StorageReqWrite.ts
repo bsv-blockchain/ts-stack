@@ -246,7 +246,9 @@ export class StorageReqWrite {
     }
   }
 
-  private markSubmission(req: EntityProvenTxReq, current: EntityProvenTxReq): void {
+  /** A prepared request is only a snapshot. A cancellation that won the
+   * writer must not be undone by a delayed enqueue or a stale handoff. */
+  assertUnchanged(req: EntityProvenTxReq, current: EntityProvenTxReq): void {
     if (
       current.txid !== req.txid ||
       current.status !== req.status ||
@@ -256,6 +258,10 @@ export class StorageReqWrite {
     ) {
       throw new WERR_INVALID_OPERATION('Broadcast request changed before submission')
     }
+  }
+
+  private markSubmission(req: EntityProvenTxReq, current: EntityProvenTxReq): void {
+    this.assertUnchanged(req, current)
     current.addHistoryNote({ what: 'submissionStarted' }, true)
     // A recipient can re-post a shared sender request while proving credit.
     // Preserve existing acceptance so the new reply applies only to this handoff.

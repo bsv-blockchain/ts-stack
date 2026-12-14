@@ -1,3 +1,4 @@
+import { Beef } from '@bsv/sdk'
 import { TaskCheckForProofs, getProofs } from '../../monitor/tasks/TaskCheckForProofs'
 import { TaskFailAbandoned } from '../../monitor/tasks/TaskFailAbandoned'
 import { _tu } from '../../../test/utils/TestUtilsWalletStorage'
@@ -158,4 +159,55 @@ test('legacy sending rows without history retain attempt evidence through their 
   expect(reloaded.status).toBe('unsent')
   expect(reloaded.submissionAttempted).toBe(true)
   expect(reloaded.wasBroadcast).toBe(false)
+})
+
+test('only a fresh, single delayed request can be cancelled and stale scheduling cannot revive it', async () => {
+  const ctx = await _tu.createLegacyWalletSQLiteCopy('queued-abort-race', 'legacy')
+  try {
+    const { activeStorage: storage, userId } = ctx
+    const reference = 'Sfh42EBViQ=='
+    const [row] = await storage.findTransactions({ partial: { userId, reference }, noRawTx: true })
+    const txid = row.txid!
+    const queued = (await EntityProvenTxReq.fromStorageTxid(storage, txid))!
+    expect(queued.status).toBe('unsent')
+    const auth = { userId, identityKey: ctx.identityKey, isActive: true }
+    const post = jest.spyOn(ctx.services, 'postBeef').mockResolvedValue([])
+    const before = { ...queued.api }
+    const stale = {
+      beef: new Beef(),
+      details: [{ txid, req: before, status: 'readyToSend' as const }]
+    }
+
+    for (const patch of [
+      { attempts: 1 },
+      { rebroadcastAttempts: 1 },
+      { batch: 'another-approval' },
+      { wasBroadcast: true },
+      { notify: '{}' },
+      { history: JSON.stringify({ notes: [{ what: 'submissionStarted' }] }) }
+    ]) {
+      await storage.updateProvenTxReq(queued.id, patch)
+      await expect(storage.abortAction(auth, { reference })).resolves.toEqual({ aborted: false })
+      await storage.updateProvenTxReq(queued.id, {
+        attempts: 0,
+        rebroadcastAttempts: 0,
+        batch: undefined,
+        wasBroadcast: false,
+        notify: before.notify,
+        history: before.history
+      })
+    }
+    queued.status = 'unknown'
+    queued.history = {}
+    queued.status = 'unsent'
+    await storage.updateProvenTxReq(queued.id, { history: queued.apiHistory })
+    await expect(storage.abortAction(auth, { reference })).resolves.toEqual({ aborted: true })
+    await expect(shareReqsWithWorld(storage, userId, [txid], true, stale)).rejects.toMatchObject({
+      code: 'WERR_INVALID_OPERATION'
+    })
+    expect((await EntityProvenTxReq.fromStorageTxid(storage, txid))?.status).toBe('invalid')
+    expect(post).not.toHaveBeenCalled()
+  } finally {
+    await ctx.wallet.destroy()
+  }
 })

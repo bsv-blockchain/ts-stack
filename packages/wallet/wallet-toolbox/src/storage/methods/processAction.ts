@@ -385,6 +385,7 @@ export async function shareReqsWithWorld(
           await writes.request(req, current => {
             return promiseFromSync(() => {
               if (['completed', 'unmined'].includes(current.status)) return
+              writes.assertUnchanged(req, current)
               current.status = 'unsent'
               if (batch != null) current.batch = batch
             })
