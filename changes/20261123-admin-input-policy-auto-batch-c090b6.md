@@ -8,4 +8,4 @@ release:
 
 ## Migration
 
-@bsv/sdk: callers of KeyDeriverApi.derivePrivateKeys keep using the synchronous PrivateKey[] result. A native or off-thread deriver implements derivePrivateKeysAsync instead. @bsv/wallet-toolbox: no consumer migration is required. Hosts that expose Wallet without WalletPermissionsManager must pass a trustworthy originator.
+@bsv/sdk: callers of KeyDeriverApi.derivePrivateKeys keep using the synchronous PrivateKey[] result. A native or off-thread deriver implements derivePrivateKeysAsync instead. @bsv/wallet-toolbox: no consumer migration is required. Upgrade clients before or with a storage server that sets validateResolvedActionInput: an older client does not recognize the `resolvedInputHook` refusal, so its auto-mode actions with explicit inputs fail with WERR_INVALID_PARAMETER instead of falling back to legacy createAction. Hosts that expose Wallet without WalletPermissionsManager must pass a trustworthy originator.

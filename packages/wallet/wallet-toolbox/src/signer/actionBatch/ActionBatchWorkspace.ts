@@ -1066,7 +1066,7 @@ export class ActionBatchController {
    * as spendable after legacy createAction has already spent it.
    */
   private async settleWorkspace(workspace: ActionBatchWorkspace): Promise<void> {
-    if (workspace.planned.size === 0 && workspace.actions.length > 0) await workspace.commit([], false)
+    if (workspace.planned.size === 0 && workspace.actions.length > 0) await this.recover(workspace, [], false)
     else await workspace.abort()
     if (this.workspace === workspace) this.workspace = undefined
   }

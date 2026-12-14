@@ -149,6 +149,43 @@ describe('ActionBatchController input policy', () => {
     expect(hookedCommit).toHaveBeenCalledWith([], false)
   })
 
+  test('settling resumes a soft-expired workspace and retires a terminal one', async () => {
+    const expired = controller()
+    const resume = jest.fn().mockResolvedValue(undefined)
+    const resumable = {
+      references: () => true,
+      planned: new Map(),
+      actions: [{ txid: 'parent' }],
+      canResume: true,
+      resume,
+      commit: jest
+        .fn()
+        .mockRejectedValueOnce({ name: 'WERR_ACTION_BATCH_STATE', state: 'expired' })
+        .mockResolvedValueOnce(undefined),
+      abort: jest.fn()
+    }
+    ;(expired as unknown as { workspace: typeof resumable }).workspace = resumable
+    await expect(expired.plan(args({ isAdminOriginator: true }))).resolves.toBeUndefined()
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(resumable.commit).toHaveBeenCalledTimes(2)
+    expect((expired as unknown as { workspace?: unknown }).workspace).toBeUndefined()
+
+    const terminal = controller()
+    const aborted = {
+      references: () => true,
+      planned: new Map(),
+      actions: [{ txid: 'parent' }],
+      canResume: true,
+      resume: jest.fn(),
+      commit: jest.fn().mockRejectedValue({ name: 'WERR_ACTION_BATCH_STATE', state: 'aborted' }),
+      abort: jest.fn().mockResolvedValue(undefined)
+    }
+    ;(terminal as unknown as { workspace: typeof aborted }).workspace = aborted
+    await expect(terminal.plan(args({ isAdminOriginator: true }))).rejects.toMatchObject({ state: 'aborted' })
+    expect(aborted.resume).not.toHaveBeenCalled()
+    expect((terminal as unknown as { workspace?: unknown }).workspace).toBeUndefined()
+  })
+
   test('a first action that cannot be reserved keeps the legacy path and retires a failed plan', async () => {
     const reserved = controller()
     jest
