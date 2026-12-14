@@ -1,7 +1,8 @@
+import { Beef, Script, Transaction } from '@bsv/sdk'
 import type { ValidCreateActionArgs } from '@bsv/sdk/wallet/validationHelpers'
 import type { Wallet } from '../../../Wallet'
 import { WERR_INVALID_PARAMETER } from '../../../sdk/WERR_errors'
-import { ActionBatchController } from '../ActionBatchWorkspace'
+import { ActionBatchController, ActionBatchWorkspace } from '../ActionBatchWorkspace'
 
 function controller(options?: { available?: boolean; hook?: unknown }): ActionBatchController {
   const wallet = {
@@ -93,9 +94,10 @@ describe('ActionBatchController input policy', () => {
     }
     ;(refused as unknown as { workspace: typeof unsigned }).workspace = unsigned
     recover.mockRejectedValueOnce(new WERR_INVALID_PARAMETER('resolvedInputHook', 'legacy'))
-    await expect(refused.plan(args())).resolves.toBeUndefined()
-    expect(unsigned.abort).toHaveBeenCalledTimes(1)
+    await expect(refused.plan(args())).rejects.toThrow('sign or abort pending actions first')
+    expect(unsigned.abort).not.toHaveBeenCalled()
     expect(unsigned.commit).not.toHaveBeenCalled()
+    expect((refused as unknown as { workspace?: unknown }).workspace).toBe(unsigned)
 
     install()
     recover.mockRejectedValueOnce('not-an-error')
@@ -147,6 +149,20 @@ describe('ActionBatchController input policy', () => {
     }
     await expect(hooked.plan(args({ inputs: [{}] }))).resolves.toBeUndefined()
     expect(hookedCommit).toHaveBeenCalledWith([], false)
+
+    const pending = controller()
+    const open = {
+      references: () => true,
+      planned: new Map([['unsigned', {}]]),
+      actions: [{ txid: 'parent' }],
+      commit: jest.fn(),
+      abort: jest.fn()
+    }
+    ;(pending as unknown as { workspace: typeof open }).workspace = open
+    await expect(pending.plan(args({ isAdminOriginator: true }))).rejects.toThrow('sign or abort pending actions first')
+    expect(open.abort).not.toHaveBeenCalled()
+    expect(open.commit).not.toHaveBeenCalled()
+    expect((pending as unknown as { workspace?: unknown }).workspace).toBe(open)
   })
 
   test('settling resumes a soft-expired workspace and retires a terminal one', async () => {
@@ -212,4 +228,53 @@ describe('ActionBatchController input policy', () => {
     expect(capacity.plan).toHaveBeenCalledTimes(1)
     expect(broken.plan).toHaveBeenCalledTimes(1)
   })
+})
+
+test('a joined plan declares BEEF-only inputs so a remote hook can refuse them', async () => {
+  const source = new Transaction()
+  source.addOutput({ satoshis: 1000, lockingScript: Script.fromHex('7551') })
+  const beef = new Beef()
+  beef.mergeTransaction(source)
+  const extendActionBatch = jest.fn(async () => {
+    throw new WERR_INVALID_PARAMETER('resolvedInputHook', 'legacy')
+  })
+  const wallet = { storage: { extendActionBatch } } as unknown as Wallet
+  const workspace = new ActionBatchWorkspace(
+    wallet,
+    {
+      batchId: 'beef-hook',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      hardExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+      changeBasket: { name: 'default' },
+      reservedOutputs: [],
+      explicitOutputs: [],
+      availableChangeCount: 0
+    } as never,
+    { inputBEEF: undefined } as ValidCreateActionArgs,
+    {
+      version: 1,
+      maxInlineBytes: 1000,
+      maxBlobBytes: 1000,
+      maxConcurrentUploads: 1,
+      leaseMs: 60_000,
+      hardLifetimeMs: 120_000
+    }
+  )
+  const outpoint = { txid: source.id('hex'), vout: 0 }
+  await expect(
+    workspace.plan({
+      inputs: [{ outpoint, unlockingScriptLength: 1, inputDescription: 'external beef input' }],
+      inputBEEF: beef.toBinary(),
+      options: { noSendChange: [], sendWith: [], knownTxids: [] },
+      isSignAction: false
+    } as ValidCreateActionArgs)
+  ).rejects.toMatchObject({ parameter: 'resolvedInputHook' })
+  expect(extendActionBatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      batchId: 'beef-hook',
+      targetSatoshis: 0,
+      requestedOutputs: 0,
+      explicitOutpoints: [outpoint]
+    })
+  )
 })

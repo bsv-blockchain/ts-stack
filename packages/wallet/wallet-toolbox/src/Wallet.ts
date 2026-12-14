@@ -692,7 +692,10 @@ export class Wallet implements WalletInterface, ProtoWallet {
     args: ListActionsArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<ListActionsResult> {
-    validateOriginator(canonicalOriginator(originator))
+    // Same raw-originator check as signAction and abortAction. A URL with a
+    // scheme, path, or query is rejected here; hostname comparison is only
+    // for the admin flag below.
+    validateOriginator(originator)
     const { vargs } = this.validateAuthAndArgs(args, validateListActionsArgs)
     const storageArgs = this.actionBatch.hasWorkspace ? { ...vargs, limit: 10000, offset: 0 } : vargs
     const r = this.actionBatch.overlayListActions(await this.storage.listActions(storageArgs), vargs)
@@ -725,6 +728,12 @@ export class Wallet implements WalletInterface, ProtoWallet {
    * letter case are ignored: the stored value is the lowercase hostname, the
    * same normalization WalletPermissionsManager uses. A value that does not
    * normalize to a canonical hostname is rejected.
+   *
+   * This setter is the only Wallet method that accepts a URL. Every other
+   * method validates the raw originator as a BRC-100 hostname with an optional
+   * port, then uses that hostname for the admin comparison. A scheme, path,
+   * or query is rejected by createAction, listActions, signAction, and
+   * abortAction alike.
    *
    * Admin privilege is only as trustworthy as the originator argument later
    * passed into Wallet. Wallet does not authenticate that string. A host that
@@ -1254,7 +1263,9 @@ export class Wallet implements WalletInterface, ProtoWallet {
   ): Promise<CreateActionResult> {
     const logger = this.logMakeLogger('createAction', args)
     try {
-      validateOriginator(canonicalOriginator(originator))
+      // Same raw-originator check as signAction and abortAction. Scheme, path,
+      // and query are rejected. Admin comparison below still uses the hostname.
+      validateOriginator(originator)
 
       args.options ??= {}
       args.options.trustSelf ||= this.trustSelf

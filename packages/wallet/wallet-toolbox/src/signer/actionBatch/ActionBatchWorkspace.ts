@@ -163,7 +163,7 @@ function makePlannerState(begin: BeginActionBatchResult, firstAction: ValidCreat
   return state
 }
 
-class ActionBatchWorkspace {
+export class ActionBatchWorkspace {
   readonly batchId: string
   readonly state: ActionBatchPlannerState
   readonly planned = new Map<string, PendingBatchPlan>()
@@ -382,17 +382,35 @@ class ActionBatchWorkspace {
     }
   }
 
+  private knownLocalOutpoint(outpoint: { txid: string; vout: number }): boolean {
+    const key = `${outpoint.txid}.${outpoint.vout}`
+    return this.state.staged.has(key) || this.state.explicit.has(key) || this.state.reserved.has(key)
+  }
+
   private missingExplicitOutpoints(args: ValidCreateActionArgs): Array<{ txid: string; vout: number }> {
     return [...args.inputs.map(input => input.outpoint), ...args.options.noSendChange].filter(outpoint => {
-      const key = `${outpoint.txid}.${outpoint.vout}`
       return (
-        !this.state.staged.has(key) &&
-        !this.state.explicit.has(key) &&
-        !this.state.reserved.has(key) &&
+        !this.knownLocalOutpoint(outpoint) &&
         (this.state.discardedStagedTxids.has(outpoint.txid) ||
           this.state.sharedBeef.findTxid(outpoint.txid)?.tx == null)
       )
     })
+  }
+
+  /**
+   * Explicit inputs whose source transaction is already in the shared BEEF.
+   * They are not missing locally, so they used to skip extendActionBatch.
+   * A remote server stores the resolved-input hook and never sees them unless
+   * they are declared here. requestedOutputs stays 0: this call is the hook
+   * check, not a funding reservation.
+   */
+  private beefResolvedExplicitOutpoints(args: ValidCreateActionArgs): Array<{ txid: string; vout: number }> {
+    return args.inputs
+      .map(input => input.outpoint)
+      .filter(outpoint => {
+        if (this.knownLocalOutpoint(outpoint) || this.state.discardedStagedTxids.has(outpoint.txid)) return false
+        return this.state.sharedBeef.findTxid(outpoint.txid)?.tx != null
+      })
   }
 
   private extend(
@@ -470,6 +488,18 @@ class ActionBatchWorkspace {
     if (this.extension != null) await this.extension
     if (args.inputBEEF != null) {
       this.state.sharedBeef.mergeBeef(args.inputBEEF)
+    }
+    const beefResolved = this.beefResolvedExplicitOutpoints(args)
+    if (beefResolved.length > 0) {
+      const extension = await this.wallet.storage.extendActionBatch({
+        batchId: this.batchId,
+        targetSatoshis: 0,
+        requestedOutputs: 0,
+        explicitOutpoints: beefResolved,
+        includeSourceTransactions: args.isSignAction
+      })
+      this.mergeExtension(extension)
+      this.expiresAt = Date.parse(extension.expiresAt)
     }
     const missing = this.missingExplicitOutpoints(args)
     if (missing.length > 0) await this.extend(1, 1, missing, args.isSignAction)
@@ -1060,13 +1090,17 @@ export class ActionBatchController {
   }
 
   /**
-   * Persist a fully signed workspace, or abort one that still has unsigned
-   * plans, before an action that spends or sends its outputs leaves the batch.
-   * Leaving the workspace open lets a later commit insert the parent output
-   * as spendable after legacy createAction has already spent it.
+   * Persist a fully signed workspace before an action that spends or sends its
+   * outputs leaves the batch. Leaving the workspace open lets a later commit
+   * insert the parent output as spendable after legacy createAction has
+   * already spent it. An unsigned plan stays where it is: aborting it would
+   * drop actions the caller already holds, with no error on those results.
    */
   private async settleWorkspace(workspace: ActionBatchWorkspace): Promise<void> {
-    if (workspace.planned.size === 0 && workspace.actions.length > 0) await this.recover(workspace, [], false)
+    if (workspace.planned.size > 0) {
+      throw new WERR_INVALID_OPERATION('sign or abort pending actions first')
+    }
+    if (workspace.actions.length > 0) await this.recover(workspace, [], false)
     else await workspace.abort()
     if (this.workspace === workspace) this.workspace = undefined
   }

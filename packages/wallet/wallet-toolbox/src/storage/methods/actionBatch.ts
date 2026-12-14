@@ -434,6 +434,8 @@ function newBatch(userId: number, batchId: string): TableActionBatch {
 function refuseBatchExplicitInputs(storage: StorageProvider, inputCount: number): void {
   // The host hook runs inside legacy createAction only after BEEF verification.
   // Accepting the same inputs here would skip that hook. Callers fall back.
+  // Joined actions declare BEEF-only inputs on extend so this refusal still
+  // runs when the client can resolve those inputs without asking storage.
   if (storage.validateResolvedActionInput != null && inputCount > 0) {
     throw new WERR_INVALID_PARAMETER('resolvedInputHook', 'accepted by legacy createAction after BEEF verification')
   }

@@ -214,9 +214,10 @@ describe.each(['legacy', 'auto'] as const)('Wallet admin originator (%s)', mode 
         .flatMap(a => a.outputs ?? [])
         .map(o => o.customInstructions)
     expect(await read(ADMIN)).toEqual(['{"secret":"metadata"}'])
-    expect(await read('HTTPS://Admin.Wallet.Example:443')).toEqual(['{"secret":"metadata"}'])
+    expect(await read('Admin.Wallet.Example:443')).toEqual(['{"secret":"metadata"}'])
+    await expect(read('HTTPS://Admin.Wallet.Example:443')).rejects.toThrow(/originator/)
     expect(await read(APP)).toEqual([undefined])
-    expect(await read('https://admin.wallet.example.evil.com')).toEqual([undefined])
+    expect(await read('admin.wallet.example.evil.com')).toEqual([undefined])
     expect(await read()).toEqual([undefined])
   })
 
@@ -251,7 +252,8 @@ describe.each(['legacy', 'auto'] as const)('Wallet admin originator (%s)', mode 
     expect(calls[0].admin).toBe(false)
     expect(calls[0].outputId).toBeGreaterThan(0)
     calls.length = 0
-    const allowed = await spend('https://ADMIN.WALLET.EXAMPLE:8443')
+    await expect(spend('https://ADMIN.WALLET.EXAMPLE:8443')).rejects.toThrow(/originator/)
+    const allowed = await spend('ADMIN.WALLET.EXAMPLE:8443')
     expect(signableInputCount(allowed.signableTransaction!.tx!)).toBeGreaterThan(0)
     expect(calls).toHaveLength(1)
     expect(calls[0].admin).toBe(true)
@@ -285,6 +287,95 @@ describe.each(['legacy', 'auto'] as const)('Wallet admin originator (%s)', mode 
     const listed = await ctx.wallet.listOutputs({ basket: parent.basket, limit: 100 }, APP)
     expect(listed.outputs.some(item => item.outpoint === `${parent.txid}.0`)).toBe(false)
   })
+
+  test('an unsigned plan is left in place when another child would leave the batch', async () => {
+    const isolated = await _tu.createLegacyWalletSQLiteCopy(`adminOriginatorUnsigned-${mode}`, mode)
+    isolated.wallet.setAdminOriginator(ADMIN)
+    try {
+      const parent = await isolated.wallet.createAction(
+        {
+          description: 'stage two parent outputs',
+          outputs: [
+            {
+              satoshis: 5000,
+              lockingScript: ANYONE_CAN_SPEND,
+              outputDescription: 'parent zero',
+              basket: 'unsigned a0'
+            },
+            { satoshis: 5000, lockingScript: ANYONE_CAN_SPEND, outputDescription: 'parent one', basket: 'unsigned a1' }
+          ],
+          options: { noSend: true, randomizeOutputs: false }
+        },
+        APP
+      )
+      const atomic = Beef.fromBinary(parent.tx!).findAtomicTransaction(parent.txid!)
+      const customVouts = atomic!.outputs.flatMap((output, vout) =>
+        output.lockingScript.toHex() === ANYONE_CAN_SPEND ? [vout] : []
+      )
+      const pending = await isolated.wallet.createAction(
+        {
+          description: 'unsigned child of the second parent output',
+          inputBEEF: parent.tx,
+          inputs: [
+            {
+              outpoint: `${parent.txid!}.${customVouts[1]}`,
+              unlockingScript: '00',
+              inputDescription: 'unsigned child'
+            }
+          ],
+          outputs: [{ satoshis: 1000, lockingScript: ANYONE_CAN_SPEND, outputDescription: 'unsigned spend' }],
+          options: { noSend: true, randomizeOutputs: false, signAndProcess: false }
+        },
+        APP
+      )
+      const reference = pending.signableTransaction!.reference
+      if (mode === 'legacy') {
+        await isolated.wallet.createAction(
+          {
+            description: 'admin spend of A.0 on the legacy path',
+            inputBEEF: parent.tx,
+            inputs: [
+              {
+                outpoint: `${parent.txid!}.${customVouts[0]}`,
+                unlockingScript: '00',
+                inputDescription: 'admin spend'
+              }
+            ],
+            outputs: [{ satoshis: 1000, lockingScript: ANYONE_CAN_SPEND, outputDescription: 'admin spend' }],
+            options: { noSend: true, randomizeOutputs: false }
+          },
+          ADMIN
+        )
+        expect(isolated.wallet.pendingSignActions[reference]).toBeDefined()
+        return
+      }
+      await expect(
+        isolated.wallet.createAction(
+          {
+            description: 'admin spend of the first parent output while D is unsigned',
+            inputBEEF: parent.tx,
+            inputs: [
+              {
+                outpoint: `${parent.txid!}.${customVouts[0]}`,
+                unlockingScript: '00',
+                inputDescription: 'admin spend'
+              }
+            ],
+            outputs: [{ satoshis: 1000, lockingScript: ANYONE_CAN_SPEND, outputDescription: 'admin spend' }],
+            options: { noSend: true, randomizeOutputs: false }
+          },
+          ADMIN
+        )
+      ).rejects.toThrow('sign or abort pending actions first')
+      expect(isolated.wallet.actionBatch.hasWorkspace).toBe(true)
+      expect(isolated.wallet.pendingSignActions[reference]).toBeDefined()
+      await expect(isolated.wallet.signAction({ reference, spends: {} })).resolves.toEqual(
+        expect.objectContaining({ txid: expect.any(String) })
+      )
+    } finally {
+      await isolated.storage.destroy()
+    }
+  })
 })
 
 describe.each(['legacy', 'auto'] as const)('admin originator normalization (%s)', mode => {
@@ -315,14 +406,18 @@ describe.each(['legacy', 'auto'] as const)('admin originator normalization (%s)'
         options: { noSend: true, randomizeOutputs: false }
       })
       await ctx.wallet.createAction(args(), 'ADMIN.WALLET.EXAMPLE:443')
-      await ctx.wallet.createAction(args(), 'https://admin.wallet.example')
-      await ctx.wallet.createAction(args(), 'https://admin.wallet.example.evil.com')
-      await ctx.wallet.createAction(args(), 'https://evil.example')
-      await ctx.wallet.createAction(args(), 'https://admin.wallet.example@evil.example')
+      await ctx.wallet.createAction(args(), 'admin.wallet.example')
+      await ctx.wallet.createAction(args(), 'admin.wallet.example.evil.com')
+      await ctx.wallet.createAction(args(), 'evil.example')
       await ctx.wallet.createAction(args())
-      expect(seen).toEqual([true, true, false, false, false, false])
+      expect(seen).toEqual([true, true, false, false, false])
+      await expect(ctx.wallet.createAction(args(), 'https://admin.wallet.example')).rejects.toThrow(/originator/)
+      await expect(ctx.wallet.createAction(args(), 'https://app.example/path?x=1')).rejects.toThrow(/originator/)
+      await expect(ctx.wallet.signAction({} as never, 'https://app.example/path?x=1')).rejects.toThrow(/originator/)
+      await expect(ctx.wallet.abortAction({} as never, 'https://app.example/path?x=1')).rejects.toThrow(/originator/)
+      await expect(ctx.wallet.listActions({ labels: [] }, 'https://app.example/path?x=1')).rejects.toThrow(/originator/)
       await expect(ctx.wallet.createAction(args(), 'not a host')).rejects.toThrow()
-      expect(seen).toEqual([true, true, false, false, false, false])
+      expect(seen).toEqual([true, true, false, false, false])
       ;(ctx.wallet as unknown as { adminOriginatorValue?: string }).adminOriginatorValue = ''
       await ctx.wallet.listActions({ labels: [] }, ADMIN)
       expect(ctx.wallet.adminOriginator).toBe('')
