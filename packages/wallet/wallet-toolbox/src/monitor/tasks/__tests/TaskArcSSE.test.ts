@@ -389,20 +389,21 @@ describe('TaskArcadeSSE', () => {
       expect(monitor.storage.sp.updateTransactionsStatus).not.toHaveBeenCalled()
     })
 
-    test('REJECTED with a permanent validator code fails the request and releases reusable inputs', async () => {
-      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', {
-        status: 465,
-        extraInfo: 'fee too low'
-      })
-      expect(log).toContain('=> invalid')
-      expect(monitor.storage.sp.updateTransactionsStatus).toHaveBeenCalledWith([1], 'failed', undefined)
+    test.each([
+      { status: 460, extraInfo: 'missing input source data: input 0' },
+      { status: 462, extraInfo: 'inputs too large' },
+      { status: 465, extraInfo: 'fee too low' },
+      { extraInfo: 'validator policy rejection' },
+      { status: 466, extraInfo: 'no network verdict after 5 durable retry attempts: giving up' }
+    ])('REJECTED without a network verdict keeps inputs held: %j', async fields => {
+      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', fields)
+      expect(log).toContain('awaiting resolution')
+      expect(monitor.storage.sp.updateTransactionsStatus).not.toHaveBeenCalled()
       expect(monitor.storage.sp.updateOutput).not.toHaveBeenCalled()
     })
 
-    test('REJECTED with unclassified validator detail is terminal invalid', async () => {
-      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', {
-        extraInfo: 'validator policy rejection'
-      })
+    test('REJECTED with a terminal network verdict records invalid', async () => {
+      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', { status: 471 })
       expect(log).toContain('=> invalid')
       expect(monitor.storage.sp.updateTransactionsStatus).toHaveBeenCalledWith([1], 'failed', undefined)
       expect(monitor.storage.sp.updateOutput).not.toHaveBeenCalled()

@@ -220,7 +220,8 @@ describe('WalletPermissionsManager output verification (GHSA-36f9-7rg5-cpf8)', (
         'admin.example'
       )
     ).rejects.toThrow(/substituted an authorized transaction output/i)
-    expect(underlying.abortAction).toHaveBeenCalledWith({ reference: 'substituted-final' })
+    expect(underlying.abortAction).not.toHaveBeenCalled()
+    expect(manager.listUnresolvedSubmissions()).toEqual(['substituted-final'])
   })
 
   test('7 includes the signer-authenticated storage service charge in spending approval', async () => {

@@ -12,9 +12,11 @@ import {
 import {
   CWIStyleWalletManager,
   OverlayUMPTokenInteractor,
+  UMPContinuityOptions,
   UMPToken,
   UMPTokenInteractor
 } from '../CWIStyleWalletManager'
+import { setExactActionSpend } from '../utility/exactActionSpend'
 import { WalletAuthenticationManager } from '../WalletAuthenticationManager'
 import {
   PendingUMPUpdate,
@@ -359,6 +361,19 @@ describe('awaited wallet state continuity', () => {
     expect(f.manager.authenticated).toBe(false)
     await expect(f.manager.getPublicKey({ identityKey: true }, 'app.invalid')).rejects.toThrow()
   })
+  test('checks revision without switching the selected profile or authorizing an update', async () => {
+    const f = await fixture()
+    const current = f.state.currentUMPToken
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('not-found')
+    f.visible(current)
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('current')
+    f.visible({ ...current, currentOutpoint: nextOutpoint })
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('stale')
+    expect(f.state.currentUMPToken).toBe(current)
+    expect(f.publish).not.toHaveBeenCalled()
+    expect(f.persistence.saveSnapshot).not.toHaveBeenCalled()
+  })
+
   test('refresh rebuilds the same selected profile and refuses silent fallback after deletion', async () => {
     const f = await fixture()
     const id = await f.manager.addProfile('Work')
@@ -622,11 +637,11 @@ describe('awaited wallet state continuity', () => {
 })
 
 describe('original signed UMP checkpoint binding', () => {
-  async function signedFixture() {
+  async function signedFixture(continuity?: UMPContinuityOptions) {
     const wallet = new ProtoWallet(new PrivateKey(42))
     const sourceToken = Object.fromEntries(fields.map(field => [field, Array(32).fill(1)])) as unknown as UMPToken
     const nextToken = { ...sourceToken, passwordSalt: Array(32).fill(2) }
-    const subject = new OverlayUMPTokenInteractor({} as never, {} as never)
+    const subject = new OverlayUMPTokenInteractor({} as never, {} as never, undefined, continuity)
     const tokenFields = (subject as unknown as { tokenFields(token: UMPToken): number[][] }).tokenFields.bind(subject)
     const script = async (value: UMPToken) =>
       new PushDrop(wallet).lock(tokenFields(value), [2, 'admin user management token'], '1', 'self', true, true)
@@ -710,6 +725,52 @@ describe('original signed UMP checkpoint binding', () => {
     expect(f.broadcast).toHaveBeenCalledTimes(1)
     expect(completed).toHaveBeenCalledTimes(1)
   })
+  test.each(['decline', 'stale', 'lost reply', 'approve'])(
+    'binds a renewal to the quote and current revision: %s',
+    async mode => {
+      const confirm = jest.fn(async () => mode !== 'decline')
+      const beforeSubmit = jest.fn(async () => true)
+      const f = await signedFixture({ review: { confirm, beforeSubmit }, checkBeforeUpdate: true })
+      const partial = Transaction.fromAtomicBEEF(f.transaction.toAtomicBEEF())
+      partial.inputs[0].unlockingScript = new UnlockingScript([])
+      const createAction = jest.fn<WalletInterface['createAction']>(async () => {
+        const result = { signableTransaction: { reference: 'dGVzdA==', tx: partial.toAtomicBEEF() } }
+        setExactActionSpend(result, 0)
+        return result
+      })
+      const signAction = jest.fn<WalletInterface['signAction']>(async () => {
+        if (mode === 'lost reply') throw new Error('lost reply')
+        return { txid: f.transaction.id('hex'), tx: f.transaction.toAtomicBEEF() }
+      })
+      const abortAction = jest.fn(async () => ({ aborted: true }))
+      const wallet = Object.assign(f.wallet, { createAction, signAction, abortAction }) as WalletInterface
+      Object.assign(f.subject, {
+        findByOutpoint: async () => ({ beef: partial.inputs[0].sourceTransaction!.toBEEF(), outputIndex: 0 }),
+        findByPresentationKeyHash: async () =>
+          mode === 'stale' ? { ...f.nextToken, currentOutpoint: f.outpoint } : f.sourceToken
+      })
+      const action = f.subject.buildAndSend(wallet, 'admin.invalid', f.nextToken, f.sourceToken)
+      if (mode === 'approve') await expect(action).resolves.toBe(f.outpoint)
+      else
+        await expect(action).rejects.toThrow(
+          mode === 'stale' ? 'Refresh' : mode === 'decline' ? 'declined' : 'lost reply'
+        )
+      expect(confirm).toHaveBeenCalledWith({
+        reference: 'dGVzdA==',
+        requestedOutputs: 1,
+        recoveredInputs: 1,
+        networkFee: 0,
+        storageFee: 0,
+        total: 0
+      })
+      expect(beforeSubmit).toHaveBeenCalledTimes(mode === 'decline' ? 0 : 1)
+      const signed = mode === 'approve' || mode === 'lost reply'
+      expect(signAction).toHaveBeenCalledTimes(signed ? 1 : 0)
+      expect(abortAction).toHaveBeenCalledTimes(signed ? 0 : 1)
+      expect(f.broadcast).toHaveBeenCalledTimes(mode === 'approve' ? 1 : 0)
+    }
+  )
+
   test('holds both wallet and overlay publication until the signed receipt is durable', async () => {
     const f = await signedFixture()
     const events: string[] = []

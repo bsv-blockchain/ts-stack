@@ -303,3 +303,31 @@ The SDK4 peer alternative starts at `@bsv/sdk ^4.0.1`, which restores numeric
 wallet results and legacy wire compatibility. Existing SDK2/3 alternatives and
 lower bounds remain unchanged. SDK4 users should install the 4.0.1 hotfix; no
 application-wallet wire or data migration is required.
+
+## Optional recovery of an authenticated purchase
+
+Register a separate read-only route after authentication and before pricing.
+A purchase handler stores the original result and authenticated identity with
+the validated transaction ID, satoshi amount and application order. Enforce a
+unique claim per customer and order in durable storage before fulfillment.
+Keep the existing transaction replay store enabled.
+
+```ts
+app.use(createAuthMiddleware({ wallet }))
+app.get(
+  '/order-status',
+  createPaymentLookup(key => orders.read(key))
+)
+app.post('/purchase', createPaymentMiddleware({ wallet, replayStore }), fulfillOnce)
+```
+
+The SDK's `paymentJournal` sends an opaque `x-bsv-payment-order` identifier on
+the paid request. Validate it against the customer's order. The identifier uses
+one to 128 ASCII letters, digits, underscores or hyphens. Persist pending work
+before responding. Store a replay-safe result for the same order when complete.
+The lookup callback receives `{ identityKey, orderId, txid, satoshis }` and
+returns the same fields with `state: 'pending'` or `state: 'fulfilled'` and
+`result`. Return only an authorized application result, never wallet internals.
+A mismatched or absent record yields 404, pending yields 202, and unavailable
+storage yields 503. None establishes that it is safe to charge again.
+The lookup has no wallet argument and cannot enter the purchase handler.

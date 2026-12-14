@@ -55,7 +55,20 @@ export interface AuthFetchOptions extends SimplifiedFetchTransportOptions {
   sendEmptyCertificateResponses?: boolean
 }
 
+export interface HTTPPaymentReference {
+  txid: string
+  orderId: string
+  satoshis: number
+  serverIdentityKey: string
+  clientIdentityKey: string
+}
+
 interface SimplifiedFetchRequestOptions {
+  /** Opt into one delivery attempt with an awaited, durable reference before broadcast. */
+  paymentJournal?: {
+    orderId: string
+    save: (payment: Readonly<HTTPPaymentReference>) => Promise<void>
+  }
   method?: string
   headers?: Record<string, string>
   body?: any
@@ -295,6 +308,12 @@ export class AuthFetch {
    * @throws Will throw an error if unsupported headers are used or other validation fails.
    */
   async fetch(url: string, config: SimplifiedFetchRequestOptions = {}): Promise<Response> {
+    if (config.paymentJournal !== undefined) {
+      const { orderId, save } = config.paymentJournal
+      if (!validPaymentOrder(orderId) || typeof save !== 'function')
+        throw new TypeError('Invalid payment journal.')
+      config = { ...config, paymentJournal: { orderId, save }, requireMutualAuth: true }
+    }
     const allowPayments = config.allowPayments
     if (allowPayments !== undefined && typeof allowPayments !== 'boolean')
       throw new TypeError('allowPayments must be a boolean.')
@@ -549,6 +568,7 @@ export class AuthFetch {
     config: SimplifiedFetchRequestOptions,
     peerToUse: AuthPeer
   ): Promise<Response> {
+    if (config.paymentJournal && config.paymentContext) throw error
     if (this.isStaleSessionError(error, peerToUse, config.expectedIdentityKey)) {
       if (config.expectedIdentityKey !== undefined) {
         // A new Peer still shares this store. Discard the selected stale session
@@ -955,6 +975,38 @@ export class AuthFetch {
     )
   }
 
+  /** Read an order from a dedicated authenticated lookup route without resubmitting its payment. */
+  async lookupPayment(
+    url: string,
+    reference: Readonly<HTTPPaymentReference>,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    const { orderId, txid, satoshis, serverIdentityKey, clientIdentityKey } = reference
+    assertAuthIdentityKey(serverIdentityKey)
+    assertAuthIdentityKey(clientIdentityKey)
+    if (
+      !validPaymentOrder(orderId) ||
+      typeof txid !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(txid) ||
+      !Number.isSafeInteger(satoshis) ||
+      satoshis <= 0
+    )
+      throw new TypeError('Invalid payment reference.')
+    const { publicKey } = await this.wallet.getPublicKey({ identityKey: true }, this.originator)
+    if (publicKey !== clientIdentityKey) throw new Error('The paying identity changed.')
+    return this.fetch(url, {
+      method: 'GET',
+      expectedIdentityKey: serverIdentityKey,
+      allowPayments: false,
+      signal,
+      headers: {
+        'x-bsv-payment-order': orderId,
+        'x-bsv-payment-txid': txid,
+        'x-bsv-payment-amount': String(satoshis)
+      }
+    })
+  }
+
   private async sendPaidRequest(
     url: string,
     nextConfig: SimplifiedFetchRequestOptions,
@@ -990,6 +1042,13 @@ export class AuthFetch {
           { txid: paymentContext.txid, state: paymentContext.state },
           status,
           false
+        )
+      }
+      if (nextConfig.paymentJournal) {
+        throw new PaymentTransportError(
+          'ERR_PAYMENT_OUTCOME_UNKNOWN',
+          'The paid response was lost. Query the original order before retrying.',
+          { txid: paymentContext.txid, state: paymentContext.state }
         )
       }
       const errorEntry = this.createPaymentErrorEntry(paymentContext.attempts, error)
@@ -1082,8 +1141,15 @@ export class AuthFetch {
     transports: ReadonlySet<string> = new Set(['header'])
   ): Promise<PaymentRetryContext> {
     const requestSummary = this.buildPaymentRequestSummary(url, config)
+    const journal = config.paymentJournal
+    if (
+      journal &&
+      Object.keys(config.headers ?? {}).some(name => name.toLowerCase() === 'x-bsv-payment-order')
+    ) {
+      throw new TypeError('Set the payment order through the journal only.')
+    }
     const paymentLabels = Array.isArray(config.labels) ? [...config.labels] : []
-    const maxAttempts = this.getMaxPaymentAttempts(config)
+    const maxAttempts = journal ? 1 : this.getMaxPaymentAttempts(config)
     const limits = resolvePaymentTransportLimits(config.paymentTransport)
     if (typeof this.wallet.abortAction !== 'function')
       throw new PaymentTransportError(
@@ -1098,7 +1164,10 @@ export class AuthFetch {
     }
     const originalRequest = {
       method: config.method ?? 'GET',
-      headers: { ...config.headers },
+      headers: {
+        ...config.headers,
+        ...(journal ? { 'x-bsv-payment-order': journal.orderId } : {})
+      },
       body:
         config.body == null
           ? undefined
@@ -1205,6 +1274,17 @@ export class AuthFetch {
           'ERR_PAYMENT_CANCELLED',
           'Paid request cancelled during preparation.'
         )
+      if (journal) {
+        await journal.save(
+          Object.freeze({
+            txid,
+            orderId: journal.orderId,
+            satoshis: satoshisRequired,
+            serverIdentityKey,
+            clientIdentityKey
+          })
+        )
+      }
       return {
         satoshisRequired,
         transactionBase64,
@@ -1604,6 +1684,10 @@ export class AuthFetch {
     // 9. Fallback
     throw new Error('Unsupported body type in this SimplifiedFetch implementation.')
   }
+}
+
+function validPaymentOrder(order: unknown): order is string {
+  return typeof order === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(order)
 }
 
 function paymentRequirements(originalResponse: Response) {

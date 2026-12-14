@@ -15,6 +15,43 @@ import { completeBoundAction } from '../../wallet/completeBoundAction.js'
 import { validateWalletResult } from '../../wallet/WalletResultValidation.js'
 import Transaction from '../../transaction/Transaction.js'
 
+export interface Brc29Diagnostic {
+  readonly stage:
+    | 'option-validation'
+    | 'key-derivation'
+    | 'receipt-validation'
+    | 'output-validation'
+    | 'wallet-create'
+    | 'wallet-sign'
+    | 'wallet-internalize'
+    | 'wallet-result'
+  readonly walletCode?: string
+}
+
+const recognizedCodes = new Set([
+  'WERR_INTERNAL',
+  'WERR_INVALID_PARAMETER',
+  'WERR_INSUFFICIENT_FUNDS',
+  'WERR_UNAUTHORIZED',
+  'WERR_INVALID_OPERATION',
+  'WERR_REVIEW_ACTIONS',
+  'WERR_NETWORK',
+  'ETIMEDOUT',
+  'ECONNRESET'
+])
+
+function localCode(error: unknown): string | undefined {
+  try {
+    const code =
+      error && typeof error === 'object'
+        ? Object.getOwnPropertyDescriptor(error, 'code')?.value
+        : undefined
+    return typeof code === 'string' && recognizedCodes.has(code) ? code : undefined
+  } catch {
+    return undefined
+  }
+}
+
 const MAX_SATOSHIS = 21e14
 const MAX_SETTLEMENT_TRANSACTION_BYTES = 4 * 1024 * 1024
 const MAX_IDENTIFIER_LENGTH = 4096
@@ -164,6 +201,23 @@ export class Brc29RemittanceModule implements RemittanceModule<
   readonly name = 'BSV (BRC-29 derived P2PKH)'
   readonly allowUnsolicitedSettlements = true
 
+  private readonly diagnostics = new WeakMap<object, Brc29Diagnostic>()
+
+  /** Local to this operation. A serialized or cloned termination has no diagnostic. */
+  getDiagnostic(termination: object): Brc29Diagnostic | undefined {
+    return this.diagnostics.get(termination)
+  }
+
+  private failure(code: string, message: string, stage: Brc29Diagnostic['stage'], error?: unknown) {
+    const result = terminate(code, message)
+    const walletCode = localCode(error)
+    this.diagnostics.set(
+      result.termination,
+      Object.freeze({ stage, ...(walletCode ? { walletCode } : {}) })
+    )
+    return result
+  }
+
   private readonly protocolID: WalletProtocol
   private readonly labels: string[]
   private readonly description: string
@@ -222,12 +276,17 @@ export class Brc29RemittanceModule implements RemittanceModule<
     } catch {
       // Options are peer-controlled. Do not reflect parser diagnostics, which
       // can contain wallet/runtime details, into a signed termination.
-      return terminate('brc29.invalid_option', 'The selected BRC-29 option is invalid.')
+      return this.failure(
+        'brc29.invalid_option',
+        'The selected BRC-29 option is invalid.',
+        'option-validation'
+      )
     }
 
     const amountSatoshis = option.amountSatoshis
     const origin = originator as OriginatorDomainNameStringUnder250Bytes | undefined
 
+    let stage: Brc29Diagnostic['stage'] = 'key-derivation'
     try {
       // Create per-payment derivation values.
       const derivationPrefix = boundedDerivation(
@@ -249,10 +308,12 @@ export class Brc29RemittanceModule implements RemittanceModule<
           await wallet.getPublicKey(keyRequest, origin),
           keyRequest
         ))
-      } catch {
-        return terminate(
+      } catch (error) {
+        return this.failure(
           'brc29.public_key_missing',
-          'The recipient public key could not be derived safely.'
+          'The recipient public key could not be derived safely.',
+          stage,
+          error
         )
       }
       const lockingScript = await validatedP2PKHScript(this.lockingScriptProvider, publicKey)
@@ -278,19 +339,41 @@ export class Brc29RemittanceModule implements RemittanceModule<
           randomizeOutputs: false
         }
       }
-      const completed = await completeBoundAction(wallet, createArgs, {}, origin)
+      const completed = await completeBoundAction(
+        {
+          createAction: async (args, caller) => {
+            stage = 'wallet-create'
+            const result = await wallet.createAction(args, caller)
+            stage = 'wallet-result'
+            return result
+          },
+          signAction: async (args, caller) => {
+            stage = 'wallet-sign'
+            const result = await wallet.signAction(args, caller)
+            stage = 'wallet-result'
+            return result
+          },
+          abortAction: (args, caller) => wallet.abortAction(args, caller)
+        },
+        createArgs,
+        {},
+        origin
+      )
+      stage = 'output-validation'
       const outputIndex = findBoundOutput(completed, amountSatoshis, lockingScript)
       if (option.outputIndex !== undefined && option.outputIndex !== outputIndex) {
-        return terminate(
+        return this.failure(
           'brc29.output_index_mismatch',
-          'Wallet payment output did not occupy the explicitly requested output index.'
+          'Wallet payment output did not occupy the explicitly requested output index.',
+          stage
         )
       }
       const transaction = completed.toAtomicBEEF()
       if (transaction.length > MAX_SETTLEMENT_TRANSACTION_BYTES) {
-        return terminate(
+        return this.failure(
           'brc29.transaction_too_large',
-          'Wallet payment transaction exceeds the remittance transport limit.'
+          'Wallet payment transaction exceeds the remittance transport limit.',
+          stage
         )
       }
 
@@ -304,8 +387,12 @@ export class Brc29RemittanceModule implements RemittanceModule<
         }
       }
     } catch (error) {
-      ctx.logger?.warn?.('[Brc29RemittanceModule] Failed to build settlement', error)
-      return terminate('brc29.build_failed', 'BRC-29 settlement could not be built safely.')
+      return this.failure(
+        'brc29.build_failed',
+        'BRC-29 settlement could not be built safely.',
+        stage,
+        error
+      )
     }
   }
 
@@ -323,6 +410,7 @@ export class Brc29RemittanceModule implements RemittanceModule<
   > {
     const { wallet, originator } = ctx
     const origin = originator as OriginatorDomainNameStringUnder250Bytes | undefined
+    let stage: Brc29Diagnostic['stage'] = 'receipt-validation'
     try {
       const threadId = boundedIdentifier(args.threadId, 'threadId')
       const sender = boundedIdentifier(args.sender, 'sender') as PubKeyHex
@@ -344,6 +432,7 @@ export class Brc29RemittanceModule implements RemittanceModule<
       }
 
       const keyID = `${settlement.customInstructions.derivationPrefix} ${settlement.customInstructions.derivationSuffix}`
+      stage = 'key-derivation'
       // BRC-42: the recipient derives its own child key for this sender.
       const keyRequest = { protocolID, keyID, counterparty: sender, forSelf: true }
       const { publicKey } = validateWalletResult(
@@ -352,6 +441,7 @@ export class Brc29RemittanceModule implements RemittanceModule<
         keyRequest
       )
       const expectedScript = await validatedP2PKHScript(this.lockingScriptProvider, publicKey)
+      stage = 'output-validation'
       validateSettlementOutput(
         settlement.transaction,
         outputIndex,
@@ -375,17 +465,17 @@ export class Brc29RemittanceModule implements RemittanceModule<
         labels: this.labels,
         description: 'BRC-29 payment received'
       }
-      validateWalletResult(
-        'internalizeAction',
-        await wallet.internalizeAction(request, origin),
-        request
-      )
+      stage = 'wallet-internalize'
+      const internalized = await wallet.internalizeAction(request, origin)
+      stage = 'wallet-result'
+      validateWalletResult('internalizeAction', internalized, request)
       return { action: 'accept', receiptData: { internalizeResult: { accepted: true } } }
     } catch (error) {
-      ctx.logger?.warn?.('[Brc29RemittanceModule] Rejected settlement', error)
-      return terminate(
+      return this.failure(
         'brc29.internalize_failed',
-        'BRC-29 settlement failed recipient, amount, transaction, or wallet validation.'
+        'BRC-29 settlement failed recipient, amount, transaction, or wallet validation.',
+        stage,
+        error
       )
     }
   }

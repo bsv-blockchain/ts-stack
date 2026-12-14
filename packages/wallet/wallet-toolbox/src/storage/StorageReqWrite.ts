@@ -1,4 +1,4 @@
-import { awaitFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
+import { awaitFromSync, mapAwaitFromSync, promiseFromSync } from '../utility/promiseFromSync'
 import type { StorageProvider } from './StorageProvider'
 import type { StorageActiveWrite, StorageWriterAdmission } from './StorageActiveWrite'
 import type { TrxToken } from '../sdk/WalletStorage.interfaces'
@@ -7,6 +7,13 @@ import { EntityProvenTxReq } from './schema/entities/EntityProvenTxReq'
 import { WalletError } from '../sdk/WalletError'
 import { WERR_INVALID_OPERATION, WERR_NOT_ACTIVE, WERR_UNAUTHORIZED } from '../sdk/WERR_errors'
 import { verifyOne } from '../utility/utilityHelpers'
+
+// Only this pre-submission owner fence may defer a group without failing the task.
+export class NoActiveRequestProfile extends WERR_NOT_ACTIVE {
+  constructor() {
+    super('No captured participating wallet profile is still active')
+  }
+}
 
 /** @internal Captures real participating profiles before asynchronous work.
  * A request is shared cache data; its notification IDs never authorize another
@@ -126,16 +133,30 @@ export class StorageReqWrite {
   async assertCurrent(): Promise<void> {
     if (this.actor != null) return await this.actor.write.assertCurrent()
     if (this.profiles.size === 0) return // Cache-only orphan; no financial owner.
-    for (const write of this.profiles.values()) {
+    await this.assertActiveOwner(this.profiles.keys())
+  }
+
+  /** A live profile on one transaction cannot stand in for another member of a scheduled group. */
+  async assertScheduledOwners(): Promise<void> {
+    const checked = new Set<number>()
+    for (const users of this.transactions.values()) {
+      if (users.size === 0 || [...users.keys()].some(id => checked.has(id))) continue
+      checked.add(await this.assertActiveOwner(users.keys()))
+    }
+  }
+
+  private async assertActiveOwner(users: Iterable<number>): Promise<number> {
+    for (const userId of users) {
+      const write = this.profiles.get(userId)
       if (write == null) continue
       try {
         await write.assertCurrent()
-        return
+        return userId
       } catch (error) {
         if (!isObsolete(error)) throw error
       }
     }
-    throw new WERR_NOT_ACTIVE('No captured participating wallet profile is still active')
+    throw new NoActiveRequestProfile()
   }
 
   private async admit<T>(operation: () => Promise<T>): Promise<T> {
@@ -177,6 +198,68 @@ export class StorageReqWrite {
     return results
   }
 
+  /** Commit handoff intent before transport. Capture only the authorized
+   * sender's own transaction rows. A stale or failed request cannot post. */
+  async beginSubmission(reqs: EntityProvenTxReq[]): Promise<void> {
+    this.assertRequests(reqs)
+    if (reqs.length === 0) return
+    const actor = this.actor
+    if (actor == null) {
+      // Scheduled groups can span profiles. Each member has its own writer.
+      for (const req of reqs) {
+        const recorded = await this.request(req, current => promiseFromSync(() => this.markSubmission(req, current)))
+        if (!recorded) throw new NoActiveRequestProfile()
+      }
+      return
+    }
+
+    // Commit the entire immediate sendWith group in one sender transaction.
+    // If any reservation fails, a future monitor must never see just a prefix.
+    const committed = await this.admit(
+      async () =>
+        await actor.write.transaction(async trx => {
+          const rows: EntityProvenTxReq[] = []
+          for (const req of reqs) {
+            const current = await EntityProvenTxReq.fromStorageId(this.storage, req.id, trx)
+            this.markSubmission(req, current)
+            for (const transactionId of this.transactions.get(req.txid)?.get(actor.userId) ?? []) {
+              const row = verifyOne(
+                await this.storage.findTransactions({
+                  partial: { transactionId, userId: actor.userId, txid: req.txid },
+                  noRawTx: true,
+                  trx
+                })
+              )
+              if (row.status === 'failed') throw new WERR_INVALID_OPERATION('Cannot submit a failed transaction')
+              if (row.isOutgoing && (row.status === 'unprocessed' || row.status === 'nosend'))
+                await this.storage.updateTransaction(transactionId, { status: 'sending' }, trx)
+            }
+            await current.updateStorageDynamicProperties(this.storage, trx)
+            rows.push(current)
+          }
+          return rows
+        })
+    )
+    for (const [index, req] of reqs.entries()) {
+      req.api = committed[index].api
+      req.unpackApi()
+    }
+  }
+
+  private markSubmission(req: EntityProvenTxReq, current: EntityProvenTxReq): void {
+    if (
+      current.txid !== req.txid ||
+      current.status !== req.status ||
+      current.batch !== req.batch ||
+      current.provenTxId != null ||
+      EntityProvenTxReq.isTerminalStatus(current.status)
+    ) {
+      throw new WERR_INVALID_OPERATION('Broadcast request changed before submission')
+    }
+    current.addHistoryNote({ what: 'submissionStarted' }, true)
+    current.status = 'sending'
+  }
+
   /** Refresh under the actual writable row lock. Late history/notification
    * additions survive; callbacks must mutate this fresh entity, not a snapshot.
    * An authenticated operation can never borrow another profile's authority.
@@ -208,7 +291,8 @@ export class StorageReqWrite {
       publish()
       return true
     }
-    for (const userId of this.profiles.keys())
+    const owners = this.transactions.get(req.txid)
+    for (const userId of owners?.size ? owners.keys() : this.profiles.keys())
       if (await this.forUser(userId, run)) {
         publish()
         return true

@@ -15,7 +15,7 @@ import {
   type CreateActionArgs
 } from '@bsv/sdk'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
-import { createPaymentMiddleware } from '../index.js'
+import { createPaymentMiddleware, createPaymentLookup, type PaymentLookupResult } from '../index.js'
 import type { PaymentRequest } from '../types.js'
 
 jest.setTimeout(30_000)
@@ -97,6 +97,11 @@ async function fixture(
   app.use(rateLimit({ windowMs: 60_000, limit: 100 }))
   if (options.raw === false) app.use(express.json())
   app.use(createAuthMiddleware({ wallet: serverWallet, captureRawBody: options.raw !== false }))
+  let order: PaymentLookupResult | undefined
+  app.get(
+    '/status',
+    createPaymentLookup(async () => order)
+  )
   app.use(
     createPaymentMiddleware({
       wallet: serverWallet,
@@ -104,6 +109,20 @@ async function fixture(
       calculateRequestPrice: () => 10
     })
   )
+  app.use((req: PaymentRequest, _res, next) => {
+    const orderId = req.headers['x-bsv-payment-order']
+    if (typeof orderId === 'string' && req.payment && typeof req.auth?.identityKey === 'string') {
+      order = {
+        orderId,
+        identityKey: req.auth.identityKey,
+        txid: req.payment.txid,
+        satoshis: req.payment.satoshisPaid,
+        state: 'fulfilled',
+        result: { document: 'original' }
+      }
+    }
+    next()
+  })
   const handler = jest.fn((req: PaymentRequest, res: express.Response) =>
     res.json({
       method: req.method,
@@ -375,4 +394,47 @@ describe('BRC-118 through signed HTTP and a 6 KiB-header proxy', () => {
     expect(serverWallet.internalizeAction).toHaveBeenCalledTimes(1)
     expect(clientWallet.createAction).toHaveBeenCalledTimes(2)
   })
+})
+
+it('recovers the paid order after restart through a mutually authenticated read without a second charge', async () => {
+  const { client, clientWallet, serverWallet, origin, handler } = await fixture()
+  let saved: Parameters<AuthFetch['lookupPayment']>[1] | undefined
+  const response = await client.fetch(origin + '/paid', {
+    method: 'POST',
+    paymentJournal: {
+      orderId: 'order-1',
+      save: async payment => {
+        saved = payment
+      }
+    }
+  })
+  expect(response.status).toBe(200)
+  expect(saved).toBeDefined()
+  // Discard the first response and the entire client, then use the durable reference alone.
+  const fresh = new AuthFetch(clientWallet)
+  const recovered = await fresh.lookupPayment(origin + '/status', saved!)
+  expect(recovered.status).toBe(200)
+  expect(await recovered.json()).toMatchObject({
+    state: 'fulfilled',
+    orderId: 'order-1',
+    result: { document: 'original' }
+  })
+  for (const changes of [{ orderId: 'order-2' }, { satoshis: 9 }, { txid: 'a'.repeat(64) }]) {
+    expect((await fresh.lookupPayment(origin + '/status', { ...saved!, ...changes })).status).toBe(
+      404
+    )
+  }
+  const other = new PrivateKey(25)
+  const otherClient = new AuthFetch(new ProtoWallet(other) as unknown as WalletInterface)
+  expect(
+    (
+      await otherClient.lookupPayment(origin + '/status', {
+        ...saved!,
+        clientIdentityKey: other.toPublicKey().toString()
+      })
+    ).status
+  ).toBe(404)
+  expect(serverWallet.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(clientWallet.createAction).toHaveBeenCalledTimes(2)
+  expect(handler).toHaveBeenCalledTimes(1)
 })

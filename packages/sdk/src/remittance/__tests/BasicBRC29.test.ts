@@ -279,3 +279,62 @@ describe('Brc29RemittanceModule', () => {
     })
   })
 })
+
+describe('local BRC-29 failure stages', () => {
+  const failure = Object.assign(new Error('local-only'), { code: 'WERR_INTERNAL' })
+  it.each([
+    'receipt-validation',
+    'key-derivation',
+    'output-validation',
+    'wallet-internalize',
+    'wallet-result'
+  ])('keeps %s private', async stage => {
+    const wallet = makeWallet()
+    if (stage === 'key-derivation')
+      jest.spyOn(wallet, 'getPublicKey').mockRejectedValueOnce(failure)
+    if (stage === 'wallet-internalize')
+      jest.spyOn(wallet, 'internalizeAction').mockRejectedValueOnce(failure)
+    if (stage === 'wallet-result')
+      jest.spyOn(wallet, 'internalizeAction').mockResolvedValueOnce({} as never)
+    const input = settlement()
+    if (stage === 'receipt-validation') input.amountSatoshis = 0
+    if (stage === 'output-validation') input.amountSatoshis += 1
+    const warn = jest.fn()
+    const module = new Brc29RemittanceModule()
+    const result = await module.acceptSettlement(
+      { threadId: 'thread-1', sender: 'payer-key', settlement: input },
+      { ...makeContext(wallet), logger: { warn } }
+    )
+    if (result.action !== 'terminate') throw new Error('Expected a rejection')
+    const expected = ['key-derivation', 'wallet-internalize'].includes(stage)
+      ? { stage, walletCode: 'WERR_INTERNAL' }
+      : { stage }
+    expect(module.getDiagnostic(result.termination)).toEqual(expected)
+    expect(module.getDiagnostic({ ...result.termination })).toBeUndefined()
+    expect(JSON.stringify(result)).not.toMatch(/WERR_INTERNAL|local-only|walletCode|stage/)
+    expect(warn).not.toHaveBeenCalled()
+    expect(wallet.internalizeAction).toHaveBeenCalledTimes(stage.startsWith('wallet-') ? 1 : 0)
+  })
+
+  it.each(['wallet-create', 'wallet-sign'])(
+    'identifies %s without retaining arbitrary data',
+    async stage => {
+      const wallet = makeWallet()
+      if (stage === 'wallet-create')
+        jest.spyOn(wallet, 'createAction').mockRejectedValueOnce({ code: 'sensitive text' })
+      else jest.spyOn(wallet, 'signAction').mockRejectedValueOnce(failure)
+      const module = new Brc29RemittanceModule({
+        nonceProvider: { createNonce: jest.fn().mockResolvedValue('prefix') }
+      })
+      const result = await module.buildSettlement(
+        { threadId: 'thread-1', option: { amountSatoshis: 1000, payee: 'payee-key' } },
+        makeContext(wallet)
+      )
+      if (result.action !== 'terminate') throw new Error('Expected a rejection')
+      expect(module.getDiagnostic(result.termination)).toEqual(
+        stage === 'wallet-create' ? { stage } : { stage, walletCode: 'WERR_INTERNAL' }
+      )
+      expect(JSON.stringify(result)).not.toMatch(/WERR_INTERNAL|sensitive text|local-only/)
+    }
+  )
+})

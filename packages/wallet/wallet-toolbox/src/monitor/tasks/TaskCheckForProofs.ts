@@ -188,6 +188,7 @@ async function applyProofTimeout(
   const wasBroadcast = req.wasBroadcast
   const timedOutAttempts = req.attempts
   const timeout = req.applyProofTimeout(maxRebroadcast)
+  if (timeout.action === 'hold') return undefined
   if (timeout.action === 'rebroadcast') {
     log += ` too many failed attempts ${timedOutAttempts}, resetting to unsent for rebroadcast (cycle ${timeout.rebroadcastAttempts})\n`
     await persistProofObservation(task, req, before, writes)

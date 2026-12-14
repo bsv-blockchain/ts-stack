@@ -23,7 +23,8 @@ export async function attemptToPostReqsToNetwork(
   reqs: EntityProvenTxReq[],
   trx?: sdk.TrxToken,
   logger?: WalletLoggerInterface,
-  capturedWrites?: StorageReqWrite
+  capturedWrites?: StorageReqWrite,
+  beforeScheduledPost?: (beef: Beef, txids: string[]) => () => void
 ): Promise<PostReqsToNetworkResult> {
   const writes =
     capturedWrites ??
@@ -35,7 +36,8 @@ export async function attemptToPostReqsToNetwork(
       : undefined)
   writes?.assertProvider(storage)
   writes?.assertRequests(reqs)
-  await writes?.assertCurrent()
+  if (beforeScheduledPost == null) await writes?.assertCurrent()
+  else await writes?.assertScheduledOwners()
   // initialize results, validate reqs ready to post, txids are of the transactions in the beef that we care about.
 
   const { r, vreqs, txids } = await validateReqsAndMergeBeefs(storage, reqs, trx, writes)
@@ -47,7 +49,17 @@ export async function attemptToPostReqsToNetwork(
   // Rebuilding stored input BEEF may reintroduce an orphaned ancestor even
   // after an earlier foreground check. This is also the monitor's send path.
   r.beef = await repairBeefProofs(storage, r.beef, trx)
-  await writes?.assertCurrent()
+  if (beforeScheduledPost == null) await writes?.assertCurrent()
+  else await writes?.assertScheduledOwners()
+  const onHandoff = beforeScheduledPost?.(r.beef, txids)
+  // An ambiguous reply must leave durable evidence of the original handoff.
+  // Unpersisted requests have no storage row to reserve or reconcile.
+  if (writes != null) {
+    await writes.beginSubmission(vreqs.map(detail => detail.req).filter(req => req.id > 0))
+    if (beforeScheduledPost == null) await writes.assertCurrent()
+    else await writes.assertScheduledOwners()
+  }
+  onHandoff?.()
   const pbrs = await services.postBeef(r.beef, txids, logger)
 
   // post beef results (pbrs) is an array by service provider
@@ -60,6 +72,11 @@ export async function attemptToPostReqsToNetwork(
   await updateReqsFromAggregateResults(txids, r, apbrs, storage, services, trx, logger, writes)
 
   return r
+}
+
+function invalidateUnsentRequest(req: EntityProvenTxReq): void {
+  // Legacy immediate sends can lack a history note even after handoff.
+  if (req.status !== 'unprocessed' && !req.submissionAttempted && !req.wasBroadcast) req.status = 'invalid'
 }
 
 async function validateReqsAndMergeBeefs(
@@ -92,9 +109,9 @@ async function validateReqsAndMergeBeefs(
             noTxIds,
             noInputBEEF
           })
-          if (!['completed', 'unmined'].includes(current.status)) current.status = 'invalid'
+          invalidateUnsentRequest(current)
         })
-        r.details.push({ txid: req.txid, req, status: 'invalid' })
+        r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })
       } else {
         const vreq: PostReqsToNetworkDetails = { txid: req.txid, req, status: 'unknown' }
         await storage.mergeReqToBeefToShareExternally(req.api, r.beef, [], trx)
@@ -114,10 +131,10 @@ async function validateReqsAndMergeBeefs(
         })
         current.attempts++
         if (current.attempts > 6 || message.startsWith('The txid parameter must be known to storage')) {
-          if (!['completed', 'unmined'].includes(current.status)) current.status = 'invalid'
-          r.details.push({ txid: req.txid, req, status: 'invalid' })
+          invalidateUnsentRequest(current)
         }
       })
+      r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })
     }
   }
   return { r, vreqs, txids: vreqs.map(r => r.txid) }

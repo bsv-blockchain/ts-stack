@@ -1,5 +1,9 @@
 import { Beef, P2PKH, PrivateKey, Script, Transaction, Utils, type WalletInterface } from '@bsv/sdk'
-import { InMemoryPaymentReplayStore, createPaymentMiddleware } from '../index.js'
+import {
+  InMemoryPaymentReplayStore,
+  createPaymentLookup,
+  createPaymentMiddleware
+} from '../index.js'
 import type { PaymentLogger, PaymentReplayStore, PaymentRequest } from '../types.js'
 
 const IDENTITY_KEY = new PrivateKey(1).toPublicKey().toString()
@@ -577,5 +581,72 @@ describe('createPaymentMiddleware request handling', () => {
     expect(second.statusCode).toBe(409)
     expect(second.body?.code).toBe('ERR_PAYMENT_REPLAYED')
     expect(next).not.toHaveBeenCalled()
+  })
+})
+
+describe('authenticated order status', () => {
+  const key = { identityKey: IDENTITY_KEY, orderId: 'order-1', txid: '01'.repeat(32), satoshis: 10 }
+  function request() {
+    return Object.assign(makeRequest(), {
+      method: 'GET',
+      headers: {
+        'x-bsv-payment-order': key.orderId,
+        'x-bsv-payment-txid': key.txid,
+        'x-bsv-payment-amount': '10'
+      }
+    })
+  }
+
+  it.each([
+    { auth: undefined },
+    { method: 'POST' },
+    { headers: { ...request().headers, 'x-bsv-payment': 'payload' } },
+    { headers: { ...request().headers, 'x-bsv-payment-order': ['first', 'second'] } },
+    { headers: { ...request().headers, 'x-bsv-payment-amount': '10.0' } },
+    { headers: { ...request().headers, 'x-bsv-payment-txid': 'invalid' } }
+  ])('rejects invalid lookup without reaching the store %#', async overrides => {
+    const lookup = jest.fn()
+    const res = makeResponse()
+    await createPaymentLookup(lookup)(Object.assign(request(), overrides), res as never, jest.fn())
+    expect(res.statusCode).toBe('auth' in overrides ? 401 : 400)
+    expect(res.headers['Cache-Control']).toBe('no-store')
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { satoshis: 11 },
+    { orderId: 'other' },
+    { identityKey: 'other' },
+    { txid: '02'.repeat(32) }
+  ])('does not disclose another record %#', async changed => {
+    const res = makeResponse()
+    await createPaymentLookup(async () => ({
+      ...key,
+      ...changed,
+      state: 'fulfilled',
+      result: 'other record'
+    }))(request(), res as never, jest.fn())
+    expect(res.statusCode).toBe(404)
+    expect(JSON.stringify(res.body)).not.toContain('other record')
+  })
+
+  it('returns pending without fulfilment and distinguishes store failure from absence', async () => {
+    const lookup = jest
+      .fn()
+      .mockResolvedValueOnce({ ...key, state: 'pending' })
+      .mockRejectedValueOnce(new Error('private'))
+      .mockResolvedValueOnce(undefined)
+    const handler = createPaymentLookup(lookup)
+    const next = jest.fn()
+    for (const status of [202, 503, 404]) {
+      const res = makeResponse()
+      await handler(request(), res as never, next)
+      expect(res.statusCode).toBe(status)
+      expect(JSON.stringify(res.body)).not.toContain('private')
+      if (status === 202)
+        expect(res.body).toEqual({ state: 'pending', txid: key.txid, orderId: key.orderId })
+    }
+    expect(next).not.toHaveBeenCalled()
+    expect(lookup).toHaveBeenCalledWith(key)
   })
 })

@@ -7,6 +7,7 @@ import {
   UMPActionCheckpoint,
   validatePendingUMPUpdate
 } from './WalletStatePersistence'
+import { readActionCost, type PermissionActionReview } from './utility/reviewedAction'
 import { readUMPActionReceipt, umpUpdateActionLabel } from './utility/umpActionReceipt'
 export * from './WalletStatePersistence'
 import { awaitFromSync, promiseFromSync, mapAwaitFromSync } from './utility/promiseFromSync'
@@ -628,6 +629,19 @@ export interface UMPTokenLookupOptions {
    * no effect unless its authenticated same-identity ancestry is available.
    */
   pinnedOutpoint?: OutpointString
+  /** A device checkpoint is a continuity requirement, unlike a discovery hint. */
+  requirePinnedLineage?: boolean
+}
+
+/** Supply raw predecessor transactions only. The interactor verifies each spend locally. */
+export interface UMPContinuityOptions {
+  /** Retry one incomplete or unavailable read without repeating authentication or submission. */
+  retryTransientLookup?: boolean
+  readPredecessor?: (txid: string) => Promise<number[] | undefined>
+  /** Require a current authenticated revision immediately before a renewal is signed. */
+  checkBeforeUpdate?: boolean
+  /** Review the exact cost of an account creation or renewal on the local signer. */
+  review?: PermissionActionReview
 }
 
 export interface UMPTokenLookupDiagnostics {
@@ -700,7 +714,8 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
   constructor(
     resolver: LookupResolver = new LookupResolver(),
     broadcaster: SHIPBroadcaster = new SHIPBroadcaster(['tm_users']),
-    telemetry?: TelemetryConfig
+    telemetry?: TelemetryConfig,
+    private readonly continuity: UMPContinuityOptions = {}
   ) {
     this.resolver = resolver
     this.broadcaster = broadcaster
@@ -752,6 +767,24 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     lookupKind: 'presentation' | 'recovery',
     options?: UMPTokenLookupOptions
   ): Promise<UMPToken | undefined> {
+    try {
+      return await this.lookupOnce(question, lookupKind, options)
+    } catch (error) {
+      if (
+        !this.continuity.retryTransientLookup ||
+        !(error instanceof UMPTokenLookupError) ||
+        (error.reason !== 'lookup-incomplete' && error.reason !== 'lookup-unavailable')
+      )
+        throw error
+      return this.lookupOnce(question, lookupKind, options)
+    }
+  }
+
+  private async lookupOnce(
+    question: { service: string; query: Record<string, string> },
+    lookupKind: 'presentation' | 'recovery',
+    options?: UMPTokenLookupOptions
+  ): Promise<UMPToken | undefined> {
     const correlationId = this.telemetry.enabled === true ? this.telemetry.createCorrelationId() : undefined
     const startedAt = Date.now()
     this.telemetry.capture({
@@ -783,6 +816,22 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
         toHex(lookupKind === 'presentation' ? token.presentationHash : token.recoveryHash).toLowerCase() ===
         expectedHash
     )
+
+    if (options?.requirePinnedLineage === true && matchingTokens.length > 0) {
+      const pin = options.pinnedOutpoint
+      const related =
+        pin && /^[a-f0-9]{64}\.(0|[1-9]\d{0,9})$/.test(pin) && Number(pin.slice(65)) <= 0xffffffff
+          ? await this.strictSuccessors(matchingTokens, resolution.answer.outputs, pin)
+          : undefined
+      const verified = related?.length === 1 ? related[0] : undefined
+      if (verified == null) {
+        const reason = related?.length ? 'token-ambiguous' : 'lookup-incomplete'
+        this.lookupFailed(lookupKind, reason, diagnostics, startedAt)
+        throw new UMPTokenLookupError(reason, diagnostics)
+      }
+      this.lookupDone(lookupKind, 'found', diagnostics, startedAt)
+      return verified
+    }
 
     // A verified token is positive account-existence evidence. Empty, malformed,
     // rejected, or unavailable peers cannot override it. The resolver de-duplicates
@@ -824,6 +873,18 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     // A clean empty response is sufficient negative evidence once no verified
     // token exists. Malformed outputs and failed peers are ignored so they cannot
     // deny onboarding by advertising corrupt data or remaining unavailable.
+    if (
+      options?.requirePinnedLineage &&
+      resolution.progress.emptyHosts > 0 &&
+      (diagnostics.failedHosts > 0 ||
+        diagnostics.rejectedHosts > 0 ||
+        diagnostics.freeformHosts > 0 ||
+        diagnostics.completedHosts < diagnostics.hostCount ||
+        resolution.answer.outputs.length > 0)
+    ) {
+      this.lookupFailed(lookupKind, 'lookup-incomplete', diagnostics, startedAt)
+      throw new UMPTokenLookupError('lookup-incomplete', diagnostics)
+    }
     if (resolution.progress.emptyHosts > 0) {
       this.lookupDone(lookupKind, 'not-found', diagnostics, startedAt)
       return undefined
@@ -876,7 +937,103 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     }
   }
 
-  /** Preserve unmined funding-ancestry checks without adding a network dependency. */
+  /** Only spends on a verified path to the device checkpoint retire older records.
+   * A stale pin in the same answer cannot win just because a newer path was truncated. */
+  private async strictSuccessors(
+    tokens: UMPToken[],
+    outputs: LookupAnswer['outputs'],
+    pin: string
+  ): Promise<UMPToken[] | undefined> {
+    const candidates = new Map(tokens.map(token => [token.currentOutpoint, token]))
+    const histories = new Map<string, Transaction[]>()
+    const available = new Map<string, Transaction>()
+    for (const output of outputs) {
+      try {
+        const tx = this.readTokenHistory(output.beef)
+        const id = tx.id('hex')
+        const outpoint = id + '.' + output.outputIndex
+        if (!candidates.has(outpoint)) continue
+        available.set(id, tx)
+        const copies = histories.get(outpoint) ?? []
+        copies.push(tx)
+        histories.set(outpoint, copies)
+      } catch {
+        // Try all copies. Missing evidence cannot establish a successor.
+      }
+    }
+    const history = this.boundedHistoryReader()
+    const spent = new Set<string>()
+    const verified = new Set<string>()
+    for (const [outpoint, copies] of histories) {
+      if (outpoint === pin) {
+        verified.add(pin)
+        continue
+      }
+      for (const tx of copies) {
+        if (!(await this.hasCompleteUpdateEvidence(tx))) continue
+        const path = await this.restoreLineage(tx, pin, available, history).catch(() => undefined)
+        if (!path) continue
+        verified.add(outpoint)
+        for (const consumed of path) spent.add(consumed)
+        break
+      }
+    }
+    if (histories.size !== candidates.size) return undefined
+    for (const [outpoint, copies] of histories) {
+      if (!verified.has(outpoint) && !spent.has(outpoint) && copies.some(tx => tx.inputs.length > 0)) return undefined
+    }
+    return [...verified].filter(id => !spent.has(id)).map(id => candidates.get(id)!)
+  }
+
+  private boundedHistoryReader(): UMPContinuityOptions['readPredecessor'] {
+    const read = this.continuity.readPredecessor
+    if (!read) return undefined
+    const requests = new Map<string, Promise<number[] | undefined>>()
+    return async txid => {
+      const cached = requests.get(txid)
+      if (cached) return cached
+      if (requests.size >= 32) return undefined
+      const pending = read(txid).then(bytes => (bytes && bytes.length <= 512 * 1024 ? bytes : undefined))
+      requests.set(txid, pending)
+      return pending
+    }
+  }
+
+  /** A renewal spends its predecessor first. Never follow unrelated funding history. */
+  private async restoreLineage(
+    tx: Transaction,
+    pin: string,
+    available: ReadonlyMap<string, Transaction>,
+    read: UMPContinuityOptions['readPredecessor']
+  ): Promise<string[] | undefined> {
+    const path: string[] = []
+    let current = tx
+    while (path.length < 32) {
+      const exact = current.inputs.findIndex(input => input.sourceTXID + '.' + input.sourceOutputIndex === pin)
+      const index = Math.max(0, exact)
+      const input = current.inputs[index]
+      const id = input?.sourceTXID ?? input?.sourceTransaction?.id('hex')
+      if (!id || !/^[a-f0-9]{64}$/.test(id)) return undefined
+      let source = input.sourceTransaction ?? available.get(id)
+      if (!source) {
+        const raw = await read?.(id)
+        if (!raw?.length) return undefined
+        source = Transaction.fromBinary(raw)
+      }
+      if (
+        source.id('hex') !== id ||
+        !this.isAuthenticatedUMPOutput(source.outputs[input.sourceOutputIndex]) ||
+        !this.verifyUMPSpend(current, index, source)
+      )
+        return undefined
+      const consumed = id + '.' + input.sourceOutputIndex
+      path.push(consumed)
+      if (consumed === pin) return path
+      current = source
+    }
+    return undefined
+  }
+
   private async hasCompleteUpdateEvidence(tx: Transaction): Promise<boolean> {
     try {
       return await tx.verify('scripts only')
@@ -1266,7 +1423,14 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     const operation = resolvedOldToken == null ? 'create' : 'renew'
     let transaction: Transaction
     try {
-      transaction = await this.completeUMPAction(wallet, createArgs, inputSigners, adminOriginator, checkpoint)
+      transaction = await this.completeUMPAction(
+        wallet,
+        createArgs,
+        inputSigners,
+        adminOriginator,
+        checkpoint,
+        resolvedOldToken
+      )
     } catch (error) {
       this.telemetry.capture({
         name: 'wallet-toolbox.ump.action.failed',
@@ -1367,26 +1531,44 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     createArgs: CreateActionArgs,
     inputSigners: NonNullable<Parameters<typeof completeBoundAction>[2]>['inputSigners'],
     adminOriginator: OriginatorDomainNameStringUnder250Bytes,
-    checkpoint?: UMPActionCheckpoint
+    checkpoint?: UMPActionCheckpoint,
+    previous?: UMPToken
   ): Promise<Transaction> {
-    if (checkpoint == null)
-      return awaitFromSync(() => completeBoundAction(wallet, createArgs, { inputSigners }, adminOriginator))
-
-    // Set noSend at signing so Toolbox plans and persists the action through its ordinary storage path.
-    // noSend at creation can instead open an in-memory batch that would be lost on restart.
-    const signAction: WalletInterface['signAction'] = async (args, originator) => {
-      // Planning and input binding can fail before the wallet is asked to sign.
-      await checkpoint.onStarting?.()
-      return await wallet.signAction({ ...args, options: { ...args.options, noSend: true } }, originator)
+    const review = this.continuity.review
+    let result: CreateActionResult | undefined
+    let signing = false
+    const createAction: WalletInterface['createAction'] = async (args, originator) => {
+      result = await wallet.createAction(args, originator)
+      return result
     }
-    const stagingWallet = new Proxy(wallet, {
-      get(target, property) {
-        if (property === 'signAction') return signAction
-        const value: unknown = Reflect.get(target, property)
-        return typeof value === 'function' ? value.bind(target) : value
+    const signAction: WalletInterface['signAction'] = async (args, originator) => {
+      if (review != null) {
+        if (!result || result.signableTransaction?.reference !== args.reference) throw new Error('UMP plan changed.')
+        const cost = readActionCost(result, 1, previous == null ? 0 : 1)
+        if ((await review.confirm(cost)) !== true || (await review.beforeSubmit(cost)) !== true)
+          throw new Error('UMP update declined.')
       }
-    })
+      if (previous && this.continuity.checkBeforeUpdate) await this.checkRenewal(previous)
+      await checkpoint?.onStarting?.()
+      signing = true
+      // Stage only at signing. Setting noSend during creation may select a volatile batch.
+      const action = checkpoint ? { ...args, options: { ...args.options, noSend: true } } : args
+      return await wallet.signAction(action, originator)
+    }
+    // Older SDKs abort on every rejected signature. A lost reply may follow a durable write.
+    const abortAction: WalletInterface['abortAction'] = async (args, originator) =>
+      signing ? { aborted: false } : wallet.abortAction(args, originator)
+    const stagingWallet = { createAction, signAction, abortAction }
     return awaitFromSync(() => completeBoundAction(stagingWallet, createArgs, { inputSigners }, adminOriginator))
+  }
+
+  private async checkRenewal(previous: UMPToken): Promise<void> {
+    const options = { pinnedOutpoint: previous.currentOutpoint, requirePinnedLineage: true }
+    const latest =
+      (await this.findByPresentationKeyHash(previous.presentationHash, options)) ??
+      (await this.findByRecoveryKeyHash(previous.recoveryHash, options))
+    if (!latest?.currentOutpoint || latest.currentOutpoint !== previous.currentOutpoint)
+      throw new Error('Refresh the wallet before making another account update.')
   }
 
   private async sendSignedUMPAction(
@@ -1932,7 +2114,7 @@ export class CWIStyleWalletManager implements WalletInterface {
     token: UMPToken,
     previousToken: UMPToken
   ): Promise<string> {
-    const options = { pinnedOutpoint: previousToken.currentOutpoint }
+    const options = { pinnedOutpoint: previousToken.currentOutpoint, requirePinnedLineage: true }
     const refreshed =
       (await this.UMPTokenInteractor.findByPresentationKeyHash(token.presentationHash, options)) ??
       (await this.UMPTokenInteractor.findByRecoveryKeyHash(token.recoveryHash, options))
@@ -2615,6 +2797,25 @@ export class CWIStyleWalletManager implements WalletInterface {
     }
   }
 
+  /** Read-only check for a host about to submit an operation. Never switches profiles or saves a snapshot. */
+  async checkUMPRevision(): Promise<'current' | 'stale' | 'not-found'> {
+    return this.runStateTransition(async () => {
+      const current = this.currentUMPToken
+      if (!this.authenticated || !current?.currentOutpoint || !this.rootPrimaryKey)
+        throw new Error('Wallet not authenticated or missing UMP token.')
+      const generation = this.stateGeneration
+      const options = { pinnedOutpoint: current.currentOutpoint, requirePinnedLineage: true }
+      const next =
+        (await this.UMPTokenInteractor.findByPresentationKeyHash(current.presentationHash, options)) ??
+        (await this.UMPTokenInteractor.findByRecoveryKeyHash(current.recoveryHash, options))
+      if (generation !== this.stateGeneration || current !== this.currentUMPToken)
+        throw new Error('Wallet session changed during revision lookup.')
+      if (!next) return 'not-found'
+      if (next.currentOutpoint === options.pinnedOutpoint) return 'current'
+      return 'stale'
+    })
+  }
+
   async syncUMPToken(): Promise<boolean> {
     return this.runStateTransition(async () => {
       if (!this.authenticated || this.currentUMPToken == null || this.rootPrimaryKey == null) {
@@ -2625,7 +2826,9 @@ export class CWIStyleWalletManager implements WalletInterface {
       const generation = this.stateGeneration
       const currentToken = this.currentUMPToken
       const lookupOptions: [UMPTokenLookupOptions?] =
-        this.statePersistence == null ? [] : [{ pinnedOutpoint: currentToken.currentOutpoint }]
+        this.statePersistence == null
+          ? []
+          : [{ pinnedOutpoint: currentToken.currentOutpoint, requirePinnedLineage: true }]
       let refreshed: UMPToken | undefined
 
       if (currentToken.presentationHash && currentToken.presentationHash.length > 0) {

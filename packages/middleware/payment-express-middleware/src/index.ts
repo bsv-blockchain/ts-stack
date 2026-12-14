@@ -494,3 +494,73 @@ export function createPaymentMiddleware(options: PaymentMiddlewareOptions): Requ
     })
   }
 }
+
+/** Read-only, authenticated recovery on a dedicated GET route. No wallet or fulfillment authority. */
+export function createPaymentLookup(
+  lookup: (key: Readonly<PaymentLookupKey>) => Promise<PaymentLookupResult | undefined>
+): RequestHandler {
+  if (typeof lookup !== 'function') throw new TypeError('A payment lookup function is required.')
+  return async (req: PaymentRequest, res) => {
+    res.set({ 'Cache-Control': 'no-store' })
+    const identityKey = req.auth?.identityKey
+    const orderId = req.headers['x-bsv-payment-order']
+    const txid = req.headers['x-bsv-payment-txid']
+    const amount = req.headers['x-bsv-payment-amount']
+    if (typeof identityKey !== 'string' || !isCompressedPublicKey(identityKey)) {
+      sendError(res, 401, 'ERR_PAYMENT_AUTH', 'Authenticated lookup required.')
+      return
+    }
+    if (
+      req.method !== 'GET' ||
+      req.headers['x-bsv-payment'] !== undefined ||
+      typeof orderId !== 'string' ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(orderId) ||
+      typeof txid !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(txid) ||
+      typeof amount !== 'string' ||
+      !/^[1-9][0-9]{0,15}$/.test(amount) ||
+      !isPositiveSafeInteger(Number(amount))
+    ) {
+      sendError(res, 400, 'ERR_PAYMENT_LOOKUP', 'Invalid payment lookup.')
+      return
+    }
+    const key = Object.freeze({
+      orderId,
+      txid,
+      satoshis: Number(amount),
+      identityKey: identityKey.toLowerCase()
+    })
+    try {
+      const result = await lookup(key)
+      if (
+        !result ||
+        result.identityKey !== key.identityKey ||
+        result.txid !== txid ||
+        result.satoshis !== key.satoshis ||
+        result.orderId !== orderId
+      ) {
+        sendError(res, 404, 'ERR_PAYMENT_UNKNOWN', 'No matching order.')
+        return
+      }
+      if (result.state === 'pending') {
+        res.status(202).json({ state: 'pending', txid, orderId })
+      } else if (result.state === 'fulfilled') {
+        res.status(200).json({ state: 'fulfilled', txid, orderId, result: result.result })
+      } else {
+        sendError(res, 503, 'ERR_PAYMENT_UNAVAILABLE', 'Payment status unavailable.')
+      }
+    } catch {
+      sendError(res, 503, 'ERR_PAYMENT_UNAVAILABLE', 'Payment status unavailable.')
+    }
+  }
+}
+
+export interface PaymentLookupKey {
+  identityKey: string
+  orderId: string
+  txid: string
+  satoshis: number
+}
+
+export type PaymentLookupResult = PaymentLookupKey &
+  ({ state: 'pending' } | { state: 'fulfilled'; result: unknown })

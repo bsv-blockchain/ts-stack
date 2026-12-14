@@ -26,4 +26,32 @@ describe('classifyArcadeRejection', () => {
       reqStatus: 'invalid'
     })
   })
+
+  test.each([
+    {
+      status: 460,
+      extraInfo: 'transaction could not be transformed to extended format: missing input source data: input 0'
+    },
+    { status: 462, extraInfo: 'inputs too large' },
+    { status: 466, extraInfo: 'no network verdict after 12 durable retry attempts: giving up' },
+    { status: 471, extraInfo: 'No network verdict after 2 durable retry attempts' },
+    { status: 476, extraInfo: 'not final' },
+    { extraInfo: 'already spent' },
+    { extraInfo: 'input conflict' },
+    { competingTxs: ['invalid'] },
+    { competingTxs: ['11'.repeat(32)] },
+    { competingTxs: ['22'.repeat(32), '22'.repeat(32)] }
+  ])('keeps inconclusive evidence pending: %j', fields => {
+    expect(classifyArcadeRejection({ txStatus: 'REJECTED', txid: '11'.repeat(32), ...fields })).toMatchObject({
+      terminal: false,
+      inputConflict: false
+    })
+  })
+  test.each([{ status: 466 }, { competingTxs: ['22'.repeat(32)] }])('recognizes structured conflict: %j', fields => {
+    expect(classifyArcadeRejection({ txStatus: 'REJECTED', txid: '11'.repeat(32), ...fields })).toMatchObject({
+      terminal: true,
+      inputConflict: true,
+      reqStatus: 'doubleSpend'
+    })
+  })
 })

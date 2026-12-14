@@ -124,7 +124,7 @@ describe('WalletPermissionsManager signAction binding', () => {
     expect(error.message).toBe(message)
   })
 
-  test("returns the binding's own error when the abort after a send fails", async () => {
+  test("preserves the binding's error without aborting a sent transaction", async () => {
     const { manager, broadcasts, abortAction } = standIn(tx => {
       tx.outputs[0].satoshis = 2
     })
@@ -133,7 +133,8 @@ describe('WalletPermissionsManager signAction binding', () => {
       manager.signAction({ reference: REFERENCE, spends: { 0: { unlockingScript: '51' } } }, ORIGINATOR)
     ).rejects.toThrow('Wallet finalization substituted an authorized transaction output.')
     expect(broadcasts).toHaveLength(1)
-    expect(abortAction).toHaveBeenCalledWith({ reference: REFERENCE })
+    expect(abortAction).not.toHaveBeenCalled()
+    expect(manager.listUnresolvedSubmissions()).toEqual([REFERENCE])
     // The reference stays blocked: the caller cannot sign it again.
     await expect(
       manager.signAction({ reference: REFERENCE, spends: { 0: { unlockingScript: '51' } } }, ORIGINATOR)

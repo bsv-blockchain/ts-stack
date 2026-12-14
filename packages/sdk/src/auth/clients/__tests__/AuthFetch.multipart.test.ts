@@ -251,3 +251,52 @@ describe('AuthFetch prepared BRC-118 payments', () => {
     expect(send).not.toHaveBeenCalled()
   })
 })
+
+describe('journaled BRC-105 delivery', () => {
+  it('waits for the original receipt and avoids re-sending after a lost paid response', async () => {
+    const { wallet, prepared, pay, send } = setup()
+    const save = jest.fn(async () => {
+      expect(wallet.createAction).toHaveBeenCalledTimes(1)
+    })
+    send.mockRejectedValueOnce(new Error('reply lost'))
+    await expect(pay({ paymentJournal: { orderId: 'order-1', save } })).rejects.toMatchObject({
+      code: 'ERR_PAYMENT_OUTCOME_UNKNOWN',
+      payment: { state: 'submitted' }
+    })
+    expect(save).toHaveBeenCalledWith({
+      txid: prepared[0],
+      orderId: 'order-1',
+      satoshis: 10,
+      clientIdentityKey: identity,
+      serverIdentityKey: identity
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(wallet.createAction).toHaveBeenCalledTimes(2)
+    expect(wallet.abortAction).not.toHaveBeenCalled()
+  })
+  it('releases the prepared reservation if persistence fails before submission', async () => {
+    const { wallet, pay, send } = setup()
+    const save = async () => {
+      throw new Error('journal unavailable')
+    }
+    await expect(pay({ paymentJournal: { orderId: 'order-1', save } })).rejects.toMatchObject({
+      payment: { state: 'prepared', aborted: true }
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect(wallet.createAction).toHaveBeenCalledTimes(1)
+  })
+  it('rejects mismatched identities before a recovery request', async () => {
+    const { client, wallet, send } = setup()
+    await expect(
+      client.lookupPayment('https://orders.example/status', {
+        txid: 'a'.repeat(64),
+        satoshis: 10,
+        orderId: 'one',
+        serverIdentityKey: identity,
+        clientIdentityKey: new PrivateKey(18).toPublicKey().toString()
+      })
+    ).rejects.toThrow('paying identity changed')
+    expect(send).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+})
