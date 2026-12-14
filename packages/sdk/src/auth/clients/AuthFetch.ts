@@ -372,14 +372,9 @@ export class AuthFetch {
           const requestNonce = Random(32)
           const requestNonceAsBase64 = toBase64(requestNonce)
 
-          // Send the same order on the authenticated challenge so the server can
-          // reject an unknown or previously paid order before any wallet operation.
-          const requestHeaders = config.paymentJournal
-            ? { ...headers, 'x-bsv-payment-order': config.paymentJournal.orderId }
-            : headers
           const writer = await this.serializeRequest(
             method,
-            requestHeaders,
+            authenticatedHeaders(headers, config.paymentJournal),
             body,
             parsedUrl,
             requestNonce
@@ -1720,6 +1715,15 @@ export class AuthFetch {
     // 9. Fallback
     throw new Error('Unsupported body type in this SimplifiedFetch implementation.')
   }
+}
+
+// Present the same order on the authenticated challenge and on delivery.
+// Keep the caller's original headers unchanged on authentication retries.
+function authenticatedHeaders(
+  headers: Record<string, string>,
+  journal: SimplifiedFetchRequestOptions['paymentJournal']
+): Record<string, string> {
+  return journal ? { ...headers, 'x-bsv-payment-order': journal.orderId } : headers
 }
 
 function validPaymentOrder(order: unknown): order is string {
