@@ -506,6 +506,74 @@ describe('MockServices end-to-end', () => {
   })
 })
 
+describe('MockServices BEEF source hydration', () => {
+  let knex: Knex
+  let services: MockServices
+
+  beforeAll(async () => {
+    knex = createMemoryKnex()
+    services = new MockServices(knex)
+    await services.initialize()
+    // Mature the genesis coinbase.
+    for (let i = 0; i < 100; i++) {
+      await services.mineBlock()
+    }
+  })
+
+  afterAll(async () => {
+    await knex.destroy()
+  })
+
+  test('accepts a transaction spending two outputs of one unmined parent', async () => {
+    const [coinbaseUtxo] = await services.storage
+      .knex('mockchain_utxos')
+      .where({ isCoinbase: true, blockHeight: 0, spentByTxid: null })
+    const coinbaseTxRow = await services.storage.getTransaction(coinbaseUtxo.txid)
+    const coinbaseRawTx =
+      coinbaseTxRow!.rawTx instanceof Buffer
+        ? Array.from(coinbaseTxRow!.rawTx)
+        : Array.from(coinbaseTxRow!.rawTx as Uint8Array)
+    const pathResult = await services.getMerklePath(coinbaseUtxo.txid)
+
+    // The parent spends the mined coinbase and stays unmined: the child's script check must reach the coinbase
+    // through each of its two inputs.
+    const parent = new Transaction()
+    parent.addInput({
+      sourceTXID: coinbaseUtxo.txid,
+      sourceOutputIndex: 0,
+      unlockingScript: Script.fromHex(''),
+      sequence: 0xffffffff
+    })
+    parent.addOutput({ satoshis: 1_000, lockingScript: Script.fromHex('51') })
+    parent.addOutput({ satoshis: 2_000, lockingScript: Script.fromHex('51') })
+    const parentTxid = parent.id('hex')
+
+    const child = new Transaction()
+    for (const vout of [0, 1]) {
+      child.addInput({
+        sourceTXID: parentTxid,
+        sourceOutputIndex: vout,
+        unlockingScript: Script.fromHex(''),
+        sequence: 0xffffffff
+      })
+    }
+    child.addOutput({ satoshis: 2_500, lockingScript: Script.fromHex('51') })
+    const childTxid = child.id('hex')
+
+    const beef = new Beef()
+    addProvenTxToBeef(beef, coinbaseRawTx, pathResult.merklePath!)
+    beef.mergeRawTx(Array.from(parent.toBinary()))
+    beef.mergeRawTx(Array.from(child.toBinary()))
+
+    const results = await services.postBeef(beef, [parentTxid, childTxid])
+    expect(results.map(r => r.error?.message ?? r.status)).toEqual(['success', 'success'])
+    for (const vout of [0, 1]) {
+      const status = await services.getUtxoStatus(services.hashOutputScript('51'), 'hashLE', `${parentTxid}.${vout}`)
+      expect(status.isUtxo).toBe(false)
+    }
+  })
+})
+
 describe('MockServices reorg', () => {
   let knex: Knex
   let services: MockServices
