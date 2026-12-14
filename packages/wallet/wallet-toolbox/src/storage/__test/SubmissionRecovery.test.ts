@@ -96,6 +96,42 @@ test('an interrupted immediate post retains the original action, prevents an abo
   }
 })
 
+test('a failed second BEEF merge cannot submit a prefix of an immediate sendWith group', async () => {
+  const ctx = await _tu.createLegacyWalletSQLiteCopy('immediate-group-merge-failure', 'legacy')
+  try {
+    await _tu.installOfflineLegacyChainTracker(ctx)
+    const { activeStorage: storage, userId } = ctx
+    const txids: string[] = []
+    for (const satoshis of [741, 742]) {
+      const payment = await ctx.wallet.createAction({
+        description: 'immediate grouped payment',
+        outputs: [{ satoshis, lockingScript: '51', outputDescription: 'synthetic payment' }],
+        options: { noSend: true, randomizeOutputs: false }
+      })
+      txids.push(payment.txid!)
+    }
+    const prepared = await storage.getReqsAndBeefToShareWithWorld(txids, [])
+    expect(prepared.details.map(detail => detail.status)).toEqual(['readyToSend', 'readyToSend'])
+    const post = jest.spyOn(ctx.services, 'postBeef').mockResolvedValue([])
+    const merge = storage.mergeReqToBeefToShareExternally.bind(storage)
+    jest.spyOn(storage, 'mergeReqToBeefToShareExternally').mockImplementation(async (...args) => {
+      if (args[0].txid === txids[1]) throw new Error('local merge interrupted')
+      return await merge(...args)
+    })
+    const result = await shareReqsWithWorld(storage, userId, txids, false, prepared)
+    expect(post).not.toHaveBeenCalled()
+    expect(result.ndr).toEqual(txids.map(txid => ({ txid, status: 'serviceError' })))
+    for (const txid of txids) {
+      const req = await EntityProvenTxReq.fromStorageTxid(storage, txid)
+      expect(req?.status).toBe('nosend')
+      expect(req?.submissionAttempted).toBe(false)
+      expect(req?.wasBroadcast).toBe(false)
+    }
+  } finally {
+    await ctx.wallet.destroy()
+  }
+})
+
 test('a timeout after an attempted handoff can retry only the original and does not assert acceptance', () => {
   const req = EntityProvenTxReq.fromTxid('aa'.repeat(32), [1], [])
   req.status = 'sending'

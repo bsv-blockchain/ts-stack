@@ -318,6 +318,28 @@ describe('Pinned UMP token update continuity', () => {
     }
   })
 
+  it('accepts a proven ancestor alongside a pinned revision or its descendant', async () => {
+    const first = await record(1)
+    const older = await record(2, first)
+    const pin = await record(3, older)
+    const updated = await record(4, pin)
+    const options = { pinnedOutpoint: outpoint(pin), requirePinnedLineage: true }
+    await expect(lookup([older, pin]).findByPresentationKeyHash(presentationHash, options)).resolves.toMatchObject({
+      currentOutpoint: outpoint(pin)
+    })
+    for (const copies of [
+      [older, pin, updated],
+      [older, updated]
+    ]) {
+      await expect(lookup(copies).findByPresentationKeyHash(presentationHash, options)).resolves.toMatchObject({
+        currentOutpoint: outpoint(updated)
+      })
+    }
+    await expect(lookup([older]).findByPresentationKeyHash(presentationHash, options)).rejects.toMatchObject({
+      reason: 'lookup-incomplete'
+    })
+  })
+
   it('does not roll back to a visible pin on incomplete history or pick a fork', async () => {
     const pin = await record(1)
     const previous = await record(2, pin)

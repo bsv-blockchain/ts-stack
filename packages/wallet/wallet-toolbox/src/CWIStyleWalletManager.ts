@@ -817,57 +817,17 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
         expectedHash
     )
 
-    if (options?.requirePinnedLineage === true && matchingTokens.length > 0) {
-      const pin = options.pinnedOutpoint
-      const related =
-        pin && /^[a-f0-9]{64}\.(0|[1-9]\d{0,9})$/.test(pin) && Number(pin.slice(65)) <= 0xffffffff
-          ? await this.strictSuccessors(matchingTokens, resolution.answer.outputs, pin)
-          : undefined
-      const verified = related?.length === 1 ? related[0] : undefined
-      if (verified == null) {
-        const reason = related?.length ? 'token-ambiguous' : 'lookup-incomplete'
-        this.lookupFailed(lookupKind, reason, diagnostics, startedAt)
-        throw new UMPTokenLookupError(reason, diagnostics)
+    if (matchingTokens.length > 0) {
+      const result = options?.requirePinnedLineage
+        ? await this.selectTrustedRevision(matchingTokens, resolution.answer.outputs, options.pinnedOutpoint)
+        : await this.selectDiscoveryToken(matchingTokens, resolution.answer.outputs, options?.pinnedOutpoint)
+      if (typeof result === 'string') {
+        this.lookupFailed(lookupKind, result, diagnostics, startedAt)
+        throw new UMPTokenLookupError(result, diagnostics)
       }
-      this.lookupDone(lookupKind, 'found', diagnostics, startedAt)
-      return verified
-    }
-
-    // A verified token is positive account-existence evidence. Empty, malformed,
-    // rejected, or unavailable peers cannot override it. The resolver de-duplicates
-    // identical outputs, so multiple matching tokens represent distinct records.
-    // Competing records are usually stale renditions: a token update spends its
-    // predecessor's outpoint, so the newest rendition is the sole candidate not
-    // spent by another candidate's transaction history. Only unrelated (forked)
-    // tokens remain indeterminate.
-    if (matchingTokens.length > 1) {
-      const pinnedLineage = await this.findPinnedLineage(
-        matchingTokens,
-        resolution.answer.outputs,
-        options?.pinnedOutpoint
-      )
-      const newest = this.resolveNewestToken(pinnedLineage ?? matchingTokens, resolution.answer.outputs)
-      if (newest != null) {
-        this.lookupDone(lookupKind, 'found', diagnostics, startedAt, {
-          supersededTokens: matchingTokens.length - 1
-        })
-        return newest
-      }
-      const pinned =
-        pinnedLineage == null && options?.pinnedOutpoint
-          ? matchingTokens.find(token => token.currentOutpoint === options.pinnedOutpoint)
-          : undefined
-      if (pinned != null) {
-        this.lookupDone(lookupKind, 'found', diagnostics, startedAt)
-        return pinned
-      }
-      const reason = 'token-ambiguous'
-      this.lookupFailed(lookupKind, reason, diagnostics, startedAt)
-      throw new UMPTokenLookupError(reason, diagnostics)
-    }
-    if (matchingTokens.length === 1) {
-      this.lookupDone(lookupKind, 'found', diagnostics, startedAt)
-      return matchingTokens[0]
+      const stats = matchingTokens.length > 1 ? { supersededTokens: matchingTokens.length - 1 } : undefined
+      this.lookupDone(lookupKind, 'found', diagnostics, startedAt, stats)
+      return result
     }
 
     // A clean empty response is sufficient negative evidence once no verified
@@ -893,6 +853,31 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     const reason = resolution.answer.outputs.length > 0 ? 'token-malformed' : 'lookup-incomplete'
     this.lookupFailed(lookupKind, reason, diagnostics, startedAt)
     throw new UMPTokenLookupError(reason, diagnostics)
+  }
+
+  private async selectTrustedRevision(
+    tokens: UMPToken[],
+    outputs: LookupAnswer['outputs'],
+    pin?: OutpointString
+  ): Promise<UMPToken | 'lookup-incomplete' | 'token-ambiguous'> {
+    if (!pin || !/^[a-f0-9]{64}\.(0|[1-9]\d{0,9})$/.test(pin) || Number(pin.slice(65)) > 0xffffffff)
+      return 'lookup-incomplete'
+    const related = await this.strictSuccessors(tokens, outputs, pin)
+    if (!related?.length) return 'lookup-incomplete'
+    return related.length === 1 ? related[0] : 'token-ambiguous'
+  }
+
+  private async selectDiscoveryToken(
+    tokens: UMPToken[],
+    outputs: LookupAnswer['outputs'],
+    pin?: OutpointString
+  ): Promise<UMPToken | 'token-ambiguous'> {
+    if (tokens.length === 1) return tokens[0]
+    const pinnedLineage = await this.findPinnedLineage(tokens, outputs, pin)
+    const newest = this.resolveNewestToken(pinnedLineage ?? tokens, outputs)
+    if (newest) return newest
+    if (pinnedLineage == null && pin) return tokens.find(token => token.currentOutpoint === pin) ?? 'token-ambiguous'
+    return 'token-ambiguous'
   }
 
   /** Keep a verified pin and its proven descendants together, excluding unrelated forks. */
@@ -945,6 +930,31 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     pin: string
   ): Promise<UMPToken[] | undefined> {
     const candidates = new Map(tokens.map(token => [token.currentOutpoint, token]))
+    const { histories, available } = this.indexLookupHistory(outputs, candidates)
+    if (histories.size !== candidates.size) return undefined
+    const history = this.boundedHistoryReader()
+    const spent = new Set<string>()
+    const verified = new Set<string>()
+    const anchors = new Set<Transaction>(histories.get(pin))
+    for (const [outpoint, copies] of histories) {
+      if (outpoint === pin) {
+        verified.add(pin)
+        continue
+      }
+      const path = await this.successorPath(copies, pin, available, history, anchors)
+      if (!path) continue
+      verified.add(outpoint)
+      for (const consumed of path) spent.add(consumed)
+    }
+    if (!verified.size) return undefined
+    for (const [outpoint, copies] of histories) {
+      if (verified.has(outpoint) || spent.has(outpoint) || copies.every(tx => tx.inputs.length === 0)) continue
+      if (!(await this.isEarlierRevision(anchors, outpoint, available, history))) return undefined
+    }
+    return [...verified].filter(id => !spent.has(id)).map(id => candidates.get(id)!)
+  }
+
+  private indexLookupHistory(outputs: LookupAnswer['outputs'], candidates: ReadonlyMap<string | undefined, UMPToken>) {
     const histories = new Map<string, Transaction[]>()
     const available = new Map<string, Transaction>()
     for (const output of outputs) {
@@ -961,28 +971,36 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
         // Try all copies. Missing evidence cannot establish a successor.
       }
     }
-    const history = this.boundedHistoryReader()
-    const spent = new Set<string>()
-    const verified = new Set<string>()
-    for (const [outpoint, copies] of histories) {
-      if (outpoint === pin) {
-        verified.add(pin)
-        continue
-      }
-      for (const tx of copies) {
-        if (!(await this.hasCompleteUpdateEvidence(tx))) continue
-        const path = await this.restoreLineage(tx, pin, available, history).catch(() => undefined)
-        if (!path) continue
-        verified.add(outpoint)
-        for (const consumed of path) spent.add(consumed)
-        break
-      }
+    return { histories, available }
+  }
+
+  private async successorPath(
+    copies: Transaction[],
+    pin: string,
+    available: ReadonlyMap<string, Transaction>,
+    history: UMPContinuityOptions['readPredecessor'],
+    anchors: Set<Transaction>
+  ) {
+    for (const tx of copies) {
+      if (!(await this.hasCompleteUpdateEvidence(tx))) continue
+      const path = await this.restoreLineage(tx, pin, available, history, anchors).catch(() => undefined)
+      if (path) return path
     }
-    if (histories.size !== candidates.size) return undefined
-    for (const [outpoint, copies] of histories) {
-      if (!verified.has(outpoint) && !spent.has(outpoint) && copies.some(tx => tx.inputs.length > 0)) return undefined
+    return undefined
+  }
+
+  /** A host may still serve a funded predecessor. Only a verified spend from
+   * the device checkpoint can retire that earlier revision. */
+  private async isEarlierRevision(
+    anchors: ReadonlySet<Transaction>,
+    outpoint: string,
+    available: ReadonlyMap<string, Transaction>,
+    history: UMPContinuityOptions['readPredecessor']
+  ) {
+    for (const anchor of anchors) {
+      if (await this.restoreLineage(anchor, outpoint, available, history).catch(() => undefined)) return true
     }
-    return [...verified].filter(id => !spent.has(id)).map(id => candidates.get(id)!)
+    return false
   }
 
   private boundedHistoryReader(): UMPContinuityOptions['readPredecessor'] {
@@ -1004,7 +1022,8 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     tx: Transaction,
     pin: string,
     available: ReadonlyMap<string, Transaction>,
-    read: UMPContinuityOptions['readPredecessor']
+    read: UMPContinuityOptions['readPredecessor'],
+    anchors?: Set<Transaction>
   ): Promise<string[] | undefined> {
     const path: string[] = []
     let current = tx
@@ -1028,7 +1047,10 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
         return undefined
       const consumed = id + '.' + input.sourceOutputIndex
       path.push(consumed)
-      if (consumed === pin) return path
+      if (consumed === pin) {
+        anchors?.add(source)
+        return path
+      }
       current = source
     }
     return undefined
@@ -1535,20 +1557,26 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     previous?: UMPToken
   ): Promise<Transaction> {
     const review = this.continuity.review
+    if (review && Reflect.get(completeBoundAction, 'reviewVersion') !== 1)
+      throw new Error('UMP review requires a compatible SDK.')
+    let quote: ReturnType<typeof readActionCost> | undefined
     let result: CreateActionResult | undefined
     let signing = false
     const createAction: WalletInterface['createAction'] = async (args, originator) => {
       result = await wallet.createAction(args, originator)
       return result
     }
+    const onSignable = async (reference: string, _partial: Transaction, networkFee: number) => {
+      if (!review || !result || result.signableTransaction?.reference !== reference)
+        throw new Error('UMP plan changed.')
+      quote = readActionCost(result, 1, previous == null ? 0 : 1)
+      if (quote.networkFee !== networkFee || (await review.confirm(quote)) !== true)
+        throw new Error('UMP update declined.')
+    }
     const signAction: WalletInterface['signAction'] = async (args, originator) => {
-      if (review != null) {
-        if (!result || result.signableTransaction?.reference !== args.reference) throw new Error('UMP plan changed.')
-        const cost = readActionCost(result, 1, previous == null ? 0 : 1)
-        if ((await review.confirm(cost)) !== true || (await review.beforeSubmit(cost)) !== true)
-          throw new Error('UMP update declined.')
-      }
       if (previous && this.continuity.checkBeforeUpdate) await this.checkRenewal(previous)
+      if (review && (!quote || quote.reference !== args.reference || (await review.beforeSubmit(quote)) !== true))
+        throw new Error('UMP update declined.')
       await checkpoint?.onStarting?.()
       signing = true
       // Stage only at signing. Setting noSend during creation may select a volatile batch.
@@ -1556,10 +1584,17 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
       return await wallet.signAction(action, originator)
     }
     // Older SDKs abort on every rejected signature. A lost reply may follow a durable write.
-    const abortAction: WalletInterface['abortAction'] = async (args, originator) =>
-      signing ? { aborted: false } : wallet.abortAction(args, originator)
+    const abortAction: WalletInterface['abortAction'] = (args, originator) =>
+      signing ? Promise.resolve({ aborted: false }) : wallet.abortAction(args, originator)
     const stagingWallet = { createAction, signAction, abortAction }
-    return awaitFromSync(() => completeBoundAction(stagingWallet, createArgs, { inputSigners }, adminOriginator))
+    return awaitFromSync(() =>
+      completeBoundAction(
+        stagingWallet,
+        createArgs,
+        review ? { inputSigners, onSignable } : { inputSigners },
+        adminOriginator
+      )
+    )
   }
 
   private async checkRenewal(previous: UMPToken): Promise<void> {
@@ -1881,7 +1916,7 @@ export class CWIStyleWalletManager implements WalletInterface {
   /**
    * Whether the user is currently authenticated (i.e., root keys are available).
    */
-  authenticated: boolean
+  authenticated = false
 
   /**
    * Resolves once the optional snapshot (if provided to the constructor) has been
@@ -2284,7 +2319,6 @@ export class CWIStyleWalletManager implements WalletInterface {
     this.UMPTokenInteractor = interactor ?? new OverlayUMPTokenInteractor(undefined, undefined, telemetry)
     this.recoveryKeySaver = recoveryKeySaver
     this.passwordRetriever = passwordRetriever
-    this.authenticated = false
     this.newWalletFunder = newWalletFunder
     this.pendingRegistrationTokenSaver = pendingRegistrationTokenSaver
 

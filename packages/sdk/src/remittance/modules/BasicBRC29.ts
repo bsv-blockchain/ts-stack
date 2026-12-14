@@ -42,11 +42,14 @@ const recognizedCodes = new Set([
 
 function localCode(error: unknown): string | undefined {
   try {
-    const code =
-      error && typeof error === 'object'
-        ? Object.getOwnPropertyDescriptor(error, 'code')?.value
-        : undefined
-    return typeof code === 'string' && recognizedCodes.has(code) ? code : undefined
+    if (error == null || typeof error !== 'object') return undefined
+    // A Toolbox WalletError exposes code via an inherited getter over its own name.
+    // Never invoke a getter or retain a raw value from an unfamiliar wallet.
+    for (const key of ['code', 'name']) {
+      const value = Object.getOwnPropertyDescriptor(error, key)?.value
+      if (typeof value === 'string' && recognizedCodes.has(value)) return value
+    }
+    return undefined
   } catch {
     return undefined
   }

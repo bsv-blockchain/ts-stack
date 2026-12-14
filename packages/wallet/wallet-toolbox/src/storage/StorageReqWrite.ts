@@ -257,7 +257,9 @@ export class StorageReqWrite {
       throw new WERR_INVALID_OPERATION('Broadcast request changed before submission')
     }
     current.addHistoryNote({ what: 'submissionStarted' }, true)
-    current.status = 'sending'
+    // A recipient can re-post a shared sender request while proving credit.
+    // Preserve existing acceptance so the new reply applies only to this handoff.
+    if (current.status !== 'unmined') current.status = 'sending'
   }
 
   /** Refresh under the actual writable row lock. Late history/notification

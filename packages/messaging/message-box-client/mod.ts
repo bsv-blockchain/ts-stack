@@ -8,6 +8,9 @@ export type {
   PeerPayCredit,
   PeerPayCreditReader,
   PeerPayAcceptance,
+  PeerPayReceiptKey,
+  PeerPayReceipt,
+  PeerPayReceiptJournal,
   PeerPayCheckpoint,
   PeerPayOriginalReader
 } from './src/PeerPayRecovery.js'

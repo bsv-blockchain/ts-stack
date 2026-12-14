@@ -18,6 +18,12 @@ export const aggregateActionResults = async (
     const txid = ar.txid
 
     const d = postToNetworkResult.details.find(d => d.txid === txid)
+    // Mixed retries skip already accepted members. Preserve their place in
+    // sendWithResults without fabricating an observation from this post.
+    if (d == null && ar.status === 'unproven') {
+      swr.push({ txid, status: 'unproven' })
+      continue
+    }
     if (d == null) throw new WERR_INTERNAL(`missing details for ${txid}`)
 
     const arNdr: ReviewActionResult = { txid: d.txid, status: 'success' }

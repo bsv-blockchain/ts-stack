@@ -15,6 +15,8 @@ import type {
   PeerPayCredit,
   PeerPayIntent,
   PeerPayJournal,
+  PeerPayReceipt,
+  PeerPayReceiptJournal,
   PreparedPeerPayment,
   PeerPayCheckpoint
 } from '../PeerPayRecovery.js'
@@ -101,12 +103,19 @@ function setup() {
     }
   }
   const inbox = new Map<string, PeerMessage[]>()
+  let lostReply: string | undefined
+  const loseNextReply = (messageBox: string) => {
+    lostReply = messageBox
+  }
   const send = jest
     .spyOn(MessageBoxClient.prototype, 'sendMessage')
     .mockImplementation(async (message: SendMessageParams, target) => {
       expect(target).toEqual(host)
       expect(message.maximumPayment).toBe(0)
       const messageId = message.messageId!
+      // The relay enforces global message ID uniqueness until acknowledgement.
+      if ([...inbox.values()].some(rows => rows.some(row => row.messageId === messageId)))
+        throw new Error('ERR_DUPLICATE_MESSAGE')
       inbox.set(message.messageBox, [
         {
           messageId,
@@ -116,6 +125,10 @@ function setup() {
           updated_at: ''
         }
       ])
+      if (lostReply === message.messageBox) {
+        lostReply = undefined
+        throw new Error('reply lost after storage')
+      }
       return { status: 'success', messageId }
     })
   jest.spyOn(MessageBoxClient.prototype, 'listMessagesLite').mockImplementation(async request => {
@@ -126,12 +139,35 @@ function setup() {
   })
   const acknowledge = jest
     .spyOn(MessageBoxClient.prototype, 'acknowledgeMessage')
-    .mockResolvedValue('success')
+    .mockImplementation(async ({ messageIds }) => {
+      const removed = messageIds.some(messageId =>
+        inbox.get('payment_inbox')?.some(row => row.messageId === messageId)
+      )
+      if (!removed) throw new Error('ERR_INVALID_ACKNOWLEDGMENT')
+      inbox.delete('payment_inbox')
+      return 'success'
+    })
+  const receipts = new Map<string, PeerPayReceipt>()
+  const receiptJournal: PeerPayReceiptJournal = {
+    async load(key) {
+      return receipts.get(key.messageId)
+    },
+    async save(receipt) {
+      receipts.set(receipt.messageId, JSON.parse(JSON.stringify(receipt)))
+    }
+  }
   const credits: PeerPayCredit[] = []
   async function readCredits() {
     return credits
   }
-  const accept = () => receiver.acceptPaymentWithReceipt(id, 'main', host, readCredits)
+  const accept = () =>
+    new PeerPayClient({ walletClient: payee }).acceptPaymentWithReceipt(
+      id,
+      'main',
+      host,
+      readCredits,
+      receiptJournal
+    )
   async function sendOriginal() {
     const payment = await makeClient().prepareRecoverablePayment(intent, journal)
     await makeClient().deliverRecoverablePayment(intent, journal)
@@ -164,6 +200,9 @@ function setup() {
     send,
     inbox,
     acknowledge,
+    receipts,
+    receiptJournal,
+    loseNextReply,
     credits,
     accept,
     sendOriginal,
@@ -247,7 +286,11 @@ test('two independent wallet identities derive, credit, sign and verify the exac
     })
   ).resolves.toEqual({ valid: true })
   await expect(makeClient().verifyPaymentReceipt(intent, journal)).resolves.toBe(true)
-  await expect(accept()).resolves.toMatchObject({ receiptSent: true })
+  // The ACK deleted the original. Redelivery can now reinsert it, but
+  // must not resend the receipt that is still in the sender's inbox.
+  await makeClient().deliverRecoverablePayment(intent, journal)
+  await expect(accept()).resolves.toMatchObject({ receiptSent: true, acknowledged: true })
+  expect(send).toHaveBeenCalledTimes(3)
   expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
   expect(payee.createAction).not.toHaveBeenCalled()
   expect(payer.createAction).toHaveBeenCalledTimes(1)
@@ -280,7 +323,88 @@ test('uncertain receipt delivery retains the inbox without losing or re-applying
   acknowledge.mockRejectedValueOnce(new Error('unavailable'))
   await expect(accept()).resolves.toMatchObject({ receiptSent: true, acknowledged: false })
   await expect(accept()).resolves.toMatchObject({ receiptSent: true, acknowledged: true })
+  expect(send).toHaveBeenCalledTimes(3)
   expect(payee.internalizeAction).not.toHaveBeenCalled()
+})
+
+test('a lost relay reply after storing the original cannot create a second payment or imply credit', async () => {
+  const { makeClient, journal, loseNextReply, inbox, payer, payee, acknowledge } = setup()
+  await makeClient().prepareRecoverablePayment(intent, journal)
+  loseNextReply('payment_inbox')
+  await expect(makeClient().deliverRecoverablePayment(intent, journal)).rejects.toThrow(
+    'reply lost after storage'
+  )
+  await expect(makeClient().deliverRecoverablePayment(intent, journal)).rejects.toThrow(
+    'ERR_DUPLICATE_MESSAGE'
+  )
+  expect(inbox.get('payment_inbox')).toHaveLength(1)
+  await expect(makeClient().readVerifiedPaymentReceipt(intent, journal)).resolves.toBeUndefined()
+  expect(payer.createAction).toHaveBeenCalledTimes(1)
+  expect(payer.signAction).toHaveBeenCalledTimes(1)
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test('a lost receipt reply needs independent sender read-back before inbox cleanup', async () => {
+  const {
+    makeClient,
+    payer,
+    payee,
+    journal,
+    accept,
+    sendOriginal,
+    loseNextReply,
+    acknowledge,
+    receipts,
+    receiptJournal,
+    send,
+    credits,
+    inbox
+  } = setup()
+  const { txid } = await sendOriginal()
+  payee.internalizeAction.mockImplementation(async () => {
+    credits.push({ network: 'main', sender, recipient, amount: 25, txid, outputIndex: 0 })
+    return { accepted: true }
+  })
+  loseNextReply('wallet-payment-receipts-v1')
+  await expect(accept()).resolves.toMatchObject({ receiptSent: false, acknowledged: false })
+  expect(receipts.size).toBe(0)
+  // Retrying the receipt hits ERR_DUPLICATE_MESSAGE. This alone proves nothing.
+  await expect(accept()).resolves.toMatchObject({ receiptSent: false, acknowledged: false })
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(receipts.size).toBe(0)
+  expect(inbox.has('payment_inbox')).toBe(true)
+  const verified = await makeClient().readVerifiedPaymentReceipt(intent, journal)
+  expect(verified).toMatchObject({ intentId: id, host, messageBox: 'payment_inbox' })
+  for (const invalid of [
+    { ...verified!, host: 'https://other.example.org' },
+    { ...verified!, intentId: id + 'x' },
+    { ...verified!, messageBox: 'other' },
+    { ...verified!, signature: verified!.signature.slice(1) }
+  ]) {
+    await receiptJournal.save(invalid)
+    await expect(accept()).resolves.toMatchObject({ receiptSent: false, acknowledged: false })
+  }
+  expect(acknowledge).not.toHaveBeenCalled()
+  await receiptJournal.save(verified!)
+  await expect(accept()).resolves.toMatchObject({ receiptSent: true, acknowledged: true })
+  expect(send).toHaveBeenCalledTimes(3)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(payer.createAction).toHaveBeenCalledTimes(1)
+  expect(inbox.has('payment_inbox')).toBe(false)
+})
+
+test('failure persisting an accepted receipt keeps the inbox for recovery', async () => {
+  const { accept, sendOriginal, credits, receiptJournal, acknowledge, inbox } = setup()
+  const { txid } = await sendOriginal()
+  credits.push({ network: 'main', sender, recipient, amount: 25, txid, outputIndex: 0 })
+  receiptJournal.save = async () => {
+    throw new Error('write failed')
+  }
+  await expect(accept()).resolves.toMatchObject({ receiptSent: true, acknowledged: false })
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(inbox.has('payment_inbox')).toBe(true)
 })
 
 test.each(['unknown', 'ambiguous', 'wrong-output', 'wrong-sender', 'wrong-amount', 'wrong-chain'])(

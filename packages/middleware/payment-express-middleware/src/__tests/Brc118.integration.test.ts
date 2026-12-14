@@ -39,6 +39,7 @@ afterEach(async () => {
 
 async function fixture(
   options: {
+    recoverOrders?: boolean
     ancestorBytes?: number
     enableMultipart?: boolean
     raw?: boolean
@@ -105,6 +106,13 @@ async function fixture(
   app.use(
     createPaymentMiddleware({
       wallet: serverWallet,
+      reserveOrder: options.recoverOrders
+        ? async key => {
+            if (order) return false
+            order = { ...key, state: 'pending' }
+            return true
+          }
+        : undefined,
       enableMultipart: options.enableMultipart !== false,
       calculateRequestPrice: () => 10
     })
@@ -397,7 +405,9 @@ describe('BRC-118 through signed HTTP and a 6 KiB-header proxy', () => {
 })
 
 it('recovers the paid order after restart through a mutually authenticated read without a second charge', async () => {
-  const { client, clientWallet, serverWallet, origin, handler } = await fixture()
+  const { client, clientWallet, serverWallet, origin, handler } = await fixture({
+    recoverOrders: true
+  })
   let saved: Parameters<AuthFetch['lookupPayment']>[1] | undefined
   const response = await client.fetch(origin + '/paid', {
     method: 'POST',
@@ -437,4 +447,66 @@ it('recovers the paid order after restart through a mutually authenticated read 
   expect(serverWallet.internalizeAction).toHaveBeenCalledTimes(1)
   expect(clientWallet.createAction).toHaveBeenCalledTimes(2)
   expect(handler).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a recoverable pending order across an interrupted wallet reply and a fresh client', async () => {
+  const { client, clientWallet, serverWallet, origin, handler } = await fixture({
+    recoverOrders: true,
+    ancestorBytes: 12_000
+  })
+  const internalize = serverWallet.internalizeAction
+  serverWallet.internalizeAction = jest.fn(async args => {
+    await internalize(args)
+    throw new Error('wallet reply lost')
+  })
+  let saved: Parameters<AuthFetch['lookupPayment']>[1] | undefined
+  const response = await client.fetch(origin + '/paid', {
+    method: 'POST',
+    paymentJournal: {
+      orderId: 'purchase-1',
+      save: async payment => {
+        saved = payment
+      }
+    }
+  })
+  expect(response.status).toBe(503)
+  expect(await response.json()).toMatchObject({ code: 'ERR_PAYMENT_ORDER_PENDING' })
+  const fresh = new AuthFetch(clientWallet)
+  const status = await fresh.lookupPayment(origin + '/status', saved!)
+  expect(status.status).toBe(202)
+  expect(await status.json()).toMatchObject({
+    state: 'pending',
+    orderId: 'purchase-1',
+    txid: saved!.txid
+  })
+  expect(serverWallet.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(clientWallet.createAction).toHaveBeenCalledTimes(2)
+  expect(handler).not.toHaveBeenCalled()
+})
+
+it('allows only one broadcast for competing attempts to save the same order', async () => {
+  const { client, clientWallet, serverWallet, origin, handler } = await fixture({
+    recoverOrders: true
+  })
+  let original: Parameters<AuthFetch['lookupPayment']>[1] | undefined
+  const purchase = () =>
+    client.fetch(origin + '/paid', {
+      method: 'POST',
+      retryCounter: 1,
+      paymentJournal: {
+        orderId: 'purchase-2',
+        save: async payment => {
+          if (original !== undefined) return false
+          original = payment
+          return true
+        }
+      }
+    })
+  expect((await purchase()).status).toBe(200)
+  await expect(purchase()).rejects.toMatchObject({ payment: { state: 'prepared', aborted: true } })
+  expect(clientWallet.createAction).toHaveBeenCalledTimes(3)
+  expect(clientWallet.abortAction).toHaveBeenCalledTimes(1)
+  expect(serverWallet.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(handler).toHaveBeenCalledTimes(1)
+  expect((await client.lookupPayment(origin + '/status', original!)).status).toBe(200)
 })

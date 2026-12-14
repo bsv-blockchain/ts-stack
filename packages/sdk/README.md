@@ -1292,14 +1292,17 @@ a reference before submission and retain the same order across process restarts.
 const response = await client.fetch(purchaseUrl, {
   method: 'POST',
   expectedIdentityKey: merchant,
-  paymentJournal: { orderId, save: reference => orders.save(reference) }
+  paymentJournal: { orderId, save: reference => orders.insertOrThrow(reference) }
 })
 // After interruption, with the same authenticated wallet:
 const status = await client.lookupPayment(statusUrl, await orders.load(orderId))
 ```
 
 Journaled requests require mutual authentication and make one paid delivery
-attempt. The server must support a dedicated lookup route. Lookup pins the
+attempt. The order ID is sent on the challenge and paid requests. Use an
+atomic, durable insert that rejects an occupied order before broadcast. Keep
+the first reference even on interruption. Never combine a journal with a
+payment context or a manually supplied payment or order header. The server must support a dedicated lookup route. Lookup pins the
 original service identity, refuses automatic payment and sends no payment bytes.
 An absent result, a pending result or an unreachable server leaves the outcome
 unresolved. Do not create another payment until the original is reconciled.

@@ -36,6 +36,8 @@ import {
   type PeerPayJournal,
   type PeerPayCreditReader,
   type PeerPayAcceptance,
+  type PeerPayReceipt,
+  type PeerPayReceiptJournal,
   type PeerPayOriginalReader
 } from './PeerPayRecovery.js'
 import {
@@ -777,8 +779,7 @@ export class PeerPayClient extends MessageBoxClient {
       throw new Error('PeerPay original already retained')
     const checkpoint = await journal.loadCheckpoint(intent.id)
     if (
-      !checkpoint ||
-      checkpoint.messageBox !== this.messageBox ||
+      checkpoint?.messageBox !== this.messageBox ||
       Object.entries(intent).some(
         ([key, value]) => checkpoint[key as keyof PeerPayIntent] !== value
       )
@@ -797,8 +798,7 @@ export class PeerPayClient extends MessageBoxClient {
     await recovery.identity(intent.sender)
     const retained = dataRecord(await journal.load(intent.id))
     if (
-      retained == null ||
-      retained.messageBox !== this.messageBox ||
+      retained?.messageBox !== this.messageBox ||
       Object.entries(intent).some(([key, value]) => retained[key] !== value)
     ) {
       throw new Error('Missing or mismatched PeerPay journal entry')
@@ -826,8 +826,16 @@ export class PeerPayClient extends MessageBoxClient {
 
   /** Verify the recipient's signed credit statement against the original, independently of mining. */
   async verifyPaymentReceipt(input: PeerPayIntent, journal: PeerPayJournal): Promise<boolean> {
+    return (await this.readVerifiedPaymentReceipt(input, journal)) !== undefined
+  }
+
+  /** Read and verify the recipient's signature from the sender's authenticated receipt inbox. */
+  async readVerifiedPaymentReceipt(
+    input: PeerPayIntent,
+    journal: PeerPayJournal
+  ): Promise<PeerPayReceipt | undefined> {
     const { payment, recovery } = await this.retainedPayment(input, journal)
-    return await recovery.verify(payment)
+    return await recovery.readReceipt(payment)
   }
 
   /**
@@ -838,7 +846,8 @@ export class PeerPayClient extends MessageBoxClient {
     intentId: string,
     network: PeerPayNetwork,
     host: string,
-    readCredits: PeerPayCreditReader
+    readCredits: PeerPayCreditReader,
+    receipts?: PeerPayReceiptJournal
   ): Promise<PeerPayAcceptance> {
     validatePeerPayId(intentId)
     const recovery = new PeerPayRecovery(
@@ -888,7 +897,9 @@ export class PeerPayClient extends MessageBoxClient {
         intentId,
         credit,
         readCredits,
-        async () => await this.internalizePayment(incoming)
+        async () => await this.internalizePayment(incoming),
+        this.messageBox,
+        receipts
       )
     })
   }

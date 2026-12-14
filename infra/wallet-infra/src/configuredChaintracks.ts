@@ -9,8 +9,7 @@ export function configuredChaintracks(
   const url = URL.parse(endpoint)
   if (
     chain !== 'main' ||
-    !url ||
-    url.protocol !== 'https:' ||
+    url?.protocol !== 'https:' ||
     url.username ||
     url.password ||
     url.search ||

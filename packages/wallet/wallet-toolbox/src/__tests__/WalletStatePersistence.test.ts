@@ -749,6 +749,7 @@ describe('original signed UMP checkpoint binding', () => {
         findByPresentationKeyHash: async () =>
           mode === 'stale' ? { ...f.nextToken, currentOutpoint: f.outpoint } : f.sourceToken
       })
+      const signatures = jest.spyOn(f.wallet, 'createSignature')
       const action = f.subject.buildAndSend(wallet, 'admin.invalid', f.nextToken, f.sourceToken)
       if (mode === 'approve') await expect(action).resolves.toBe(f.outpoint)
       else
@@ -763,8 +764,11 @@ describe('original signed UMP checkpoint binding', () => {
         storageFee: 0,
         total: 0
       })
-      expect(beforeSubmit).toHaveBeenCalledTimes(mode === 'decline' ? 0 : 1)
       const signed = mode === 'approve' || mode === 'lost reply'
+      expect(beforeSubmit).toHaveBeenCalledTimes(signed ? 1 : 0)
+      // The new token itself is signed before quoting. A declined operation
+      // must not additionally sign the spend of the old token.
+      expect(signatures).toHaveBeenCalledTimes(mode === 'decline' ? 1 : 2)
       expect(signAction).toHaveBeenCalledTimes(signed ? 1 : 0)
       expect(abortAction).toHaveBeenCalledTimes(signed ? 0 : 1)
       expect(f.broadcast).toHaveBeenCalledTimes(mode === 'approve' ? 1 : 0)

@@ -42,6 +42,13 @@ export async function attemptToPostReqsToNetwork(
 
   const { r, vreqs, txids } = await validateReqsAndMergeBeefs(storage, reqs, trx, writes)
   logger?.log('validated request and merged beefs')
+  // The final BEEF is rebuilt after the foreground sendWith readiness check.
+  // A local read failure here must never turn one approval into a partial post.
+  if (txids.length !== reqs.length) {
+    r.status = 'error'
+    for (const detail of vreqs) detail.status = 'serviceError'
+    return r
+  }
   if (txids.length === 0) return r
 
   const services = storage.getServices()
@@ -74,7 +81,9 @@ export async function attemptToPostReqsToNetwork(
   return r
 }
 
-function invalidateUnsentRequest(req: EntityProvenTxReq): void {
+function invalidateUnsentRequest(req: EntityProvenTxReq, grouped: boolean): void {
+  // Retiring just one member would let the monitor post the rest on its next pass.
+  if (grouped) return
   // Legacy immediate sends can lack a history note even after handoff.
   if (req.status !== 'unprocessed' && !req.submissionAttempted && !req.wasBroadcast) req.status = 'invalid'
 }
@@ -109,7 +118,7 @@ async function validateReqsAndMergeBeefs(
             noTxIds,
             noInputBEEF
           })
-          invalidateUnsentRequest(current)
+          invalidateUnsentRequest(current, reqs.length > 1)
         })
         r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })
       } else {
@@ -131,7 +140,7 @@ async function validateReqsAndMergeBeefs(
         })
         current.attempts++
         if (current.attempts > 6 || message.startsWith('The txid parameter must be known to storage')) {
-          invalidateUnsentRequest(current)
+          invalidateUnsentRequest(current, reqs.length > 1)
         }
       })
       r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })

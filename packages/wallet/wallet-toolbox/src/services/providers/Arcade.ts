@@ -214,8 +214,7 @@ export class Arcade {
       errorData.detail ??= reason
       note.detail ??= reason
     }
-    result.serviceError = isArcadeServiceErrorStatus(numericStatus, errorData.detail)
-    if (this.requireNetworkAcceptance) result.serviceError = true
+    result.serviceError = this.requireNetworkAcceptance || isArcadeServiceErrorStatus(numericStatus, errorData.detail)
     result.notes!.push(note)
   }
 

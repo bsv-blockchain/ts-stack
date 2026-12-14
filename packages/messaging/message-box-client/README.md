@@ -442,7 +442,13 @@ await payments.prepareRecoverablePayment(intent, journal)
 await payments.deliverRecoverablePayment(intent, journal)
 
 // On the recipient, use the authenticated inbox ID and local wallet history.
-const result = await receiver.acceptPaymentWithReceipt(intent.id, 'main', intent.host, readCredits)
+const result = await receiver.acceptPaymentWithReceipt(
+  intent.id,
+  'main',
+  intent.host,
+  readCredits,
+  receiptJournal
+)
 
 // Later on the sender, including after restarting with the same intent.
 const credited = await payments.verifyPaymentReceipt(intent, journal)
@@ -480,6 +486,33 @@ path accepts Atomic BEEF up to 4 MiB. The relay may impose a smaller limit.
   or use idempotent wallet internalization. If `receiptSent` or
   `acknowledged` is false, keep the confirmed credit and reconcile the inbox
   before retrying. Never request another payment.
+
+**Retrying receipt delivery and inbox cleanup.** The optional fifth argument
+implements `PeerPayReceiptJournal`. Use durable, protected storage on the
+recipient. Key records by the normalized relay host, payment message box,
+intent ID and receipt message ID. Save the exact record only after the relay
+confirms receipt storage. On retry, the client reads the accepted credit again,
+checks the record and verifies the recipient's own signature against the
+original. It can then retry acknowledgement without sending a second receipt.
+A failed local save leaves the payment in the inbox even if the relay accepted
+the receipt.
+
+If the relay stored the receipt but its response was lost, repeating the send
+can produce a duplicate error. That error never authorizes cleanup. A
+collaborating sender can retrieve the signed receipt from its own inbox.
+
+```ts
+// On the sender, against the original intent and protected funding journal.
+const evidence = await payments.readVerifiedPaymentReceipt(intent, journal)
+```
+
+Exchange a defined result over an authenticated application channel between the
+two participants. On the recipient, match the sender and the original host,
+payment box and intent before importing the evidence with
+`await receiptJournal.save(evidence)`. Retry `acceptPaymentWithReceipt` with
+that journal. The recipient verifies the signature again before acknowledging.
+Never import an unconfirmed locally generated signature as delivery evidence.
+If verification is unavailable, retain the original credit and pending inbox.
 
 The recipient signs the UTF-8 bytes of compact JSON
 `["wallet-payment-receipts-v1",network,id,sender,recipient,txid,outputIndex,amount]`

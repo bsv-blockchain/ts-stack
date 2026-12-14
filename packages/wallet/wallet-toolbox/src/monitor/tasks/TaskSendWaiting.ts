@@ -101,19 +101,7 @@ export class TaskSendWaiting extends WalletMonitorTask {
       this.deferred ||=
         expanded.oversizedBatches > 0 || expanded.deferredGroups > 0 || agedReqs.length < filteredReqs.length
 
-      if (filteredReqs.length === 0 && expanded.oversizedBatches > 0) {
-        this.triggerNextMsecs = this.triggerMsecs
-      } else if (count >= this.chunkLimit || expanded.deferredGroups > 0) {
-        this.triggerNextMsecs = this.triggerQuickMsecs
-      } else if (agedReqs.length < filteredReqs.length) {
-        const ageAllMsecs = Math.max(
-          ...filteredReqs.map(req => verifyTruthy(req.updated_at).getTime() + this.agedMsecs - nowMsecsSinceEpoch),
-          0
-        )
-        this.triggerNextMsecs = ageAllMsecs
-      } else {
-        this.triggerNextMsecs = this.triggerMsecs
-      }
+      this.triggerNextMsecs = this.nextDelay(expanded, count, agedReqs.length, nowMsecsSinceEpoch)
     } else {
       this.triggerNextMsecs = this.triggerMsecs
     }
@@ -123,6 +111,13 @@ export class TaskSendWaiting extends WalletMonitorTask {
     const next = offset + count
     this.offsets[mode] = count === this.chunkLimit && this.deferred && next <= MAX_MONITOR_OFFSET ? next : 0
     return log
+  }
+
+  private nextDelay(expanded: ExpandedWaitingRequests, count: number, agedCount: number, now: number): number {
+    if (expanded.reqs.length === 0 && expanded.oversizedBatches > 0) return this.triggerMsecs
+    if (count >= this.chunkLimit || expanded.deferredGroups > 0) return this.triggerQuickMsecs
+    if (agedCount === expanded.reqs.length) return this.triggerMsecs
+    return Math.max(...expanded.reqs.map(req => verifyTruthy(req.updated_at).getTime() + this.agedMsecs - now), 0)
   }
 
   private async expandBatches(reqs: TableProvenTxReq[], status: ProvenTxReqStatus[]): Promise<ExpandedWaitingRequests> {
@@ -274,6 +269,22 @@ export class TaskSendWaiting extends WalletMonitorTask {
     ) {
       throw new DeferredBroadcast('unconfirmed submission at retry limit')
     }
+    const result = await this.postGroup(reqs)
+    for (const detail of result.details) {
+      logs[detail.txid] += ` req.status ${detail.req.status} post.status ${detail.status}`
+    }
+
+    if (this.monitor.onTransactionBroadcasted != null) {
+      const aggregateResults = await this.storage.runAsStorageProvider(async sp => {
+        const actions: SendWithResult[] = [{ txid: req.txid, status: 'sending' }]
+        const { rar } = await aggregateActionResults(sp, actions, result)
+        return rar
+      })
+      this.monitor.callOnBroadcastedTransaction(aggregateResults[0])
+    }
+  }
+
+  private async postGroup(reqs: EntityProvenTxReq[]) {
     const writes = await captureMonitorReqWrite(
       this,
       reqs.map(req => req.txid)
@@ -302,18 +313,8 @@ export class TaskSendWaiting extends WalletMonitorTask {
       throw error
     }
 
-    for (const detail of result.details) {
-      logs[detail.txid] += ` req.status ${detail.req.status} post.status ${detail.status}`
-    }
-
-    if (this.monitor.onTransactionBroadcasted != null) {
-      const aggregateResults = await this.storage.runAsStorageProvider(async sp => {
-        const actions: SendWithResult[] = [{ txid: req.txid, status: 'sending' }]
-        const { rar } = await aggregateActionResults(sp, actions, result)
-        return rar
-      })
-      this.monitor.callOnBroadcastedTransaction(aggregateResults[0])
-    }
+    if (!handingOff && reqs.length > 1) throw new DeferredBroadcast('incomplete or held broadcast group')
+    return result
   }
 
   private async expandRequestBatch(

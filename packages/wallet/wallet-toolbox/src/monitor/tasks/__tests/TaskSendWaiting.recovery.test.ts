@@ -155,6 +155,25 @@ test('a status change or an incomplete first-send reservation does not split a b
   }
 })
 
+test('a repeated final merge failure retains every member and holds only its own group', async () => {
+  const rows = [row(2, 'group'), { ...row(3, 'group'), attempts: 7 }, row(4)]
+  const f = setup(rows)
+  f.provider.mergeReqToBeefToShareExternally.mockImplementation(async req => {
+    if (req.provenTxReqId === 3) throw new Error('read failed')
+  })
+  expect(await f.task.runTask()).toContain('deferred: incomplete or held broadcast group')
+  expect(f.provider.updateProvenTxReqDynamics).toHaveBeenCalledWith(
+    3,
+    expect.objectContaining({ status: 'unsent', attempts: 8 }),
+    undefined
+  )
+  expect(f.allowScheduledBroadcast).toHaveBeenCalledTimes(1)
+  expect(f.allowScheduledBroadcast).toHaveBeenCalledWith(
+    expect.objectContaining({ requests: [expect.objectContaining({ txid: rows[2].txid })] })
+  )
+  expect(f.postBeef).not.toHaveBeenCalled()
+})
+
 test('a monitor poll that is not due cannot consume the next stale-sending pass', () => {
   const { task } = setup([])
   task.lastRunMsecsSinceEpoch = 400_000

@@ -2145,64 +2145,41 @@ export class WalletPermissionsManager implements WalletInterface {
     if (!this.config.differentiatePrivilegedOperations) privileged = false
     if (!privileged && this.isWhitelistedCounterpartyProtocol(counterparty, protocolID)) return true
 
-    if (
-      await this.allowByPolicy(
-        { type: 'protocol', originator, privileged, protocolID, counterparty, usageType, moduleDetails, reason },
-        seekPermission
-      )
-    )
-      return true
-    const cacheKey = this.buildRequestKey({ type: 'protocol', originator, privileged, protocolID, counterparty })
-    if (await this.hasRecentOrPendingGrant(cacheKey, usageType)) return true
-
-    // 4) Attempt to find a valid token in the internal basket
-    const token = await this.findProtocolToken(
+    const request: PermissionRequest = {
+      type: 'protocol',
       originator,
       privileged,
       protocolID,
       counterparty,
-      /* includeExpired= */ true,
-      lookupValues
-    )
-
-    if (token == null) {
-      // No token found => request a new one if allowed
-      if (!seekPermission) throw new Error('No protocol permission token found (seekPermission=false).')
-      return await this.requestPermissionFlow({
-        type: 'protocol',
-        originator,
-        privileged,
-        protocolID,
-        counterparty,
-        usageType,
-        moduleDetails,
-        reason,
-        renewal: false
-      })
+      usageType,
+      moduleDetails,
+      reason
     }
+    if (await this.allowByPolicy(request, seekPermission)) return true
+    const cacheKey = this.buildRequestKey(request)
+    if (await this.hasRecentOrPendingGrant(cacheKey, usageType)) return true
 
-    if (this.isTokenExpired(token.expiry)) {
-      // has a token but expired => request renewal if allowed
-      if (!seekPermission) {
-        throw new Error('Protocol permission expired and no further user consent allowed (seekPermission=false).')
-      }
-      return await this.requestPermissionFlow({
-        type: 'protocol',
-        originator,
-        privileged,
-        protocolID,
-        counterparty,
-        usageType,
-        moduleDetails,
-        reason,
-        renewal: true,
-        previousToken: token
-      })
+    const token = await this.findProtocolToken(originator, privileged, protocolID, counterparty, true, lookupValues)
+    if (token == null || this.isTokenExpired(token.expiry)) {
+      return await this.requestProtocolGrant(request, token, seekPermission)
     }
 
     // valid and unexpired
     this.cachePermission(cacheKey, token.expiry)
     return true
+  }
+
+  private async requestProtocolGrant(
+    request: PermissionRequest,
+    token: PermissionToken | undefined,
+    seekPermission: boolean
+  ): Promise<boolean> {
+    if (!seekPermission) {
+      if (token == null) throw new Error('No protocol permission token found (seekPermission=false).')
+      throw new Error('Protocol permission expired and no further user consent allowed (seekPermission=false).')
+    }
+    if (token == null) return await this.requestPermissionFlow({ ...request, renewal: false })
+    return await this.requestPermissionFlow({ ...request, renewal: true, previousToken: token })
   }
 
   /**
@@ -2525,6 +2502,16 @@ export class WalletPermissionsManager implements WalletInterface {
       return await this.requestPermissionFlow({ ...broad, renewal: legacyToken != null, previousToken: legacyToken })
     }
 
+    return await this.ensureScopedLabelAccess(originator, label, usageType, reason, seekPermission)
+  }
+
+  private async ensureScopedLabelAccess(
+    originator: string,
+    label: string,
+    usageType: 'apply' | 'list',
+    reason: string | undefined,
+    seekPermission: boolean
+  ): Promise<boolean> {
     const protocolID: WalletProtocol = [1, `admin label ${usageType} ${label}`]
     const request: PermissionRequest = {
       type: 'protocol',
@@ -3361,6 +3348,16 @@ export class WalletPermissionsManager implements WalletInterface {
     const pactResult = await this.maybeRequestPact(preparedRequest)
     if (pactResult !== null) return pactResult
 
+    const grouped = await this.requestPreferredGroups(preparedRequest, key)
+    if (grouped !== null) return grouped
+
+    // Re-check after grouped flow — another waiter may have set up a queue
+    if (this.isPiggybacking(key)) return await this.piggybackOnExistingQueue(key)
+
+    return await this.enqueueAndFireEvent(preparedRequest, key)
+  }
+
+  private async requestPreferredGroups(preparedRequest: PermissionRequest, key: string): Promise<boolean | null> {
     if (this.config.preferAppPermissionGroups) {
       const appGroup = await this.resolveGroupedFlow(preparedRequest, key)
       if (appGroup !== null) return appGroup
@@ -3374,10 +3371,7 @@ export class WalletPermissionsManager implements WalletInterface {
       if (groupResult !== null) return groupResult
     }
 
-    // Re-check after grouped flow — another waiter may have set up a queue
-    if (this.isPiggybacking(key)) return await this.piggybackOnExistingQueue(key)
-
-    return await this.enqueueAndFireEvent(preparedRequest, key)
+    return null
   }
 
   /** Returns true when an active-request queue already has pending waiters for this key. */
@@ -5041,18 +5035,22 @@ export class WalletPermissionsManager implements WalletInterface {
     return await this.revokePermissionTokensBestEffort(oldTokens)
   }
 
+  private tokenCategory(token: PermissionToken): PermissionRequest['type'] {
+    if (token.basketName !== undefined) return 'basket'
+    if (token.certType !== undefined) return 'certificate'
+    if (token.authorizedAmount !== undefined) return 'spending'
+    return 'protocol'
+  }
+
   private clearTokenSessions(tokens: PermissionToken[]): void {
     for (const token of tokens) {
-      const category =
-        token.basketName !== undefined
-          ? 'basket'
-          : token.certType !== undefined
-            ? 'certificate'
-            : token.authorizedAmount !== undefined
-              ? 'spending'
-              : 'protocol'
-      this.revokeSessionPermissions(token.originator, [category])
+      this.revokeSessionPermissions(token.originator, [this.tokenCategory(token)])
     }
+  }
+
+  private tokenFieldCount(token: PermissionToken): number {
+    if (token.authorizedAmount !== undefined) return 2
+    return token.basketName !== undefined ? 3 : 6
   }
 
   private async verifyPermissionInputs(tokens: PermissionToken[]): Promise<void> {
@@ -5061,15 +5059,15 @@ export class WalletPermissionsManager implements WalletInterface {
       const outpoint = `${token.txid}.${token.outputIndex}`
       if (seen.has(outpoint)) throw new Error('Duplicate permission outpoint.')
       seen.add(outpoint)
-      const fields = token.authorizedAmount !== undefined ? 2 : token.basketName !== undefined ? 3 : 6
+      const fields = this.tokenFieldCount(token)
       const output = { outpoint, satoshis: token.satoshis, spendable: true }
       const source = await this.authenticatedPermissionTokenSource(
         { BEEF: token.tx, outputs: [output], totalOutputs: 1 },
         output,
         fields
       )
-      if (!source || source.tx.outputs[source.outputIndex].lockingScript.toHex() !== token.outputScript)
-        throw new Error('Unverified permission outpoint.')
+      const script = source?.tx.outputs[source.outputIndex].lockingScript.toHex()
+      if (script === undefined || script !== token.outputScript) throw new Error('Unverified permission outpoint.')
     }
   }
 

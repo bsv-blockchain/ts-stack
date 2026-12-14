@@ -67,7 +67,8 @@ interface SimplifiedFetchRequestOptions {
   /** Opt into one delivery attempt with an awaited, durable reference before broadcast. */
   paymentJournal?: {
     orderId: string
-    save: (payment: Readonly<HTTPPaymentReference>) => Promise<void>
+    /** Atomically insert the original reference. Reject if this order already exists. */
+    save: (payment: Readonly<HTTPPaymentReference>) => Promise<void | boolean>
   }
   method?: string
   headers?: Record<string, string>
@@ -244,6 +245,8 @@ export function parseKnownTxidsHeader(headerValue: string | null): string[] | un
 export class AuthFetch {
   private readonly sessionManager: SessionManager
   private readonly wallet: WalletInterface
+  // Only this client's one paid dispatch may combine a journal with payment bytes.
+  readonly #journalDeliveries = new WeakSet<SimplifiedFetchRequestOptions>()
   private readonly pendingRequestNonces: Set<string> = new Set()
   private readonly certificatesReceived: VerifiableCertificate[] = []
   private readonly requestedCertificates?: RequestedCertificateSet
@@ -308,12 +311,7 @@ export class AuthFetch {
    * @throws Will throw an error if unsupported headers are used or other validation fails.
    */
   async fetch(url: string, config: SimplifiedFetchRequestOptions = {}): Promise<Response> {
-    if (config.paymentJournal !== undefined) {
-      const { orderId, save } = config.paymentJournal
-      if (!validPaymentOrder(orderId) || typeof save !== 'function')
-        throw new TypeError('Invalid payment journal.')
-      config = { ...config, paymentJournal: { orderId, save }, requireMutualAuth: true }
-    }
+    config = this.journalOptions(config)
     const allowPayments = config.allowPayments
     if (allowPayments !== undefined && typeof allowPayments !== 'boolean')
       throw new TypeError('allowPayments must be a boolean.')
@@ -374,7 +372,18 @@ export class AuthFetch {
           const requestNonce = Random(32)
           const requestNonceAsBase64 = toBase64(requestNonce)
 
-          const writer = await this.serializeRequest(method, headers, body, parsedUrl, requestNonce)
+          // Send the same order on the authenticated challenge so the server can
+          // reject an unknown or previously paid order before any wallet operation.
+          const requestHeaders = config.paymentJournal
+            ? { ...headers, 'x-bsv-payment-order': config.paymentJournal.orderId }
+            : headers
+          const writer = await this.serializeRequest(
+            method,
+            requestHeaders,
+            body,
+            parsedUrl,
+            requestNonce
+          )
 
           // Setup general message listener to resolve requests once a response is received
           if (this.pendingRequestNonces.size >= MAX_PENDING_AUTH_REQUESTS) {
@@ -951,6 +960,7 @@ export class AuthFetch {
       paymentContext
     }
 
+    if (nextConfig.paymentJournal) nextConfig.retryCounter = 1
     if (typeof nextConfig.retryCounter !== 'number') {
       nextConfig.retryCounter = 3
     }
@@ -1016,6 +1026,7 @@ export class AuthFetch {
     attemptNumber: number
   ): Promise<Response | null> {
     try {
+      if (nextConfig.paymentJournal) this.#journalDeliveries.add(nextConfig)
       const response = await this.fetch(url, nextConfig)
       if (response.status === 413 || response.status === 431) {
         throw new PaymentTransportError(
@@ -1131,26 +1142,32 @@ export class AuthFetch {
     )
   }
 
-  private async createPaymentContext(
-    url: string,
-    config: SimplifiedFetchRequestOptions,
-    satoshisRequired: number,
-    serverIdentityKey: string,
-    derivationPrefix: string,
-    knownTxids: string[] | undefined,
-    transports: ReadonlySet<string> = new Set(['header'])
-  ): Promise<PaymentRetryContext> {
-    const requestSummary = this.buildPaymentRequestSummary(url, config)
-    const journal = config.paymentJournal
+  private journalOptions(config: SimplifiedFetchRequestOptions): SimplifiedFetchRequestOptions {
+    if (config.paymentJournal === undefined) return config
+    const delivery = this.#journalDeliveries.delete(config)
+    const { orderId, save } = config.paymentJournal
+    if (!validPaymentOrder(orderId) || typeof save !== 'function')
+      throw new TypeError('Invalid payment journal.')
+    const headers = { ...config.headers }
     if (
-      journal &&
-      Object.keys(config.headers ?? {}).some(name => name.toLowerCase() === 'x-bsv-payment-order')
+      !delivery &&
+      (config.paymentContext !== undefined ||
+        Object.keys(headers).some(name =>
+          ['x-bsv-payment-order', 'x-bsv-payment'].includes(name.toLowerCase())
+        ))
     ) {
-      throw new TypeError('Set the payment order through the journal only.')
+      throw new TypeError(
+        'A payment journal cannot be combined with an existing payment or order header.'
+      )
     }
-    const paymentLabels = Array.isArray(config.labels) ? [...config.labels] : []
-    const maxAttempts = journal ? 1 : this.getMaxPaymentAttempts(config)
-    const limits = resolvePaymentTransportLimits(config.paymentTransport)
+    return { ...config, headers, paymentJournal: { orderId, save }, requireMutualAuth: true }
+  }
+
+  private async prepareOriginalRequest(
+    config: SimplifiedFetchRequestOptions,
+    transports: ReadonlySet<string>
+  ): Promise<NonNullable<PaymentRetryContext['originalRequest']>> {
+    const journal = config.paymentJournal
     if (typeof this.wallet.abortAction !== 'function')
       throw new PaymentTransportError(
         'ERR_PAYMENT_TRANSPORT',
@@ -1182,6 +1199,24 @@ export class AuthFetch {
         'GET and HEAD require header payment support.'
       )
     }
+    return originalRequest
+  }
+
+  private async createPaymentContext(
+    url: string,
+    config: SimplifiedFetchRequestOptions,
+    satoshisRequired: number,
+    serverIdentityKey: string,
+    derivationPrefix: string,
+    knownTxids: string[] | undefined,
+    transports: ReadonlySet<string> = new Set(['header'])
+  ): Promise<PaymentRetryContext> {
+    const requestSummary = this.buildPaymentRequestSummary(url, config)
+    const journal = config.paymentJournal
+    const paymentLabels = Array.isArray(config.labels) ? [...config.labels] : []
+    const maxAttempts = journal ? 1 : this.getMaxPaymentAttempts(config)
+    const limits = resolvePaymentTransportLimits(config.paymentTransport)
+    const originalRequest = await this.prepareOriginalRequest(config, transports)
     const { publicKey: clientIdentityKey } = validateWalletResult(
       'getPublicKey',
       await this.wallet.getPublicKey({ identityKey: true }, this.originator),
@@ -1275,7 +1310,7 @@ export class AuthFetch {
           'Paid request cancelled during preparation.'
         )
       if (journal) {
-        await journal.save(
+        const saved = await journal.save(
           Object.freeze({
             txid,
             orderId: journal.orderId,
@@ -1284,6 +1319,7 @@ export class AuthFetch {
             clientIdentityKey
           })
         )
+        if (saved === false) throw new Error('Payment order already reserved.')
       }
       return {
         satoshisRequired,

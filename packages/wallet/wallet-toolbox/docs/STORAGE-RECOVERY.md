@@ -8,6 +8,8 @@ The captured storage writer records submission intent and moves the sender's imm
 
 When a proof check times out after an attempt, the monitor can queue the **same signed bytes** again. Local BEEF assembly errors cannot turn a previous attempt into a failed payment. For unresolved attempts, a positive `maxRebroadcastAttempts` stops automatic resubmission after the configured cycles and leaves proof monitoring active. A zero limit retains unlimited cycles. Previously accepted transactions keep the existing explicit-cap behavior.
 
+For an immediate `sendWith` group, a local failure while rebuilding the final BEEF holds the whole group before submission. Reconcile the original transaction IDs and retry the complete group after repairing the local evidence. A local preparation error is neither a network verdict nor proof that a retry has been scheduled.
+
 ## Scheduled groups
 
 `MonitorOptions.allowScheduledBroadcast` is an optional synchronous, hold-only callback. It receives request metadata and the IDs of other unproven raw transactions in the final envelope. With a callback installed, only a literal `true` permits the handoff. An exception holds the group. A decision applies to the whole scheduled group, never to a subset. Foreground sends do not use this callback.
@@ -40,8 +42,12 @@ For each selected ARC or Arcade provider set `requireNetworkAcceptance: true` on
 its configuration (`arcConfig`, `arcGorillaPoolConfig` or `arcadeConfig`). With
 this option, an intake acknowledgement such as HTTP 202 `RECEIVED` leaves
 the outcome unresolved. Keep the signed request and poll the same transaction
-or listen for updates. Network observation, acceptance and mining are distinct
-from final settlement. The default POST behavior is retained for compatibility.
+or listen for updates. With strict Arcade enabled, an SSE `SENT_TO_NETWORK`
+event also leaves the request pending. Wait for actual network observation,
+acceptance or a verified proof. The default preserves the existing POST and
+forwarding behavior, including terminal HTTP 400 refusals. Use strict mode
+on every selected ARC or Arcade provider to keep ambiguous intake refusals
+pending on resubmission.
 
 Polling and SSE now ignore prose-only conflicts, retry exhaustion without a
 network verdict, and intake-only rejection codes as grounds for freeing inputs.

@@ -26,6 +26,19 @@ function eligible(request: TableProvenTxReq): boolean {
   )
 }
 
+function parentIds(tx: Transaction, txid: string): Set<string> | undefined {
+  const ids = new Set<string>()
+  const outpoints = new Set<string>()
+  for (const input of tx.inputs) {
+    const id = input.sourceTXID
+    const outpoint = id + '.' + input.sourceOutputIndex
+    if (!id || id === txid || outpoints.has(outpoint)) return
+    outpoints.add(outpoint)
+    ids.add(id)
+  }
+  return ids
+}
+
 /** Read-only reconstruction for a single sender. Every parent must already have
  * local proof bytes and a matching canonical header. No ancestor publication,
  * proof import, new transaction or update of the original request is allowed. */
@@ -47,15 +60,8 @@ async function resolveInputs(storage: StorageProvider, userId: number, request: 
     !['sending', 'unprocessed', 'unproven', 'completed'].includes(outgoing[0].status)
   )
     return
-  const ids = new Set<string>()
-  const outpoints = new Set<string>()
-  for (const input of tx.inputs) {
-    const id = input.sourceTXID
-    const outpoint = id + '.' + input.sourceOutputIndex
-    if (!id || id === request.txid || outpoints.has(outpoint)) return
-    outpoints.add(outpoint)
-    ids.add(id)
-  }
+  const ids = parentIds(tx, request.txid)
+  if (!ids) return
   const services = storage.getServices()
   if (services.chain !== storage.chain) return
   const parents = await storage.findProvenTxs({ partial: {}, txids: [...ids], paged: { limit: ids.size } })

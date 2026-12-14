@@ -236,8 +236,8 @@ export class ARC {
       errorData.detail ??= reason
       note.detail ??= reason
     }
-    result.serviceError = authRefused || isArcServiceErrorStatus(numericStatus, errorData.detail)
-    if (this.requireNetworkAcceptance) result.serviceError = true
+    result.serviceError =
+      this.requireNetworkAcceptance || authRefused || isArcServiceErrorStatus(numericStatus, errorData.detail)
     result.notes!.push(note)
   }
 

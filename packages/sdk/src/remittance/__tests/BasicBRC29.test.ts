@@ -316,6 +316,29 @@ describe('local BRC-29 failure stages', () => {
     expect(wallet.internalizeAction).toHaveBeenCalledTimes(stage.startsWith('wallet-') ? 1 : 0)
   })
 
+  it('reads the local WalletError name without calling a prototype getter', async () => {
+    const getCode = jest.fn(() => {
+      throw new Error('unexpected getter')
+    })
+    const error = Object.assign(
+      Object.create(Object.defineProperty({}, 'code', { get: getCode })),
+      { name: 'WERR_INTERNAL' }
+    )
+    const wallet = makeWallet()
+    jest.spyOn(wallet, 'internalizeAction').mockRejectedValueOnce(error)
+    const module = new Brc29RemittanceModule()
+    const result = await module.acceptSettlement(
+      { threadId: 'test', sender: 'payer-key', settlement: settlement() },
+      makeContext(wallet)
+    )
+    if (result.action !== 'terminate') throw new Error('Expected termination')
+    expect(module.getDiagnostic(result.termination)).toEqual({
+      stage: 'wallet-internalize',
+      walletCode: 'WERR_INTERNAL'
+    })
+    expect(getCode).not.toHaveBeenCalled()
+  })
+
   it.each(['wallet-create', 'wallet-sign'])(
     'identifies %s without retaining arbitrary data',
     async stage => {

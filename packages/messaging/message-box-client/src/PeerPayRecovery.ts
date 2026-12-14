@@ -81,6 +81,24 @@ export type PeerPayCreditReader = (
   output: Readonly<PeerPayCredit>
 ) => Promise<readonly PeerPayCredit[]>
 
+/** The receipt ID commits to both identities, network, original outpoint, intent and amount. */
+export interface PeerPayReceiptKey {
+  host: string
+  messageBox: string
+  intentId: string
+  messageId: string
+}
+
+/** Retain only after a successful relay response or authenticated sender read-back. */
+export interface PeerPayReceipt extends PeerPayReceiptKey {
+  signature: number[]
+}
+
+export interface PeerPayReceiptJournal {
+  load(key: Readonly<PeerPayReceiptKey>): Promise<PeerPayReceipt | undefined>
+  save(receipt: Readonly<PeerPayReceipt>): Promise<void>
+}
+
 /** A credited payment can still be waiting for delivery of its receipt or inbox cleanup. */
 export interface PeerPayAcceptance {
   credit: PeerPayCredit
@@ -88,6 +106,7 @@ export interface PeerPayAcceptance {
   acknowledged: boolean
 }
 
+const networkPresets = { main: 'mainnet', test: 'testnet', ttn: 'teratestnet' } as const
 const receiptInbox = 'wallet-payment-receipts-v1'
 const maxAtomicBytes = 4 * 1024 * 1024
 const intentPattern = /^wallet-payment-v1-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
@@ -127,9 +146,7 @@ function transportWallet(wallet: WalletInterface): WalletInterface {
         property === 'abortAction' ||
         property === 'internalizeAction'
       ) {
-        return async () => {
-          throw new Error('PeerPay recovery transport cannot move funds')
-        }
+        return () => Promise.reject(new Error('PeerPay recovery transport cannot move funds'))
       }
       const value = Reflect.get(target, property, target)
       return typeof value === 'function' ? value.bind(target) : value
@@ -179,7 +196,7 @@ export class PeerPayRecovery {
       walletClient: transportWallet(wallet),
       host: this.host,
       originator,
-      networkPreset: network === 'main' ? 'mainnet' : network === 'ttn' ? 'teratestnet' : 'testnet'
+      networkPreset: networkPresets[network]
     })
   }
 
@@ -188,7 +205,7 @@ export class PeerPayRecovery {
       'getNetwork',
       await this.wallet.getNetwork({}, this.originator)
     )
-    const declared = this.currentNetwork === undefined ? undefined : await this.currentNetwork()
+    const declared = await this.currentNetwork?.()
     if (
       network !== (this.network === 'main' ? 'mainnet' : 'testnet') ||
       ((this.network !== 'main' || this.currentNetwork !== undefined) && declared !== this.network)
@@ -279,7 +296,7 @@ export class PeerPayRecovery {
         if (property === 'signAction') return sign
         // Older BRC-29 modules may request abort after a lost signing reply.
         if (property === 'abortAction' && (signing || cancelled))
-          return async () => ({ aborted: false })
+          return () => Promise.resolve({ aborted: false })
         const value = Reflect.get(target, property, target)
         return typeof value === 'function' ? value.bind(target) : value
       }
@@ -308,7 +325,7 @@ export class PeerPayRecovery {
     }
     const bytes = await readOriginal(checkpoint.id, action.txid)
     const transaction = toBRC100PortableByteArray(bytes)
-    if (transaction == null || !transaction.length || transaction.length > maxAtomicBytes)
+    if (!transaction?.length || transaction.length > maxAtomicBytes)
       throw new Error('Missing signed PeerPay transaction')
     const tx = Transaction.fromAtomicBEEF(transaction)
     if (
@@ -377,7 +394,7 @@ export class PeerPayRecovery {
     )
   }
 
-  async verify(payment: PreparedPeerPayment): Promise<boolean> {
+  async readReceipt(payment: PreparedPeerPayment): Promise<PeerPayReceipt | undefined> {
     await this.identity(payment.sender)
     const request = receiptRequest(payment, payment.id)
     const messageId = hash(request.data)
@@ -395,27 +412,70 @@ export class PeerPayRecovery {
       rows[0].sender !== payment.recipient ||
       rows[0].payment !== undefined
     )
-      return false
+      return undefined
     const body = rows[0].body
-    if (body == null || typeof body !== 'object' || !Object.hasOwn(body, 'signature')) return false
-    try {
-      const bytes = Object.getOwnPropertyDescriptor(body, 'signature')?.value
-      if (!Array.isArray(bytes) || bytes.length < 8 || bytes.length > 72) return false
-      const { signature } = validateWalletResult('createSignature', { signature: bytes })
-      const result = await this.wallet.verifySignature(
-        { ...request, counterparty: payment.recipient, signature },
-        this.originator
-      )
-      return validateWalletResult('verifySignature', result).valid === true
-    } catch {
-      return false
+    if (body == null || typeof body !== 'object' || !Object.hasOwn(body, 'signature'))
+      return undefined
+    const signature = await this.verifyReceiptSignature(
+      request,
+      payment.recipient,
+      Object.getOwnPropertyDescriptor(body, 'signature')?.value,
+      false
+    )
+    if (!signature) return undefined
+    await this.identity(payment.sender)
+    return {
+      host: this.host,
+      messageBox: payment.messageBox,
+      intentId: payment.id,
+      messageId,
+      signature
     }
   }
 
-  private async sendReceipt(credit: PeerPayCredit, id: string): Promise<void> {
+  private async verifyReceiptSignature(
+    request: ReturnType<typeof receiptRequest>,
+    counterparty: string,
+    bytes: unknown,
+    forSelf: boolean
+  ): Promise<number[] | undefined> {
+    try {
+      if (!Array.isArray(bytes) || bytes.length < 8 || bytes.length > 72) return undefined
+      const { signature } = validateWalletResult('createSignature', { signature: bytes })
+      const retained = Array.from(signature)
+      const result = await this.wallet.verifySignature(
+        { ...request, counterparty, signature, ...(forSelf ? { forSelf } : {}) },
+        this.originator
+      )
+      return validateWalletResult('verifySignature', result).valid === true ? retained : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private async ensureReceipt(
+    credit: PeerPayCredit,
+    id: string,
+    messageBox: string,
+    journal?: PeerPayReceiptJournal
+  ): Promise<PeerPayReceipt | undefined> {
     await this.identity(credit.recipient)
     const request = receiptRequest(credit, id)
     const messageId = hash(request.data)
+    const key = Object.freeze({ host: this.host, messageBox, intentId: id, messageId })
+    const prior = await journal?.load(key)
+    if (prior !== undefined) {
+      if (
+        prior.host !== key.host ||
+        prior.messageBox !== key.messageBox ||
+        prior.intentId !== id ||
+        prior.messageId !== messageId ||
+        !(await this.verifyReceiptSignature(request, credit.sender, prior.signature, true))
+      )
+        throw new Error('Mismatched PeerPay delivery evidence')
+      return
+    }
+    if (journal) await this.identity(credit.recipient)
     const result = await this.wallet.createSignature(
       { ...request, counterparty: credit.sender },
       this.originator
@@ -432,13 +492,18 @@ export class PeerPayRecovery {
       },
       this.host
     )
+    // A duplicate or a lost response is inconclusive. Never record an
+    // unsent signature as delivery evidence or acknowledge on that basis.
+    return { ...key, signature: Array.from(signature) }
   }
 
   async accept(
     id: string,
     credit: PeerPayCredit,
     readCredits: PeerPayCreditReader,
-    internalize: () => Promise<unknown>
+    internalize: () => Promise<unknown>,
+    messageBox: string,
+    receipts?: PeerPayReceiptJournal
   ): Promise<PeerPayAcceptance> {
     if (!(await credited(readCredits, credit))) {
       await this.identity(credit.recipient)
@@ -448,8 +513,9 @@ export class PeerPayRecovery {
     }
     const result = { credit, receiptSent: false, acknowledged: false }
     try {
-      await this.sendReceipt(credit, id)
+      const delivered = await this.ensureReceipt(credit, id, messageBox, receipts)
       result.receiptSent = true
+      if (delivered) await receipts?.save(delivered)
       await this.identity(credit.recipient)
       const status = await this.transport.acknowledgeMessage({ messageIds: [id], host: this.host })
       result.acknowledged = status === 'success'

@@ -253,6 +253,35 @@ describe('AuthFetch prepared BRC-118 payments', () => {
 })
 
 describe('journaled BRC-105 delivery', () => {
+  it.each([
+    { paymentContext: {} as never },
+    { headers: { 'X-BSV-Payment-Order': 'other' } },
+    { headers: { 'X-BSV-Payment': 'other' } }
+  ])('rejects mixed journal and existing delivery state before wallet work %#', async supplied => {
+    const { client, wallet, send } = setup()
+    send.mockRestore()
+    const save = jest.fn()
+    await expect(
+      client.fetch('https://orders.example/paid', {
+        ...supplied,
+        paymentJournal: { orderId: 'one', save }
+      })
+    ).rejects.toThrow(/cannot be combined/)
+    expect(save).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
+  it('refuses broadcast when an atomic journal insert reports an occupied order', async () => {
+    const { pay, wallet, send } = setup()
+    await expect(
+      pay({ paymentJournal: { orderId: 'one', save: async () => false } })
+    ).rejects.toMatchObject({
+      payment: { state: 'prepared', aborted: true }
+    })
+    expect(wallet.createAction).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('waits for the original receipt and avoids re-sending after a lost paid response', async () => {
     const { wallet, prepared, pay, send } = setup()
     const save = jest.fn(async () => {

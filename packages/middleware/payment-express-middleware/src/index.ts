@@ -6,6 +6,7 @@ import { Beef, createNonce, PublicKey, verifyNonce, type AtomicBEEF } from '@bsv
 import type { NextFunction, RequestHandler, Response } from 'express'
 import type {
   BSVPayment,
+  PaymentLookupKey,
   PaymentMiddlewareOptions,
   PaymentReplayStore,
   PaymentRequest
@@ -276,6 +277,86 @@ function extractPaymentInput(
   }
 }
 
+async function validatePaidRequest(
+  rawPayment: string | null,
+  requestPrice: number,
+  wallet: PaymentMiddlewareOptions['wallet'],
+  logger: PaymentMiddlewareOptions['logger'],
+  res: Response
+): Promise<ParsedPayment | undefined> {
+  if (rawPayment === null) {
+    sendError(res, 400, 'ERR_MALFORMED_PAYMENT', 'The X-BSV-Payment header is malformed.')
+    return undefined
+  }
+
+  const payment = parsePaymentHeader(rawPayment)
+  if (payment === undefined) {
+    sendError(res, 400, 'ERR_MALFORMED_PAYMENT', 'The X-BSV-Payment header is malformed.')
+    return undefined
+  }
+
+  let validPrefix = false
+  try {
+    validPrefix = await verifyNonce(payment.derivationPrefix, wallet)
+  } catch (error) {
+    emitLog(
+      logger,
+      'warn',
+      'Payment derivation-prefix verification failed.',
+      safeErrorContext(error)
+    )
+  }
+  if (!validPrefix) {
+    sendError(
+      res,
+      400,
+      'ERR_INVALID_DERIVATION_PREFIX',
+      'The payment derivation prefix is invalid.'
+    )
+    return undefined
+  }
+
+  const parsed = parseAtomicPayment(payment, requestPrice)
+  if (parsed === undefined) {
+    sendError(
+      res,
+      400,
+      'ERR_INVALID_PAYMENT',
+      'The payment transaction is invalid or does not cover the required amount.'
+    )
+    return undefined
+  }
+
+  return parsed
+}
+
+async function reservePendingOrder(
+  reserveOrder: NonNullable<PaymentMiddlewareOptions['reserveOrder']>,
+  orderId: string,
+  identityKey: string,
+  parsed: ParsedPayment,
+  res: Response
+): Promise<boolean> {
+  const key = Object.freeze({
+    identityKey: identityKey.toLowerCase(),
+    orderId,
+    txid: parsed.transactionId,
+    satoshis: parsed.satoshis
+  })
+  try {
+    const reserved = await reserveOrder(key)
+    if (reserved === false) {
+      sendError(res, 409, 'ERR_PAYMENT_ORDER_PENDING', 'Check the existing payment order.')
+      return false
+    }
+    if (reserved !== true) throw new Error('Missing order reservation.')
+  } catch {
+    sendError(res, 503, 'ERR_PAYMENT_UNAVAILABLE', 'Payment order unavailable.')
+    return false
+  }
+  return true
+}
+
 async function settlePayment(
   paymentRequest: PaymentRequest,
   res: Response,
@@ -283,7 +364,7 @@ async function settlePayment(
   parsed: ParsedPayment,
   identityKey: string,
   options: Required<Pick<PaymentMiddlewareOptions, 'wallet' | 'replayStore'>> &
-    Pick<PaymentMiddlewareOptions, 'logger'>
+    Pick<PaymentMiddlewareOptions, 'logger' | 'reserveOrder'>
 ): Promise<void> {
   const { wallet, replayStore, logger } = options
   try {
@@ -347,7 +428,11 @@ async function settlePayment(
     next()
   } catch (error) {
     emitLog(logger, 'warn', 'Payment internalization failed.', safeErrorContext(error))
-    sendError(res, 400, 'ERR_PAYMENT_FAILED', 'The payment could not be accepted.')
+    if (options.reserveOrder) {
+      sendError(res, 503, 'ERR_PAYMENT_ORDER_PENDING', 'Check the existing payment order.')
+    } else {
+      sendError(res, 400, 'ERR_PAYMENT_FAILED', 'The payment could not be accepted.')
+    }
   }
 }
 
@@ -363,6 +448,7 @@ export function createPaymentMiddleware(options: PaymentMiddlewareOptions): Requ
     calculateRequestPrice = () => 100,
     wallet,
     replayStore = new InMemoryPaymentReplayStore(),
+    reserveOrder,
     enableMultipart = false,
     maxPaymentBodyBytes = 7 * 1024 * 1024,
     maxPaymentBytes = 4 * 1024 * 1024,
@@ -382,6 +468,8 @@ export function createPaymentMiddleware(options: PaymentMiddlewareOptions): Requ
   if (replayStore === null || typeof replayStore.claim !== 'function') {
     throw new TypeError('A replay store with an atomic claim method is required.')
   }
+  if (reserveOrder !== undefined && typeof reserveOrder !== 'function')
+    throw new TypeError('reserveOrder must be a function.')
   if (!isPaymentLogger(logger)) {
     throw new TypeError('logger error and warn properties must be functions when provided.')
   }
@@ -439,60 +527,37 @@ export function createPaymentMiddleware(options: PaymentMiddlewareOptions): Requ
       return
     }
 
+    const orderId = req.headers['x-bsv-payment-order']
+    if (reserveOrder && !validOrderId(orderId)) {
+      sendError(res, 400, 'ERR_PAYMENT_ORDER', 'A valid payment order is required.')
+      return
+    }
     if (rawPayment === undefined) {
       await issuePaymentChallenge(wallet, res, requestPrice, logger, multipart)
       return
     }
 
-    if (rawPayment === null) {
-      sendError(res, 400, 'ERR_MALFORMED_PAYMENT', 'The X-BSV-Payment header is malformed.')
-      return
-    }
+    const parsed = await validatePaidRequest(rawPayment, requestPrice, wallet, logger, res)
+    if (parsed === undefined) return
 
-    const payment = parsePaymentHeader(rawPayment)
-    if (payment === undefined) {
-      sendError(res, 400, 'ERR_MALFORMED_PAYMENT', 'The X-BSV-Payment header is malformed.')
+    if (
+      reserveOrder &&
+      typeof orderId === 'string' &&
+      !(await reservePendingOrder(reserveOrder, orderId, identityKey, parsed, res))
+    )
       return
-    }
-
-    let validPrefix = false
-    try {
-      validPrefix = await verifyNonce(payment.derivationPrefix, wallet)
-    } catch (error) {
-      emitLog(
-        logger,
-        'warn',
-        'Payment derivation-prefix verification failed.',
-        safeErrorContext(error)
-      )
-    }
-    if (!validPrefix) {
-      sendError(
-        res,
-        400,
-        'ERR_INVALID_DERIVATION_PREFIX',
-        'The payment derivation prefix is invalid.'
-      )
-      return
-    }
-
-    const parsed = parseAtomicPayment(payment, requestPrice)
-    if (parsed === undefined) {
-      sendError(
-        res,
-        400,
-        'ERR_INVALID_PAYMENT',
-        'The payment transaction is invalid or does not cover the required amount.'
-      )
-      return
-    }
 
     await settlePayment(paymentRequest, res, next, parsed, identityKey, {
       wallet,
+      reserveOrder,
       replayStore,
       logger
     })
   }
+}
+
+function validOrderId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value)
 }
 
 /** Read-only, authenticated recovery on a dedicated GET route. No wallet or fulfillment authority. */
@@ -513,12 +578,11 @@ export function createPaymentLookup(
     if (
       req.method !== 'GET' ||
       req.headers['x-bsv-payment'] !== undefined ||
-      typeof orderId !== 'string' ||
-      !/^[a-zA-Z0-9_-]{1,128}$/.test(orderId) ||
+      !validOrderId(orderId) ||
       typeof txid !== 'string' ||
       !/^[a-f0-9]{64}$/.test(txid) ||
       typeof amount !== 'string' ||
-      !/^[1-9][0-9]{0,15}$/.test(amount) ||
+      !/^[1-9]\d{0,15}$/.test(amount) ||
       !isPositiveSafeInteger(Number(amount))
     ) {
       sendError(res, 400, 'ERR_PAYMENT_LOOKUP', 'Invalid payment lookup.')
@@ -533,8 +597,7 @@ export function createPaymentLookup(
     try {
       const result = await lookup(key)
       if (
-        !result ||
-        result.identityKey !== key.identityKey ||
+        result?.identityKey !== key.identityKey ||
         result.txid !== txid ||
         result.satoshis !== key.satoshis ||
         result.orderId !== orderId
@@ -555,12 +618,7 @@ export function createPaymentLookup(
   }
 }
 
-export interface PaymentLookupKey {
-  identityKey: string
-  orderId: string
-  txid: string
-  satoshis: number
-}
+export type { PaymentLookupKey } from './types.js'
 
 export type PaymentLookupResult = PaymentLookupKey &
   ({ state: 'pending' } | { state: 'fulfilled'; result: unknown })

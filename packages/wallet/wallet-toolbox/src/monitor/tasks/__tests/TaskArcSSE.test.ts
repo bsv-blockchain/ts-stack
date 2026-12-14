@@ -331,12 +331,14 @@ describe('TaskArcadeSSE', () => {
     async function runWithStatus(
       txStatus: string,
       reqStatus: string,
-      extra: Partial<ArcSSEEvent> = {}
+      extra: Partial<ArcSSEEvent> = {},
+      requireNetworkAcceptance = false
     ): Promise<{ log: string; monitor: any }> {
       FakeEventSource.instances = []
       const reqApi = makeReqApi(reqStatus)
       const storage = makeStorageWithReqs([reqApi])
       const monitor = makeMonitor({ storageOverride: storage })
+      if (requireNetworkAcceptance) monitor.services.options.arcadeConfig = { requireNetworkAcceptance }
       const task = new TaskArcadeSSE(monitor)
       await task.asyncSetup()
       FakeEventSource.instances[0].emit('status', {
@@ -359,6 +361,19 @@ describe('TaskArcadeSSE', () => {
     test('SENT_TO_NETWORK advances callback req to unmined', async () => {
       const { log } = await runWithStatus('SENT_TO_NETWORK', 'callback')
       expect(log).toContain('=> unmined')
+    })
+
+    test('strict SSE keeps a forwarded payment pending until the network observes it', async () => {
+      const { log, monitor } = await runWithStatus('SENT_TO_NETWORK', 'sending', {}, true)
+      expect(log).toContain('SENT_TO_NETWORK recorded; awaiting resolution')
+      expect(monitor.storage.sp.updateProvenTxReqDynamics).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ status: 'sending' }),
+        undefined
+      )
+      expect(monitor.storage.sp.updateTransactionsStatus).not.toHaveBeenCalled()
+      const accepted = await runWithStatus('ACCEPTED_BY_NETWORK', 'sending', {}, true)
+      expect(accepted.log).toContain('=> unmined')
     })
 
     test('SEEN_MULTIPLE_NODES is accepted without an unhandled warning', async () => {
