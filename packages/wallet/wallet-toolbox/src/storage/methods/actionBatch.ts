@@ -1067,6 +1067,13 @@ async function persistAction(
   return await req.insertOrMerge(storage, trx)
 }
 
+// The manifest can survive a restart before enqueue. Until then a newly
+// signed member must not become eligible to send independently.
+function delayedGroupMembers(manifest: ActionBatchManifest): ReadonlySet<string> {
+  if (!manifest.isDelayed || manifest.sendWith.length < 2) return new Set()
+  return new Set(manifest.sendWith)
+}
+
 function persistManifestAtomically(
   storage: StorageProvider,
   userId: number,
@@ -1134,9 +1141,7 @@ function persistManifestAtomically(
       const labelsByName = new Map(Object.entries(await storage.findOrInsertTxLabelsBulk(userId, labelNames, trx)))
       const stagedByOutpoint = new Map<string, TableOutput>()
       const reqsByTxid = new Map<string, EntityProvenTxReq>()
-      // The manifest can survive a restart before enqueue. Until then a
-      // newly signed member must not become eligible to send independently.
-      const delayedGroup = new Set(manifest.isDelayed && manifest.sendWith.length > 1 ? manifest.sendWith : [])
+      const delayedGroup = delayedGroupMembers(manifest)
       for (const action of validated.actions) {
         const req = await persistAction(
           storage,
