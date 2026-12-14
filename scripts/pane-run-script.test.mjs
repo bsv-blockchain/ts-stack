@@ -56,15 +56,12 @@ test('isOwnDevServer needs a dev-server command and an owned working directory',
   // lch-reference must not be killed when it falls onto output-knowledge's port.
   assert.equal(runner.isOwnDevServer({ commandLine: vite, cwd: null }, context), false)
   assert.equal(
-    runner.isOwnDevServer(
-      { commandLine: `${vite} --root ${WORKTREE}/docs-site`, cwd: null },
-      context
-    ),
+    runner.isOwnDevServer({ commandLine: `${vite} ${WORKTREE}/docs-site`, cwd: null }, context),
     true
   )
   assert.equal(
     runner.isOwnDevServer(
-      { commandLine: `${vite} --root ${WORKTREE}/apps/lch-reference`, cwd: null },
+      { commandLine: `${vite} ${WORKTREE}/apps/lch-reference`, cwd: null },
       context
     ),
     false
@@ -78,6 +75,14 @@ test('isOwnDevServer needs a dev-server command and an owned working directory',
     false
   )
   assert.equal(runner.isOwnDevServer({ commandLine: '', cwd: null }, context), false)
+  // A checkout path that contains "vite" does not make any Node process a Vite server.
+  assert.equal(
+    runner.isOwnDevServer(
+      { commandLine: 'node /src/bump-vite/docs-site/server.mjs', cwd: null },
+      { root: '/src/bump-vite', targetDir: '/src/bump-vite/docs-site', otherWorktrees: [] }
+    ),
+    false
+  )
 })
 
 test('commandLinePaths reads quoted and unquoted absolute paths', () => {
@@ -127,7 +132,7 @@ test('parseNetstatPids finds IPv4 and IPv6 listeners for the exact port only', (
 
 test('parseWorktreeList reads porcelain output', () => {
   const output = `worktree ${MAIN}\nHEAD abc\nbranch refs/heads/main\n\nworktree ${WORKTREE}\nHEAD def\n`
-  assert.deepEqual(runner.parseWorktreeList(output), [MAIN, WORKTREE])
+  assert.deepEqual(runner.parseWorktreeList(output), [resolve(MAIN), resolve(WORKTREE)])
 })
 
 test('packageEntryFiles lists the root export, main and module', () => {
@@ -184,7 +189,6 @@ test('viteDevArgs names the target directory and pins the port', () => {
   const target = join('repo', 'docs-site')
   assert.deepEqual(runner.viteDevArgs('vite.js', target, 5230, ['--host']), [
     'vite.js',
-    '--root',
     resolve(target),
     '--port',
     '5230',

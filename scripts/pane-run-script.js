@@ -536,7 +536,7 @@ function commandLinePaths(commandLine) {
     .filter(token => path.isAbsolute(token))
 }
 
-const DEV_SERVER_PATTERN = /\bvite\b/i
+const DEV_SERVER_PATTERN = /[\\/]vite[\\/]bin[\\/]vite\.js\b/i
 
 /**
  * Decide whether `holder` is this target's own dev server. When the working
@@ -707,21 +707,13 @@ function viteBin(targetDir) {
 }
 
 /**
- * Vite arguments. `--root` is the target directory, which is also the working
- * directory. Windows cannot report a process cwd, so the ownership check reads
- * this path from the command line instead of treating every checkout path as
- * this target.
+ * Vite arguments. The positional root is the target directory, which is also
+ * the working directory. Windows cannot report a process cwd, so the ownership
+ * check reads this path from the command line instead of treating every
+ * checkout path as this target. Vite has no `--root` flag and exits on it.
  */
 function viteDevArgs(bin, targetDir, port, extraArgs) {
-  return [
-    bin,
-    '--root',
-    path.resolve(targetDir),
-    '--port',
-    String(port),
-    '--strictPort',
-    ...extraArgs
-  ]
+  return [bin, path.resolve(targetDir), '--port', String(port), '--strictPort', ...extraArgs]
 }
 
 function devCommand(context, port, extraArgs) {
@@ -746,7 +738,7 @@ function parseArgs(argv) {
 }
 
 function resolveTarget(target, checkout) {
-  const known = KNOWN_TARGETS[target]
+  const known = Object.hasOwn(KNOWN_TARGETS, target) ? KNOWN_TARGETS[target] : undefined
   if (!known) {
     const names = Object.keys(KNOWN_TARGETS).join(', ')
     throw new Error(`unknown target "${target}". Use one of: ${names}`)
@@ -789,7 +781,7 @@ function startDevServer(command, context, port) {
     fs.rmSync(stateFile(context), { force: true })
     // Vite can leave children (esbuild, workers) in its group.
     if (!IS_WINDOWS) killTree(child.pid, 'SIGKILL')
-    if (stopping) process.exit(0)
+    if (stopping) process.exit(130)
     const reason = signal ?? `code ${code}`
     log(`dev server exited (${reason})`)
     process.exit(code ?? 1)
@@ -810,12 +802,15 @@ async function main() {
   )
 
   log(`target ${context.name}: vite in ${context.dir}`)
+  if (!exists(path.join(context.targetDir, 'package.json'))) {
+    throw new Error(`${context.targetDir} has no package.json; run this inside a ts-stack checkout`)
+  }
 
+  await stopPreviousRun(context)
   ensureDependencies(context.root)
   rebuildStaleWorkspaceDependencies(context)
   if (context.prepare) context.prepare(context)
 
-  await stopPreviousRun(context)
   const { port, block, reclaimed } = await choosePort(context)
   removeStaleLocks(context.targetDir)
 
