@@ -74,15 +74,15 @@ export class TaskCheckForProofs extends WalletMonitorTask {
     for (;;) {
       const reqs = await this.storage.findProvenTxReqs({
         partial: {},
-        status: ['callback', 'unmined', 'sending', 'unknown', 'unconfirmed'],
+        status: [...POLLED_STATUSES],
         paged: { limit, offset }
       })
       if (reqs.length === 0) break
-      log += `${reqs.length} reqs with status 'callback', 'unmined', 'sending', 'unknown', or 'unconfirmed'\n`
+      log += `${reqs.length} requests scanned for proofs\n`
       const r = await getProofs(this, reqs, maxAcceptableHeight, 2, countsAsAttempt, false)
       log += `${r.log}\n`
       if (reqs.length < limit) break
-      offset += r.processed.filter(req => PROVABLE_STATUSES.has(req.status)).length
+      offset += r.processed.filter(req => POLLED_STATUSES.has(req.status)).length
     }
     return log
   }
@@ -95,10 +95,19 @@ interface ProofRequestResult {
   invalid?: TableProvenTxReq
 }
 
-const PROVABLE_STATUSES = new Set(['callback', 'unmined', 'unknown', 'unconfirmed', 'nosend', 'sending'])
+const POLLED_STATUSES = new Set<ProvenTxReqStatus>([
+  'callback',
+  'unmined',
+  'sending',
+  'unknown',
+  'unconfirmed',
+  'unsent'
+])
 
 function requestIsReadyForProof(req: TableProvenTxReq, ignoreStatus: boolean): boolean {
-  return ignoreStatus || PROVABLE_STATUSES.has(req.status)
+  if (ignoreStatus || req.status === 'nosend') return true
+  if (req.status === 'unsent') return new EntityProvenTxReq(req).awaitingRebroadcast
+  return POLLED_STATUSES.has(req.status)
 }
 
 function rawTransactionMatchesTxid(req: EntityProvenTxReq): boolean {
@@ -250,6 +259,31 @@ async function applyProvenTransaction(
   })
 }
 
+async function observeProof(
+  task: WalletMonitorTask,
+  req: EntityProvenTxReq,
+  merklePathResult: GetMerklePathResult,
+  countsAsAttempt: boolean
+) {
+  const attemptsBefore = req.attempts
+  const provenTx = await EntityProvenTx.fromReq(
+    req,
+    merklePathResult,
+    countsAsAttempt && req.status !== 'nosend' && req.status !== 'unsent',
+    task.monitor.options.maxRebroadcastAttempts ?? 0,
+    task.monitor.chaintracks
+  )
+  if (
+    provenTx == null &&
+    countsAsAttempt &&
+    req.attempts === attemptsBefore &&
+    ['callback', 'unmined', 'unknown', 'unconfirmed', 'sending'].includes(req.status)
+  ) {
+    req.attempts = Math.min(Number.MAX_SAFE_INTEGER, req.attempts + 1)
+  }
+  return provenTx
+}
+
 async function processProofRequest(
   task: WalletMonitorTask,
   reqApi: TableProvenTxReq,
@@ -290,23 +324,11 @@ async function processProofRequest(
     return { log, status: req.status }
   }
 
-  const attemptsBefore = req.attempts
-  const provenTx = await EntityProvenTx.fromReq(
-    req,
-    merklePathResult,
-    countsAsAttempt && req.status !== 'nosend',
-    task.monitor.options.maxRebroadcastAttempts ?? 0,
-    task.monitor.chaintracks
-  )
-  if (provenTx != null) {
-    await applyProvenTransaction(task, req, provenTx, writes, before)
-  } else if (
-    countsAsAttempt &&
-    req.attempts === attemptsBefore &&
-    ['callback', 'unmined', 'unknown', 'unconfirmed', 'sending'].includes(req.status)
-  ) {
-    req.attempts = Math.min(Number.MAX_SAFE_INTEGER, req.attempts + 1)
-  }
+  const provenTx = await observeProof(task, req, merklePathResult, countsAsAttempt)
+  if (provenTx != null) await applyProvenTransaction(task, req, provenTx, writes, before)
+  // An inconclusive poll must not refresh the queue timestamp and thereby
+  // defer eligibility for a later authorized retry.
+  if (provenTx == null && before.status === 'unsent') return { log, status: req.status }
   if (provenTx == null) await persistProofObservation(task, req, before, writes)
   else if (writes == null) await req.updateStorageDynamicProperties(task.storage)
   await req.refreshFromStorage(task.storage)

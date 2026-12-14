@@ -3169,8 +3169,17 @@ const interactor = new OverlayUMPTokenInteractor(resolver, broadcaster, telemetr
 })
 ```
 
-The optional reader should apply its own timeout. It supplies bytes from the
-selected chain. Each lookup permits at most 32 distinct predecessor reads of
+Revision checks, renewal, interrupted update recovery and refresh consult both
+available indexes, even without a device store. A rotation can leave one index
+at the pin. A verified successor from the other index takes precedence. Two
+different successors or an incomplete lookup require reconciliation. A custom
+interactor must enforce the supplied pin even for a single result.
+
+Provide `readPredecessor` when mined renewals can arrive with a Merkle proof
+and no parent transactions. The proof alone cannot show which account was
+renewed. Return the requested raw transaction from the selected chain with
+a bounded timeout. Incomplete ancestry leaves the existing pin in place.
+Each lookup permits at most 32 distinct predecessor reads of
 512 KiB each. The interactor checks the transaction ID, token output and signed
 spend at every step. A missing proof is indeterminate. Keep the existing
 checkpoint and retry. `checkUMPRevision()` returns `current`, `stale` or

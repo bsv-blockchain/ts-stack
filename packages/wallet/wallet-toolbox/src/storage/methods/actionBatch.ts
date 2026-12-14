@@ -858,8 +858,11 @@ async function reacquireManifestInputs(
   )
 }
 
-function transactionStatuses(action: ActionBatchCommitAction): { tx: TransactionStatus; req: ProvenTxReqStatus } {
-  if (action.metadata.isNoSend) return { tx: 'nosend', req: 'nosend' }
+function transactionStatuses(
+  action: ActionBatchCommitAction,
+  holdForGroup: boolean
+): { tx: TransactionStatus; req: ProvenTxReqStatus } {
+  if (action.metadata.isNoSend || holdForGroup) return { tx: 'nosend', req: 'nosend' }
   if (action.metadata.isDelayed) return { tx: 'unprocessed', req: 'unsent' }
   return { tx: 'unprocessed', req: 'unprocessed' }
 }
@@ -984,6 +987,7 @@ async function persistAction(
     storage,
     userId,
     validated,
+    holdForGroup,
     reservedOutputIds,
     storedByOutpoint,
     stagedByOutpoint,
@@ -995,6 +999,7 @@ async function persistAction(
     storage: StorageProvider,
     userId: number,
     validated: ValidatedBatchAction,
+    holdForGroup: boolean,
     reservedOutputIds: Set<number>,
     storedByOutpoint: Readonly<Record<string, TableOutput>>,
     stagedByOutpoint: Map<string, TableOutput>,
@@ -1005,7 +1010,7 @@ async function persistAction(
   ]
 ): Promise<EntityProvenTxReq> {
   const { action, tx, rawTx } = validated
-  const statuses = transactionStatuses(action)
+  const statuses = transactionStatuses(action, holdForGroup)
   const managedInputSatoshis = action.plan.inputs
     .filter(input => input.vin >= action.metadata.inputs.length)
     .reduce((sum, input) => sum + input.sourceSatoshis, 0)
@@ -1129,11 +1134,15 @@ function persistManifestAtomically(
       const labelsByName = new Map(Object.entries(await storage.findOrInsertTxLabelsBulk(userId, labelNames, trx)))
       const stagedByOutpoint = new Map<string, TableOutput>()
       const reqsByTxid = new Map<string, EntityProvenTxReq>()
+      // The manifest can survive a restart before enqueue. Until then a
+      // newly signed member must not become eligible to send independently.
+      const delayedGroup = new Set(manifest.isDelayed && manifest.sendWith.length > 1 ? manifest.sendWith : [])
       for (const action of validated.actions) {
         const req = await persistAction(
           storage,
           userId,
           action,
+          delayedGroup.has(action.action.txid),
           reservedOutputIds,
           storedByOutpoint,
           stagedByOutpoint,

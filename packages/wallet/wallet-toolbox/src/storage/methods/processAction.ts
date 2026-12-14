@@ -380,18 +380,7 @@ export async function shareReqsWithWorld(
             trx
           )
         })
-      } else
-        for (const req of readyToSendReqs) {
-          await writes.request(req, current => {
-            return promiseFromSync(() => {
-              if (['completed', 'unmined'].includes(current.status)) return
-              writes.assertUnchanged(req, current)
-              current.status = 'unsent'
-              if (batch != null) current.batch = batch
-            })
-          })
-          await writes.status(req, 'sending')
-        }
+      } else await writes.enqueueGroup(readyToSendReqs, batch)
     }
     return { swr, ndr }
   }
@@ -433,6 +422,8 @@ function determineReqTxStatus(params: Pick<StorageProcessActionArgs, 'isNoSend' 
 } {
   if (params.isNoSend && !params.isSendWith) return { status: { req: 'nosend', tx: 'nosend' }, postStatus: undefined }
   if (!params.isNoSend && params.isDelayed) {
+    // A newly signed member must not enter the monitor queue before its siblings.
+    if (params.isSendWith) return { status: { req: 'nosend', tx: 'nosend' }, postStatus: undefined }
     return { status: { req: 'unsent', tx: 'unprocessed' }, postStatus: undefined }
   }
   if (!params.isNoSend && !params.isDelayed) {

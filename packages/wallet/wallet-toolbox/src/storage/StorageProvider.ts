@@ -1,4 +1,4 @@
-import { isSignedPending, isUnclaimedQueueEntry } from './methods/pendingSubmission'
+import { isSignedPending, isUnclaimedQueueEntry, isUnsubmittedNoSend } from './methods/pendingSubmission'
 import { recoverInputProofs } from './methods/recoverInputProofs'
 import { promiseFromSync, awaitFromSync, awaitVoidFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import type { ValidateResolvedActionInput } from '../utility/adminOriginator'
@@ -1098,8 +1098,11 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
           ) {
             return { __abortAction: 'retry-chain-check' as const }
           }
+          // A recipient sharing this provider may have claimed and posted
+          // the request while the sender's own row still reads nosend.
+          const req = await EntityProvenTxReq.fromStorageTxid(this, tx.txid, trx)
+          if (!isUnsubmittedNoSend(req)) return { aborted: false }
           if (chainObservation.chainStatus === 'mined' || chainObservation.chainStatus === 'known') {
-            const req = await EntityProvenTxReq.fromStorageTxid(this, tx.txid, trx)
             if (req != null) {
               req.addHistoryNote({
                 what: 'abortAction-skipped-onchain',

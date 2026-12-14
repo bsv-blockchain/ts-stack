@@ -4,13 +4,17 @@ Keep the original transaction ID and action reference until the wallet has a ver
 
 ## Submission and proof checks
 
-The captured storage writer records submission intent and moves the sender's immediate action to `sending` before calling a provider. If that durable write fails, the provider is never called. Recording intent does not set `wasBroadcast`. Only evidence of acceptance can do that. A signed, outgoing legacy action in `unprocessed` can have a lost reply. Aborting it or failing it solely because of its age would free the original inputs. The wallet keeps those inputs reserved. Unsigned preparations and explicit no-send actions retain their existing lifecycle.
+The captured storage writer records submission intent and moves the sender's immediate action to `sending` before calling a provider. If that durable write fails, the provider is never called. Recording intent does not set `wasBroadcast`. Only evidence of acceptance can do that. A signed, outgoing legacy action in `unprocessed` can have a lost reply. Aborting it or failing it solely because of its age would free the original inputs. The wallet keeps those inputs reserved. Unsigned preparations and genuinely unsent actions remain cancellable. A sender cannot cancel a signed no-send action once another profile on the same provider has started submitting it, even if the chain still reports an unknown result.
 
 When a proof check times out after an attempt, the monitor can queue the **same signed bytes** again. Local BEEF assembly errors cannot turn a previous attempt into a failed payment. For unresolved attempts, a positive `maxRebroadcastAttempts` stops automatic resubmission after the configured cycles and leaves proof monitoring active. A zero limit retains unlimited cycles. Previously accepted transactions keep the existing explicit-cap behavior.
 
 For an immediate `sendWith` group, a local failure while rebuilding the final BEEF holds the whole group before submission. Reconcile the original transaction IDs and retry the complete group after repairing the local evidence. A local preparation error is neither a network verdict nor proof that a retry has been scheduled.
 
 ## Scheduled groups
+
+For delayed `sendWith`, every prepared member and its sender status enter the queue in one transaction. A stale request or a failed update rolls back the group. Retry using the original IDs after reconciliation.
+
+Holding a retry stops submission only. Previously attempted requests remain eligible for proof checks and status reconciliation while queued, including when SSE is disabled. Fresh queue entries are excluded from those network lookups.
 
 `MonitorOptions.allowScheduledBroadcast` is an optional synchronous, hold-only callback. It receives request metadata and the IDs of other unproven raw transactions in the final envelope. With a callback installed, only a literal `true` permits the handoff. An exception holds the group. A decision applies to the whole scheduled group, never to a subset. Foreground sends do not use this callback.
 

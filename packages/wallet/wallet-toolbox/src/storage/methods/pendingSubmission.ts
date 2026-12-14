@@ -25,3 +25,15 @@ export function isUnclaimedQueueEntry(tx: TableTransaction, req?: EntityProvenTx
     initial.status_now === 'unsent'
   )
 }
+
+/** A sender's no-send row can outlive another profile's claim on the same
+ * signed bytes. A local cancellation is safe only before that claim. */
+export function isUnsubmittedNoSend(req?: EntityProvenTxReq): boolean {
+  return (
+    req?.status === 'nosend' &&
+    !req.submissionAttempted &&
+    !req.wasBroadcast &&
+    req.rebroadcastAttempts === 0 &&
+    req.provenTxId == null
+  )
+}

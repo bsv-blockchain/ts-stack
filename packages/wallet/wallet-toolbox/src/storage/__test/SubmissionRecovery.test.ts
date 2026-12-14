@@ -1,5 +1,6 @@
 import { Beef } from '@bsv/sdk'
 import { TaskCheckForProofs, getProofs } from '../../monitor/tasks/TaskCheckForProofs'
+import { TaskSendWaiting } from '../../monitor/tasks/TaskSendWaiting'
 import { TaskFailAbandoned } from '../../monitor/tasks/TaskFailAbandoned'
 import { _tu } from '../../../test/utils/TestUtilsWalletStorage'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
@@ -207,6 +208,95 @@ test('only a fresh, single delayed request can be cancelled and stale scheduling
     })
     expect((await EntityProvenTxReq.fromStorageTxid(storage, txid))?.status).toBe('invalid')
     expect(post).not.toHaveBeenCalled()
+  } finally {
+    await ctx.wallet.destroy()
+  }
+})
+
+test('a stale delayed member rolls back the whole queue and every sender status', async () => {
+  const ctx = await _tu.createLegacyWalletSQLiteCopy('delayed-group-race', 'legacy')
+  try {
+    await _tu.installOfflineLegacyChainTracker(ctx)
+    const { activeStorage: storage, userId } = ctx
+    const txids: string[] = []
+    for (const satoshis of [741, 742]) {
+      const payment = await ctx.wallet.createAction({
+        description: 'delayed group preparation',
+        outputs: [{ satoshis, lockingScript: '51', outputDescription: 'synthetic payment' }],
+        options: { noSend: true, randomizeOutputs: false }
+      })
+      txids.push(payment.txid!)
+    }
+    const prepared = await storage.getReqsAndBeefToShareWithWorld(txids, [])
+    const post = jest.spyOn(ctx.services, 'postBeef').mockResolvedValue([])
+    await storage.updateProvenTxReq(prepared.details[1].req!.provenTxReqId, { status: 'invalid' })
+    await expect(shareReqsWithWorld(storage, userId, txids, true, prepared)).rejects.toMatchObject({
+      code: 'WERR_INVALID_OPERATION'
+    })
+    const original = await EntityProvenTxReq.fromStorageTxid(storage, txids[0])
+    expect(original?.status).toBe('nosend')
+    expect(original?.batch).toBeUndefined()
+    for (const txid of txids) {
+      const [row] = await storage.findTransactions({ partial: { userId, txid }, noRawTx: true })
+      expect(row.status).toBe('nosend')
+    }
+    const ready = await storage.findProvenTxReqs({ partial: {}, txids, status: ['unsent', 'sending'] })
+    await new TaskSendWaiting(ctx.monitor!).processUnsent(ready)
+    expect(post).not.toHaveBeenCalled()
+    await storage.updateProvenTxReq(prepared.details[1].req!.provenTxReqId, { status: 'nosend' })
+    await shareReqsWithWorld(storage, userId, txids, true)
+    const group = await storage.findProvenTxReqs({ partial: {}, txids, status: ['unsent'] })
+    expect(group).toHaveLength(2)
+    expect(group[0].batch).toBeTruthy()
+    expect(group[1].batch).toBe(group[0].batch)
+    await new TaskSendWaiting(ctx.monitor!).processUnsent(group)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls[0][1].slice().sort()).toEqual(txids.slice().sort())
+  } finally {
+    await ctx.wallet.destroy()
+  }
+})
+
+test('a lost recipient submission protects the original sender even when the chain reports unknown', async () => {
+  const ctx = await _tu.createLegacyWalletSQLiteCopy('recipient-post-lost', 'legacy')
+  try {
+    await _tu.installOfflineLegacyChainTracker(ctx)
+    const { activeStorage: storage, userId } = ctx
+    const payment = await ctx.wallet.createAction({
+      description: 'original signed payment',
+      outputs: [{ satoshis: 741, lockingScript: '51', outputDescription: 'synthetic payment' }],
+      options: { noSend: true, randomizeOutputs: false }
+    })
+    const txid = payment.txid!
+    const [original] = await storage.findTransactions({ partial: { userId, txid }, noRawTx: true })
+    const { user: second } = await storage.findOrInsertUser('02' + '22'.repeat(32))
+    const post = jest.spyOn(ctx.services, 'postBeef').mockRejectedValue(new Error('no reply'))
+    await expect(
+      storage.internalizeAction(second, {
+        tx: payment.tx!,
+        description: 'recipient submission',
+        outputs: [{ outputIndex: 0, protocol: 'basket insertion', insertionRemittance: { basket: 'received' } }]
+      })
+    ).rejects.toThrow('no reply')
+    const shared = await storage.findTransactions({ partial: { txid }, noRawTx: true })
+    expect(shared.map(row => row.userId).sort()).toEqual([userId, second.userId].sort())
+    expect(shared.find(row => row.userId === userId)?.status).toBe('nosend')
+    jest.spyOn(ctx.services, 'getStatusForTxids').mockResolvedValue({
+      name: 'offline',
+      status: 'success',
+      results: [{ txid, status: 'unknown', depth: undefined }]
+    })
+    const auth = { userId, identityKey: ctx.identityKey, isActive: true }
+    const request = (await EntityProvenTxReq.fromStorageTxid(storage, txid))!
+    expect(request.submissionAttempted).toBe(true)
+    await expect(storage.abortAction(auth, { reference: original.reference })).resolves.toEqual({ aborted: false })
+    request.applyProofTimeout()
+    await request.updateStorageDynamicProperties(storage)
+    await expect(storage.abortAction(auth, { reference: original.reference })).resolves.toEqual({ aborted: false })
+    const reserved = await storage.findOutputs({ partial: { userId, spentBy: original.transactionId } })
+    expect(reserved.length).toBeGreaterThan(0)
+    expect(reserved.every(row => !row.spendable)).toBe(true)
+    expect(post).toHaveBeenCalledTimes(1)
   } finally {
     await ctx.wallet.destroy()
   }

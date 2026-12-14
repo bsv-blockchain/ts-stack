@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals'
 import {
   Hash,
+  MerklePath,
   PrivateKey,
   ProtoWallet,
   Script,
@@ -9,6 +10,7 @@ import {
   type WalletInterface,
   type CreateActionArgs
 } from '@bsv/sdk'
+import { encryptedBodyFits, MAX_MESSAGE_BODY_BYTES } from '../messageBodySize.js'
 import { MessageBoxClient } from '../MessageBoxClient.js'
 import { PeerPayClient } from '../PeerPayClient.js'
 import type {
@@ -218,6 +220,11 @@ test('lost transport response and restart resend only the original BRC-29 output
   const { makeClient, payer, journal, send } = setup()
   const original = await makeClient().prepareRecoverablePayment(intent, journal)
   expect(payer.createAction.mock.calls[0][0].labels).toEqual(['peerpay', id])
+  expect(payer.createAction.mock.calls[0][0].options).toMatchObject({
+    signAndProcess: false,
+    knownTxids: [],
+    returnTXIDOnly: false
+  })
   expect(send).not.toHaveBeenCalled()
   send.mockRejectedValueOnce(new Error('reply lost'))
   await expect(makeClient().deliverRecoverablePayment(intent, journal)).rejects.toThrow(
@@ -483,6 +490,9 @@ test('fails closed on identity and exact chain before reserving or paying', asyn
   await expect(
     makeClient().prepareRecoverablePayment({ ...intent, network: 'ttn' }, journal)
   ).rejects.toThrow('network')
+  await expect(
+    makeClient().prepareRecoverablePayment({ ...intent, network: 'test' }, journal)
+  ).rejects.toThrow('currentNetwork reader')
   const ttn = new PeerPayClient({ walletClient: payer, currentNetwork: async () => 'ttn' })
   await expect(
     ttn.prepareRecoverablePayment({ ...intent, network: 'test' }, journal)
@@ -521,12 +531,18 @@ test('durably checkpoints before signing and aborts only an unsigned reference i
 
 test('does not sign or abort through a different network after checkpointing', async () => {
   const { makeClient, journal, payer } = setup()
-  journal.checkpoint = async () => {
+  const save = journal.checkpoint
+  journal.checkpoint = async checkpoint => {
+    await save(checkpoint)
     payer.getNetwork.mockResolvedValue({ network: 'testnet' })
   }
   await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
   expect(payer.signAction).not.toHaveBeenCalled()
   expect(payer.abortAction).not.toHaveBeenCalled()
+  expect(await journal.loadCheckpoint(id)).toMatchObject({
+    ...intent,
+    reference: 'cGVlcnBheS11bml0'
+  })
 })
 
 test('refuses two matching outputs before requesting a signature', async () => {
@@ -537,6 +553,8 @@ test('refuses two matching outputs before requesting a signature', async () => {
   })
   await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
   expect(payer.signAction).not.toHaveBeenCalled()
+  expect(payer.abortAction).toHaveBeenCalledTimes(1)
+  expect(payer.abortAction).toHaveBeenCalledWith({ reference: 'cGVlcnBheS11bml0' }, undefined)
 })
 
 test('after a lost signing reply, reattach only the labelled original without any new financial operation', async () => {
@@ -623,5 +641,171 @@ test.each([true, false])(
     } finally {
       logger.disable()
     }
+  }
+)
+
+test('malformed signable bytes are rejected inside the unsigned cleanup scope', async () => {
+  const { makeClient, journal, payer } = setup()
+  payer.createAction.mockResolvedValueOnce({
+    signableTransaction: { reference: 'YWN0aW9u', tx: [0] }
+  })
+  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+  expect(payer.abortAction).toHaveBeenCalledWith({ reference: 'YWN0aW9u' }, undefined)
+  expect(payer.signAction).not.toHaveBeenCalled()
+  expect(await journal.loadCheckpoint(id)).toBeUndefined()
+})
+
+test('a wallet switch during an invalid proposal cannot abort another identity’s action', async () => {
+  const { makeClient, journal, payer } = setup()
+  const create = payer.createAction.getMockImplementation()!
+  payer.createAction.mockImplementationOnce(async args => {
+    const result = await create({ ...args, outputs: [args.outputs![0], args.outputs![0]] })
+    jest.spyOn(payer, 'getPublicKey').mockResolvedValue({ publicKey: recipient })
+    return result
+  })
+  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+  expect(payer.signAction).not.toHaveBeenCalled()
+  expect(payer.abortAction).not.toHaveBeenCalled()
+})
+
+test('refuses a compact signing preview with an unreported grandparent', async () => {
+  const { makeClient, payer, journal } = setup()
+  const create = payer.createAction.getMockImplementation()!
+  payer.createAction.mockImplementationOnce(async args => {
+    const { signableTransaction } = await create(args)
+    const template = Transaction.fromAtomicBEEF(signableTransaction.tx)
+    const parent = template.inputs[0].sourceTransaction!
+    parent.addInput({
+      sourceTXID: 'ab'.repeat(32),
+      sourceOutputIndex: 0,
+      unlockingScript: Script.fromASM('OP_1')
+    })
+    template.inputs[0].sourceTXID = parent.id('hex')
+    return {
+      tx: undefined,
+      txid: undefined,
+      signableTransaction: { ...signableTransaction, tx: template.toAtomicBEEF(true) }
+    }
+  })
+  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+  expect(payer.abortAction).toHaveBeenCalledTimes(1)
+  expect(payer.signAction).not.toHaveBeenCalled()
+  expect(await journal.loadCheckpoint(id)).toBeUndefined()
+})
+
+test.each([1_100_000, 800_000])(
+  'rejects a %i-byte ancestor before signing an undeliverable token',
+  async size => {
+    const { makeClient, journal, payer, send } = setup()
+    const create = payer.createAction.getMockImplementation()!
+    payer.createAction.mockImplementationOnce(async args => {
+      const result = await create(args)
+      const template = Transaction.fromAtomicBEEF(result.signableTransaction.tx)
+      const ancestor = new Transaction()
+      ancestor.addOutput({ satoshis: 1_000, lockingScript: Script.fromHex('ff'.repeat(size)) })
+      template.inputs[0].sourceTransaction = ancestor
+      template.inputs[0].sourceTXID = ancestor.id('hex')
+      const tx = template.toAtomicBEEF(true)
+      expect(tx.length).toBeLessThan(MAX_MESSAGE_BODY_BYTES)
+      expect(JSON.stringify(tx).length > MAX_MESSAGE_BODY_BYTES).toBe(size > 1_000_000)
+      return { signableTransaction: { ...result.signableTransaction, tx } }
+    })
+    await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+    expect(payer.abortAction).toHaveBeenCalledTimes(1)
+    expect(payer.signAction).not.toHaveBeenCalled()
+    expect(await journal.load(id)).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+  }
+)
+
+test('wire budget matches the real encrypted serializer at its last valid UTF-8 byte', async () => {
+  const account = wallet(senderKey)
+  const client = new MessageBoxClient({ host, walletClient: account })
+  const request = jest.spyOn(client.authFetch, 'fetch').mockResolvedValue({
+    ok: true,
+    status: 200,
+    headers: new Headers({
+      'x-bsv-auth-identity-key': new PrivateKey(103).toPublicKey().toString()
+    }),
+    bodyUsed: false,
+    json: async () => ({ status: 'success', results: [{ recipient, messageId: id }] })
+  } as Response)
+  const available =
+    3 * Math.floor((MAX_MESSAGE_BODY_BYTES - '{"encryptedMessage":""}'.length) / 4) - 48
+  const body = 'é'.repeat(Math.floor(available / 2)) + 'x'.repeat(available % 2)
+  expect(new TextEncoder().encode(body)).toHaveLength(available)
+  const message = { messageBox: 'payment_inbox', recipient, messageId: id, body }
+  expect(encryptedBodyFits(available)).toBe(true)
+  await expect(client.sendMessage(message, host)).resolves.toMatchObject({ messageId: id })
+  const envelope = JSON.parse(String(request.mock.calls[0][1]?.body)).message.body
+  expect(envelope.length).toBeLessThanOrEqual(MAX_MESSAGE_BODY_BYTES)
+  expect(envelope.length).toBeGreaterThan(MAX_MESSAGE_BODY_BYTES - 4)
+  expect(encryptedBodyFits(available + 1)).toBe(false)
+  await expect(client.sendMessage({ ...message, body: body + 'x' }, host)).rejects.toThrow(
+    'Encrypted Message Box body'
+  )
+  expect(request).toHaveBeenCalledTimes(1)
+}, 30_000)
+
+async function minedOriginal() {
+  const fixture = setup()
+  const { payer, makeClient, journal } = fixture
+  payer.signAction.mockRejectedValueOnce(new Error('response lost'))
+  await expect(makeClient().prepareRecoverablePayment(intent, journal)).rejects.toThrow()
+  const original = Transaction.fromAtomicBEEF(payer.original())
+  const txid = original.id('hex')
+  const height = 850_000
+  const proof = new MerklePath(height, [
+    [
+      { offset: 0, hash: '11'.repeat(32) },
+      { offset: 1, hash: txid, txid: true }
+    ]
+  ])
+  original.merklePath = proof
+  const bytes = original.toAtomicBEEF()
+  const root = Utils.toHex(Utils.toArray(proof.computeRoot(txid), 'hex').reverse())
+  const header = '00'.repeat(36) + root + '00'.repeat(12)
+  const getHeaderForHeight = jest.fn(async () => ({ header }))
+  const getHeight = jest.fn(async () => ({ height }))
+  Object.assign(payer, { getHeaderForHeight, getHeight })
+  expect(Transaction.fromAtomicBEEF(bytes).inputs[0].sourceTransaction).toBeUndefined()
+  const recover = () => makeClient().recoverOriginalPayment(intent, journal, async () => bytes)
+  return { ...fixture, txid, height, header, bytes, getHeight, getHeaderForHeight, recover }
+}
+
+test('recovers the same signed original when its verified proof has replaced its ancestors', async () => {
+  const { journal, txid, height, bytes, getHeaderForHeight, recover, payer, send } =
+    await minedOriginal()
+  await expect(recover()).resolves.toMatchObject({ txid, token: { transaction: bytes } })
+  expect(getHeaderForHeight).toHaveBeenCalledWith({ height }, undefined)
+  expect(await journal.load(id)).toMatchObject({ txid, outputIndex: 0 })
+  expect(payer.signAction).toHaveBeenCalledTimes(1)
+  expect(payer.abortAction).not.toHaveBeenCalled()
+  expect(send).not.toHaveBeenCalled()
+})
+
+test.each(['unavailable', 'wrong-root', 'future-height', 'identity', 'network'])(
+  'refuses %s evidence during proof recovery',
+  async fault => {
+    const { journal, payer, getHeaderForHeight, getHeight, height, header, recover, send } =
+      await minedOriginal()
+    if (fault === 'unavailable') getHeaderForHeight.mockRejectedValueOnce(new Error('unavailable'))
+    if (fault === 'wrong-root')
+      getHeaderForHeight.mockResolvedValueOnce({ header: '00'.repeat(80) })
+    if (fault === 'future-height') getHeight.mockResolvedValueOnce({ height: height - 1 })
+    if (fault === 'identity' || fault === 'network')
+      getHeaderForHeight.mockImplementationOnce(async () => {
+        if (fault === 'identity')
+          jest.spyOn(payer, 'getPublicKey').mockResolvedValue({ publicKey: recipient })
+        else payer.getNetwork.mockResolvedValue({ network: 'testnet' })
+        return { header }
+      })
+    await expect(recover()).rejects.toThrow()
+    expect(await journal.load(id)).toBeUndefined()
+    expect(await journal.loadCheckpoint(id)).toMatchObject(intent)
+    expect(payer.createAction).toHaveBeenCalledTimes(1)
+    expect(payer.signAction).toHaveBeenCalledTimes(1)
+    expect(payer.abortAction).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
   }
 )

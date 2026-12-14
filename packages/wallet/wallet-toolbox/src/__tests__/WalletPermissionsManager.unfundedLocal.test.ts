@@ -154,6 +154,51 @@ describe('unfunded permission grants with a local wallet', () => {
     return host
   }
 
+  it('reports the same DSAP lifetime and limit the wallet reads after reload', async () => {
+    await fund()
+    let ready!: (id: string) => void
+    const prompted = new Promise<string>(resolve => {
+      ready = resolve
+    })
+    manager.bindCallback('onSpendingAuthorizationRequested', request => {
+      ready(request.requestID)
+    })
+    const payment = manager.ensureSpendingAuthorization({ originator, satoshis: 5 })
+    const grant = await manager.grantPermissionWithOutcome({ requestID: await prompted, amount: 75, expiry: 0 })
+    await expect(payment).resolves.toBe(true)
+    expect(grant.persistence).toBe('token')
+    expect(grant.grants[0]).toMatchObject({ expiresAt: 0, request: { spending: { satoshis: 75 } } })
+    const [stored] = await permissions().listSpendingAuthorizations({ originator })
+    expect(stored.expiry * 1000).toBe(grant.grants[0].expiresAt)
+    expect(stored.authorizedAmount).toBe(grant.grants[0].request.spending!.satoshis)
+  })
+
+  it('aborts a local spend for a wallet-managed input before handoff and releases its reservation', async () => {
+    await fund()
+    const signed = jest.spyOn(wallet, 'signAction')
+    const abort = jest.spyOn(wallet, 'abortAction')
+    const create = () =>
+      manager.createAction(
+        {
+          description: 'Send a test payment',
+          outputs: [{ lockingScript: '51', satoshis: 3, outputDescription: 'Test recipient' }],
+          options: { signAndProcess: false, acceptDelayedBroadcast: true }
+        },
+        'admin.local'
+      )
+    const { reference } = (await create()).signableTransaction!
+    await expect(
+      manager.signAction({ reference, spends: { 0: { unlockingScript: '51' } } }, 'admin.local')
+    ).rejects.toThrow(/unlockingScriptLength/)
+    expect(signed).not.toHaveBeenCalled()
+    expect(abort).toHaveBeenCalledWith({ reference })
+    expect(manager.listUnresolvedSubmissions()).toEqual([])
+    const replacement = (await create()).signableTransaction!
+    await expect(manager.abortAction({ reference: replacement.reference }, 'admin.local')).resolves.toEqual({
+      aborted: true
+    })
+  })
+
   it('reviews the full fee before minting and counts returned value when revoking a saved grant', async () => {
     await fund()
     const costs: Readonly<ActionCost>[] = []

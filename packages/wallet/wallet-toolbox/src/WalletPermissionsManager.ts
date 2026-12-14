@@ -722,6 +722,7 @@ export type ProtocolPermissionUsageType =
 
 export interface GrantOptions {
   requestID: string
+  /** UNIX epoch seconds. A standing spending authorization supports only zero (indefinite). */
   expiry?: number
   /** Grant local access without attempting a token transaction. */
   sessionDurationMs?: number
@@ -734,6 +735,19 @@ export interface PermissionGrantOutcome {
   reason?: 'unfunded'
   /** Actual selected scope. Token bytes and key material are never included. */
   grants: Array<{ request: PermissionRequest; expiresAt: number }>
+}
+
+type PromptRequest =
+  | PermissionRequest
+  | (Omit<GroupedPermissionRequest, 'requestID'> & { displayOriginator?: string })
+  | (Omit<CounterpartyPermissionRequest, 'requestID'> & { displayOriginator?: string })
+
+type BasketUsage = 'insertion' | 'removal' | 'listing'
+
+function requestedBasketUsage(request?: PermissionRequest): BasketUsage {
+  if (request?.type === 'basket' && (request.usageType === 'listing' || request.usageType === 'removal'))
+    return request.usageType
+  return 'insertion'
 }
 
 type GrantItem = { request: PermissionRequest; expiry: number; amount?: number }
@@ -1045,23 +1059,16 @@ export class WalletPermissionsManager implements WalletInterface {
    * in at once for the same "protocol:domain:privileged:counterparty" etc.,
    * they get merged.
    *
-   * The key is a string derived from the operation; the value is an object with a reference to the
-   * associated request and an array of pending promise resolve/reject pairs, one for each active
-   * operation that's waiting on the particular resource described by the key.
+   * Only the operation key is reusable. The UI must return the exact ID of
+   * its prompt, even if a replacement is open for the same operation.
    */
+  private static promptSequence = 0
+  private readonly activePromptIDs = new Map<string, string>()
   private readonly activeRequests: Map<
     string,
     {
-      request:
-        | PermissionRequest
-        | { originator: string; permissions: GroupedPermissions; displayOriginator?: string }
-        | {
-            originator: string
-            counterparty: PubKeyHex
-            permissions: CounterpartyPermissions
-            displayOriginator?: string
-            counterpartyLabel?: string
-          }
+      key: string
+      request: PromptRequest
       pending: Array<{
         resolve: (val: any) => void
         reject: (err: any) => void
@@ -1077,7 +1084,7 @@ export class WalletPermissionsManager implements WalletInterface {
   private readonly abortingReferences = new Set<string>()
   private readonly sessionPermissions = new Map<string, { request: PermissionRequest; expiresAt: number }>()
 
-  private readonly permissionCache: Map<string, { expiry: number; cachedAt: number }> = new Map()
+  private readonly permissionCache: Map<string, { expiry: number; cachedAt: number; source?: string }> = new Map()
   private readonly recentGrants: Map<string, number> = new Map()
 
   /** Originator binding for partial actions issued through this manager. */
@@ -1088,6 +1095,8 @@ export class WalletPermissionsManager implements WalletInterface {
   private readonly blockedActionReferences: Set<string> = new Set()
   /** Pending references whose action was created with `noSend`. */
   private readonly pendingNoSendReferences: Set<string> = new Set()
+  /** Snapshot of input limits, separate from the mutable arguments visible to modules. */
+  private readonly pendingSpendLimits = new Map<string, ReadonlyMap<string, number>>()
   /** P-modules that handled each pending action's createAction, in request order. */
   private readonly pendingActionModules: Map<string, PermissionsModule[]> = new Map()
   /** The createAction arguments those P-modules returned, for their signAction hooks. */
@@ -1620,6 +1629,10 @@ export class WalletPermissionsManager implements WalletInterface {
     // Preserve the legacy one-time authorization while a token write completes.
     if (!('type' in matching.request)) throw new Error('Expected an individual permission request.')
     const request = matching.request
+    if (request.type === 'spending' && params.expiry !== undefined && params.expiry !== 0) {
+      await this.grantPermissionWithOutcome(params)
+      return
+    }
     this.settleActiveGrant(params.requestID, matching, 'resolve', true)
     if (!this.isOneTime(request, params))
       await this.grantPersistentPermission(request, params.expiry || 0, params.amount)
@@ -1637,6 +1650,11 @@ export class WalletPermissionsManager implements WalletInterface {
     if (matching == null) throw new Error('Request ID not found.')
     if (this.applyingGrants.has(matching)) throw new Error('Permission decision is already in progress.')
     return matching
+  }
+
+  private validateSpendingExpiry(expiry: number | undefined): void {
+    if (expiry !== undefined && expiry !== 0)
+      throw new Error('A standing spending authorization does not support expiry.')
   }
 
   private validateGrantLifetime(params: IndividualGrant): void {
@@ -1662,9 +1680,11 @@ export class WalletPermissionsManager implements WalletInterface {
       const request = matching.request
       if (request.type === 'spending' && params.sessionDurationMs !== undefined)
         throw new Error('Spending requires an explicit spending grant.')
-      const expiry = params.expiry ?? 0
+      const once = this.isOneTime(request, params)
+      if (request.type === 'spending' && !once) this.validateSpendingExpiry(params.expiry)
+      const expiry = once ? 0 : (params.expiry ?? 0)
       const items = [{ request, expiry, amount: params.amount }]
-      const outcome = this.isOneTime(request, params)
+      const outcome = once
         ? this.grantOutcome('once', items)
         : await this.applyGrant(params, items, matching, () =>
             this.grantPersistentPermission(request, expiry, params.amount)
@@ -1699,7 +1719,7 @@ export class WalletPermissionsManager implements WalletInterface {
       for (const x of matching.pending) {
         x.reject(err)
       }
-      this.activeRequests.delete(requestID)
+      this.removePrompt(requestID)
     })
   }
 
@@ -1821,6 +1841,7 @@ export class WalletPermissionsManager implements WalletInterface {
     if (params.review && (params.sessionDurationMs !== undefined || params.unfundedSessionDurationMs !== undefined)) {
       throw new Error('A reviewed token grant cannot become a session grant.')
     }
+    if (params.granted.spendingAuthorization) this.validateSpendingExpiry(params.expiry)
     if (params.granted.spendingAuthorization && this.config.spendingAuthorizationMode === 'alwaysPrompt') {
       throw new Error('Standing spending authorizations are disabled.')
     }
@@ -1929,7 +1950,7 @@ export class WalletPermissionsManager implements WalletInterface {
     for (const p of matching.pending) {
       p.reject(err)
     }
-    this.activeRequests.delete(requestID)
+    this.removePrompt(requestID)
   }
 
   private settleActiveGrant(
@@ -1939,7 +1960,7 @@ export class WalletPermissionsManager implements WalletInterface {
     value: any
   ): void {
     for (const pending of matching.pending) pending[method](value)
-    if (this.activeRequests.get(requestID) === matching) this.activeRequests.delete(requestID)
+    if (this.activeRequests.get(requestID) === matching) this.removePrompt(requestID)
   }
 
   private async persistPermissionGrant(
@@ -1983,7 +2004,7 @@ export class WalletPermissionsManager implements WalletInterface {
       for (const p of matching.pending) {
         p.resolve(true)
       }
-      this.activeRequests.delete(requestID)
+      this.removePrompt(requestID)
     })
   }
 
@@ -2197,7 +2218,7 @@ export class WalletPermissionsManager implements WalletInterface {
     basket: string
     reason?: string
     seekPermission?: boolean
-    usageType: 'insertion' | 'removal' | 'listing'
+    usageType: BasketUsage
   }): Promise<boolean> {
     const { normalized: normalizedOriginator, lookupValues } = this.prepareOriginator(originator)
     originator = normalizedOriginator
@@ -2234,7 +2255,7 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   /** Returns false when the basket usageType does NOT need a permission check (config-gated). */
-  private isBasketUsageRequired(usageType: 'insertion' | 'removal' | 'listing'): boolean {
+  private isBasketUsageRequired(usageType: BasketUsage): boolean {
     if (usageType === 'insertion' && !this.config.seekBasketInsertionPermissions) return false
     if (usageType === 'removal' && !this.config.seekBasketRemovalPermissions) return false
     if (usageType === 'listing' && !this.config.seekBasketListingPermissions) return false
@@ -2330,7 +2351,7 @@ export class WalletPermissionsManager implements WalletInterface {
       })
     }
 
-    this.cachePermission(cacheKey, token.expiry)
+    this.cachePermission(cacheKey, token.expiry, `${token.txid}.${token.outputIndex}`)
     return true
   }
 
@@ -2750,7 +2771,8 @@ export class WalletPermissionsManager implements WalletInterface {
 
   private async filterAlreadyGrantedPermissions(
     originator: string,
-    groupPermissions: GroupedPermissions
+    groupPermissions: GroupedPermissions,
+    currentRequest?: PermissionRequest
   ): Promise<GroupedPermissions> {
     const permissionsToRequest: GroupedPermissions = {
       description: groupPermissions.description,
@@ -2801,7 +2823,8 @@ export class WalletPermissionsManager implements WalletInterface {
               (groupPermissions.basketAccess || []).map(async b => {
                 const hasAccess = await this.hasBasketAccess({
                   originator,
-                  basket: b.basket
+                  basket: b.basket,
+                  usageType: requestedBasketUsage(currentRequest)
                 })
                 return hasAccess ? null : b
               })
@@ -2990,21 +3013,12 @@ export class WalletPermissionsManager implements WalletInterface {
     permissionsToRequest: CounterpartyPermissions,
     displayOriginator?: string
   ): Promise<void> {
-    const existing = this.activeRequests.get(key)
+    const existing = this.activePrompt(key)
     if (existing == null) {
-      const counterpartyPromise = new Promise<boolean>((resolve, reject) => {
-        this.activeRequests.set(key, {
-          request: { originator, counterparty, permissions: permissionsToRequest, displayOriginator },
-          pending: [{ resolve, reject }]
-        })
-      })
-      await this.callEvent('onCounterpartyPermissionRequested', {
-        requestID: key,
-        originator,
-        counterparty,
-        permissions: permissionsToRequest
-      })
-      await counterpartyPromise
+      const request = { originator, counterparty, permissions: permissionsToRequest }
+      await this.openPrompt(key, { ...request, displayOriginator }, requestID =>
+        this.callEvent('onCounterpartyPermissionRequested', { ...request, requestID })
+      )
     } else {
       const existingRequest = existing.request as {
         originator: string
@@ -3148,7 +3162,8 @@ export class WalletPermissionsManager implements WalletInterface {
       case 'basket':
         return await this.hasBasketAccess({
           originator: request.originator,
-          basket: request.basket!
+          basket: request.basket!,
+          usageType: requestedBasketUsage(request)
         })
       case 'certificate':
         return await this.hasCertificateAccess({
@@ -3228,7 +3243,11 @@ export class WalletPermissionsManager implements WalletInterface {
       return null
     }
 
-    const permissionsToRequest = await this.filterAlreadyGrantedPermissions(originator, groupPermissions)
+    const permissionsToRequest = await this.filterAlreadyGrantedPermissions(
+      originator,
+      groupPermissions,
+      currentRequest
+    )
     if (!this.hasAnyPermissionsToRequest(permissionsToRequest)) {
       return null
     }
@@ -3252,20 +3271,12 @@ export class WalletPermissionsManager implements WalletInterface {
     permissionsToRequest: GroupedPermissions,
     displayOriginator?: string
   ): Promise<void> {
-    const existing = this.activeRequests.get(key)
+    const existing = this.activePrompt(key)
     if (existing == null) {
-      const permPromise = new Promise<boolean>((resolve, reject) => {
-        this.activeRequests.set(key, {
-          request: { originator, permissions: permissionsToRequest, displayOriginator },
-          pending: [{ resolve, reject }]
-        })
-      })
-      await this.callEvent('onGroupedPermissionRequested', {
-        requestID: key,
-        originator,
-        permissions: permissionsToRequest
-      })
-      await permPromise
+      const request = { originator, permissions: permissionsToRequest }
+      await this.openPrompt(key, { ...request, displayOriginator }, requestID =>
+        this.callEvent('onGroupedPermissionRequested', { ...request, requestID })
+      )
     } else {
       const existingRequest = existing.request as {
         originator: string
@@ -3376,14 +3387,14 @@ export class WalletPermissionsManager implements WalletInterface {
 
   /** Returns true when an active-request queue already has pending waiters for this key. */
   private isPiggybacking(key: string): boolean {
-    const q = this.activeRequests.get(key)
+    const q = this.activePrompt(key)
     return q != null && q.pending.length > 0
   }
 
   /** Appends to an existing request queue and waits for resolution. */
   private piggybackOnExistingQueue(key: string): Promise<boolean> {
     return awaitFromSync(() => {
-      const q = this.activeRequests.get(key)!
+      const q = this.activePrompt(key)!
       return new Promise<boolean>((resolve, reject) => {
         q.pending.push({ resolve, reject })
       })
@@ -3414,43 +3425,58 @@ export class WalletPermissionsManager implements WalletInterface {
     return null
   }
 
-  /** Creates a new active-request queue entry, fires the event, and returns the promise. */
-  private async enqueueAndFireEvent(preparedRequest: PermissionRequest, key: string): Promise<boolean> {
-    const requestPromise = new Promise<boolean>((resolve, reject) => {
-      this.activeRequests.set(key, { request: preparedRequest, pending: [{ resolve, reject }] })
+  private activePrompt(key: string) {
+    const requestID = this.activePromptIDs.get(key)
+    return requestID === undefined ? undefined : this.activeRequests.get(requestID)
+  }
+
+  private removePrompt(requestID: string): void {
+    const prompt = this.activeRequests.get(requestID)
+    if (prompt) this.activePromptIDs.delete(prompt.key)
+    this.activeRequests.delete(requestID)
+  }
+
+  /** Observe the decision immediately, even when a host awaits a long-lived dialog. */
+  private openPrompt(
+    key: string,
+    request: PromptRequest,
+    dispatch: (requestID: string) => Promise<void>
+  ): Promise<boolean> {
+    WalletPermissionsManager.promptSequence += 1
+    const requestID = `${key}:prompt:${WalletPermissionsManager.promptSequence}`
+    const decision = new Promise<boolean>((resolve, reject) => {
+      this.activePromptIDs.set(key, requestID)
+      this.activeRequests.set(requestID, { key, request, pending: [{ resolve, reject }] })
     })
+    void dispatch(requestID).catch(error => {
+      const prompt = this.activeRequests.get(requestID)
+      if (prompt) this.settleActiveGrant(requestID, prompt, 'reject', error)
+    })
+    return decision
+  }
 
-    try {
-      await this.firePermissionRequestEvent(preparedRequest, key)
-    } catch (e) {
-      const matching = this.activeRequests.get(key)
-      if (matching != null) {
-        for (const p of matching.pending) p.reject(e)
-        this.activeRequests.delete(key)
-      }
-    }
-
-    return await requestPromise
+  private enqueueAndFireEvent(request: PermissionRequest, key: string): Promise<boolean> {
+    return this.openPrompt(key, request, requestID => this.firePermissionRequestEvent(request, requestID))
   }
 
   /** Fires the appropriate onXXXRequested event based on the request type. */
-  private async firePermissionRequestEvent(request: PermissionRequest, key: string): Promise<void> {
+  private async firePermissionRequestEvent(request: PermissionRequest, requestID: string): Promise<void> {
     switch (request.type) {
       case 'protocol':
         await this.callPermissionEvent(request, 'onProtocolPermissionRequested', {
           ...request,
           counterparty: request.protocolID?.[0] === 1 ? undefined : request.counterparty,
-          requestID: key
+          requestID
         })
         break
       case 'basket':
-        await this.callPermissionEvent(request, 'onBasketAccessRequested', { ...request, requestID: key })
+        await this.callPermissionEvent(request, 'onBasketAccessRequested', { ...request, requestID })
         break
       case 'certificate':
-        await this.callPermissionEvent(request, 'onCertificateAccessRequested', { ...request, requestID: key })
+        await this.callPermissionEvent(request, 'onCertificateAccessRequested', { ...request, requestID })
         break
       case 'spending':
-        await this.callPermissionEvent(request, 'onSpendingAuthorizationRequested', { ...request, requestID: key })
+        await this.callPermissionEvent(request, 'onSpendingAuthorizationRequested', { ...request, requestID })
         break
     }
   }
@@ -4826,13 +4852,17 @@ export class WalletPermissionsManager implements WalletInterface {
   /**
    * Returns `true` if the originator already holds a valid unexpired basket permission for `basket`.
    */
-  public async hasBasketAccess(params: { originator: string; basket: string }): Promise<boolean> {
+  public async hasBasketAccess(params: {
+    originator: string
+    basket: string
+    usageType?: BasketUsage
+  }): Promise<boolean> {
     try {
       await this.ensureBasketAccess({
         originator: params.originator,
         basket: params.basket,
         seekPermission: false,
-        usageType: 'insertion'
+        usageType: params.usageType ?? 'insertion'
       })
       return true
     } catch {
@@ -5031,20 +5061,76 @@ export class WalletPermissionsManager implements WalletInterface {
       this.clearTokenSessions(selected)
       return selected
     }
-    this.clearTokenSessions(oldTokens)
     return await this.revokePermissionTokensBestEffort(oldTokens)
   }
 
-  private tokenCategory(token: PermissionToken): PermissionRequest['type'] {
-    if (token.basketName !== undefined) return 'basket'
-    if (token.certType !== undefined) return 'certificate'
-    if (token.authorizedAmount !== undefined) return 'spending'
-    return 'protocol'
+  /** Revoke only the authority represented by this token. An app-wide reset is explicit. */
+  private tokenScope(token: PermissionToken): PermissionRequest | undefined {
+    const originator = this.normalizeOriginator(token.originator)
+    const privileged = token.privileged ?? false
+    if (token.basketName !== undefined) return { type: 'basket', originator, basket: token.basketName }
+    if (token.certType !== undefined && token.verifier !== undefined && token.certFields !== undefined) {
+      return {
+        type: 'certificate',
+        originator,
+        privileged,
+        certificate: { verifier: token.verifier, certType: token.certType, fields: token.certFields }
+      }
+    }
+    if (token.protocol !== undefined && token.securityLevel !== undefined) {
+      return {
+        type: 'protocol',
+        originator,
+        privileged,
+        protocolID: [token.securityLevel, token.protocol],
+        counterparty: token.securityLevel === 1 ? '' : token.counterparty
+      }
+    }
+    // DSAP has neither cached nor session grants. A new payment is an independent decision.
+    return undefined
+  }
+
+  private matchesTokenPrompt(request: PromptRequest, scope: PermissionRequest, key: string): boolean {
+    if (request.originator !== scope.originator) return false
+    if ('type' in request) return this.buildRequestKey(request) === key
+    if ('counterparty' in request) {
+      return (
+        scope.type === 'protocol' &&
+        !scope.privileged &&
+        request.counterparty === scope.counterparty &&
+        this.isProtocolInCounterpartyPermissions(scope.protocolID!, request.permissions)
+      )
+    }
+    return this.isRequestIncludedInGroupPermissions(scope, request.permissions)
+  }
+
+  private clearTokenScope(scope: PermissionRequest): void {
+    const key = this.buildRequestKey(scope)
+    this.permissionCache.delete(key)
+    this.recentGrants.delete(key)
+    if (scope.type === 'protocol') this.pactEstablishedCache.delete(`${scope.originator}:${scope.counterparty}`)
+    for (const [id, grant] of this.sessionPermissions) {
+      if (this.buildRequestKey(grant.request) === key) this.sessionPermissions.delete(id)
+    }
+    for (const [id, active] of this.activeRequests) {
+      if (this.matchesTokenPrompt(active.request, scope, key)) this.endPrompt(id)
+    }
   }
 
   private clearTokenSessions(tokens: PermissionToken[]): void {
     for (const token of tokens) {
-      this.revokeSessionPermissions(token.originator, [this.tokenCategory(token)])
+      const scope = this.tokenScope(token)
+      if (scope) this.clearTokenScope(scope)
+    }
+    // A certificate token can satisfy several cached subsets of its fields.
+    const sources = new Set(tokens.map(token => `${token.txid}.${token.outputIndex}`))
+    for (const [id, entry] of this.permissionCache) {
+      if (entry.source && sources.has(entry.source)) this.permissionCache.delete(id)
+    }
+    for (const [id, { request }] of this.activeRequests) {
+      if (!('type' in request)) continue
+      const previous = request.previousToken
+      if (previous && sources.has(`${previous.txid}.${previous.outputIndex}`)) this.endPrompt(id)
     }
   }
 
@@ -5125,6 +5211,7 @@ export class WalletPermissionsManager implements WalletInterface {
         mapAwaitFromSync(
           () => this.revokePermissionTokensChunk(chunk),
           () => {
+            this.clearTokenSessions(chunk)
             return chunk
           }
         )
@@ -5168,7 +5255,6 @@ export class WalletPermissionsManager implements WalletInterface {
    * The manager builds a BRC-100 transaction that consumes the token, effectively invalidating it.
    */
   public async revokePermission(oldToken: PermissionToken): Promise<void> {
-    this.clearTokenSessions([oldToken])
     const oldOutpoint = `${oldToken.txid}.${oldToken.outputIndex}`
     await this.completePermissionTokenAction(
       {
@@ -5187,6 +5273,7 @@ export class WalletPermissionsManager implements WalletInterface {
       },
       [oldToken]
     )
+    this.clearTokenSessions([oldToken])
   }
 
   /* ---------------------------------------------------------------------
@@ -5775,7 +5862,23 @@ export class WalletPermissionsManager implements WalletInterface {
 
   private beginSubmission(reference: string, args: SignActionArgs): void {
     if (args.reference !== reference) throw new WERR_UNAUTHORIZED('The action reference changed before signing.')
+    this.validateSigningInputs(reference, args.spends)
     this.submittingReferences.add(reference)
+  }
+
+  /** Mirror the signer's checks while the original unsigned action can still be aborted. */
+  private validateSigningInputs(reference: string, spends: SignActionArgs['spends']): void {
+    const { authorized } = this.authorizedSpendSequences(reference, spends)
+    const limits = this.pendingSpendLimits.get(reference)
+    for (const [index, spend] of Object.entries(spends)) {
+      // A wallet can reorder inputs. Only the exact requested outpoint carries the declared limit.
+      const input = authorized.inputs[Number(index)]
+      const limit = limits?.get(this.inputOutpointForBinding(input))
+      if (limit === undefined || !Number.isSafeInteger(limit)) {
+        throw new Error('Spend requires a caller input with a declared unlockingScriptLength.')
+      }
+      if (spend.unlockingScript.length / 2 > limit) throw new Error('Spend exceeds the declared unlockingScriptLength.')
+    }
   }
 
   /** Only the owner of an unsigned reference can release it. Never reinterpret a lost reply as a cancellation. */
@@ -5783,6 +5886,7 @@ export class WalletPermissionsManager implements WalletInterface {
     this.blockedActionReferences.add(reference)
     if (this.submittingReferences.has(reference)) {
       this.pendingActionTemplates.delete(reference)
+      this.pendingSpendLimits.delete(reference)
       this.pendingActionModules.delete(reference)
       this.pendingActionCreateArgs.delete(reference)
       return
@@ -5824,6 +5928,13 @@ export class WalletPermissionsManager implements WalletInterface {
     }
     this.pendingActionOriginators.set(reference, originator ?? '')
     if (noSend) this.pendingNoSendReferences.add(reference)
+    const limits = new Map<string, number>()
+    for (const input of createArgs.inputs ?? []) {
+      if (!input.unlockingScript && input.unlockingScriptLength !== undefined) {
+        limits.set(input.outpoint.toLowerCase(), input.unlockingScriptLength)
+      }
+    }
+    if (limits.size) this.pendingSpendLimits.set(reference, limits)
     if (pModules.length > 0) {
       this.pendingActionModules.set(reference, pModules)
       this.pendingActionCreateArgs.set(reference, createArgs)
@@ -5834,6 +5945,7 @@ export class WalletPermissionsManager implements WalletInterface {
     this.submittingReferences.delete(reference)
     this.pendingActionOriginators.delete(reference)
     this.pendingActionTemplates.delete(reference)
+    this.pendingSpendLimits.delete(reference)
     this.blockedActionReferences.delete(reference)
     this.pendingNoSendReferences.delete(reference)
     this.pendingActionModules.delete(reference)
@@ -5956,9 +6068,10 @@ export class WalletPermissionsManager implements WalletInterface {
         action,
         originator
       )
-      // Refuse what the binding would refuse before the wallet can sign and send it.
-      this.authorizedSpendSequences(reference, signArgs.spends)
-      await beforeSubmit?.()
+      if (beforeSubmit) {
+        this.validateSigningInputs(reference, signArgs.spends)
+        await beforeSubmit()
+      }
       this.beginSubmission(reference, signArgs)
       result = await this.underlying.signAction(signArgs, originator)
       this.assertAuthorizedSignResult(reference, signArgs.spends, result)
@@ -6652,30 +6765,7 @@ export class WalletPermissionsManager implements WalletInterface {
 
           // 3. If any permissions are left to request, start the flow
           if (this.hasAnyPermissionsToRequest(permissionsToRequest)) {
-            const key = `group:${normalized}`
-            if (this.activeRequests.has(key)) {
-              // Another call is already waiting, piggyback on it
-              await new Promise<boolean>((resolve, reject) => {
-                this.activeRequests.get(key)!.pending.push({ resolve, reject })
-              })
-            } else {
-              // This is the first call, create a new request
-              const promise = new Promise<boolean>((resolve, reject) => {
-                this.activeRequests.set(key, {
-                  request: { originator: normalized, permissions: permissionsToRequest },
-                  pending: [{ resolve, reject }]
-                })
-              })
-
-              // Fire the event outside the executor to avoid async executor (S6544)
-              await this.callEvent('onGroupedPermissionRequested', {
-                requestID: key,
-                originator: normalized,
-                permissions: permissionsToRequest
-              })
-
-              await promise
-            }
+            await this.joinOrCreateGroupedRequest(`group:${normalized}`, normalized, permissionsToRequest)
           }
         }
       })
@@ -6994,15 +7084,20 @@ export class WalletPermissionsManager implements WalletInterface {
     for (const [key, active] of this.activeRequests) {
       if (origin !== undefined && active.request.originator !== origin) continue
       if (types !== undefined && !this.matchesRevokedActiveType(active.request, types)) continue
-      const error = Object.assign(new Error('Permission session ended.'), { code: 'ERR_PERMISSION_DENIED' })
-      for (const pending of active.pending) pending.reject(error)
-      this.activeRequests.delete(key)
+      this.endPrompt(key)
     }
   }
 
+  private endPrompt(requestID: string): void {
+    const active = this.activeRequests.get(requestID)
+    if (!active) return
+    const error = Object.assign(new Error('Permission session ended.'), { code: 'ERR_PERMISSION_DENIED' })
+    this.settleActiveGrant(requestID, active, 'reject', error)
+  }
+
   /** Caches the fact that the permission for `key` is valid until `expiry`. */
-  private cachePermission(key: string, expiry: number): void {
-    this.permissionCache.set(key, { expiry, cachedAt: Date.now() })
+  private cachePermission(key: string, expiry: number, source?: string): void {
+    this.permissionCache.set(key, { expiry, cachedAt: Date.now(), source })
   }
 
   /** Records that a non-spending permission was just granted so we can skip re-prompting briefly. */

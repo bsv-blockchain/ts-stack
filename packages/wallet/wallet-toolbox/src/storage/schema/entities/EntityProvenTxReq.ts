@@ -495,6 +495,11 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
     )
   }
 
+  /** A retry may be held indefinitely while its original is still mineable. */
+  get awaitingRebroadcast(): boolean {
+    return this.status === 'unsent' && (this.submissionAttempted || this.wasBroadcast || this.rebroadcastAttempts > 0)
+  }
+
   /** A configured retry ceiling stops transport while proof monitoring continues. */
   holdUnconfirmedSubmission(maxRebroadcastAttempts: number): boolean {
     return (
@@ -517,7 +522,7 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
     action: 'invalid' | 'rebroadcast' | 'hold'
     rebroadcastAttempts: number
   } {
-    if (this.holdUnconfirmedSubmission(maxRebroadcastAttempts))
+    if (this.awaitingRebroadcast || this.holdUnconfirmedSubmission(maxRebroadcastAttempts))
       return { action: 'hold', rebroadcastAttempts: this.rebroadcastAttempts }
     this.notified = false
 

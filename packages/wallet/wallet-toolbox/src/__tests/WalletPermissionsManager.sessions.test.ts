@@ -22,6 +22,188 @@ function setup() {
 }
 
 describe('bounded wallet session permissions', () => {
+  it.each(['listing', 'removal'] as const)(
+    'keeps %s distinct from insertion across a partial group choice',
+    async usageType => {
+      const { manager } = setup()
+      jest.spyOn(manager as any, 'findBasketToken').mockResolvedValue(undefined)
+      const basket = { originator: protocol.originator, basket: 'cards' }
+      manager.bindCallback('onBasketAccessRequested', async ({ requestID }) => {
+        await manager.grantPermission({ requestID, sessionDurationMs: 60_000 })
+      })
+      await manager.ensureBasketAccess({ ...basket, usageType: 'insertion' })
+      const basketAccess = [
+        { basket: 'cards', description: 'Cards' },
+        { basket: 'scores', description: 'Scores' }
+      ]
+      jest.spyOn(manager as any, 'fetchManifestGroupPermissions').mockResolvedValue({ basketAccess })
+      let offered: unknown
+      manager.bindCallback('onGroupedPermissionRequested', async request => {
+        offered = request.permissions.basketAccess
+        await manager.grantGroupedPermission({
+          requestID: request.requestID,
+          granted: { basketAccess: [basketAccess[1]] },
+          sessionDurationMs: 60_000
+        })
+      })
+      await expect(manager.ensureBasketAccess({ ...basket, usageType })).rejects.toMatchObject({
+        code: 'ERR_PERMISSION_DENIED'
+      })
+      expect(offered).toEqual(basketAccess)
+      await expect(manager.hasBasketAccess({ ...basket, usageType })).resolves.toBe(false)
+      await expect(manager.hasBasketAccess(basket)).resolves.toBe(true)
+      await expect(manager.hasBasketAccess({ ...basket, basket: 'scores', usageType })).resolves.toBe(true)
+    }
+  )
+
+  it.each([false, true])(
+    'rejects stale decisions and settles revocation with the dialog still open (group %s)',
+    async group => {
+      const { manager } = setup()
+      const declared = {
+        protocolPermissions: [{ protocolID: protocol.protocolID, counterparty: 'anyone', description: 'Sign' }]
+      }
+      if (group) jest.spyOn(manager as any, 'fetchManifestGroupPermissions').mockResolvedValue(declared)
+      const ids: string[] = []
+      let close!: () => void
+      const dialog = new Promise<void>(resolve => {
+        close = resolve
+      })
+      const open = async ({ requestID }: { requestID: string }) => {
+        ids.push(requestID)
+        await dialog
+      }
+      manager.bindCallback(group ? 'onGroupedPermissionRequested' : 'onProtocolPermissionRequested', open)
+      const first = expect(manager.ensureProtocolPermission(protocol)).rejects.toMatchObject({
+        code: 'ERR_PERMISSION_DENIED'
+      })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(ids).toHaveLength(1)
+      manager.revokeSessionPermissions(protocol.originator)
+      await first
+      const second = manager.ensureProtocolPermission(protocol)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(ids).toHaveLength(2)
+      expect(ids[0]).not.toBe(ids[1])
+      const grant = (requestID: string) =>
+        group
+          ? manager.grantGroupedPermission({ requestID, granted: declared, sessionDurationMs: 60_000 })
+          : manager.grantPermission({ requestID, sessionDurationMs: 60_000 })
+      await expect(grant(ids[0])).rejects.toThrow(/not found/)
+      await expect(group ? manager.denyGroupedPermission(ids[0]) : manager.denyPermission(ids[0])).rejects.toThrow(
+        /not found/
+      )
+      expect(manager.listSessionPermissions()).toEqual([])
+      await grant(ids[1])
+      await expect(second).resolves.toBe(true)
+      close()
+    }
+  )
+
+  it.each(['single', 'bulk'])(
+    'keeps unrelated access and pending requests after a failed and successful %s revoke',
+    async route => {
+      const { manager } = setup()
+      jest.spyOn(manager as any, 'findBasketToken').mockResolvedValue(undefined)
+      const basket = { originator: protocol.originator, usageType: 'listing' as const }
+      let pendingID = ''
+      manager.bindCallback('onBasketAccessRequested', async request => {
+        if (request.basket === 'pending') pendingID = request.requestID
+        else await manager.grantPermission({ requestID: request.requestID, sessionDurationMs: 60_000 })
+      })
+      for (const name of ['cards', 'scores']) await manager.ensureBasketAccess({ ...basket, basket: name })
+      const pending = manager.ensureBasketAccess({ ...basket, basket: 'pending' })
+      await new Promise(resolve => setImmediate(resolve))
+      const token = {
+        originator: protocol.originator,
+        basketName: 'cards',
+        txid: 'aa'.repeat(32),
+        outputIndex: 0,
+        outputScript: '51',
+        satoshis: 1,
+        tx: [],
+        expiry: 0
+      }
+      const write = jest.spyOn(
+        manager as any,
+        route === 'single' ? 'completePermissionTokenAction' : 'revokePermissionTokensChunk'
+      )
+      write.mockRejectedValueOnce(new Error('write failed')).mockResolvedValueOnce(undefined)
+      if (route === 'single') await expect(manager.revokePermission(token)).rejects.toThrow('write failed')
+      else await expect(manager.revokePermissions([token])).resolves.toEqual([])
+      expect(manager.listSessionPermissions()).toHaveLength(2)
+      if (route === 'single') await manager.revokePermission(token)
+      else await expect(manager.revokePermissions([token])).resolves.toEqual([token])
+      expect(manager.listSessionPermissions().map(g => g.request.basket)).toEqual(['scores'])
+      await manager.grantPermission({ requestID: pendingID, ephemeral: true })
+      await expect(pending).resolves.toBe(true)
+    }
+  )
+
+  it('evicts cached certificate subsets by their source token and preserves independent disclosures', async () => {
+    const { manager } = setup()
+    const cert = {
+      originator: protocol.originator,
+      privileged: false,
+      certType: 'membership',
+      verifier: 'verifier',
+      fields: ['name'],
+      usageType: 'disclosure' as const
+    }
+    const source = {
+      originator: cert.originator,
+      certType: cert.certType,
+      verifier: cert.verifier,
+      certFields: ['name', 'role'],
+      txid: 'aa'.repeat(32),
+      outputIndex: 0,
+      outputScript: '51',
+      satoshis: 1,
+      tx: [],
+      expiry: 0
+    }
+    const lookup = jest
+      .spyOn(manager as any, 'findCertificateToken')
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce({ ...source, outputIndex: 1, certType: 'other' })
+      .mockResolvedValue(undefined)
+    jest.spyOn(manager as any, 'completePermissionTokenAction').mockResolvedValue(undefined)
+    const other = { ...cert, certType: 'other' }
+    await manager.ensureCertificateAccess(cert)
+    await manager.ensureCertificateAccess(other)
+    await manager.revokePermission(source)
+    await expect(manager.hasCertificateAccess(other)).resolves.toBe(true)
+    expect(lookup).toHaveBeenCalledTimes(2)
+    await expect(manager.hasCertificateAccess(cert)).resolves.toBe(false)
+  })
+
+  it('revokes a level-one token across its usages while leaving another protocol available', async () => {
+    const { manager } = setup()
+    jest.spyOn(manager as any, 'completePermissionTokenAction').mockResolvedValue(undefined)
+    manager.bindCallback('onProtocolPermissionRequested', async request => {
+      await manager.grantPermission({ requestID: request.requestID, sessionDurationMs: 60_000 })
+    })
+    const levelOne = { ...protocol, protocolID: [1, 'profile'] as [1, string] }
+    await manager.ensureProtocolPermission(levelOne)
+    await manager.ensureProtocolPermission({ ...levelOne, usageType: 'encrypting' })
+    await manager.ensureProtocolPermission(protocol)
+    await manager.revokePermission({
+      originator: protocol.originator,
+      securityLevel: 1,
+      protocol: 'profile',
+      counterparty: 'self',
+      txid: 'aa'.repeat(32),
+      outputIndex: 0,
+      outputScript: '51',
+      satoshis: 1,
+      tx: [],
+      expiry: 0
+    })
+    await expect(manager.ensureProtocolPermission({ ...levelOne, seekPermission: false })).rejects.toThrow()
+    await expect(manager.ensureProtocolPermission({ ...protocol, seekPermission: false })).resolves.toBe(true)
+    expect(manager.listSessionPermissions()).toHaveLength(1)
+  })
+
   it('allows a whole feature without token creation, isolates origins and counterparties, and revokes immediately', async () => {
     const { manager, underlying } = setup()
     manager.bindCallback('onProtocolPermissionRequested', async request => {

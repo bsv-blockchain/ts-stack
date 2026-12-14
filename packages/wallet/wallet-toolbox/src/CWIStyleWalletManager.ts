@@ -637,6 +637,8 @@ export interface UMPTokenLookupOptions {
 export interface UMPContinuityOptions {
   /** Retry one incomplete or unavailable read without repeating authentication or submission. */
   retryTransientLookup?: boolean
+  /** Supply this for mined renewals when the overlay prunes parents from BEEF.
+   * Missing or unverifiable ancestry cannot advance a device checkpoint. */
   readPredecessor?: (txid: string) => Promise<number[] | undefined>
   /** Require a current authenticated revision immediately before a renewal is signed. */
   checkBeforeUpdate?: boolean
@@ -676,6 +678,43 @@ export class UMPTokenLookupError extends Error {
     super('Unable to determine whether the wallet account already exists. Retry or use account recovery.', options)
     this.name = 'UMPTokenLookupError'
   }
+}
+
+function emptyLookupStats(correlationId?: string): UMPTokenLookupDiagnostics {
+  return {
+    hostCount: 0,
+    completedHosts: 0,
+    successfulHosts: 0,
+    emptyHosts: 0,
+    failedHosts: 0,
+    rejectedHosts: 0,
+    freeformHosts: 0,
+    outputCount: 0,
+    ...(correlationId !== undefined ? { correlationId } : {})
+  }
+}
+
+// A rotation can leave one index serving the previous token. Each result must
+// independently meet the same continuity requirement, including a lone hit.
+async function readUMPRevision(
+  interactor: UMPTokenInteractor,
+  token: UMPToken,
+  pin: OutpointString | undefined
+): Promise<UMPToken | undefined> {
+  const options: [UMPTokenLookupOptions?] = pin ? [{ pinnedOutpoint: pin, requirePinnedLineage: true }] : []
+  const [presentation, recovery] = await Promise.all([
+    token.presentationHash?.length
+      ? interactor.findByPresentationKeyHash(token.presentationHash, ...options)
+      : undefined,
+    token.recoveryHash?.length ? interactor.findByRecoveryKeyHash(token.recoveryHash, ...options) : undefined
+  ])
+  if ([presentation, recovery].some(value => value != null && !value.currentOutpoint))
+    throw new UMPTokenLookupError('lookup-incomplete', emptyLookupStats())
+  if (!presentation || presentation.currentOutpoint === pin) return recovery ?? presentation
+  if (!recovery || recovery.currentOutpoint === pin || recovery.currentOutpoint === presentation.currentOutpoint)
+    return presentation
+  // Distinct descendants cannot be ordered just by which index replied first.
+  throw new UMPTokenLookupError('token-ambiguous', { ...emptyLookupStats(), outputCount: 2 })
 }
 
 /**
@@ -802,7 +841,7 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
         correlationId
       })
     } catch (error) {
-      const diagnostics = this.emptyStats(correlationId)
+      const diagnostics = emptyLookupStats(correlationId)
       this.lookupFailed(lookupKind, 'lookup-unavailable', diagnostics, startedAt, error)
       throw new UMPTokenLookupError('lookup-unavailable', diagnostics, { cause: error })
     }
@@ -1292,20 +1331,6 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     }
   }
 
-  private emptyStats(correlationId?: string): UMPTokenLookupDiagnostics {
-    return {
-      hostCount: 0,
-      completedHosts: 0,
-      successfulHosts: 0,
-      emptyHosts: 0,
-      failedHosts: 0,
-      rejectedHosts: 0,
-      freeformHosts: 0,
-      outputCount: 0,
-      ...(correlationId !== undefined ? { correlationId } : {})
-    }
-  }
-
   private diagnosticsFor(resolution: LookupResolution): UMPTokenLookupDiagnostics {
     const progress = resolution.progress
     return {
@@ -1598,10 +1623,7 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
   }
 
   private async checkRenewal(previous: UMPToken): Promise<void> {
-    const options = { pinnedOutpoint: previous.currentOutpoint, requirePinnedLineage: true }
-    const latest =
-      (await this.findByPresentationKeyHash(previous.presentationHash, options)) ??
-      (await this.findByRecoveryKeyHash(previous.recoveryHash, options))
+    const latest = await readUMPRevision(this, previous, previous.currentOutpoint)
     if (!latest?.currentOutpoint || latest.currentOutpoint !== previous.currentOutpoint)
       throw new Error('Refresh the wallet before making another account update.')
   }
@@ -1844,7 +1866,7 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
     const match = /^([0-9a-f]{64})\.(0|[1-9]\d*)$/i.exec(outpoint)
     const requestedOutputIndex = match == null ? Number.NaN : Number(match[2])
     if (match == null || !Number.isSafeInteger(requestedOutputIndex) || requestedOutputIndex > 0xffffffff) {
-      const diagnostics = this.emptyStats(correlationId)
+      const diagnostics = emptyLookupStats(correlationId)
       this.lookupFailed('outpoint', 'token-malformed', diagnostics, startedAt)
       throw new UMPTokenLookupError('token-malformed', diagnostics)
     }
@@ -1865,7 +1887,7 @@ export class OverlayUMPTokenInteractor implements UMPTokenInteractor {
         }
       )
     } catch (error) {
-      const diagnostics = this.emptyStats(correlationId)
+      const diagnostics = emptyLookupStats(correlationId)
       this.lookupFailed('outpoint', 'lookup-unavailable', diagnostics, startedAt, error)
       throw new UMPTokenLookupError('lookup-unavailable', diagnostics, { cause: error })
     }
@@ -2149,10 +2171,7 @@ export class CWIStyleWalletManager implements WalletInterface {
     token: UMPToken,
     previousToken: UMPToken
   ): Promise<string> {
-    const options = { pinnedOutpoint: previousToken.currentOutpoint, requirePinnedLineage: true }
-    const refreshed =
-      (await this.UMPTokenInteractor.findByPresentationKeyHash(token.presentationHash, options)) ??
-      (await this.UMPTokenInteractor.findByRecoveryKeyHash(token.recoveryHash, options))
+    const refreshed = await readUMPRevision(this.UMPTokenInteractor, token, previousToken.currentOutpoint)
     const sameFields = (candidate: UMPToken) =>
       toHex(this.serializeUMPToken({ ...candidate, currentOutpoint: '' }, true)) === toHex(pending.proposedToken)
     if (refreshed != null && sameFields(refreshed) && refreshed.currentOutpoint != null) {
@@ -2838,14 +2857,12 @@ export class CWIStyleWalletManager implements WalletInterface {
       if (!this.authenticated || !current?.currentOutpoint || !this.rootPrimaryKey)
         throw new Error('Wallet not authenticated or missing UMP token.')
       const generation = this.stateGeneration
-      const options = { pinnedOutpoint: current.currentOutpoint, requirePinnedLineage: true }
-      const next =
-        (await this.UMPTokenInteractor.findByPresentationKeyHash(current.presentationHash, options)) ??
-        (await this.UMPTokenInteractor.findByRecoveryKeyHash(current.recoveryHash, options))
+      const pin = current.currentOutpoint
+      const next = await readUMPRevision(this.UMPTokenInteractor, current, pin)
       if (generation !== this.stateGeneration || current !== this.currentUMPToken)
         throw new Error('Wallet session changed during revision lookup.')
       if (!next) return 'not-found'
-      if (next.currentOutpoint === options.pinnedOutpoint) return 'current'
+      if (next.currentOutpoint === pin) return 'current'
       return 'stale'
     })
   }
@@ -2859,22 +2876,7 @@ export class CWIStyleWalletManager implements WalletInterface {
       this.umpSyncStatus = 'unknown'
       const generation = this.stateGeneration
       const currentToken = this.currentUMPToken
-      const lookupOptions: [UMPTokenLookupOptions?] =
-        this.statePersistence == null
-          ? []
-          : [{ pinnedOutpoint: currentToken.currentOutpoint, requirePinnedLineage: true }]
-      let refreshed: UMPToken | undefined
-
-      if (currentToken.presentationHash && currentToken.presentationHash.length > 0) {
-        refreshed = await this.UMPTokenInteractor.findByPresentationKeyHash(
-          currentToken.presentationHash,
-          ...lookupOptions
-        )
-      }
-
-      if (refreshed == null && currentToken.recoveryHash && currentToken.recoveryHash.length > 0) {
-        refreshed = await this.UMPTokenInteractor.findByRecoveryKeyHash(currentToken.recoveryHash, ...lookupOptions)
-      }
+      const refreshed = await readUMPRevision(this.UMPTokenInteractor, currentToken, currentToken.currentOutpoint)
 
       this.assertTransitionCurrent()
       if (refreshed == null) {

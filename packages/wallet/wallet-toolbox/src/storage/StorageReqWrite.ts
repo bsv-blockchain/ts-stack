@@ -213,27 +213,49 @@ export class StorageReqWrite {
       return
     }
 
-    // Commit the entire immediate sendWith group in one sender transaction.
-    // If any reservation fails, a future monitor must never see just a prefix.
+    await this.writeActorGroup(reqs, (req, current) => this.markSubmission(req, current))
+  }
+
+  /** No member of a delayed sendWith can become monitor-visible until
+   * every request and its sender transaction have committed together. */
+  async enqueueGroup(reqs: EntityProvenTxReq[], batch?: string): Promise<void> {
+    this.assertRequests(reqs)
+    await this.writeActorGroup(reqs, (req, current) => {
+      this.assertUnchanged(req, current)
+      current.status = 'unsent'
+      if (batch != null) current.batch = batch
+    })
+  }
+
+  private async markSenderRows(userId: number, txid: string, trx: TrxToken): Promise<void> {
+    const ids = this.transactions.get(txid)?.get(userId)
+    if (!ids?.length) throw new WERR_UNAUTHORIZED('Missing sender transaction')
+    for (const transactionId of ids) {
+      const row = verifyOne(
+        await this.storage.findTransactions({ partial: { transactionId, userId, txid }, noRawTx: true, trx })
+      )
+      if (row.status === 'failed') throw new WERR_INVALID_OPERATION('Cannot submit a failed transaction')
+      if (row.isOutgoing && (row.status === 'unprocessed' || row.status === 'nosend')) {
+        const changed = await this.storage.updateTransaction(transactionId, { status: 'sending' }, trx)
+        if (changed !== 1) throw new WERR_INVALID_OPERATION('Sender transaction changed before submission')
+      }
+    }
+  }
+
+  private async writeActorGroup(
+    reqs: EntityProvenTxReq[],
+    prepare: (req: EntityProvenTxReq, current: EntityProvenTxReq) => void
+  ): Promise<void> {
+    const actor = this.actor
+    if (!actor) throw new WERR_UNAUTHORIZED('An authenticated wallet is required for this group')
     const committed = await this.admit(
       async () =>
         await actor.write.transaction(async trx => {
           const rows: EntityProvenTxReq[] = []
           for (const req of reqs) {
             const current = await EntityProvenTxReq.fromStorageId(this.storage, req.id, trx)
-            this.markSubmission(req, current)
-            for (const transactionId of this.transactions.get(req.txid)?.get(actor.userId) ?? []) {
-              const row = verifyOne(
-                await this.storage.findTransactions({
-                  partial: { transactionId, userId: actor.userId, txid: req.txid },
-                  noRawTx: true,
-                  trx
-                })
-              )
-              if (row.status === 'failed') throw new WERR_INVALID_OPERATION('Cannot submit a failed transaction')
-              if (row.isOutgoing && (row.status === 'unprocessed' || row.status === 'nosend'))
-                await this.storage.updateTransaction(transactionId, { status: 'sending' }, trx)
-            }
+            prepare(req, current)
+            await this.markSenderRows(actor.userId, req.txid, trx)
             await current.updateStorageDynamicProperties(this.storage, trx)
             rows.push(current)
           }
@@ -248,7 +270,7 @@ export class StorageReqWrite {
 
   /** A prepared request is only a snapshot. A cancellation that won the
    * writer must not be undone by a delayed enqueue or a stale handoff. */
-  assertUnchanged(req: EntityProvenTxReq, current: EntityProvenTxReq): void {
+  private assertUnchanged(req: EntityProvenTxReq, current: EntityProvenTxReq): void {
     if (
       current.txid !== req.txid ||
       current.status !== req.status ||

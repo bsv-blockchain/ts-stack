@@ -60,7 +60,8 @@ function standIn(tamper: (tx: Transaction) => void = () => {}): StandIn {
     encryptWalletMetadata: false,
     seekSpendingPermissions: false
   }) as any
-  manager.pendingActionOriginators.set(REFERENCE, ORIGINATOR)
+  const outpoint = `${template().inputs[0].sourceTransaction!.id('hex')}.0`
+  manager.bindPendingAction(REFERENCE, ORIGINATOR, false, [], { inputs: [{ outpoint, unlockingScriptLength: 1 }] })
   manager.pendingActionTemplates.set(REFERENCE, template())
   return { manager, broadcasts, signAction, abortAction }
 }
@@ -104,6 +105,11 @@ describe('WalletPermissionsManager signAction binding', () => {
 
   test.each([
     ['an input the template does not have', { 1: { unlockingScript: '51' } }, 'Signed input index is invalid.'],
+    [
+      'an oversized unlocking script',
+      { 0: { unlockingScript: '5151' } },
+      'Spend exceeds the declared unlockingScriptLength.'
+    ],
     ['a non-canonical input index', { '00': { unlockingScript: '51' } }, 'Signed input index is invalid.'],
     [
       'an unlocking script that is not hex',
@@ -116,12 +122,14 @@ describe('WalletPermissionsManager signAction binding', () => {
       'Signed input sequence number is invalid.'
     ]
   ])('refuses a spend naming %s before the wallet signs or sends', async (_, spends, message) => {
-    const { manager, broadcasts, signAction } = standIn()
+    const { manager, broadcasts, signAction, abortAction } = standIn()
 
     const error = await manager.signAction({ reference: REFERENCE, spends }, ORIGINATOR).catch((e: Error) => e)
     expect(signAction).not.toHaveBeenCalled()
     expect(broadcasts).toHaveLength(0)
     expect(error.message).toBe(message)
+    expect(abortAction).toHaveBeenCalledWith({ reference: REFERENCE })
+    expect(manager.listUnresolvedSubmissions()).toEqual([])
   })
 
   test("preserves the binding's error without aborting a sent transaction", async () => {

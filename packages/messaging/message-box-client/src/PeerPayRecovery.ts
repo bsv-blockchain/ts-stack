@@ -5,11 +5,14 @@ import { stringifyBRC100, toBRC100PortableByteArray } from '@bsv/sdk/wallet/BRC1
 import type {
   AtomicBEEF,
   CreateActionArgs,
+  CreateActionResult,
   SignActionArgs,
   WalletInterface,
   WalletProtocol
 } from '@bsv/sdk/wallet/Wallet.interfaces'
+import { validateBase64String } from '@bsv/sdk/wallet/validationHelpers'
 import { validateWalletResult } from '@bsv/sdk/wallet/WalletResultValidation'
+import { encryptedBodyFits } from './messageBodySize.js'
 import { MessageBoxClient } from './MessageBoxClient.js'
 import type { PaymentToken } from './PeerPayClient.js'
 import { normalizeMessageBoxHost } from './host.js'
@@ -126,6 +129,72 @@ function templateHash(tx: Transaction): string {
   return hash(Utils.toArray(JSON.stringify([tx.version, tx.lockTime, inputs, outputs]), 'utf8'))
 }
 
+/** Each wallet-funded P2PKH input can gain a signature and public key.
+ * Reserve up to 256 bytes per input including length growth. Each additional
+ * byte needs at most four JSON characters, including its separator. Signing
+ * also replaces the 32-byte Atomic BEEF subject ID. */
+function checkDeliveryBudget(template: Transaction, checkpoint: PeerPayCheckpoint): void {
+  const { amount, outputIndex, derivationPrefix, derivationSuffix } = checkpoint
+  // The recipient cannot rely on the sender's cache. Refuse a partial
+  // ancestry that would acquire unknown proof bytes only after signing.
+  const transaction = template.toAtomicBEEF(false)
+  const token: PaymentToken = {
+    amount,
+    outputIndex,
+    transaction,
+    customInstructions: { derivationPrefix, derivationSuffix }
+  }
+  const growth = 256 * template.inputs.length
+  if (transaction.length + growth > maxAtomicBytes) throw new Error('PeerPay transaction too large')
+  const bodyBytes = new TextEncoder().encode(stringifyBRC100(token)).length
+  const signedBytes = bodyBytes + 4 * growth + 2 * 32
+  if (!encryptedBodyFits(signedBytes)) throw new Error('PeerPay encrypted message too large')
+}
+
+/** Capture an unambiguous, canonical unsigned reference before decoding
+ * the wallet's transaction. Never invoke accessors or cancel mixed results. */
+function unsignedReference(result: CreateActionResult): string {
+  for (const key of ['tx', 'txid']) {
+    const field = Object.getOwnPropertyDescriptor(result, key)
+    if (field && (!Object.hasOwn(field, 'value') || field.value !== undefined))
+      throw new Error('Expected an unsigned PeerPay proposal')
+  }
+  const signable = Object.getOwnPropertyDescriptor(result, 'signableTransaction')?.value
+  if (signable == null || typeof signable !== 'object') throw new Error('Expected signable payment')
+  const reference = Object.getOwnPropertyDescriptor(signable, 'reference')?.value
+  if (
+    typeof reference !== 'string' ||
+    reference.length > 4096 ||
+    validateBase64String(reference, 'reference') !== reference
+  )
+    throw new Error('Invalid PeerPay reference')
+  return reference
+}
+
+function paymentCheckpoint(
+  intent: PeerPayIntent,
+  messageBox: string,
+  requestedScript: string,
+  metadata: { derivationPrefix: string; derivationSuffix: string },
+  signable: NonNullable<CreateActionResult['signableTransaction']>
+): PeerPayCheckpoint {
+  const tx = Transaction.fromAtomicBEEF(signable.tx)
+  const matches = tx.outputs.filter(row => row.lockingScript.toHex() === requestedScript)
+  if (matches.length !== 1 || matches[0].satoshis !== intent.amount)
+    throw new Error('Expected exactly one payment output')
+  const checkpoint = Object.freeze({
+    ...intent,
+    messageBox,
+    reference: signable.reference,
+    templateHash: templateHash(tx),
+    outputIndex: tx.outputs.indexOf(matches[0]),
+    derivationPrefix: metadata.derivationPrefix,
+    derivationSuffix: metadata.derivationSuffix
+  })
+  checkDeliveryBudget(tx, checkpoint)
+  return checkpoint
+}
+
 function receiptRequest(credit: PeerPayCredit, id: string) {
   const { network, sender, recipient, txid, outputIndex, amount } = credit
   const data = Utils.toArray(
@@ -191,6 +260,10 @@ export class PeerPayRecovery {
   ) {
     if (network !== 'main' && network !== 'test' && network !== 'ttn')
       throw new TypeError('Invalid PeerPay network')
+    if (network !== 'main' && typeof currentNetwork !== 'function')
+      throw new TypeError(
+        'PeerPay test network requires a currentNetwork reader to distinguish test from ttn'
+      )
     this.host = normalizeMessageBoxHost(host)
     this.transport = new MessageBoxClient({
       walletClient: transportWallet(wallet),
@@ -231,6 +304,12 @@ export class PeerPayRecovery {
     let pending: PeerPayCheckpoint | undefined
     let signing = false
     let cancelled = false
+    const cancel = async (reference: string, origin?: string) => {
+      if (signing || cancelled) return { aborted: false }
+      cancelled = true
+      await this.identity(intent.sender)
+      return await this.wallet.abortAction({ reference }, origin)
+    }
     const create = async (args: CreateActionArgs, origin?: string) => {
       const output = args.outputs?.[0]
       if (
@@ -251,43 +330,37 @@ export class PeerPayRecovery {
       }
       const requestedScript = output.lockingScript
       await this.identity(intent.sender)
-      const result = validateWalletResult(
-        'createAction',
-        await this.wallet.createAction(args, origin),
-        args
+      const proposal = await this.wallet.createAction(
+        { ...args, options: { ...args.options, knownTxids: [], returnTXIDOnly: false } },
+        origin
       )
-      const signable = result.signableTransaction
-      if (signable == null) throw new Error('Expected signable payment')
-      const tx = Transaction.fromAtomicBEEF(signable.tx)
-      const matches = tx.outputs.filter(row => row.lockingScript.toHex() === requestedScript)
-      if (matches.length !== 1 || matches[0].satoshis !== intent.amount)
-        throw new Error('Expected exactly one payment output')
-      const index = tx.outputs.indexOf(matches[0])
-      pending = Object.freeze({
-        ...intent,
-        messageBox,
-        reference: signable.reference,
-        templateHash: templateHash(tx),
-        outputIndex: index,
-        derivationPrefix: metadata.derivationPrefix,
-        derivationSuffix: metadata.derivationSuffix
-      })
-      return result
+      const reference = unsignedReference(proposal)
+      try {
+        const result = validateWalletResult('createAction', proposal, args)
+        const signable = result.signableTransaction
+        if (signable?.reference !== reference) throw new Error('Expected signable payment')
+        pending = paymentCheckpoint(intent, messageBox, requestedScript, metadata, signable)
+        return result
+      } catch (error) {
+        // The SDK has not yet seen the reference. Clean up the validated
+        // unsigned action here while the original wallet is still selected.
+        await cancel(reference, origin)
+        throw error
+      }
     }
     const sign = async (args: SignActionArgs, origin?: string) => {
       if (signing || pending == null || args.reference !== pending.reference)
         throw new Error('Missing PeerPay checkpoint')
       try {
         await journal.checkpoint(pending)
-        await this.identity(intent.sender)
       } catch (error) {
-        // The signing boundary has not been crossed. Abort only this unsigned reference.
-        cancelled = true
-        await this.identity(intent.sender)
-        await this.wallet.abortAction({ reference: pending.reference }, origin)
+        await cancel(pending.reference, origin)
         throw error
       }
+      // Keep the checkpoint on a wallet switch. Even if an older SDK then
+      // requests an abort, the original reference must stay recoverable.
       signing = true
+      await this.identity(intent.sender)
       return await this.wallet.signAction(args, origin)
     }
     return new Proxy(this.wallet, {
@@ -295,12 +368,44 @@ export class PeerPayRecovery {
         if (property === 'createAction') return create
         if (property === 'signAction') return sign
         // Older BRC-29 modules may request abort after a lost signing reply.
-        if (property === 'abortAction' && (signing || cancelled))
-          return () => Promise.resolve({ aborted: false })
+        if (property === 'abortAction')
+          return ({ reference }: { reference: string }, origin?: string) => {
+            if (reference !== pending?.reference) return Promise.resolve({ aborted: false })
+            return cancel(reference, origin)
+          }
         const value = Reflect.get(target, property, target)
         return typeof value === 'function' ? value.bind(target) : value
       }
     })
+  }
+
+  private async verifyOriginalProof(tx: Transaction, sender: string): Promise<void> {
+    const path = tx.merklePath
+    if (!path) {
+      if (tx.inputs.some(input => input.sourceTransaction == null))
+        throw new Error('PeerPay original lacks an input parent or a verified proof')
+      return
+    }
+    await this.identity(sender)
+    const { height } = validateWalletResult(
+      'getHeight',
+      await this.wallet.getHeight({}, this.originator)
+    )
+    if (path.blockHeight > height) throw new Error('PeerPay proof is above the current chain')
+    const valid = await path.verify(tx.id('hex'), {
+      currentHeight: () => Promise.resolve(height),
+      isValidRootForHeight: async (root, blockHeight) => {
+        const args = { height: blockHeight }
+        const { header } = validateWalletResult(
+          'getHeaderForHeight',
+          await this.wallet.getHeaderForHeight(args, this.originator),
+          args
+        )
+        return root === Utils.toHex(Utils.toArray(header, 'hex').slice(36, 68).reverse())
+      }
+    })
+    await this.identity(sender)
+    if (!valid) throw new Error('Unverified PeerPay proof')
   }
 
   async recover(
@@ -332,10 +437,11 @@ export class PeerPayRecovery {
       !tx.inputs.length ||
       tx.id('hex') !== action.txid ||
       templateHash(tx) !== checkpoint.templateHash ||
-      tx.inputs.some(input => !input.unlockingScript?.toHex() || input.sourceTransaction == null)
+      tx.inputs.some(input => !input.unlockingScript?.toHex())
     ) {
       throw new Error('PeerPay original differs from the authorized transaction')
     }
+    await this.verifyOriginalProof(tx, checkpoint.sender)
     const { derivationPrefix, derivationSuffix, outputIndex, amount } = checkpoint
     return {
       transaction,
@@ -376,7 +482,12 @@ export class PeerPayRecovery {
     )
     const script = new P2PKH().lock(PublicKey.fromString(publicKey).toAddress()).toHex()
     if (output.lockingScript.toHex() !== script) throw new Error('PeerPay recipient output differs')
-    const tokenHash = hash(Utils.toArray(stringifyBRC100(token), 'utf8'))
+    const body = Utils.toArray(stringifyBRC100(token), 'utf8')
+    // An external wallet can return a different proof graph at signing.
+    // Keep the checkpoint recoverable until a deliverable original exists.
+    if (!receiving && !encryptedBodyFits(body.length))
+      throw new Error('PeerPay encrypted message too large')
+    const tokenHash = hash(body)
     return { ...intent, token, messageBox, outputIndex, txid: tx.id('hex'), tokenHash }
   }
 

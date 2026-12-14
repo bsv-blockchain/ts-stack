@@ -456,8 +456,17 @@ const credited = await payments.verifyPaymentReceipt(intent, journal)
 
 For `test` and `ttn`, pass `currentNetwork` on both clients. Read the active
 chain independently from wallet configuration, since both use BRC-100
-`testnet`. All operations check the current wallet and network. The recovery
-path accepts Atomic BEEF up to 4 MiB. The relay may impose a smaller limit.
+`testnet`. All operations check the current wallet and network. Before
+signing, the client budgets the UTF-8 token, wallet input signatures, AES-GCM
+overhead and base64 wrapping against the 4 MiB encrypted message limit.
+The effective Atomic BEEF limit is smaller and depends on its contents.
+Use a wallet that returns the complete source chain up to each proof when
+asked for a deferred action with `knownTxids: []`. A partial preview cannot
+predict delivery size and is refused before signing. If a wallet changes
+the proof set after signing and the result no longer fits, reconcile the
+same checkpoint once a compact, mined original becomes available. Check
+the chosen relay's own limit before funding. An oversized unsigned proposal
+is cancelled only while the original wallet and network are still selected.
 
 - **Store before delivery.** Implement `PeerPayJournal.reserve` as an atomic
   insert by ID across processes. Persist the intent on reservation, the
@@ -470,9 +479,14 @@ path accepts Atomic BEEF up to 4 MiB. The relay may impose a smaller limit.
   The client checks one outgoing action labelled with the ID, its transaction ID,
   the authorized template, derivation and output. The application's
   `readOriginal(id, txid)` must verify wallet custody, submission or queuing,
-  input signatures and parents before returning the signed original. Missing or
-  ambiguous evidence leaves the intent unresolved. Never fund a replacement
-  to resolve an unknown outcome.
+  input signatures and parents before returning the signed original. A mined
+  Atomic BEEF may omit parents at the subject's proof. In that case, verify
+  custody and signature evidence against the wallet's retained original.
+  The client also checks the subject proof against the selected wallet's
+  current height and block header. Missing or ambiguous evidence leaves the
+  intent unresolved. If the identity or network changes after checkpointing,
+  reconcile the saved reference on the original profile. Never fund a
+  replacement to resolve an unknown outcome.
 - **Resume delivery.** When a prepared payment exists, check for the receipt
   first. To retry delivery, call only `deliverRecoverablePayment` with the same
   intent and journal. It reloads the exact token and message ID. A relay
