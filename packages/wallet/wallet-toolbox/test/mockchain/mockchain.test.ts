@@ -572,6 +572,58 @@ describe('MockServices BEEF source hydration', () => {
       expect(status.isUtxo).toBe(false)
     }
   })
+
+  test('looks up each shared unmined ancestor once', async () => {
+    // Mature the coinbase mined at height 1.
+    await services.mineBlock()
+    const [coinbaseUtxo] = await services.storage
+      .knex('mockchain_utxos')
+      .where({ isCoinbase: true, blockHeight: 1, spentByTxid: null })
+    const coinbaseTxRow = await services.storage.getTransaction(coinbaseUtxo.txid)
+    const coinbaseRawTx =
+      coinbaseTxRow!.rawTx instanceof Buffer
+        ? Array.from(coinbaseTxRow!.rawTx)
+        : Array.from(coinbaseTxRow!.rawTx as Uint8Array)
+    const pathResult = await services.getMerklePath(coinbaseUtxo.txid)
+
+    // A chain of unmined transactions, each spending both outputs of the one before it, so every ancestor is
+    // reachable from the tip along 2^n paths.
+    const depth = 10
+    const beef = new Beef()
+    addProvenTxToBeef(beef, coinbaseRawTx, pathResult.merklePath!)
+    const txids: string[] = []
+    let source = { txid: coinbaseUtxo.txid, vouts: [0] }
+    for (let level = 1; level <= depth; level++) {
+      const tx = new Transaction()
+      for (const vout of source.vouts) {
+        tx.addInput({
+          sourceTXID: source.txid,
+          sourceOutputIndex: vout,
+          unlockingScript: Script.fromHex(''),
+          sequence: 0xffffffff
+        })
+      }
+      for (let i = 0; i < 2; i++) {
+        tx.addOutput({ satoshis: 1_000_000 - level * 1_000, lockingScript: Script.fromHex('51') })
+      }
+      beef.mergeRawTx(Array.from(tx.toBinary()))
+      source = { txid: tx.id('hex'), vouts: [0, 1] }
+      txids.push(source.txid)
+    }
+
+    const results = await services.postBeef(beef, txids.slice(0, -1))
+    expect(results.map(r => r.error?.message ?? r.status)).toEqual(txids.slice(0, -1).map(() => 'success'))
+
+    const getTransaction = jest.spyOn(services.storage, 'getTransaction')
+    try {
+      const [tipResult] = await services.postBeef(beef, txids.slice(-1))
+      expect(tipResult.error?.message ?? tipResult.status).toBe('success')
+      // One lookup per ancestor: depth - 1 unmined levels and the coinbase.
+      expect(getTransaction.mock.calls.length).toBeLessThanOrEqual(depth)
+    } finally {
+      getTransaction.mockRestore()
+    }
+  })
 })
 
 describe('MockServices reorg', () => {
