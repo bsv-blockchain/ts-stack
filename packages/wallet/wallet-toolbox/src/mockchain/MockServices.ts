@@ -190,11 +190,13 @@ export class MockServices implements WalletServices {
     return BsvTransaction.fromBinary(rawTransactionBytes(sourceTxRow.rawTx))
   }
 
-  private async populateMerklePaths(tx: BsvTransaction): Promise<void> {
+  /** Sources can be shared between inputs (see hydrateInputSourcesFromBeef), so each is visited once. */
+  private async populateMerklePaths(tx: BsvTransaction, visited = new Set<BsvTransaction>()): Promise<void> {
     for (const input of tx.inputs) {
       const sourceTransaction = input.sourceTransaction
-      if (sourceTransaction == null) continue
-      await this.populateMerklePaths(sourceTransaction)
+      if (sourceTransaction == null || visited.has(sourceTransaction)) continue
+      visited.add(sourceTransaction)
+      await this.populateMerklePaths(sourceTransaction, visited)
       if (sourceTransaction.merklePath != null) continue
       const stxid = sourceTransaction.id('hex')
       const stx = await this.storage.getTransaction(stxid)
