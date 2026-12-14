@@ -36,13 +36,14 @@ export async function attemptToPostReqsToNetwork(
       : undefined)
   writes?.assertProvider(storage)
   writes?.assertRequests(reqs)
-  if (beforeScheduledPost == null) {
-    await writes?.assertCurrent()
-    // A direct retry must not post a subset or retire it on a local merge
-    // failure. The monitor already expands and checks its own selection.
-    if (reqs.some(req => req.batch != null)) await resolveSubmissionBatch(storage, reqs, trx)
-  } else await writes?.assertScheduledOwners()
-  // initialize results, validate reqs ready to post, txids are of the transactions in the beef that we care about.
+  const assertOwners =
+    beforeScheduledPost == null ? () => writes?.assertCurrent() : () => writes?.assertScheduledOwners()
+  await assertOwners()
+  // A direct retry must not post a subset or retire it on a local merge
+  // failure. The monitor already expands and checks its own selection.
+  if (beforeScheduledPost == null && reqs.some(req => req.batch != null)) {
+    await resolveSubmissionBatch(storage, reqs, trx)
+  }
 
   const { r, vreqs, txids } = await validateReqsAndMergeBeefs(storage, reqs, trx, writes)
   logger?.log('validated request and merged beefs')
@@ -60,15 +61,13 @@ export async function attemptToPostReqsToNetwork(
   // Rebuilding stored input BEEF may reintroduce an orphaned ancestor even
   // after an earlier foreground check. This is also the monitor's send path.
   r.beef = await repairBeefProofs(storage, r.beef, trx)
-  if (beforeScheduledPost == null) await writes?.assertCurrent()
-  else await writes?.assertScheduledOwners()
+  await assertOwners()
   const onHandoff = beforeScheduledPost?.(r.beef, txids)
   // An ambiguous reply must leave durable evidence of the original handoff.
   // Unpersisted requests have no storage row to reserve or reconcile.
   if (writes != null) {
     await writes.beginSubmission(vreqs.map(detail => detail.req).filter(req => req.id > 0))
-    if (beforeScheduledPost == null) await writes.assertCurrent()
-    else await writes.assertScheduledOwners()
+    await assertOwners()
   }
   onHandoff?.()
   const pbrs = await services.postBeef(r.beef, txids, logger)
