@@ -1296,6 +1296,15 @@ and never fall back to testnet discovery.
 
 ### Broadcast rejection and monitor reconciliation
 
+Use the optional synchronous `allowScheduledBroadcast` monitor callback to
+review a whole group after proof repair and before provider handoff. Check
+`requests` for submission history and `rawTxids` for every transaction whose
+bytes would be sent, including parents with proofs. A txid-only reference is
+absent from that list. `unprovenAncestors` identifies additional transactions
+without matching proof entries. Only an explicit `true` permits submission.
+Returning `false` or throwing defers the group and lets unrelated groups
+proceed. Direct sends require their own provider policy.
+
 When Arcade is configured, Wallet Toolbox consumes Arcade's status code and
 validator detail instead of treating every `REJECTED` event alike. Retryable
 parent and locktime conditions stay pending. Terminal validator failures fail

@@ -1,4 +1,4 @@
-import { Beef, Script, Transaction } from '@bsv/sdk'
+import { Beef, MerklePath, Script, Transaction } from '@bsv/sdk'
 import { WERR_NOT_ACTIVE } from '../../../sdk/WERR_errors'
 import { EntityProvenTxReq } from '../../../storage/schema/entities/EntityProvenTxReq'
 import { TaskSendWaiting } from '../TaskSendWaiting'
@@ -134,6 +134,31 @@ test('a host sees only submission metadata, can hold unproven ancestors and fail
     })
   ).toBe(false)
   expect(allowScheduledGroup([req], beef, [], () => true)).toBe(false)
+})
+
+test('a host can defer a group containing a proved raw parent without treating a txid-only reference as bytes', () => {
+  const parent = new Transaction()
+  parent.addOutput({ satoshis: 10, lockingScript: Script.fromHex('51') })
+  const parentId = parent.id('hex')
+  parent.merklePath = MerklePath.fromCoinbaseTxidAndHeight(parentId, 100)
+  const child = new Transaction()
+  child.addInput({ sourceTXID: parentId, sourceOutputIndex: 0, unlockingScript: Script.fromHex('') })
+  child.addOutput({ satoshis: 9, lockingScript: Script.fromHex('51') })
+  const childId = child.id('hex')
+  const req = new EntityProvenTxReq({ ...row(4), txid: childId })
+  const beef = new Beef()
+  beef.mergeTransaction(parent)
+  beef.mergeTransaction(child)
+  beef.mergeTxidOnly(row(5).txid)
+  const policy = jest.fn((group: ScheduledBroadcast) => !group.rawTxids.includes(parentId))
+  expect(allowScheduledGroup([req], beef, [childId], policy)).toBe(false)
+  const [group] = policy.mock.calls[0]
+  expect(group.unprovenAncestors).toEqual([])
+  expect(group.rawTxids).toEqual([parentId, childId])
+  const reference = new Beef()
+  reference.mergeTxidOnly(parentId)
+  reference.mergeTransaction(child)
+  expect(allowScheduledGroup([req], reference, [childId], policy)).toBe(true)
 })
 
 test('a capped unresolved request retains proof monitoring and does not prevent another group from sending', async () => {

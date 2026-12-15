@@ -13,6 +13,8 @@ export interface ScheduledBroadcast {
     readonly status: string
     readonly batch?: string
   }>
+  /** IDs of all transactions whose bytes would be sent, including proved parents and selected requests. */
+  readonly rawTxids: readonly string[]
   /** Other raw transactions in the envelope without a matching proof. */
   readonly unprovenAncestors: readonly string[]
 }
@@ -26,9 +28,11 @@ export function allowScheduledGroup(
   const selected = new Set(txids)
   if (selected.size !== reqs.length || !reqs.every(req => selected.has(req.txid))) return false
   if (allow == null) return true
-  const unprovenAncestors = beef.txs
+  const raw = beef.txs.filter(tx => !tx.isTxidOnly)
+  const rawTxids = raw.map(tx => tx.txid)
+  const unprovenAncestors = raw
     .filter(tx => {
-      if (tx.isTxidOnly || selected.has(tx.txid)) return false
+      if (selected.has(tx.txid)) return false
       const proof = tx.bumpIndex == null ? undefined : beef.bumps[tx.bumpIndex]
       return !proof?.path[0]?.some(leaf => leaf.hash === tx.txid)
     })
@@ -44,7 +48,7 @@ export function allowScheduledGroup(
     batch: req.batch
   }))
   try {
-    return allow({ requests, unprovenAncestors }) === true
+    return allow({ requests, rawTxids, unprovenAncestors }) === true
   } catch {
     return false
   }
