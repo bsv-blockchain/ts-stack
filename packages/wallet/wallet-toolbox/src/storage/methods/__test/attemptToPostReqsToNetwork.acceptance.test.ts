@@ -65,7 +65,7 @@ describe('broadcast result for an advanced durable request', () => {
       await expect(aggregateActionResults(f.storage, [{ txid: f.txid, status: 'sending' }], f.result)).resolves.toEqual(
         {
           swr: [{ txid: f.txid, status: 'unproven' }],
-          rar: [{ txid: f.txid, status: 'success', competingTxs: [] }]
+          rar: [{ txid: f.txid, status: 'success' }]
         }
       )
     }

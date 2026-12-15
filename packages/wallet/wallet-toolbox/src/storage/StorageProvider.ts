@@ -1,3 +1,5 @@
+import { isSignedPending, isUnclaimedQueueEntry, isUnsubmittedNoSend } from './methods/pendingSubmission'
+import { recoverInputProofs } from './methods/recoverInputProofs'
 import { promiseFromSync, awaitFromSync, awaitVoidFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import type { ValidateResolvedActionInput } from '../utility/adminOriginator'
 import type { PrimaryHandoffControl, PrimaryHandoffControlOptions } from './PrimaryHandoffControl'
@@ -191,6 +193,7 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
   readonly scriptVerifier?: WalletScriptVerifier
   /** See StorageProviderOptions.refuseOfflineNosendAbort. */
   readonly refuseOfflineNosendAbort: boolean
+  readonly recoverMissingInputProofs: boolean
   /**
    * Optional host policy for each createAction input, run after the input's
    * source output is resolved. See ValidateResolvedActionInput.
@@ -246,6 +249,7 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
     this.managedChangePolicy = validateManagedChangePolicy(options.managedChangePolicy)
     this.scriptVerifier = options.scriptVerifier
     this.refuseOfflineNosendAbort = options.refuseOfflineNosendAbort === true
+    this.recoverMissingInputProofs = options.recoverMissingInputProofs === true
   }
 
   /** @internal Capture once before preparation; supported providers fence each
@@ -603,7 +607,8 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
       requestedTxids = owned.map(request => request.txid)
     }
     if (requestedTxids.length === 0) return []
-    return await this.findProvenTxReqs({ ...args, txids: requestedTxids })
+    const rows = await this.findProvenTxReqs({ ...args, txids: requestedTxids })
+    return await recoverInputProofs(this, userId, args, rows)
   }
 
   prepareNoSendExpiry(auth: AuthId, args: ValidCreateActionArgs): Promise<StoragePrepareNoSendExpiryResult> {
@@ -1046,6 +1051,12 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
         ) {
           return { __abortAction: 'brc177-target-protected' as const }
         }
+        // A missing post reply cannot establish that a signed transaction
+        // never left this wallet. Keep its original request and reservations.
+        if (isSignedPending(tx)) {
+          const request = await EntityProvenTxReq.fromStorageTxid(this, tx.txid!, trx)
+          if (!isUnclaimedQueueEntry(tx, request)) return { aborted: false }
+        }
         // Chain-status protection for signed nosend txs.
         //
         // Background: a nosend tx (created via createAction({noSend:true}))
@@ -1087,8 +1098,11 @@ export abstract class StorageProvider extends StorageReaderWriter implements Wal
           ) {
             return { __abortAction: 'retry-chain-check' as const }
           }
+          // A recipient sharing this provider may have claimed and posted
+          // the request while the sender's own row still reads nosend.
+          const req = await EntityProvenTxReq.fromStorageTxid(this, tx.txid, trx)
+          if (!isUnsubmittedNoSend(req)) return { aborted: false }
           if (chainObservation.chainStatus === 'mined' || chainObservation.chainStatus === 'known') {
-            const req = await EntityProvenTxReq.fromStorageTxid(this, tx.txid, trx)
             if (req != null) {
               req.addHistoryNote({
                 what: 'abortAction-skipped-onchain',
@@ -2293,6 +2307,9 @@ export interface StorageProviderOptions extends StorageReaderWriterOptions {
    * chain) can choose the refusal.
    */
   refuseOfflineNosendAbort?: boolean
+  /** For an authenticated single outbound request, return verified locally
+   * proven inputs when its stored input BEEF is empty. Disabled by default. */
+  recoverMissingInputProofs?: boolean
 }
 
 export function validateStorageFeeModel(v?: StorageFeeModel): StorageFeeModel {

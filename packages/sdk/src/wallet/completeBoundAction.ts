@@ -204,6 +204,12 @@ interface SnapshotBudget {
 }
 
 export interface BoundActionOptions {
+  /** Await a durable journal or review before signing. The transaction is a detached copy. */
+  onSignable?: (reference: string, partial: Transaction, networkFee: number) => Promise<void>
+  /** Set false to reconcile the original after a lost signing response. Defaults to true. */
+  abortAfterSignFailure?: boolean
+  /** Reject a template exceeding this network fee in satoshis before invoking any signer. */
+  maxFee?: number
   /** Signers keyed by canonical `txid.vout` for requested inputs with an unlockingScriptLength. */
   inputSigners?: Record<
     string,
@@ -649,7 +655,7 @@ function bindRequestedAction(
   outputSatoshisRanges: ReadonlyArray<OutputSatoshisRange | undefined>,
   additionalOutputs: ReadonlyArray<BoundActionOutputAuthorization>,
   trustedRequestedInputSatoshis?: readonly number[]
-): number[] {
+): { indexes: number[]; networkFee: number } {
   if (candidate.version !== (args.version ?? 1)) {
     throw new Error('Wallet transaction substituted the requested version')
   }
@@ -851,7 +857,7 @@ function bindRequestedAction(
   if (additionalOutputValue > walletInputValue) {
     throw new Error('Wallet used a requested input to fund an unrequested output')
   }
-  return indexes
+  return { indexes, networkFee: candidateInputValue - candidateOutputValue }
 }
 
 function assertSameTemplate(signable: Transaction, signed: Transaction): void {
@@ -883,7 +889,7 @@ function assertSameTemplate(signable: Transaction, signed: Transaction): void {
 }
 
 async function abortBestEffort(
-  wallet: WalletInterface,
+  wallet: Pick<WalletInterface, 'abortAction'>,
   reference: string,
   originator?: string
 ): Promise<void> {
@@ -902,7 +908,7 @@ async function abortBestEffort(
  * must fully fund every other output.
  */
 export async function completeBoundAction(
-  wallet: WalletInterface,
+  wallet: Pick<WalletInterface, 'createAction' | 'signAction' | 'abortAction'>,
   createArgs: CreateActionArgs,
   options: BoundActionOptions = {},
   originator?: string,
@@ -942,11 +948,27 @@ export async function completeBoundAction(
     if (
       key !== 'inputSigners' &&
       key !== 'outputSatoshisRanges' &&
+      key !== 'onSignable' &&
+      key !== 'abortAfterSignFailure' &&
+      key !== 'maxFee' &&
       key !== 'authorizeAdditionalOutputs'
     ) {
       throw new Error(`Unknown bound action option "${key}"`)
     }
   }
+  const onSignable = objectGetOwnPropertyDescriptor(boundOptions, 'onSignable')?.value
+  if (onSignable !== undefined && typeof onSignable !== 'function') {
+    throw new Error('onSignable must be a caller-installed function')
+  }
+  const abortAfterSignFailure = objectGetOwnPropertyDescriptor(
+    boundOptions,
+    'abortAfterSignFailure'
+  )?.value
+  if (abortAfterSignFailure !== undefined && typeof abortAfterSignFailure !== 'boolean') {
+    throw new Error('abortAfterSignFailure must be a boolean')
+  }
+  const maxFee = objectGetOwnPropertyDescriptor(boundOptions, 'maxFee')?.value
+  if (maxFee !== undefined) satoshis(maxFee, 'Maximum network fee')
   const authorizeAdditionalOutputs = objectGetOwnPropertyDescriptor(
     boundOptions,
     'authorizeAdditionalOutputs'
@@ -1051,6 +1073,7 @@ export async function completeBoundAction(
     throw new Error('Wallet signable transaction reference is invalid')
   }
 
+  let signingStarted = false
   try {
     const additionalOutputs =
       authorizeAdditionalOutputs === undefined
@@ -1060,14 +1083,22 @@ export async function completeBoundAction(
     const partial = parseAtomicBEEF(
       bytes(objectGetOwnPropertyDescriptor(signable, 'tx')?.value, 'Wallet signable transaction')
     )
-    const boundInputIndexes = bindRequestedAction(
+    const { indexes: boundInputIndexes, networkFee } = bindRequestedAction(
       authorizedArgs,
       partial,
       normalizedRanges,
       additionalOutputs,
       ownedTrustedRequestedInputSatoshis
     )
+    if (maxFee !== undefined && networkFee > maxFee) {
+      throw new Error('Network fee exceeds the maximum authorized fee')
+    }
     const authorizedPartial = parseAtomicBEEF(atomicBEEF(partial))
+    if (onSignable !== undefined) {
+      await onSignable(reference, parseAtomicBEEF(atomicBEEF(partial)), networkFee)
+      assertSharedIntrinsicsUnchanged(sharedIntrinsicState)
+      assertSameTemplate(authorizedPartial, partial)
+    }
     const spends: Record<number, { unlockingScript: string }> = {}
     const expectedScripts = new ArrayConstructor<string | undefined>(partial.inputs.length)
     const expectedScriptIndexes = new ArrayConstructor<number>()
@@ -1114,6 +1145,7 @@ export async function completeBoundAction(
       noSend: authorizedArgs.options?.noSend,
       sendWith: authorizedArgs.options?.sendWith
     }
+    signingStarted = true
     const rawSignResult = await wallet.signAction(
       { reference, spends, options: signOptions },
       originator
@@ -1146,7 +1178,9 @@ export async function completeBoundAction(
     }
     return signed
   } catch (error) {
-    await abortBestEffort(wallet, reference, originator)
+    if (!signingStarted || abortAfterSignFailure !== false) {
+      await abortBestEffort(wallet, reference, originator)
+    }
     throw error
   }
 }
@@ -1154,3 +1188,6 @@ export async function completeBoundAction(
 // A property on the existing function permits legacy-peer feature detection
 // without importing the entire SDK namespace (or a missing named ESM export).
 completeBoundAction.outputAuthorizationVersion = BOUND_ACTION_OUTPUT_AUTHORIZATION_VERSION
+
+/** Feature detection for journal-aware callers supporting earlier SDKs. */
+completeBoundAction.reviewVersion = 1 as const

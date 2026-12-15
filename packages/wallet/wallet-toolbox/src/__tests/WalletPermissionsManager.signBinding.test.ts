@@ -60,7 +60,8 @@ function standIn(tamper: (tx: Transaction) => void = () => {}): StandIn {
     encryptWalletMetadata: false,
     seekSpendingPermissions: false
   }) as any
-  manager.pendingActionOriginators.set(REFERENCE, ORIGINATOR)
+  const outpoint = `${template().inputs[0].sourceTransaction!.id('hex')}.0`
+  manager.bindPendingAction(REFERENCE, ORIGINATOR, false, [], { inputs: [{ outpoint, unlockingScriptLength: 1 }] })
   manager.pendingActionTemplates.set(REFERENCE, template())
   return { manager, broadcasts, signAction, abortAction }
 }
@@ -104,6 +105,16 @@ describe('WalletPermissionsManager signAction binding', () => {
 
   test.each([
     ['an input the template does not have', { 1: { unlockingScript: '51' } }, 'Signed input index is invalid.'],
+    [
+      'an empty unlocking script',
+      { 0: { unlockingScript: '' } },
+      'Wallet finalization substituted an authorized unlocking script.'
+    ],
+    [
+      'an oversized unlocking script',
+      { 0: { unlockingScript: '5151' } },
+      'Spend exceeds the declared unlockingScriptLength.'
+    ],
     ['a non-canonical input index', { '00': { unlockingScript: '51' } }, 'Signed input index is invalid.'],
     [
       'an unlocking script that is not hex',
@@ -116,15 +127,33 @@ describe('WalletPermissionsManager signAction binding', () => {
       'Signed input sequence number is invalid.'
     ]
   ])('refuses a spend naming %s before the wallet signs or sends', async (_, spends, message) => {
-    const { manager, broadcasts, signAction } = standIn()
+    const { manager, broadcasts, signAction, abortAction } = standIn()
 
     const error = await manager.signAction({ reference: REFERENCE, spends }, ORIGINATOR).catch((e: Error) => e)
     expect(signAction).not.toHaveBeenCalled()
     expect(broadcasts).toHaveLength(0)
     expect(error.message).toBe(message)
+    expect(abortAction).toHaveBeenCalledWith({ reference: REFERENCE })
+    expect(manager.listUnresolvedSubmissions()).toEqual([])
   })
 
-  test("returns the binding's own error when the abort after a send fails", async () => {
+  test.each<[string, object]>([
+    ['an array of spends', { spends: [{ unlockingScript: '51' }] }],
+    ['an accessor spend', { spends: { 0: Object.defineProperty({}, 'unlockingScript', { get: () => '51' }) } }],
+    ['duplicate sendWith entries', { spends: {}, options: { sendWith: ['ab'.repeat(32), 'ab'.repeat(32)] } }],
+    [
+      'a full sendWith without room for this transaction',
+      { spends: {}, options: { sendWith: Array.from({ length: 1000 }, (_, i) => i.toString(16).padStart(64, '0')) } }
+    ]
+  ])('aborts before handoff when SDK validation would reject %s', async (_, args) => {
+    const { manager, signAction, abortAction } = standIn()
+    await expect(manager.signAction({ reference: REFERENCE, ...args }, ORIGINATOR)).rejects.toThrow()
+    expect(signAction).not.toHaveBeenCalled()
+    expect(abortAction).toHaveBeenCalledWith({ reference: REFERENCE })
+    expect(manager.listUnresolvedSubmissions()).toEqual([])
+  })
+
+  test("preserves the binding's error without aborting a sent transaction", async () => {
     const { manager, broadcasts, abortAction } = standIn(tx => {
       tx.outputs[0].satoshis = 2
     })
@@ -133,7 +162,8 @@ describe('WalletPermissionsManager signAction binding', () => {
       manager.signAction({ reference: REFERENCE, spends: { 0: { unlockingScript: '51' } } }, ORIGINATOR)
     ).rejects.toThrow('Wallet finalization substituted an authorized transaction output.')
     expect(broadcasts).toHaveLength(1)
-    expect(abortAction).toHaveBeenCalledWith({ reference: REFERENCE })
+    expect(abortAction).not.toHaveBeenCalled()
+    expect(manager.listUnresolvedSubmissions()).toEqual([REFERENCE])
     // The reference stays blocked: the caller cannot sign it again.
     await expect(
       manager.signAction({ reference: REFERENCE, spends: { 0: { unlockingScript: '51' } } }, ORIGINATOR)

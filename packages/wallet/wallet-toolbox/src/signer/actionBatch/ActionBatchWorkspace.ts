@@ -904,6 +904,9 @@ class ActionBatchWorkspace {
 
   async abort(): Promise<void> {
     if (this.committed) return
+    // Wallet.destroy closes storage as soon as abort returns. A speculative
+    // reservation can still be reading proofs or adding inputs to this batch.
+    if (this.extension != null) await this.extension
     await this.awaitEagerUploads()
     await this.wallet.storage.abortActionBatch(this.batchId)
     for (const reference of this.planned.keys()) delete this.wallet.pendingSignActions[reference]
