@@ -18,8 +18,9 @@ const revoked = { ...active, didDocumentMetadata: { versionId, deactivated: true
 const request = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
 const wallet = createDIDMethods({} as WalletCore)
 
-function respond(body: unknown, status = 200): void {
-  request.mockResolvedValueOnce(Response.json(body, { status }))
+function respond(body: unknown, status = 200, network: string | null = 'main'): void {
+  const headers = network === null ? undefined : { 'X-DID-BSV-Network': network }
+  request.mockResolvedValueOnce(Response.json(body, { status, headers }))
 }
 
 beforeEach(() => {
@@ -133,6 +134,31 @@ describe('wallet.resolveBsvDID', () => {
   ] as const)('rejects inconsistent or malformed responses (HTTP %i)', async (status, body) => {
     respond(body, status)
     await expect(wallet.resolveBsvDID(did)).rejects.toThrow()
+  })
+
+  it('rejects a response from a resolver that does not name the expected network', async () => {
+    respond(active, 200, null)
+    await expect(wallet.resolveBsvDID(did)).rejects.toThrow('network')
+    respond(active, 200, 'test')
+    await expect(wallet.resolveBsvDID(did)).rejects.toThrow('network')
+    respond(active, 404, 'test')
+    await expect(wallet.resolveBsvDID(did)).rejects.toThrow('network')
+  })
+
+  it('resolves on a test network only when the caller asks for it', async () => {
+    const resolverUrl = 'https://test-resolver.example'
+    respond(active, 200, 'test')
+    await expect(wallet.resolveBsvDID(did, { resolverUrl, network: 'test' })).resolves.toEqual(
+      active
+    )
+    respond(active, 200, 'main')
+    await expect(wallet.resolveBsvDID(did, { resolverUrl, network: 'test' })).rejects.toThrow(
+      'network'
+    )
+    await expect(
+      wallet.resolveBsvDID(did, { network: 'regtest' as unknown as 'test' })
+    ).rejects.toThrow(TypeError)
+    expect(request).toHaveBeenCalledTimes(2)
   })
 
   it('rejects invalid JSON and network errors instead of reporting an unknown DID', async () => {

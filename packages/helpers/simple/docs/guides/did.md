@@ -51,6 +51,11 @@ if (didDocumentMetadata.deactivated) {
 }
 ```
 
+A `did:bsv` identifier does not name its network. The client rejects a response
+unless the resolver reports `main` in `X-DID-BSV-Network`. To look up a DID
+created on a test network, pass `{ resolverUrl, network: 'test' }` for a
+test-network resolver, and keep that DID apart from mainnet identities.
+
 Pass `{ versionId }` as the second argument to read an earlier document. Always check the error and
 deactivation fields. A current lookup can return HTTP 410 after deactivation,
 while a historical lookup can return HTTP 200 with `deactivated: true`.

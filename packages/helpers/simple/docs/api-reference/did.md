@@ -25,6 +25,7 @@ All fields in `BsvDidResolutionOptions` are optional.
 | ------------- | ------------------------------------------------------------------------------------------------ |
 | `resolverUrl` | Public HTTPS base URL. Defaults to `https://did.bsvblockchain.com`.                              |
 | `versionId`   | Document transaction ID as 64 lowercase hexadecimal characters. Omit it for the current version. |
+| `network`     | `main` (default), `test` or `stn`. The resolver must report it in `X-DID-BSV-Network`.           |
 | `signal`      | An `AbortSignal` to cancel the request.                                                          |
 
 Check these fields on the result before using a document.
@@ -35,8 +36,9 @@ Check these fields on the result before using a document.
   Validate any other fields your application uses. Their types are `unknown`.
 
 Resolver errors can arrive in a result. Invalid input, malformed or mismatched
-responses, network failures and cancellation reject the promise. The client
-limits each lookup to 35 seconds and each response to 1 MiB.
+responses, a resolver that reports another network or none, network failures
+and cancellation reject the promise. The client limits each lookup to 35
+seconds and each response to 1 MiB.
 
 See the [DID guide](../guides/did.md) for examples, browser requirements and
 how to check the current status of a historical document.

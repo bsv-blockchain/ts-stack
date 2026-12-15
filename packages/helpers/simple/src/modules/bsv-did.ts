@@ -19,8 +19,18 @@ export interface BsvDidResolutionOptions {
   resolverUrl?: string
   /** Document transaction ID. Omit to request the current version. */
   versionId?: string
+  /**
+   * Network the resolver must report in `X-DID-BSV-Network`. A DID has no
+   * network marker, so a test-network document looks like a mainnet one.
+   */
+  network?: BsvDidNetwork
   signal?: AbortSignal
 }
+
+/** Networks named by the reference resolver. Only `main` establishes a did:bsv DID. */
+export type BsvDidNetwork = 'main' | 'test' | 'stn'
+
+const NETWORKS: ReadonlySet<string> = new Set(['main', 'test', 'stn'])
 
 /** Resolver claims. The client checks the envelope but does not verify chain evidence. */
 export interface BsvDidResolutionResult {
@@ -156,8 +166,14 @@ function checkResult(
 /** Resolve a did:bsv document remotely without using the wallet's keys or credentials. */
 export async function resolveBsvDID(
   did: string,
-  { resolverUrl = DEFAULT_RESOLVER, versionId, signal }: BsvDidResolutionOptions = {}
+  {
+    resolverUrl = DEFAULT_RESOLVER,
+    versionId,
+    network = 'main',
+    signal
+  }: BsvDidResolutionOptions = {}
 ): Promise<BsvDidResolutionResult> {
+  if (!NETWORKS.has(network)) throw new TypeError('Expected network main, test or stn')
   const target = resolutionUrl(did, resolverUrl, versionId)
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -172,6 +188,10 @@ export async function resolveBsvDID(
     signal: deadline
   })
   const result = await readResult(response, deadline)
+  const served = response.headers.get('x-did-bsv-network')
+  if (served !== network) {
+    throw new Error(`did:bsv resolver network is ${served ?? 'not reported'}, expected ${network}`)
+  }
   checkResult(result, response.status, did, versionId)
   return result
 }
