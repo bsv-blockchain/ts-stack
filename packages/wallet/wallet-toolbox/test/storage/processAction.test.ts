@@ -200,6 +200,27 @@ describe('processAction shareReqsWithWorld', () => {
     expect(result.details).toEqual([expect.objectContaining({ txid: req.txid, status: 'error' })])
   })
 
+  test('an immediate retry keeps accepted members and only reviews the outstanding submission', async () => {
+    const req = makeReadyReq()
+    const acceptedTxid = 'b'.repeat(64)
+    const storage = makeStorageFake()
+    const result = await shareReqsWithWorld(storage as any, 1, [acceptedTxid, req.txid], false, {
+      beef: new Beef(),
+      verified: true,
+      details: [
+        { txid: acceptedTxid, status: 'alreadySent' },
+        { txid: req.txid, status: 'readyToSend', req }
+      ]
+    })
+    expect(storage.attemptToPostReqsToNetwork).toHaveBeenCalledTimes(1)
+    expect(storage.attemptToPostReqsToNetwork.mock.calls[0][0].map(row => row.txid)).toEqual([req.txid])
+    expect(result.swr).toEqual([
+      { txid: acceptedTxid, status: 'unproven' },
+      { txid: req.txid, status: 'unproven' }
+    ])
+    expect(result.ndr).toEqual([{ txid: req.txid, status: 'success' }])
+  })
+
   test('immediate sends still validate the aggregate BEEF before broadcasting', async () => {
     const req = makeReadyReq()
     const beef = {

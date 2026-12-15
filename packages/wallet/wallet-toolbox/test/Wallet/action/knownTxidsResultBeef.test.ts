@@ -185,6 +185,41 @@ describe('knownTxids in the result BEEF', () => {
     return broken
   }
 
+  test('a deferred wallet payment quotes the same proof ancestry that the recipient will receive', async () => {
+    const { wallet, destroy } = await createWallet()
+    try {
+      const outputs = [{ satoshis: 5_000, lockingScript: '51', outputDescription: 'recipient' }]
+      const parent = await wallet.createAction({
+        description: 'Create unconfirmed change',
+        outputs,
+        options: { randomizeOutputs: false }
+      })
+      const draft = await wallet.createAction({
+        description: 'Spend unconfirmed change',
+        outputs,
+        options: { knownTxids: [], randomizeOutputs: false, signAndProcess: false, returnTXIDOnly: false }
+      })
+      const { reference, tx } = draft.signableTransaction!
+      const proposal = Beef.fromBinaryStrict(tx)
+      expect(proposal.findTxid(parent.txid!)).toBeDefined()
+      expect(unverifiableInFull(proposal, [])).toEqual([])
+      expect(proposal.bumps.length).toBeGreaterThan(0)
+
+      const signed = await wallet.signAction({ reference, spends: {} })
+      const preview = Transaction.fromAtomicBEEF(tx)
+      const actual = Transaction.fromAtomicBEEF(signed.tx!)
+      const quotedLength = preview.toAtomicBEEF(false).length
+      expect(actual.toAtomicBEEF(false).length).toBeLessThanOrEqual(quotedLength + 256 * preview.inputs.length)
+      // Filling in the unlocks must reproduce the exact token without needing new proof data.
+      preview.inputs.forEach((input, i) => {
+        input.unlockingScript = actual.inputs[i].unlockingScript
+      })
+      expect(preview.toAtomicBEEF(false)).toEqual(actual.toAtomicBEEF(false))
+    } finally {
+      await destroy()
+    }
+  })
+
   test('a declared ancestor is never left carried in full with its sources missing', async () => {
     const { wallet, destroy } = await createWallet()
     try {

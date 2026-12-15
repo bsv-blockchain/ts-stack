@@ -1,7 +1,5 @@
 # @bsv/message-box-client
 
-Release candidate `2.7.1`. Accepts bounded canonical base64 PeerPay transactions and tightens payment and synchronization boundaries. Canonical PeerPay base64 transactions are accepted; noncanonical or oversized inputs remain rejected.
-
 Authenticated, optionally encrypted store-and-forward messaging for BSV
 applications. The package supports browser and Node.js consumers, HTTP polling,
 live authenticated WebSockets, overlay-based host discovery, peer payments,
@@ -415,6 +413,138 @@ client instance. Response reads are bounded and preserve the authenticated
 `sender` and `messageId`; always bind both `requestId` and `sender` to the
 original request recipient.
 
+### Restart-safe delivery and signed credit receipts (opt-in)
+
+Use this path when both peers have agreed to v1 and a shared authenticated
+relay with free delivery in both directions. Check the route **before**
+funding. These methods refuse relay payments. A wallet may charge for the
+original transaction. Existing PeerPay senders and receivers keep their
+current behavior and do not have to exchange receipts.
+
+Store one immutable decision per user approval. Both identity keys are
+compressed public keys, and `amount` is a positive integer in satoshis.
+
+```ts
+import { PeerPayClient, type PeerPayIntent } from '@bsv/message-box-client'
+
+const payments = new PeerPayClient({ walletClient: wallet })
+const intent: PeerPayIntent = {
+  id: 'wallet-payment-v1-' + crypto.randomUUID(),
+  network: 'main',
+  sender,
+  recipient,
+  amount: 250,
+  host: 'https://relay.example.org'
+}
+
+// Only on initial approval, with the application's durable PeerPayJournal.
+await payments.prepareRecoverablePayment(intent, journal)
+await payments.deliverRecoverablePayment(intent, journal)
+
+// On the recipient, use the authenticated inbox ID and local wallet history.
+const result = await receiver.acceptPaymentWithReceipt(
+  intent.id,
+  'main',
+  intent.host,
+  readCredits,
+  receiptJournal
+)
+
+// Later on the sender, including after restarting with the same intent.
+const credited = await payments.verifyPaymentReceipt(intent, journal)
+```
+
+For `test` and `ttn`, pass `currentNetwork` on both clients. Read the active
+chain independently from wallet configuration, since both use BRC-100
+`testnet`. All operations check the current wallet and network. Before
+signing, the client budgets the UTF-8 token, wallet input signatures, AES-GCM
+overhead and base64 wrapping against the 4 MiB encrypted message limit.
+The effective Atomic BEEF limit is smaller and depends on its contents.
+Use a wallet that returns the complete source chain up to each proof when
+asked for a deferred action with `knownTxids: []`. A partial preview cannot
+predict delivery size and is refused before signing. If a wallet changes
+the proof set after signing and the result no longer fits, reconcile the
+same checkpoint once a compact, mined original becomes available. Check
+the chosen relay's own limit before funding. An oversized unsigned proposal
+is cancelled only while the original wallet and network are still selected.
+
+- **Store before delivery.** Implement `PeerPayJournal.reserve` as an atomic
+  insert by ID across processes. Persist the intent on reservation, the
+  checkpoint before signing and the complete prepared payment before delivery.
+  Use protected storage with immutable records and read-after-write consistency.
+  A token hash alone cannot authenticate a changed journal. Keep unresolved
+  reservations across restarts. Never log tokens or signable references.
+- **Reconcile an unsigned proposal.** If the wallet cannot confirm an abort
+  before checkpointing, `prepareRecoverablePayment` throws
+  `PeerPayCleanupRequiredError`. Store its `reference` privately alongside
+  the original intent. Return to the same sender, network and originator,
+  confirm the action is still unsigned and abort that reference only.
+  Keep the reservation until reconciliation is complete. The reference is
+  omitted from the serialized error. Never log or transmit it. A switch
+  after checkpointing instead leaves the original checkpoint in the journal.
+- **Recover a lost signing response.** If `load(id)` is empty after an
+  interruption, call `recoverOriginalPayment(intent, journal, readOriginal)`.
+  The client checks one outgoing action labelled with the ID, its transaction ID,
+  the authorized template, derivation and output. The application's
+  `readOriginal(id, txid)` must verify wallet custody, submission or queuing,
+  input signatures and parents before returning the signed original. A mined
+  Atomic BEEF may omit parents at the subject's proof. In that case, verify
+  custody and signature evidence against the wallet's retained original.
+  The client also checks the subject proof against the selected wallet's
+  current height and block header. Missing or ambiguous evidence leaves the
+  intent unresolved. If the identity or network changes after checkpointing,
+  reconcile the saved reference on the original profile. Never fund a
+  replacement to resolve an unknown outcome.
+- **Resume delivery.** When a prepared payment exists, check for the receipt
+  first. To retry delivery, call only `deliverRecoverablePayment` with the same
+  intent and journal. It reloads the exact token and message ID. A relay
+  acceptance or duplicate response cannot establish credit.
+- **Confirm credit independently.** `readCredits(expected)` looks up the
+  outpoint in authoritative accepted wallet history, including spent outputs.
+  Return an empty array only for confirmed absence. Throw if unavailable.
+  Return actual records with sender, recipient, network, txid, output index and
+  amount. An existing exact credit skips internalization. A new one must be
+  read back before the receipt is sent. Serialize acceptance across clients
+  or use idempotent wallet internalization. If `receiptSent` or
+  `acknowledged` is false, keep the confirmed credit and reconcile the inbox
+  before retrying. Never request another payment.
+
+**Retrying receipt delivery and inbox cleanup.** The optional fifth argument
+implements `PeerPayReceiptJournal`. Use durable, protected storage on the
+recipient. Key records by the normalized relay host, payment message box,
+intent ID and receipt message ID. Save the exact record only after the relay
+confirms receipt storage. On retry, the client reads the accepted credit again,
+checks the record and verifies the recipient's own signature against the
+original. It can then retry acknowledgement without sending a second receipt.
+A failed local save leaves the payment in the inbox even if the relay accepted
+the receipt.
+
+If the relay stored the receipt but its response was lost, repeating the send
+can produce a duplicate error. That error never authorizes cleanup. A
+collaborating sender can retrieve the signed receipt from its own inbox.
+
+```ts
+// On the sender, against the original intent and protected funding journal.
+const evidence = await payments.readVerifiedPaymentReceipt(intent, journal)
+```
+
+Exchange a defined result over an authenticated application channel between the
+two participants. On the recipient, match the sender and the original host,
+payment box and intent before importing the evidence with
+`await receiptJournal.save(evidence)`. Retry `acceptPaymentWithReceipt` with
+that journal. The recipient verifies the signature again before acknowledging.
+Never import an unconfirmed locally generated signature as delivery evidence.
+If verification is unavailable, retain the original credit and pending inbox.
+
+The recipient signs the UTF-8 bytes of compact JSON
+`["wallet-payment-receipts-v1",network,id,sender,recipient,txid,outputIndex,amount]`
+using protocol `[1, "wallet payment receipt"]`, key ID `v1` and the sender as
+counterparty. The receipt inbox is `wallet-payment-receipts-v1`, the message
+ID is the lowercase hexadecimal SHA-256 of those bytes, and the body contains
+`{ signature }` as a JSON byte array field. The sender verifies the recipient's
+signature against the stored payment. A verified receipt attests to recipient
+credit. Check mining separately. A missing receipt leaves credit unknown.
+
 ## Token settlement
 
 `PeerTokenClient` routes token transfers and requests through Message Box while
@@ -573,3 +703,11 @@ The SDK4 peer alternative starts at `@bsv/sdk ^4.0.1`, which restores numeric
 wallet results and legacy wire compatibility. Existing SDK2/3 alternatives and
 lower bounds remain unchanged. SDK4 users should install the 4.0.1 hotfix; no
 application-wallet wire or data migration is required.
+
+### Settlement diagnostics
+
+`PeerPaySettlementError` exposes the termination `code`. On a compatible SDK
+it also carries the local failure `stage` and an optional allowlisted
+`walletCode`. No wallet exception is forwarded to the peer. In particular,
+a failure during signing, internalization or wallet result validation needs
+reconciliation before any further payment attempt.
