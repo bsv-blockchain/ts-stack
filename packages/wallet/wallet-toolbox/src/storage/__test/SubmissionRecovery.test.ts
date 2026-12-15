@@ -383,6 +383,52 @@ test('a new action that names a member of a queued group is refused before it is
   }
 })
 
+test('a competing queue claim after preflight leaves the new immediate member cancellable', async () => {
+  const ctx = await _tu.createLegacyWalletSQLiteCopy('queued-after-preflight', 'legacy')
+  try {
+    await _tu.installOfflineLegacyChainTracker(ctx)
+    const { activeStorage: storage, userId } = ctx
+    const post = jest.spyOn(ctx.services, 'postBeef').mockResolvedValue([])
+    const create = async (satoshis: number, options: object) =>
+      await ctx.wallet.createAction({
+        description: 'race for group membership',
+        outputs: [{ satoshis, lockingScript: '51', outputDescription: 'synthetic payment' }],
+        options: { randomizeOutputs: false, ...options }
+      })
+    const a = (await create(746, { noSend: true })).txid!
+    const b = (await create(747, { noSend: true })).txid!
+    const lookup = storage.getReqsAndBeefToShareWithWorld.bind(storage)
+    const load = async (txid: string) => (await EntityProvenTxReq.fromStorageTxid(storage, txid))!
+    let newId = ''
+    jest.spyOn(storage, 'getReqsAndBeefToShareWithWorld').mockImplementationOnce(async (...args) => {
+      newId = args[0][1]
+      await shareReqsWithWorld(storage, userId, [a, b], true)
+      return await lookup(...args)
+    })
+    await expect(create(748, { sendWith: [a], acceptDelayedBroadcast: false })).rejects.toMatchObject({
+      code: 'WERR_INVALID_OPERATION'
+    })
+    expect(newId).toHaveLength(64)
+    expect(await load(newId)).toMatchObject({ status: 'nosend', submissionAttempted: false })
+    const [added] = await storage.findTransactions({ partial: { txid: newId, userId }, noRawTx: true })
+    expect(added.status).toBe('nosend')
+    jest.spyOn(ctx.services, 'getStatusForTxids').mockResolvedValue({
+      name: 'offline',
+      status: 'success',
+      results: [{ txid: newId, status: 'unknown', depth: undefined }]
+    })
+    const auth = { userId, identityKey: ctx.identityKey, isActive: true }
+    await expect(storage.abortAction(auth, { reference: added.reference })).resolves.toEqual({ aborted: true })
+    expect(await storage.findOutputs({ partial: { userId, spentBy: added.transactionId } })).toEqual([])
+    const group = (await load(a)).batch
+    expect(group).toBeTruthy()
+    for (const txid of [a, b]) expect(await load(txid)).toMatchObject({ batch: group, status: 'unsent' })
+    expect(post).not.toHaveBeenCalled()
+  } finally {
+    await ctx.wallet.destroy()
+  }
+})
+
 test('a lost recipient submission protects the original sender even when the chain reports unknown', async () => {
   const ctx = await _tu.createLegacyWalletSQLiteCopy('recipient-post-lost', 'legacy')
   try {

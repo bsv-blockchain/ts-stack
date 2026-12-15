@@ -121,10 +121,13 @@ async function processActionCore(
       awaitFromSync(() => validateCommitNewTxToStorageArgs(storage, auth, args))
     )
     logger?.log('validated new tx updates to storage')
-    if (args.sendWith.length > 0) await assertSendWithAcceptsNewTx(storage, userId, args.sendWith)
-    ;({ req } = await traceProcessStep(storage, 'wallet.storage.process_action.commit', parent, () =>
+    if (args.sendWith.length > 0) {
+      await assertSendWithAcceptsNewTx(storage, userId, args.sendWith)
+    }
+    const committed = await traceProcessStep(storage, 'wallet.storage.process_action.commit', parent, () =>
       awaitFromSync(() => commitNewTxToStorage(storage, userId, vargs, write))
-    ))
+    )
+    req = committed.req
     logger?.log('committed new tx updates to storage ')
     if (!req) throw new WERR_INTERNAL()
     const preparedBeef = storage as unknown as Partial<PreparedBeefWriterExtension>
@@ -431,9 +434,10 @@ function determineReqTxStatus(params: Pick<StorageProcessActionArgs, 'isNoSend' 
   postStatus: ReqTxStatus | undefined
 } {
   if (params.isNoSend && !params.isSendWith) return { status: { req: 'nosend', tx: 'nosend' }, postStatus: undefined }
+  // A competing writer can claim another member after preflight. Keep the
+  // new member cancellable until the whole group is queued or handed off.
+  if (!params.isNoSend && params.isSendWith) return { status: { req: 'nosend', tx: 'nosend' }, postStatus: undefined }
   if (!params.isNoSend && params.isDelayed) {
-    // A newly signed member must not enter the monitor queue before its siblings.
-    if (params.isSendWith) return { status: { req: 'nosend', tx: 'nosend' }, postStatus: undefined }
     return { status: { req: 'unsent', tx: 'unprocessed' }, postStatus: undefined }
   }
   if (!params.isNoSend && !params.isDelayed) {
@@ -619,6 +623,7 @@ async function validateCommitNewTxToStorageArgs(
   //                           Pre-Status (to newReq/newTx)     Post-Status (to all sent reqs/txs)
   //                           req         tx                   req                 tx
   // isNoSend                  noSend      noSend
+  // isSendWith                nosend      nosend               promoted together with the group
   // !isNoSend && isDelayed    unsent      unprocessed
   // !isNoSend && !isDelayed   unprocessed unprocessed          sending/unmined     sending/unproven      This is the only case that sends immediately.
   const { status, postStatus } = determineReqTxStatus(params)

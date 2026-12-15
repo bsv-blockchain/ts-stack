@@ -1069,8 +1069,8 @@ async function persistAction(
 
 // The manifest can survive a restart before enqueue. Until then a newly
 // signed member must not become eligible to send independently.
-function delayedGroupMembers(manifest: ActionBatchManifest): ReadonlySet<string> {
-  if (!manifest.isDelayed || manifest.sendWith.length < 2) return new Set()
+function pendingGroupMembers(manifest: ActionBatchManifest): ReadonlySet<string> {
+  if (manifest.sendWith.length < 2) return new Set()
   return new Set(manifest.sendWith)
 }
 
@@ -1141,13 +1141,13 @@ function persistManifestAtomically(
       const labelsByName = new Map(Object.entries(await storage.findOrInsertTxLabelsBulk(userId, labelNames, trx)))
       const stagedByOutpoint = new Map<string, TableOutput>()
       const reqsByTxid = new Map<string, EntityProvenTxReq>()
-      const delayedGroup = delayedGroupMembers(manifest)
+      const pendingGroup = pendingGroupMembers(manifest)
       for (const action of validated.actions) {
         const req = await persistAction(
           storage,
           userId,
           action,
-          delayedGroup.has(action.action.txid),
+          pendingGroup.has(action.action.txid),
           reservedOutputIds,
           storedByOutpoint,
           stagedByOutpoint,
