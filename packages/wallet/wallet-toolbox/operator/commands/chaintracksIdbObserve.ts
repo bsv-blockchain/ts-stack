@@ -1,3 +1,4 @@
+import { legacyKey } from '../operatorServices'
 import type { Chain } from '../../out/src'
 import { OperatorCommand, OperatorEvidence } from '../contracts'
 import { environmentName, optionInteger, optionString, parseChain } from '../safety'
@@ -38,7 +39,10 @@ export const chaintracksIdbObserveCommand: OperatorCommand = {
     const chain = plan.parameters.chain as Chain
     const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
     const observeSeconds = plan.parameters.observeSeconds as number
-    const setup = await createIdbChaintracks(chain, process.env[whatsonchainApiKeyEnvironment])
+    const setup = await createIdbChaintracks(
+      chain,
+      legacyKey(_options, 'whatsonchain-api-key-env', whatsonchainApiKeyEnvironment)
+    )
     let observedHeaders = 0
     let subscriptionId: string | undefined
     try {

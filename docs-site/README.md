@@ -26,8 +26,8 @@ Package versions, runtime support, conformance facts, and release instructions
 should come from repository-owned manifests and generated data rather than
 being duplicated manually in this application.
 
-The locked Mermaid 12 client uses DOMPurify 3.4.17 for the published shadow-root
-template and detached-node sanitization fixes. Its existing compatible diagram
+The locked Mermaid 12 client uses DOMPurify 3.5.1, which includes the template
+sanitization fix for GHSA-hrxw-jjj6-2g2j. Its existing compatible diagram
 children and their license hashes are verified against the actual built bundle.
 Frontmatter compilation uses remark-mdx-frontmatter 6 with smol-toml instead of
 the vulnerable toml package; the obsolete TOML override and exception are removed.

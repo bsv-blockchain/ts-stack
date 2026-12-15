@@ -87,7 +87,7 @@ This document provides a deep dive into the ChaintracksService architecture, ini
 │  └──────────────────────────────────────────────────────────┘ │
 │  ┌──────────────────────────────────────────────────────────┐ │
 │  │  BulkIngestorWhatsOnChainCdn                             │ │
-│  │  - Fetches from WhatsOnChain CDN                         │ │
+│  │  - Optional deprecated WhatsOnChain CDN                         │ │
 │  │  - Mainnet/testnet fallback after CDN and Arcade         │ │
 │  │  - Keyless requests remain below the public rate limit   │ │
 │  └──────────────────────────────────────────────────────────┘ │
@@ -101,7 +101,7 @@ This document provides a deep dive into the ChaintracksService architecture, ini
 │  └──────────────────────────────────────────────────────────┘ │
 │  ┌──────────────────────────────────────────────────────────┐ │
 │  │  LiveIngestorWhatsOnChainPoll                            │ │
-│  │  - Polls WoC /chain/info endpoint                        │ │
+│  │  - Optional deprecated WoC /chain/info polling                        │ │
 │  │  - Detects new blocks via height change                  │ │
 │  │  - Fetches new headers via /block/height/{n}/header      │ │
 │  │  - Pushes to liveHeaders queue                           │ │
@@ -478,7 +478,7 @@ const subscriptionId = await chaintracks.subscribeReorgs(
   - File size: ~8 MB per 100k headers
   - Time: 1-5 seconds per file (network dependent)
 
-- **Live updates**: Polls WhatsOnChain every 100 seconds
+- **Live updates**: Subscribes to the configured ChainTracks header stream. Existing mainnet/testnet installations can explicitly enable the deprecated WoC poller.
   - Bandwidth: < 1 KB per poll
   - New block latency: 0-100 seconds
 

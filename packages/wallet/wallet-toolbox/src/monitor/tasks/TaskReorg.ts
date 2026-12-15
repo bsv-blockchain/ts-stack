@@ -37,8 +37,8 @@ import { WalletMonitorTask } from './WalletMonitorTask'
  * Recovery ranges are persisted before remote work. Unresolved heights survive restart and
  * window aging, and are retried once per minute even if the chain tip does not change.
  * The durable last processed height also queues the gap observed after monitor downtime.
- * TaskReviewProvenTxs separately audits age-eligible history forward. An arbitrary historical
- * reorg below both forward cursors requires separate ancestry reconciliation.
+ * TaskReviewProvenTxs audits age-eligible history forward and cycles over retained proof
+ * heights below both forward cursors, recording unresolved observations for retry.
  */
 export class TaskReorg extends WalletMonitorTask {
   static readonly taskName = 'Reorg'

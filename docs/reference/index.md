@@ -20,6 +20,7 @@ Quick reference material for API details and protocol indices.
 - **[Container supply chain](./container-supply-chain.md)** — Immutable images, scanning, SBOMs, signatures, attestations, verification, and rollback
 - **[Dependency and release policy](./dependency-policy.md)** — Runtime baseline, supply-chain controls, advisory handling, and release rules
 - **[Duplication governance](./duplication-governance.md)** — Reviewed consolidation boundaries, ownership, expiry, and required equivalence evidence
+- **[Explorer migration](./explorer-migration.md)** — Supported wallet defaults, legacy compatibility, exact-outpoint checks and provider coverage
 - **[Generated stack facts](./stack-facts.md)** — Current source versions, runtime profiles, release routes, infrastructure manifests, and conformance totals
 - **[Licensing policy](./licensing.md)** — Scoped first-party licensing, incorporated-material notices, rights clearance, and release controls
 - **[npm package supply chain](./npm-package-supply-chain.md)** — Pack-once candidates, SBOMs, attestations, OIDC publication, and registry verification

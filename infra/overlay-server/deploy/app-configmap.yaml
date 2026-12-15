@@ -7,6 +7,16 @@ data:
   hosting-url: https://overlay.example.com
   wallet-storage-url: https://storage.example.com
   network: main
+  # Empty provider overrides select the public endpoints for this network.
+  arcade-url: ''
+  chaintracks-url: ''
+  proof-fallback-url: ''
+  # This public deployment participates in GASP. Local Compose opts out.
   gasp-enabled: 'true'
+  basm-enabled: 'false'
+  basm-reorg-stream-enabled: 'true'
+  basm-reorg-scan-depth: '144'
+  basm-block-poll-interval-ms: '600000'
+  unproven-maintenance-interval-ms: ''
   mandala-enabled: 'false'
   mandala-static-denylist-json: '[]'

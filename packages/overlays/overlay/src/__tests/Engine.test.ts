@@ -1196,6 +1196,124 @@ describe('BSV Overlay Services Engine', () => {
     })
   })
 
+  it('retains missing and failed proofs across maintenance until a retry or explicit eviction', async () => {
+    const storage = {
+      ...mockStorageEngine,
+      findUnprovenAppliedTransactions: jest.fn(async () => [
+        {
+          txid: exampleTXID,
+          topic: 'Hello',
+          firstSeenHeight: 799000,
+          outputs: [{ txid: exampleTXID, outputIndex: 0 }]
+        }
+      ]),
+      deleteAppliedTransaction: jest.fn(async () => undefined)
+    }
+    const engine = new Engine(
+      { Hello: mockTopicManager },
+      { Hello: mockLookupService },
+      storage,
+      mockChainTracker
+    )
+    const missing = await engine.maintainUnprovenTransactions({
+      proofProvider: async () => undefined
+    })
+    const failed = await engine.maintainUnprovenTransactions({
+      proofProvider: async () => {
+        throw new Error('offline')
+      }
+    })
+    expect(missing.refresh.missingProofs).toBe(1)
+    expect(failed.refresh.failedProofs).toBe(1)
+    expect(missing.eviction.evictedOutputs).toBe(0)
+    expect(failed.eviction.evictedTransactions).toBe(0)
+    expect(storage.deleteAppliedTransaction).not.toHaveBeenCalled()
+    expect(storage.deleteOutput).not.toHaveBeenCalled()
+    expect(mockLookupService.outputEvicted).not.toHaveBeenCalled()
+    const eviction = await engine.evictUnprovenTransactions({ topic: 'Hello' })
+    expect(eviction.evictedOutputs).toBe(1)
+    expect(storage.deleteAppliedTransaction).toHaveBeenCalledWith(exampleTXID, 'Hello')
+  })
+
+  it('rotates bounded proof pages through unresolved transactions and retries after wrap', async () => {
+    const first = Array.from({ length: 128 }, (_, i) => i.toString(16).padStart(64, '0'))
+    const findUnprovenTransactionIds = jest.fn(async (_height: number, cursor?: string) =>
+      cursor ? [exampleTXID] : first
+    )
+    const storage = { ...mockStorageEngine, findUnprovenTransactionIds }
+    const engine = new Engine({}, {}, storage, mockChainTracker)
+    const ingest = jest.spyOn(engine, 'handleNewMerkleProof').mockResolvedValue(undefined)
+    const options = {
+      scheduled: true,
+      thresholdBlocks: 1,
+      proofProvider: async (txid: string) =>
+        txid === exampleTXID ? { merklePath: {} as MerklePath, blockHeight: 799999 } : undefined
+    }
+    expect((await engine.refreshUnprovenTransactionProofs(options)).missingProofs).toBe(128)
+    expect((await engine.refreshUnprovenTransactionProofs(options)).refreshedTransactions).toBe(1)
+    expect(ingest).toHaveBeenCalledTimes(1)
+    await engine.refreshUnprovenTransactionProofs(options)
+    expect(findUnprovenTransactionIds.mock.calls).toEqual([
+      [799999, undefined, 128],
+      [799999, first[127], 128],
+      [799999, undefined, 128]
+    ])
+    findUnprovenTransactionIds.mockResolvedValueOnce([first[127], first[127]])
+    await expect(engine.refreshUnprovenTransactionProofs(options)).rejects.toThrow(
+      'strictly ordered'
+    )
+    findUnprovenTransactionIds.mockResolvedValueOnce([...first, exampleTXID])
+    await expect(engine.refreshUnprovenTransactionProofs(options)).rejects.toThrow('oversized')
+    expect(storage.deleteOutput).not.toHaveBeenCalled()
+  })
+
+  it('bounds concurrent proof reads and serializes writes despite a provider failure', async () => {
+    const ids = Array.from({ length: 9 }, (_, i) => i.toString(16).padStart(64, '0'))
+    const storage = { ...mockStorageEngine, findUnprovenTransactionIds: async () => ids }
+    const engine = new Engine({}, {}, storage, mockChainTracker)
+    let reading = 0
+    let peak = 0
+    let writing = false
+    const updates: string[] = []
+    jest.spyOn(engine, 'handleNewMerkleProof').mockImplementation(async txid => {
+      if (writing) throw new Error('concurrent write')
+      writing = true
+      await Promise.resolve()
+      updates.push(txid)
+      writing = false
+    })
+    const report = await engine.refreshUnprovenTransactionProofs({
+      scheduled: true,
+      proofProvider: async txid => {
+        reading++
+        peak = Math.max(peak, reading)
+        await Promise.resolve()
+        reading--
+        if (txid === ids[1]) throw new Error('offline')
+        return { merklePath: {} as MerklePath }
+      }
+    })
+    expect(peak).toBe(4)
+    expect(report.failedProofs).toBe(1)
+    expect(report.refreshedTransactions).toBe(8)
+    expect(updates).toEqual(ids.filter(txid => txid !== ids[1]))
+  })
+
+  it('checks a shared anchor once per sweep and revalidates it on the next sweep', async () => {
+    const rows = ['Hello', 'Other'].map(topic => ({
+      txid: exampleTXID,
+      topic,
+      blockHeight: 799999,
+      blockHash: '22'.repeat(32),
+      merkleRoot: '11'.repeat(32)
+    }))
+    const storage = { ...mockStorageEngine, findProvenAppliedTransactionsInRange: async () => rows }
+    const engine = new Engine({}, {}, storage, mockChainTracker)
+    await engine.revalidateRecentAnchors()
+    await engine.revalidateRecentAnchors()
+    expect(mockChainTracker.isValidRootForHeight).toHaveBeenCalledTimes(2)
+  })
+
   it('rejects unsafe unproven-maintenance thresholds and storage candidates', async () => {
     expect(
       () =>
@@ -2433,6 +2551,32 @@ describe('BSV Overlay Services Engine', () => {
         return { engine, updates }
       }
       const root = (): Transaction => spend([{ txid: '00'.repeat(32), outputIndex: 0 }], [2, 3])
+
+      it('recovers a missed proof after an outage and restart through ordinary BEEF ingestion', async () => {
+        const tx = root()
+        const row = outputOf(tx, tx.toBEEF())
+        const proof = leafPath(row.txid)
+        mockStorageEngine.findUnprovenTransactionIds = async () => [row.txid]
+        const first = engineOver([row])
+        const missed = await first.engine.refreshUnprovenTransactionProofs({
+          scheduled: true,
+          proofProvider: async () => {
+            throw new Error('unavailable')
+          }
+        })
+        expect(missed.failedProofs).toBe(1)
+        expect(first.updates).toEqual({})
+        expect(mockStorageEngine.deleteOutput).not.toHaveBeenCalled()
+        const retry = engineOver([row])
+        const recovered = await retry.engine.refreshUnprovenTransactionProofs({
+          scheduled: true,
+          proofProvider: async () => ({ merklePath: proof })
+        })
+        expect(recovered.refreshedTransactions).toBe(1)
+        expect(Transaction.fromBEEF(retry.updates[row.txid]).merklePath?.toHex()).toBe(
+          proof.toHex()
+        )
+      })
 
       it('stores the ancestor proof and skips a proven child that spends it', async () => {
         const ancestor = root()

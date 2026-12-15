@@ -32,14 +32,38 @@ describe('Services Arcade wiring', () => {
     }
   })
 
-  test('back-compat: no arcadeUrl → no Arcade provider, broadcaster set unchanged', () => {
-    const options = createDefaultWalletServicesOptions('test')
-    expect(options.arcadeUrl).toBeUndefined()
+  test.each(['main', 'test'] as const)('%s enables only the BSVA broadcaster by default', chain => {
+    const services = new Services(chain)
+    expect(services.arcade).toBeInstanceOf(Arcade)
+    expect(services.postBeefServices.services.map(item => item.name)).toEqual(['ArcadeBeef'])
+    expect(services.getMerklePathServices.services.map(item => item.name)).toEqual(['Arcade'])
+    expect(services.getRawTxServices.services).toHaveLength(0)
+    expect(services.getUtxoStatusServices.services).toHaveLength(0)
+    expect(services.getScriptHashHistoryServices.services).toHaveLength(0)
+  })
+
+  test('an explicit ARC credential stays with its original operator', () => {
+    const options = createDefaultWalletServicesOptions('main', undefined, undefined, 'legacy-token')
     const services = new Services(options)
-    expect(services.arcade).toBeUndefined()
-    const names = services.postBeefServices.allServices.length // smoke: collection built
-    expect(names).toBeGreaterThan(0)
-    expect(services.postBeefServices.services.some(s => s.name === 'ArcadeBeef')).toBe(false)
+    expect(services.arcTaal.apiKey).toBe('legacy-token')
+    expect(services.arcade?.apiKey).toBeUndefined()
+    expect(services.postBeefServices.services.map(p => p.name)).toEqual(['ArcadeBeef', 'TaalArcBeef'])
+  })
+
+  test('a healthy BSV/USD market quote is cached and malformed currency is rejected', async () => {
+    const services = new Services('main')
+    const quote = jest.fn()
+    services.options.fiatExchangeRatesFetch = quote
+    quote.mockResolvedValueOnce(Response.json({ data: { currency: 'BSV', rates: { USD: '2.50' } } }))
+    await expect(services.getBsvExchangeRate()).resolves.toBe(2.5)
+    await expect(services.getBsvExchangeRate()).resolves.toBe(2.5)
+    expect(quote).toHaveBeenCalledTimes(1)
+    expect(quote.mock.calls[0][0].toString()).toBe('https://api.coinbase.com/v2/exchange-rates?currency=BSV')
+    services.options.bsvExchangeRate.timestamp = new Date(0)
+    quote.mockResolvedValueOnce(Response.json({ data: { currency: 'BTC', rates: { USD: '2.50' } } }))
+    await expect(services.getBsvExchangeRate()).rejects.toThrow('currency')
+    quote.mockResolvedValueOnce(Response.json({ data: { currency: 'BSV', rates: { USD: '0x55' } } }))
+    await expect(services.getBsvExchangeRate()).rejects.toThrow('Malformed')
   })
 
   test('TTN enables its public Arcade provider by default', () => {
@@ -49,6 +73,13 @@ describe('Services Arcade wiring', () => {
     expect(services.arcade).toBeInstanceOf(Arcade)
     expect(services.postBeefServices.services[0].name).toBe('ArcadeBeef')
     expect(services.postBeefServices.services.some(s => s.name === 'TaalArcBeef')).toBe(false)
+  })
+
+  test('a legacy TAAL credential on TTN cannot register an adapter without an endpoint', () => {
+    const options = createDefaultWalletServicesOptions('ttn', undefined, undefined, 'legacy-token')
+    const services = new Services(options)
+    expect(services.postBeefServices.services.map(item => item.name)).toEqual(['ArcadeBeef'])
+    expect(services.arcade?.apiKey).toBeUndefined()
   })
 
   test('TTN Arcade can be explicitly disabled', () => {
@@ -83,6 +114,7 @@ describe('Services Arcade wiring', () => {
     expect(options.arcadeUrl).toBe(ARCADE_URL)
     expect(options.arcadeConfig?.callbackToken).toBe('cb-token')
 
+    options.legacyExplorers = { whatsOnChain: true }
     const services = new Services(options)
     expect(services.arcade).toBeInstanceOf(Arcade)
     // Arcade must be the FIRST broadcaster tried under 'UntilSuccess'.
@@ -92,9 +124,8 @@ describe('Services Arcade wiring', () => {
     // Arcade is also a getMerklePath provider (proof acquisition), ahead of WhatsOnChain.
     expect(services.getMerklePathServices.services[0].name).toBe('Arcade')
     expect(services.getMerklePathServices.services.some(s => s.name === 'WhatsOnChain')).toBe(true)
-    // Existing explorer status remains first; Arcade is the independent
-    // fallback and is the only status provider on explorer-free networks.
-    expect(services.getStatusForTxidsServices.services.map(s => s.name)).toEqual(['WhatsOnChain', 'Arcade'])
+    // Even an explicitly enabled legacy explorer is only a fallback.
+    expect(services.getStatusForTxidsServices.services.map(s => s.name)).toEqual(['Arcade', 'WhatsOnChain'])
   })
 
   test('isUtxo rejects an inconclusive provider result instead of treating it as spent', async () => {
@@ -202,4 +233,22 @@ describe('Services Arcade wiring', () => {
       results: [{ txid: TARGET_TXID, status: 'mined', depth: 1 }]
     })
   })
+})
+
+test('tracked results stay with Broadcaster across requests even with a legacy key', async () => {
+  const options = createDefaultWalletServicesOptions('test')
+  options.legacyExplorers = { whatsOnChain: true }
+  const services = new Services(options)
+  const [primary, fallback] = services.getStatusForTxidsServices.services
+  primary.service = jest.fn(async txids => ({
+    name: 'Arcade',
+    status: 'success' as const,
+    results: txids.map(txid => ({ txid, status: 'known' as const, depth: 0 }))
+  }))
+  fallback.service = jest.fn()
+  for (const txid of [LOSER_TXID, TARGET_TXID]) {
+    expect((await services.getStatusForTxids([txid])).results[0].status).toBe('known')
+  }
+  expect(primary.service).toHaveBeenCalledTimes(2)
+  expect(fallback.service).not.toHaveBeenCalled()
 })

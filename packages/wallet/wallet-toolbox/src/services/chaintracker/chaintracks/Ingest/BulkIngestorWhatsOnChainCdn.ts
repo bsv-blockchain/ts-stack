@@ -8,7 +8,10 @@ import { deserializeBlockHeader } from '../util/blockHeaderUtilities'
 import { ChaintracksFetch } from '../util/ChaintracksFetch'
 import { HeightRange, HeightRanges } from '../util/HeightRange'
 import { StopListenerToken } from './WhatsOnChainIngestorWs'
-import { WhatsOnChainServices, WhatsOnChainServicesOptions } from './WhatsOnChainServices'
+import {
+  WhatsOnChainServicesBackend as WhatsOnChainServices,
+  WhatsOnChainServicesOptions
+} from './WhatsOnChainServices'
 import { safeDiagnostic } from '../util/safeDiagnostic'
 
 export interface BulkIngestorWhatsOnChainOptions extends BulkIngestorBaseOptions, WhatsOnChainServicesOptions {
@@ -51,7 +54,7 @@ export interface BulkIngestorWhatsOnChainOptions extends BulkIngestorBaseOptions
   maxHeadersPerRequest?: number
 }
 
-export class BulkIngestorWhatsOnChainCdn extends BulkIngestorBase {
+class BulkIngestorWhatsOnChainCdn extends BulkIngestorBase {
   /**
    *
    * @param chain
@@ -135,4 +138,11 @@ export class BulkIngestorWhatsOnChainCdn extends BulkIngestorBase {
 
     return liveHeaders
   }
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { BulkIngestorWhatsOnChainCdn as BulkIngestorWhatsOnChainCdnBackend }
+export {
+  /** @deprecated Configure a ChainTracks bulk or live source. */
+  BulkIngestorWhatsOnChainCdn
 }

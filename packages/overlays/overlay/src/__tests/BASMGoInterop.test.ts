@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MerklePath, Transaction } from '@bsv/sdk'
@@ -107,8 +107,7 @@ async function waitForUrls(
   })
 }
 
-function startGoHost(goRoot: string): ChildProcessWithoutNullStreams {
-  const dir = mkdtempSync(join(tmpdir(), 'basm-go-interop-'))
+function startGoHost(goRoot: string, dir: string): ChildProcessWithoutNullStreams {
   copyFileSync(GO_SOURCE, join(dir, 'main.go'))
   writeFileSync(
     join(dir, 'go.mod'),
@@ -145,6 +144,20 @@ function startGoHost(goRoot: string): ChildProcessWithoutNullStreams {
   return child
 }
 
+// The public peer transport requires HTTPS. Only the fixture transport maps
+// these requests to a loopback port printed by the Go child process.
+function fixtureRemote(endpoint: string): BASMRemote {
+  const peer = 'https://basm.example'
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)) throw new Error('Expected a loopback fixture')
+  return new BASMRemote(peer, TOPIC, async (input, init) => {
+    const target = new URL(String(input))
+    expect(target.origin).toBe(peer)
+    expect(init?.method).toBe('POST')
+    expect(new Headers(init?.headers).has('authorization')).toBe(false)
+    return await fetch(endpoint + target.pathname, { ...init, redirect: 'error' })
+  })
+}
+
 const goRoot = resolveGoWorktree()
 const describeInterop = goRoot === undefined ? describe.skip : describe
 const suiteName =
@@ -154,11 +167,13 @@ const suiteName =
 
 describeInterop(suiteName, () => {
   let child: ChildProcessWithoutNullStreams
+  let workDir: string | undefined
   let readyURL = ''
   let unsupportedURL = ''
 
   beforeAll(async () => {
-    child = startGoHost(goRoot as string)
+    workDir = mkdtempSync(join(tmpdir(), 'basm-go-interop-'))
+    child = startGoHost(goRoot as string, workDir)
     const urls = await waitForUrls(child, 120000)
     readyURL = urls.ready
     unsupportedURL = urls.unsupported
@@ -166,10 +181,12 @@ describeInterop(suiteName, () => {
 
   afterAll(() => {
     child?.kill('SIGTERM')
+    if (workDir !== undefined) rmSync(workDir, { recursive: true })
   })
 
   it('exchanges the five BRC-136 read methods over credential-free HTTP', async () => {
-    const remote = new BASMRemote(readyURL, TOPIC)
+    expect(() => new BASMRemote(readyURL, TOPIC)).toThrow('HTTPS')
+    const remote = fixtureRemote(readyURL)
     const tip = await remote.requestTopicAnchorTip()
     const range = await remote.requestTopicAnchorRange(0, 0)
     const admitted = await remote.requestAdmittedList(0, GENESIS_BLOCK)
@@ -216,9 +233,7 @@ describeInterop(suiteName, () => {
     expect(cors.ok).toBe(true)
     expect(cors.headers.get('access-control-allow-origin')).toBe('*')
 
-    await expect(
-      new BASMRemote(unsupportedURL, TOPIC).requestTopicAnchorTip()
-    ).rejects.toMatchObject({
+    await expect(fixtureRemote(unsupportedURL).requestTopicAnchorTip()).rejects.toMatchObject({
       code: 'BASM_UNSUPPORTED'
     })
   }, 30000)

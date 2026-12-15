@@ -9,6 +9,7 @@
  *   STORAGE_E2E_ALLOW_MAINNET=true
  *   STORAGE_E2E_ROOT_KEY=<funded private key hex>
  *   STORAGE_E2E_ARCADE_TOKEN=<token shared by broadcaster and Monitor>
+ *   STORAGE_E2E_OUTPOINTS_URL=<qualified mainnet Asset API root with anchored status support>
  */
 
 import { writeFileSync } from 'node:fs'
@@ -21,12 +22,16 @@ import { StorageClient } from '../../storage/remoting/StorageClient'
 import { ScriptTemplateBRC29 } from '../../utility/ScriptTemplateBRC29'
 import { randomBytesBase64 } from '../../utility/utilityHelpers'
 import { ARCADE_POST_BEEF_CONCURRENCY } from '../providers/Arcade'
+import { TeranodeOutpointProvider } from '../providers/TeranodeOutpointProvider'
+import { MAX_OUTPOINT_BATCH } from '../outpointStatus'
+import { parseOutpoint } from '../../fundWalletP2PKH'
 
 const ALLOW_MAINNET = process.env.STORAGE_E2E_ALLOW_MAINNET === 'true'
 const ROOT_KEY_HEX = process.env.STORAGE_E2E_ROOT_KEY ?? ''
 const TARGET_URL = (process.env.STORAGE_E2E_TARGET_URL ?? 'https://storage.babbage.systems').replace(/\/$/, '')
 const ARCADE_URL = (process.env.STORAGE_E2E_ARCADE_URL ?? 'https://arcade-v2-us-1.bsvblockchain.tech').replace(/\/$/, '')
 const ARCADE_TOKEN = process.env.STORAGE_E2E_ARCADE_TOKEN ?? ''
+const OUTPOINTS_URL = process.env.STORAGE_E2E_OUTPOINTS_URL ?? ''
 const USER_COUNT = integerEnv('STORAGE_E2E_USER_COUNT', 3, 2, 20)
 const USER_OFFSET = integerEnv('STORAGE_E2E_USER_OFFSET', 0, 0, 1000000)
 const TX_COUNT = integerEnv('STORAGE_E2E_TX_COUNT', 3, 1, 100)
@@ -327,6 +332,7 @@ async function makeWallet (key: PrivateKey, index: number): Promise<TestWallet> 
     'main', undefined, undefined, undefined, undefined, undefined, undefined, undefined,
     ARCADE_URL, undefined, ARCADE_TOKEN
   )
+  options.outpointProviders = [new TeranodeOutpointProvider('mainnet-acceptance', OUTPOINTS_URL, fetch, 'anchored')]
   const services = new Services(options)
   const storage = new WalletStorageManager(keyDeriver.identityKey)
   const wallet = new Wallet({ chain: 'main', keyDeriver, storage, services })
@@ -473,24 +479,18 @@ async function assertConfirmedSpendableState (wallets: TestWallet[], context: st
       }
       return true
     })
-    let nextCandidate = 0
     let confirmed = 0
-    const worker = async (): Promise<void> => {
-      while (nextCandidate < networkCandidates.length) {
-        const output = networkCandidates[nextCandidate++]
-        const network = await item.services.getUtxoStatus(
-          item.services.hashOutputScript(output.lockingScript ?? ''),
-          undefined,
-          output.outpoint
-        )
-        if (network.status !== 'success' || network.isUtxo !== true) {
-          problems.push(`${output.outpoint}:${network.name}=${network.status}/${String(network.isUtxo)}`)
+    for (let start = 0; start < networkCandidates.length; start += MAX_OUTPOINT_BATCH) {
+      const points = networkCandidates.slice(start, start + MAX_OUTPOINT_BATCH).map(output => parseOutpoint(output.outpoint))
+      const statuses = await item.services.getOutpointStatuses(points)
+      for (const status of statuses) {
+        if (status.status !== 'unspent') {
+          problems.push(`${status.txid}.${status.vout}:${status.source}=${status.status}`)
         } else {
           confirmed++
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(4, networkCandidates.length) }, worker))
     console.log(`[setup] ${context} wallet=${item.index} confirmedSpendable=${confirmed}/${listed.outputs.length}`)
     if (problems.length > 0) {
       throw new Error(`${context} wallet ${item.index} has unresolved or network-spent Storage outputs; wait for Monitor or use a clean identity: ${problems.join(', ')}`)
@@ -694,6 +694,7 @@ describeMainnet('Production Storage + Arcade + Monitor E2E', () => {
   beforeAll(async () => {
     if (!/^[0-9a-fA-F]{64}$/.test(ROOT_KEY_HEX)) throw new Error('STORAGE_E2E_ROOT_KEY must be 64 hex characters')
     if (ARCADE_TOKEN.length < 8) throw new Error('STORAGE_E2E_ARCADE_TOKEN is required')
+    if (!OUTPOINTS_URL) throw new Error('STORAGE_E2E_OUTPOINTS_URL must name a qualified mainnet anchored outpoint source')
     const target = new URL(TARGET_URL)
     if (target.protocol !== 'https:') throw new Error('Production E2E target must use HTTPS')
 

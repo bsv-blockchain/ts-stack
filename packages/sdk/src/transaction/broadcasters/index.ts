@@ -1,4 +1,7 @@
-export { default as ARC } from './ARC.js'
+export {
+  /** @deprecated Use the default BSV Broadcaster or an explicit Teranode broadcaster. */
+  default as ARC
+} from './ARC.js'
 export type { ArcConfig } from './ARC.js'
 export { default as WhatsOnChainBroadcaster } from './WhatsOnChainBroadcaster.js'
 export { default as Teranode } from './Teranode.js'

@@ -4,9 +4,14 @@ import { BulkIngestorBase } from './BulkIngestorBase'
 import { HeightRange, HeightRanges } from '../util/HeightRange'
 import { BulkIngestorWhatsOnChainOptions } from './BulkIngestorWhatsOnChainCdn'
 import { StopListenerToken, WocHeadersBulkListener } from './WhatsOnChainIngestorWs'
-import { EnqueueHandler, ErrorHandler, WhatsOnChainServices } from './WhatsOnChainServices'
+import {
+  EnqueueHandler,
+  ErrorHandler,
+  WhatsOnChainServicesBackend as WhatsOnChainServices
+} from './WhatsOnChainServices'
 import { safeDiagnostic } from '../util/safeDiagnostic'
 
+/** @deprecated Configure a ChainTracks bulk or live source. */
 export class BulkIngestorWhatsOnChainWs extends BulkIngestorBase {
   /**
    *

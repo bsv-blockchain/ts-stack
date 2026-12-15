@@ -152,9 +152,10 @@ function operatorPlan(command: string, parameters: OperatorPlan['parameters']): 
 
 function queryReturning<T>(rows: T[]): Record<string, jest.Mock> {
   const query: Record<string, jest.Mock> = {}
-  for (const method of ['join', 'limit', 'orderBy', 'select', 'where', 'whereNotNull', 'whereNull']) {
+  for (const method of ['join', 'limit', 'orderBy', 'select', 'where', 'whereNotNull', 'whereNull', 'forUpdate']) {
     query[method] = jest.fn().mockReturnValue(query)
   }
+  query.first = jest.fn().mockResolvedValue(rows[0])
   query.select.mockResolvedValue(rows)
   return query
 }
@@ -198,7 +199,7 @@ function createServices(overrides: MockState = {}): MockState {
     getMerklePath: jest.fn(),
     getRawTx: jest.fn(),
     getStatusForTxids: jest.fn(),
-    getUtxoStatus: jest.fn(),
+    getOutpointStatuses: jest.fn(),
     hashOutputScript: jest.fn(value => `hash:${String(value)}`),
     ...overrides
   }
@@ -702,15 +703,6 @@ describe('extracted operator command execution', () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'wallet-diagnostics-'))
     const input = path.join(directory, 'raw.hex')
     const sourceTxid = '33'.repeat(32)
-    const sourceTransaction = {
-      outputs: [
-        {
-          lockingScript: {
-            toHex: jest.fn().mockReturnValue('51')
-          }
-        }
-      ]
-    }
     mockState.transactionFromHex.mockReturnValue({
       id: jest.fn().mockReturnValue('transaction-id'),
       inputs: [
@@ -720,14 +712,10 @@ describe('extracted operator command execution', () => {
         }
       ]
     })
-    mockState.transactionFromBinary.mockReturnValue(sourceTransaction)
     const services = createServices({
-      getRawTx: jest.fn().mockResolvedValue({ rawTx: [1, 2, 3] }),
-      getUtxoStatus: jest.fn().mockResolvedValue({
-        isUtxo: true,
-        name: 'mock-provider',
-        status: 'success'
-      })
+      getOutpointStatuses: jest
+        .fn()
+        .mockResolvedValue([{ txid: sourceTxid, vout: 0, source: 'mock-provider', status: 'unspent' }])
     })
     mockState.servicesFactory.mockReturnValue(services)
     try {
@@ -753,7 +741,7 @@ describe('extracted operator command execution', () => {
         {
           outpoint: `${sourceTxid}.0`,
           isUtxo: true,
-          status: 'success',
+          status: 'unspent',
           provider: 'mock-provider'
         }
       ])
@@ -1174,7 +1162,7 @@ describe('extracted operator command execution', () => {
 
   test('reviews one custom output as a verified UTXO without restoring it', async () => {
     process.env.TEST_DATABASE = 'mysql'
-    const query = queryReturning([{ outputId: 51 }])
+    const query = queryReturning([{ outputId: 51, txid: 'bb'.repeat(32), vout: 1 }])
     const storage = createStorage({
       findOutputById: jest.fn().mockResolvedValue({
         outputId: 51,
@@ -1185,10 +1173,7 @@ describe('extracted operator command execution', () => {
       toDb: jest.fn().mockReturnValue(jest.fn().mockReturnValue(query))
     })
     const services = createServices({
-      getUtxoStatus: jest.fn().mockResolvedValue({
-        status: 'success',
-        isUtxo: true
-      })
+      getOutpointStatuses: jest.fn().mockResolvedValue([{ txid: 'bb'.repeat(32), vout: 1, status: 'unspent' }])
     })
     mockState.storageFactory.mockReturnValue(storage)
     mockState.servicesFactory.mockReturnValue(services)
@@ -1837,8 +1822,9 @@ describe('extracted operator command execution', () => {
   test('accounts for recovered, unavailable, spent, and restored custom outputs', async () => {
     process.env.TEST_DATABASE = 'mysql'
     const txid = '50'.repeat(32)
-    const query = queryReturning([{ outputId: 1 }, { outputId: 2 }, { outputId: 3 }])
+    const query = queryReturning([1, 2, 3].map(outputId => ({ outputId, txid, vout: outputId })))
     const storage = createStorage({
+      transaction: jest.fn(async op => op('transaction')),
       findOutputById: jest.fn().mockImplementation(async (id: number, _trx: unknown, noScript?: boolean) => {
         if (id === 1) return undefined
         if (id === 2) {
@@ -1859,10 +1845,11 @@ describe('extracted operator command execution', () => {
       toDb: jest.fn().mockReturnValue(jest.fn().mockReturnValue(query))
     })
     const services = createServices({
-      getUtxoStatus: jest
-        .fn()
-        .mockResolvedValueOnce({ status: 'success', isUtxo: false })
-        .mockResolvedValueOnce({ status: 'success', isUtxo: true })
+      getOutpointStatuses: jest.fn().mockResolvedValue([
+        { txid, vout: 1, status: 'unknown' },
+        { txid, vout: 2, status: 'spent' },
+        { txid, vout: 3, status: 'unspent', observedAt: Date.now() }
+      ])
     })
     mockState.storageFactory.mockReturnValue(storage)
     mockState.servicesFactory.mockReturnValue(services)
@@ -1886,7 +1873,9 @@ describe('extracted operator command execution', () => {
       verifiedUtxos: 1,
       restored: 1
     })
-    expect(storage.updateOutput).toHaveBeenCalledWith(3, { spendable: true })
+    expect(services.getOutpointStatuses).toHaveBeenCalledTimes(1)
+    expect(query.forUpdate).toHaveBeenCalledTimes(1)
+    expect(storage.updateOutput).toHaveBeenCalledWith(3, { spendable: true }, 'transaction')
     expect(storage.destroy).toHaveBeenCalledTimes(1)
   })
 
@@ -1924,22 +1913,31 @@ describe('extracted operator command execution', () => {
       await expect(execute()).rejects.toThrow('missing its source transaction ID')
 
       mockState.transactionFromHex.mockReturnValue({
+        id: () => 'transaction-id',
         inputs: [{ sourceTXID: sourceTxid, sourceOutputIndex: 0 }]
       })
-      mockState.servicesFactory.mockReturnValue(
-        createServices({
-          getRawTx: jest.fn().mockResolvedValue({})
-        })
-      )
-      await expect(execute()).rejects.toThrow(`Source transaction ${sourceTxid} was not available`)
-
-      mockState.servicesFactory.mockReturnValue(
-        createServices({
-          getRawTx: jest.fn().mockResolvedValue({ rawTx: [1, 2, 3] })
-        })
-      )
-      mockState.transactionFromBinary.mockReturnValue({ outputs: [] })
-      await expect(execute()).rejects.toThrow(`Source output ${sourceTxid}.0 was not available`)
+      const getOutpointStatuses = jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ txid: sourceTxid, vout: 1, status: 'unspent' }])
+        .mockResolvedValueOnce([
+          { txid: sourceTxid, vout: 0, status: 'unknown', observation: 'pending', source: 'operator' }
+        ])
+      const services = createServices({ getOutpointStatuses })
+      mockState.servicesFactory.mockReturnValue(services)
+      await expect(execute()).rejects.toThrow('Incomplete or mismatched outpoint')
+      await expect(execute()).rejects.toThrow('Incomplete or mismatched outpoint')
+      const evidence = await execute()
+      expect(JSON.parse(evidence.result.reportJson as string).inputs).toEqual([
+        {
+          outpoint: sourceTxid + '.0',
+          isUtxo: null,
+          status: 'unknown',
+          observation: 'pending',
+          provider: 'operator'
+        }
+      ])
+      expect(services.getRawTx).not.toHaveBeenCalled()
     } finally {
       await fs.rm(directory, { force: true, recursive: true })
     }

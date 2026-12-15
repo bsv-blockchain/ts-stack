@@ -175,10 +175,10 @@ describe('LivePolicy', () => {
       expect(global.fetch).not.toHaveBeenCalled()
     })
 
-    it('keeps the GorillaPool endpoint when only a client is configured', async () => {
+    it('uses the BSVA policy endpoint when only a client is configured', async () => {
       const httpClient = policyClient(10)
       await new LivePolicy(0, { httpClient }).computeFee(createMockTransaction())
-      expect(httpClient.request.mock.calls[0][0]).toBe('https://arc.gorillapool.io/v1/policy')
+      expect(httpClient.request.mock.calls[0][0]).toBe('https://arcade-v2-us-1.bsvblockchain.tech/policy')
     })
 
     it('falls back as before when the configured client fails', async () => {

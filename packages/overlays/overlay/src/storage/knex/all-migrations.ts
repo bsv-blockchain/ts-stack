@@ -41,6 +41,10 @@ import {
   up as widenSatoshisColumnUp,
   down as widenSatoshisColumnDown
 } from './migrations/2026-11-22-001-widen-satoshis-column.js'
+import {
+  up as proofRecoveryIndexesUp,
+  down as proofRecoveryIndexesDown
+} from './migrations/2026-12-12-001-proof-recovery-indexes.js'
 
 /**
  * An array of all migrations, in order.
@@ -62,7 +66,8 @@ const allMigrations: Migration[] = [
   { up: brc136BasmUp, down: brc136BasmDown },
   { up: topicalUniquenessUp, down: topicalUniquenessDown },
   { up: spentByUp, down: spentByDown },
-  { up: widenSatoshisColumnUp, down: widenSatoshisColumnDown }
+  { up: widenSatoshisColumnUp, down: widenSatoshisColumnDown },
+  { up: proofRecoveryIndexesUp, down: proofRecoveryIndexesDown }
 ]
 
 export default allMigrations

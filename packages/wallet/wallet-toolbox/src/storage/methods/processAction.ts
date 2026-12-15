@@ -2,6 +2,7 @@ import { awaitFromSync, mapAwaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite } from '../StorageActiveWrite'
 import { assertNewMemberCanJoin, resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
 import { repairBeefProofs } from './repairBeefProofs'
+import { recordFundingProofFailure } from './fundingProofReview'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import {
   Beef,
@@ -22,7 +23,13 @@ import {
 import { stampLog } from '../../utility/stampLog'
 import { verifyId, verifyInteger, verifyOne, verifyOneOrNone, verifyTruthy } from '../../utility/utilityHelpers'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
-import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
+import {
+  WERR_INTERNAL,
+  WERR_INVALID_OPERATION,
+  WERR_INVALID_PARAMETER,
+  WERR_INVALID_MERKLE_ROOT,
+  WERR_NOT_ACTIVE
+} from '../../sdk/WERR_errors'
 import { TableProvenTxReq } from '../schema/tables/TableProvenTxReq'
 import { TableProvenTx } from '../schema/tables/TableProvenTx'
 import { ProvenTxReqStatus, TransactionStatus } from '../../sdk/types'
@@ -404,7 +411,19 @@ export async function shareReqsWithWorld(
 
   if (readyToSendReqIds.length < 1) return { swr, ndr }
 
-  await verifyMergedBeef(storage, r, readyToSendReqs, logger)
+  try {
+    await verifyMergedBeef(storage, r, readyToSendReqs, logger)
+  } catch (error) {
+    if (error instanceof WERR_INVALID_MERKLE_ROOT && capturedWrite != null) {
+      const points = readyToSendReqs.flatMap(req =>
+        BsvTransaction.fromBinary(req.rawTx).inputs.flatMap(input =>
+          input.sourceTXID == null ? [] : [{ txid: input.sourceTXID, vout: input.sourceOutputIndex }]
+        )
+      )
+      await recordFundingProofFailure(storage, userId, points, r.beef, error, capturedWrite)
+    }
+    throw error
+  }
 
   // Captured writers assign the group atomically with the submission
   // marker after proof assembly. Older serialized providers write it here.

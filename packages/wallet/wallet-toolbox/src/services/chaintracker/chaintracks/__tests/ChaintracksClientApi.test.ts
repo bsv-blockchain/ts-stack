@@ -7,9 +7,6 @@ import { Chaintracks } from '../Chaintracks'
 import { ChaintracksService } from '../ChaintracksService'
 import { ChaintracksServiceClient } from '../ChaintracksServiceClient'
 import { createDefaultNoDbChaintracksOptions } from '../createDefaultNoDbChaintracksOptions'
-import { BulkIngestorWhatsOnChainCdn } from '../Ingest/BulkIngestorWhatsOnChainCdn'
-import { LiveIngestorWhatsOnChainPoll } from '../Ingest/LiveIngestorWhatsOnChainPoll'
-import { WhatsOnChainServices, WocGetHeadersHeader } from '../Ingest/WhatsOnChainServices'
 import { BulkHeaderFilesInfo } from '../util/BulkHeaderFile'
 import { ChaintracksFs } from '../util/ChaintracksFs'
 import {
@@ -17,7 +14,8 @@ import {
   deserializeBaseBlockHeaders,
   deserializeBlockHeaders,
   genesisBuffer,
-  serializeBaseBlockHeader
+  serializeBaseBlockHeader,
+  serializeBaseBlockHeaders
 } from '../util/blockHeaderUtilities'
 
 const chain: Chain = 'main'
@@ -31,11 +29,21 @@ describe('ChaintracksClientApi deterministic contract', () => {
   let firstTip: BlockHeader
   let localServiceBaseUrl: string
   let logSpy: jest.SpyInstance
+  let upstreamFetch: jest.SpyInstance
 
   beforeAll(async () => {
     logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
     const { filesInfo, fileData, headers } = await loadFixtureChain()
     const fixtureFetch = new FixtureFetch(filesInfo, fileData)
+    const localFetch = globalThis.fetch
+    upstreamFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      if (url.origin === localServiceBaseUrl) return await localFetch(input, init)
+      if (url.origin !== 'https://arcade-v2-us-1.bsvblockchain.tech') {
+        throw new Error(`Unexpected upstream host: ${url.origin}`)
+      }
+      return fixtureChaintracksResponse(headers, url, init?.signal)
+    })
     const options = createDefaultNoDbChaintracksOptions(
       chain,
       '',
@@ -47,32 +55,9 @@ describe('ChaintracksClientApi deterministic contract', () => {
       2,
       100,
       100,
-      36,
-      { disableChaintracks: true }
+      36
     )
     options.logging = () => {}
-
-    const bulkWoc = options.bulkIngestors.find(
-      ingestor => ingestor instanceof BulkIngestorWhatsOnChainCdn
-    ) as BulkIngestorWhatsOnChainCdn
-    Reflect.set(WhatsOnChainServices.chainInfo, chain, undefined)
-    Reflect.set(WhatsOnChainServices.chainInfoTime, chain, undefined)
-    bulkWoc.woc.woc.getChainInfo = async () => ({
-      chain,
-      blocks: headers.at(-1)!.height,
-      headers: headers.at(-1)!.height,
-      bestblockhash: headers.at(-1)!.hash,
-      difficulty: 1,
-      mediantime: headers.at(-1)!.time,
-      verificationprogress: 1,
-      pruned: false,
-      chainwork: ''
-    })
-
-    const liveWoc = options.liveIngestors[0] as LiveIngestorWhatsOnChainPoll
-    const headersByHash = new Map(headers.map(header => [header.hash, header]))
-    liveWoc.woc.getHeaders = async () => headers.slice(-2).map(toWocHeader)
-    liveWoc.woc.getHeaderByHash = async hash => headersByHash.get(hash)
 
     localChaintracks = new Chaintracks(options)
     localService = new ChaintracksService({
@@ -92,6 +77,7 @@ describe('ChaintracksClientApi deterministic contract', () => {
 
   afterAll(async () => {
     await localService?.stopJsonRpcServer()
+    upstreamFetch?.mockRestore()
     logSpy?.mockRestore()
   })
 
@@ -179,6 +165,13 @@ describe('ChaintracksClientApi deterministic contract', () => {
       await expect(client.isListening()).resolves.toBe(true)
       await expect(client.isSynchronized()).resolves.toBe(true)
     }
+    const upstreamUrls = upstreamFetch.mock.calls
+      .map(([input]) => new URL(input instanceof Request ? input.url : input))
+      .filter(url => url.origin !== localServiceBaseUrl)
+    expect([...new Set(upstreamUrls.map(url => url.origin))]).toEqual(['https://arcade-v2-us-1.bsvblockchain.tech'])
+    expect(upstreamUrls.map(url => url.pathname)).toEqual(expect.arrayContaining([
+      '/chaintracks/v2/headers.bin', '/chaintracks/v2/tip/stream'
+    ]))
   })
 
   test('validates the deterministic chain from tip to genesis', async () => {
@@ -316,17 +309,11 @@ class FixtureFetch {
         files: this.filesInfo.files.slice(0, 4).map(file => ({ ...file }))
       } as R
     }
-    if (url.endsWith('/block/headers/resources')) {
-      return {
-        files: [`${fixtureCdnUrl}400_499_headers`]
-      } as R
-    }
     throw new Error(`Unexpected fixture JSON request: ${url}`)
   }
 
   async download(url: string): Promise<Uint8Array> {
-    const requestedName = url.split('/').at(-1)!
-    const fileName = requestedName === '400_499_headers' ? 'mainNet_4.headers' : requestedName
+    const fileName = url.split('/').at(-1)!
     const data = this.fileData.get(fileName)
     if (data == null) throw new Error(`Unexpected fixture download request: ${url}`)
     return data
@@ -362,24 +349,27 @@ async function loadFixtureChain(): Promise<{
   return { filesInfo, fileData, headers }
 }
 
-function toWocHeader(header: BlockHeader): WocGetHeadersHeader {
-  return {
-    hash: header.hash,
-    confirmations: 1,
-    size: 80,
-    height: header.height,
-    version: header.version,
-    versionHex: header.version.toString(16),
-    merkleroot: header.merkleRoot,
-    time: header.time,
-    mediantime: header.time,
-    nonce: header.nonce,
-    bits: header.bits.toString(16),
-    difficulty: 1,
-    chainwork: '',
-    previousblockhash: header.previousHash,
-    nextblockhash: '',
-    nTx: 0,
-    num_tx: 0
+function fixtureChaintracksResponse(headers: BlockHeader[], url: URL, signal?: AbortSignal | null): Response {
+  switch (url.pathname) {
+    case '/chaintracks/v2/network': return Response.json({ network: 'mainnet' })
+    case '/chaintracks/v2/height': return Response.json({ height: headers.at(-1)!.height })
+    case '/chaintracks/v2/headers.bin': {
+      const height = Number(url.searchParams.get('height'))
+      const count = Number(url.searchParams.get('count'))
+      return new Response(Uint8Array.from(serializeBaseBlockHeaders(headers.slice(height, height + count))), {
+        headers: { 'Content-Type': 'application/octet-stream' }
+      })
+    }
+    case '/chaintracks/v2/tip/stream': {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const frame = `data: ${JSON.stringify(headers.at(-1))}\n\n`
+          controller.enqueue(new TextEncoder().encode(frame))
+          signal?.addEventListener('abort', () => controller.close(), { once: true })
+        }
+      })
+      return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    default: throw new Error(`Unexpected upstream route: ${url.pathname}`)
   }
 }

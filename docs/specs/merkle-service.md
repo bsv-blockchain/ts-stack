@@ -77,13 +77,13 @@ tags: ["spec", "merkle", "spv"]
 ## Example: Monitor transaction
 
 ```typescript
-import { Transaction, WhatsOnChain } from '@bsv/sdk'
+import { Transaction, defaultChainTracker } from '@bsv/sdk'
 
 // Parse an example BEEF transaction that already includes a merkle path.
 const tx = Transaction.fromHexBEEF('0100beef01fe87730e000402070282f861969...')
 
 const txid = tx.id('hex')
-const chaintracker = new WhatsOnChain()
+const chaintracker = defaultChainTracker()
 const onChain = await tx.merklePath.verify(txid, chaintracker)
 
 if (onChain) console.log('This transaction is proven on chain with SPV.')
@@ -92,13 +92,13 @@ if (onChain) console.log('This transaction is proven on chain with SPV.')
 Server-side callback handler:
 
 ```typescript
-import { MerklePath, WhatsOnChain } from '@bsv/sdk'
+import { MerklePath, defaultChainTracker } from '@bsv/sdk'
 
 app.post('/merkle-callback', async (req, res) => {
   const { txid, merkleProof, blockHeight, blockHash } = req.body
 
   const merklePath = MerklePath.fromHex(merkleProof)
-  const chaintracker = new WhatsOnChain()
+  const chaintracker = defaultChainTracker()
   const isValid = await merklePath.verify(txid, chaintracker)
 
   if (isValid) {
@@ -123,7 +123,7 @@ Merkle Service conformance is tested in `conformance/vectors/merkle/`:
 
 | Package | Notes |
 |---------|-------|
-| @bsv/sdk | `Transaction`, `MerklePath`, and `WhatsOnChain` helpers for SPV verification |
+| @bsv/sdk | `Transaction`, `MerklePath`, and `defaultChainTracker` helpers for SPV verification |
 | @bsv/wallet-toolbox | Integrates Merkle Service for obtaining proofs during transaction confirmation |
 | External: Go Merkle Service | Reference implementation (not in ts-stack; run separately) |
 

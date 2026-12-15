@@ -105,7 +105,9 @@ describe('BASMRemote security boundary', () => {
         ]
       })
     )
-    await expect(remote.requestAdmittedList(10, blockHash)).rejects.toThrow('increasing block order')
+    await expect(remote.requestAdmittedList(10, blockHash)).rejects.toThrow(
+      'increasing block order'
+    )
 
     fetchImpl.mockResolvedValue(
       jsonResponse({
@@ -115,7 +117,9 @@ describe('BASMRemote security boundary', () => {
         admitted: []
       })
     )
-    await expect(remote.requestAdmittedList(10, blockHash)).rejects.toThrow('topic or height mismatch')
+    await expect(remote.requestAdmittedList(10, blockHash)).rejects.toThrow(
+      'topic or height mismatch'
+    )
   })
 
   it('requires compound proofs to account for the exact requested txids', async () => {
@@ -162,6 +166,20 @@ describe('BASMRemote security boundary', () => {
       })
     )
     await expect(remote.requestRawTransactions([txid])).rejects.toThrow('count exceeds request')
+  })
+
+  it('rejects binary or unbound payloads even with the Go peer media type', async () => {
+    const headers = { 'content-type': 'application/octet-stream' }
+    fetchImpl.mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers }))
+    await expect(remote.requestTopicAnchorTip()).rejects.toMatchObject({
+      code: 'BASM_INVALID_RESPONSE'
+    })
+    fetchImpl.mockResolvedValueOnce(
+      new Response(JSON.stringify({ topic: 'tm_other' }), { headers })
+    )
+    await expect(remote.requestTopicAnchorTip()).rejects.toMatchObject({
+      code: 'BASM_INVALID_RESPONSE'
+    })
   })
 
   it('rejects non-JSON content types and truncates peer errors', async () => {

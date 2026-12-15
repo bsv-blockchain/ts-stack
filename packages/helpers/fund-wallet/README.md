@@ -129,7 +129,7 @@ not store it in the repository.
 3. **Connects to local wallet** - If funding, connects to Metanet Desktop (local wallet)
 4. **Creates transaction** - Derives keys and builds a payment transaction
 5. **Funds remote wallet** - Sends the transaction and internalizes it in the remote wallet
-6. **Displays confirmation** - Shows transaction ID and WhatsOnChain link
+6. **Displays confirmation** - Shows the funding transaction ID
 
 ## Security Notes
 

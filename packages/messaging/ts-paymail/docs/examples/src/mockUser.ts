@@ -20,12 +20,13 @@ interface AvailableOutput {
 }
 
 export interface MockUserServices {
-  requestUtxos: typeof requestWocUtxos
-  requestTransaction: typeof requestWocTransaction
+  requestUtxos?: typeof requestWocUtxos
+  requestTransaction?: typeof requestWocTransaction
   broadcastTransaction?: (tx: Transaction, apiKey: string) => Promise<void>
 }
 
-const defaultServices: MockUserServices = {
+/** @deprecated Explicit address discovery for old example wallets. */
+export const legacyExplorerServices: MockUserServices = {
   requestUtxos: requestWocUtxos,
   requestTransaction: requestWocTransaction
 }
@@ -52,6 +53,7 @@ export class MockUser {
   private readonly rawTransactionMap: Map<string, Transaction> = new Map()
   private readonly rawTransactionRequests: Map<string, Promise<Transaction>> = new Map()
   private readonly services: MockUserServices
+  private pendingFundingBeef?: string
   private p2pIndex = 0
   private changeIndex = 0
 
@@ -61,11 +63,13 @@ export class MockUser {
     avatarUrl: string,
     extendedPrivateKey: string,
     jwtSecret: string,
-    services: MockUserServices = defaultServices
+    services: MockUserServices = {},
+    fundingBeef?: string
   ) {
     if (Buffer.byteLength(jwtSecret, 'utf8') < 32) {
       throw new Error('PAYMAIL_EXAMPLE_JWT_SECRET must contain at least 32 UTF-8 bytes')
     }
+    this.pendingFundingBeef = fundingBeef
     this.alias = alias
     this.avatarUrl = avatarUrl
     this.extendedPrivateKey = extendedPrivateKey
@@ -239,7 +243,13 @@ export class MockUser {
 
   async broadcastTransaction(tx: Transaction) {
     const arcApiKey = process.env.ARC_API_KEY
-    if (!arcApiKey) throw new Error('ARC_API_KEY is required to broadcast the example transaction')
+    if (!arcApiKey) {
+      if (this.services.broadcastTransaction)
+        throw new Error('ARC_API_KEY is required by the configured broadcast service')
+      const result = await tx.broadcast()
+      if (result.status === 'error') throw new Error(result.description)
+      return
+    }
     if (this.services.broadcastTransaction) {
       await this.services.broadcastTransaction(tx, arcApiKey)
       return
@@ -311,6 +321,17 @@ export class MockUser {
   }
 
   async initWallet() {
+    if (this.pendingFundingBeef !== undefined) {
+      const beef = this.pendingFundingBeef
+      if (beef.length > 2 * 1024 * 1024 || beef.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(beef))
+        throw new Error('Expected a funding BEEF in hex (at most 1 MiB)')
+      const funding = Transaction.fromHexBEEF(beef)
+      if (!(await funding.verify())) throw new Error('Funding BEEF failed verification')
+      if (this.processTransaction(funding, this.getReferenceToken('start-0')) === 0)
+        throw new Error('Funding BEEF does not pay the wallet start address')
+      this.pendingFundingBeef = undefined
+    }
+    if (!this.services.requestUtxos && !this.services.requestTransaction) return
     await Promise.all([
       this.syncReference('start-0'),
       this.syncReference('change-0'),
@@ -321,14 +342,17 @@ export class MockUser {
   }
 
   async syncReference(reference: string): Promise<void> {
+    const { requestUtxos, requestTransaction } = this.services
+    if (!requestUtxos || !requestTransaction)
+      throw new Error('Address discovery requires explicit UTXO and transaction providers')
     const privateKey = this.getPrivateKeyFromReference(reference)
     const expectedLockingScript = this.getLockingScriptFromPrivateKey(privateKey).toHex()
-    const utxos = await this.services.requestUtxos(privateKey.toAddress().toString())
+    const utxos = await requestUtxos(privateKey.toAddress().toString())
     if (utxos.length === 0) return
     for (const utxo of utxos) {
       let transactionRequest = this.rawTransactionRequests.get(utxo.tx_hash)
       if (transactionRequest === undefined) {
-        transactionRequest = this.services.requestTransaction(utxo.tx_hash)
+        transactionRequest = requestTransaction(utxo.tx_hash)
         this.rawTransactionRequests.set(utxo.tx_hash, transactionRequest)
       }
       let tx: Transaction
@@ -380,7 +404,7 @@ export interface ExampleUsers {
 
 export function createExampleUsers(
   environment: NodeJS.ProcessEnv = process.env,
-  services: MockUserServices = defaultServices
+  services: MockUserServices = {}
 ): ExampleUsers {
   const secret = requiredEnvironment('PAYMAIL_EXAMPLE_JWT_SECRET', environment)
   return {
@@ -390,7 +414,8 @@ export function createExampleUsers(
       'https://cdns-images.dzcdn.net/images/artist/0cd4444701460a1ccf94d150e37476d9/500x500.jpg',
       requiredEnvironment('PAYMAIL_EXAMPLE_SATOSHI_XPRV', environment),
       secret,
-      services
+      services,
+      environment.PAYMAIL_EXAMPLE_SATOSHI_FUNDING_BEEF
     ),
     mockUser2: new MockUser(
       'halfinney',
@@ -398,7 +423,8 @@ export function createExampleUsers(
       'https://upload.wikimedia.org/wikipedia/en/5/52/Hal_Finney_%28computer_scientist%29.jpg',
       requiredEnvironment('PAYMAIL_EXAMPLE_HAL_XPRV', environment),
       secret,
-      services
+      services,
+      environment.PAYMAIL_EXAMPLE_HAL_FUNDING_BEEF
     )
   }
 }

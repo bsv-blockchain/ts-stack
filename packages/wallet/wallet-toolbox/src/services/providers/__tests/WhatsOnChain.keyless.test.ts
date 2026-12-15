@@ -91,7 +91,9 @@ describe('WhatsOnChain optional authentication', () => {
     const woc = new WhatsOnChainNoServices('main', { apiKey: 'stale-key', httpClient })
     const result = woc.getChainInfo()
 
-    await jest.advanceTimersByTimeAsync(350)
+    await jest.advanceTimersByTimeAsync(999)
+    expect(responses).toHaveLength(2)
+    await jest.advanceTimersByTimeAsync(1)
     await jest.advanceTimersByTimeAsync(2000)
     await expect(result).resolves.toEqual(value)
   })

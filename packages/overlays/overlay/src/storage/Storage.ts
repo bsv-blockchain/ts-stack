@@ -281,6 +281,17 @@ export interface Storage {
   >
 
   /**
+   * Optional bounded proof recovery projection. Return distinct lowercase txids
+   * after the cursor in increasing order, including rows missing an age anchor.
+   * This projection never authorizes serving eviction.
+   */
+  findUnprovenTransactionIds?: (
+    cutoffHeight: number,
+    afterTxid: string | undefined,
+    limit: number
+  ) => Promise<string[]>
+
+  /**
    * Finds topic-applied transactions with no direct proof old enough to evict.
    */
   findUnprovenAppliedTransactions?: (

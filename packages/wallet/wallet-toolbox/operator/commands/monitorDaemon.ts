@@ -1,11 +1,7 @@
+import { operatorServiceOptions, legacyKey } from '../operatorServices'
 import type { Chain, MonitorStartupTaskMode } from '../../out/src'
 import { OperatorCommand, OperatorEvidence } from '../contracts'
-import {
-  environmentName as parseEnvironmentName,
-  optionString,
-  parseChain,
-  requiredEnvironment
-} from '../safety'
+import { environmentName as parseEnvironmentName, optionString, parseChain, requiredEnvironment } from '../safety'
 
 const STARTUP_TASK_MODES = new Set<MonitorStartupTaskMode>(['alltoother', 'default', 'multiuser', 'none'])
 
@@ -108,25 +104,22 @@ export const monitorDaemonCommand: OperatorCommand = {
     }
   },
   async execute(_options, plan): Promise<OperatorEvidence> {
-    const { Chaintracks, MonitorDaemon, Services, createDefaultNoDbChaintracksOptions } =
-      await import('../../out/src/index.js')
+    const { Chaintracks, MonitorDaemon, createDefaultNoDbChaintracksOptions } = await import('../../out/src/index.js')
     const startedAt = new Date().toISOString()
     const chain = plan.parameters.chain as Chain
     const databaseEnvironment = plan.parameters.databaseEnvironment as string
     const taalApiKeyEnvironment = plan.parameters.taalApiKeyEnvironment as string
-    const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
     const bitailsApiKeyEnvironment = plan.parameters.bitailsApiKeyEnvironment as string
     const startupTaskMode = plan.parameters.startupTaskMode as MonitorStartupTaskMode
     const runMode = plan.parameters.runMode as RunMode
 
-    const servicesOptions = Services.createDefaultOptions(chain)
-    const taalApiKey = optionalEnvironment(taalApiKeyEnvironment)
+    const servicesOptions = await operatorServiceOptions(chain, _options, plan)
+    const taalApiKey = legacyKey(_options, 'taal-api-key-env', taalApiKeyEnvironment)
     if (taalApiKey !== undefined) {
       servicesOptions.taalApiKey = taalApiKey
       servicesOptions.arcConfig.apiKey = taalApiKey
     }
-    servicesOptions.whatsOnChainApiKey = optionalEnvironment(whatsonchainApiKeyEnvironment)
-    servicesOptions.bitailsApiKey = optionalEnvironment(bitailsApiKeyEnvironment)
+    servicesOptions.bitailsApiKey = legacyKey(_options, 'bitails-api-key-env', bitailsApiKeyEnvironment)
 
     const chaintracks = new Chaintracks(
       createDefaultNoDbChaintracksOptions(chain, servicesOptions.whatsOnChainApiKey, undefined, 32)

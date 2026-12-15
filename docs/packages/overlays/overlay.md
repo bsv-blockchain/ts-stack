@@ -41,7 +41,7 @@ npm install @bsv/overlay @bsv/overlay-topics
 import { Engine } from '@bsv/overlay'
 import { KnexStorage } from '@bsv/overlay'
 import { HelloWorldTopicManager, createHelloWorldLookupService } from '@bsv/overlay-topics'
-import { WhatsOnChain } from '@bsv/sdk'
+import { defaultChainTracker } from '@bsv/sdk'
 import type { Knex } from 'knex'
 import type { Db } from 'mongodb'
 
@@ -57,7 +57,7 @@ const engine = new Engine(
   { tm_helloworld: new HelloWorldTopicManager() },
   { ls_helloworld: lookupService },
   new KnexStorage(knex),
-  new WhatsOnChain('main'),
+  defaultChainTracker(),
   'https://example.com'
 )
 
@@ -221,8 +221,8 @@ await engine.maintainUnprovenTransactions({
 })
 ```
 
-`maintainUnprovenTransactions` first tries to prove old unproven rows, then
-evicts rows that remain unproven past the configured threshold. Provider-level
+`maintainUnprovenTransactions` retries eligible proofs and preserves unresolved
+admissions. Its historical eviction counters stay zero. Provider-level
 terminal invalidation can also call `evictAppliedTransaction` so double-spent or
 invalid transactions stop appearing in lookup results immediately.
 
@@ -272,8 +272,9 @@ controls.
 3. **Knex migrations** — Custom storage implementations must handle schema creation; KnexStorage provides standard migrations
 4. **GASP sync context** — SHIP/SLAP topics have special handling for peer discovery configuration
 5. **Chain validation** — If chainTracker is 'scripts only', SPV proofs are not validated; unsafe for production
-6. **Unproven cleanup** — Eviction should normally be refresh-before-evict so
-   delayed proofs have a chance to land before state is removed.
+6. **Unproven recovery** — Missing proofs and provider failures leave records
+   eligible for retries. Use `evictUnprovenTransactions` only under an explicit
+   retention policy after confirming independent recovery coverage.
 7. **Double spends** — Provider-confirmed double spends should be treated as
    terminal and evicted from admitted overlay state immediately.
 

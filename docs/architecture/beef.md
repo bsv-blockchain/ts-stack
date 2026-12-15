@@ -74,7 +74,7 @@ Any failure in the chain aborts early without processing the remaining bytes.
 ## Usage in @bsv/sdk
 
 ```typescript
-import { Beef, MerklePath, Transaction, WhatsOnChain } from '@bsv/sdk'
+import { Beef, MerklePath, Transaction, defaultChainTracker } from '@bsv/sdk'
 
 declare const tx: Transaction
 declare const bump: MerklePath
@@ -87,7 +87,7 @@ const bytes = beef.toBinary()
 
 // Parse and validate
 const parsed = Beef.fromBinary(bytes)
-const isValid = await parsed.verify(new WhatsOnChain())
+const isValid = await parsed.verify(defaultChainTracker())
 ```
 
 ## Where BEEF Appears

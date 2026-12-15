@@ -36,6 +36,7 @@ function mockKnex(configured: Record<string, unknown[]>): { knex: Knex; queries:
       'andWhere',
       'orderBy',
       'select',
+      'distinct',
       'first',
       'limit',
       'leftJoin',
@@ -305,6 +306,21 @@ describe('KnexStorage security and bounded-query behavior', () => {
 
     expect(callsFor(queries, 'applied_transactions', 'limit')).toEqual([[3]])
     expect(callsFor(queries, 'outputs', 'limit')).toEqual([[3], [2]])
+  })
+
+  it('queries a bounded page of distinct unproven IDs without loading outputs', async () => {
+    const { knex, queries } = mockKnex({ applied_transactions: [[{ txid }]] })
+    const storage = new KnexStorage(knex)
+    const after = '00'.repeat(32)
+    await expect(storage.findUnprovenTransactionIds(10, after, 128)).resolves.toEqual([txid])
+    expect(queries).toHaveLength(1)
+    expect(callsFor(queries, 'applied_transactions', 'limit')).toEqual([[128]])
+    expect(callsFor(queries, 'applied_transactions', 'andWhere')).toEqual([['txid', '>', after]])
+    expect(callsFor(queries, 'applied_transactions', 'orderBy')).toEqual([['txid', 'asc']])
+    expect(callsFor(queries, 'applied_transactions', 'distinct')).toEqual([['txid']])
+    expect(callsFor(queries, 'applied_transactions', 'orWhereNull')).toContainEqual([
+      'firstSeenHeight'
+    ])
   })
 
   it('bounds proven recovery reads and clears proof state consistently', async () => {

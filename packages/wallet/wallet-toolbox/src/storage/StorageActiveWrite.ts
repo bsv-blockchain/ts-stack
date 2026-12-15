@@ -40,6 +40,15 @@ export interface ConfirmedSpendPage {
   unavailable: number
 }
 
+/** Bounded external review of wallet outputs up to a fixed output ID. */
+export interface ExternalSpendPage {
+  after: number
+  through: number
+  examined: number
+  unavailable: number
+  repaired: number
+}
+
 export interface ConfirmedSpendRecoveryPage {
   after: number
   legacyAfter: number | null

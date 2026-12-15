@@ -2,13 +2,67 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { inspectOutpoints, legacyKey } from '../operatorServices'
 import { prepareSqliteDestination } from './walletLegacyFixture'
 import { parseInstructions, reviewExportOutput } from './walletReinternalizeExports'
 import { reconcileTransaction } from './walletReconcileStuck'
 import { reviewProvenTransaction } from './walletRepairProvenTransactions'
 import { reviewCustomOutput } from './walletReviewCustomOutputs'
 
+function restoreTransaction() {
+  const query = {
+    join: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    whereNull: jest.fn().mockReturnThis(),
+    forUpdate: jest.fn().mockReturnThis(),
+    first: jest.fn().mockResolvedValue({ outputId: 42 })
+  }
+  return { transaction: jest.fn(async op => op('transaction')), toDb: jest.fn(() => () => query) }
+}
+
 describe('extracted Wallet Toolbox operator behavior', () => {
+  test('bounds diagnostic requests, preserves input order and ignores unrequested legacy credentials', async () => {
+    const points = Array.from({ length: 130 }, (_, vout) => ({ txid: 'a1'.repeat(32), vout }))
+    const lookup = jest.fn(async (batch: typeof points) => batch.map(p => ({ ...p, status: 'unknown' })))
+    const statuses = await inspectOutpoints({ getOutpointStatuses: lookup } as never, points)
+    expect(lookup.mock.calls.map(([batch]) => batch.length)).toEqual([64, 64, 2])
+    expect(statuses.map(row => row.vout)).toEqual(points.map(p => p.vout))
+    const flag = 'whatsonchain-api-key-env'
+    const env = 'TS_STACK_OPERATOR_LEGACY_TEST'
+    const before = process.env[env]
+    try {
+      process.env[env] = 'fixture'
+      expect(legacyKey(new Map(), flag, env)).toBeUndefined()
+      expect(legacyKey(new Map([[flag, env]]), flag, env)).toBe('fixture')
+    } finally {
+      if (before === undefined) delete process.env[env]
+      else process.env[env] = before
+    }
+  })
+
+  test('never restores a stale, reassigned, reserved or unresolved custom output', async () => {
+    const txid = 'a2'.repeat(32)
+    const storage = {
+      ...restoreTransaction(),
+      findOutputById: jest.fn().mockResolvedValue({ outputId: 42, txid, vout: 7, lockingScript: [81] }),
+      updateOutput: jest.fn()
+    }
+    const lookup = jest.fn()
+    const review = async () =>
+      await reviewCustomOutput(storage as never, { getOutpointStatuses: lookup } as never, 42, true)
+    const base = { txid, vout: 7, status: 'unspent' }
+    for (const observedAt of [Date.now() - 10000, Date.now() + 10000, Number.NaN]) {
+      lookup.mockResolvedValue([{ ...base, observedAt }])
+      expect((await review()).outcome).toBe('changed')
+    }
+    storage.toDb()().first.mockResolvedValueOnce(undefined)
+    lookup.mockResolvedValue([{ ...base, observedAt: Date.now() }])
+    expect((await review()).outcome).toBe('changed')
+    lookup.mockResolvedValue([{ ...base, status: 'unknown', observation: 'conflicting' }])
+    expect((await review()).outcome).toBe('unknown')
+    expect(storage.updateOutput).not.toHaveBeenCalled()
+  })
+
   test('refuses an existing SQLite fixture unless replacement is explicit', async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'wallet-legacy-fixture-'))
     const existing = path.join(directory, 'existing.sqlite')
@@ -42,28 +96,22 @@ describe('extracted Wallet Toolbox operator behavior', () => {
       .mockResolvedValueOnce(storedOutput)
       .mockResolvedValueOnce({ ...storedOutput, spendable: true })
     const storage = {
+      ...restoreTransaction(),
       findOutputById,
       getRawTxOfKnownValidTransaction: jest.fn().mockResolvedValue([0x51]),
       updateOutput: jest.fn().mockResolvedValue(1)
     }
     const services = {
-      getUtxoStatus: jest.fn().mockResolvedValue({
-        isUtxo: true,
-        status: 'success'
-      }),
-      hashOutputScript: jest.fn().mockReturnValue('script-hash')
+      getOutpointStatuses: jest.fn().mockResolvedValue([{ txid, vout: 7, status: 'unspent', observedAt: Date.now() }])
     }
 
-    await expect(
-      reviewCustomOutput(storage as never, services as never, value => Buffer.from(value).toString('hex'), 42, true)
-    ).resolves.toEqual({
+    await expect(reviewCustomOutput(storage as never, services as never, 42, true)).resolves.toEqual({
       outcome: 'restored',
       recoveredScript: true
     })
     expect(storage.getRawTxOfKnownValidTransaction).toHaveBeenCalledWith(txid, 5, 2)
-    expect(services.hashOutputScript).toHaveBeenCalledWith('51')
-    expect(services.getUtxoStatus).toHaveBeenCalledWith('script-hash', undefined, `${txid}.7`)
-    expect(storage.updateOutput).toHaveBeenCalledWith(42, { spendable: true })
+    expect(services.getOutpointStatuses).toHaveBeenCalledWith([{ txid, vout: 7 }])
+    expect(storage.updateOutput).toHaveBeenCalledWith(42, { spendable: true }, 'transaction')
     expect(findOutputById).toHaveBeenLastCalledWith(42, undefined, true)
   })
 
@@ -540,45 +588,45 @@ describe('extracted Wallet Toolbox operator behavior', () => {
   test('classifies unavailable, spent, and non-persisting custom outputs safely', async () => {
     const txid = '17'.repeat(32)
     const storage = {
+      ...restoreTransaction(),
       findOutputById: jest.fn(),
       getRawTxOfKnownValidTransaction: jest.fn(),
       updateOutput: jest.fn().mockResolvedValue(1)
     }
     const services = {
-      getUtxoStatus: jest.fn(),
-      hashOutputScript: jest.fn().mockReturnValue('script-hash')
+      getOutpointStatuses: jest.fn()
     }
 
     storage.findOutputById.mockResolvedValue(undefined)
-    await expect(reviewCustomOutput(storage as never, services as never, () => '51', 1, false)).resolves.toEqual({
+    await expect(reviewCustomOutput(storage as never, services as never, 1, false)).resolves.toEqual({
       outcome: 'unavailable-script',
       recoveredScript: false
     })
     storage.findOutputById.mockResolvedValue({ outputId: 2, txid, vout: 0, lockingScript: [] })
     storage.getRawTxOfKnownValidTransaction.mockResolvedValue(undefined)
-    await expect(reviewCustomOutput(storage as never, services as never, () => '51', 2, false)).resolves.toEqual({
+    await expect(reviewCustomOutput(storage as never, services as never, 2, false)).resolves.toEqual({
       outcome: 'unavailable-script',
       recoveredScript: false
     })
 
     storage.findOutputById.mockResolvedValue({ outputId: 3, txid, vout: 0, lockingScript: [0x51] })
-    services.getUtxoStatus.mockResolvedValue({ status: 'error', isUtxo: true })
-    await expect(reviewCustomOutput(storage as never, services as never, () => '51', 3, false)).resolves.toEqual({
-      outcome: 'not-utxo',
+    services.getOutpointStatuses.mockResolvedValue([{ txid, vout: 0, status: 'unknown' }])
+    await expect(reviewCustomOutput(storage as never, services as never, 3, false)).resolves.toEqual({
+      outcome: 'unknown',
       recoveredScript: false
     })
-    services.getUtxoStatus.mockResolvedValue({ status: 'success', isUtxo: false })
-    await expect(reviewCustomOutput(storage as never, services as never, () => '51', 3, false)).resolves.toEqual({
-      outcome: 'not-utxo',
+    services.getOutpointStatuses.mockResolvedValue([{ txid, vout: 0, status: 'spent' }])
+    await expect(reviewCustomOutput(storage as never, services as never, 3, false)).resolves.toEqual({
+      outcome: 'spent',
       recoveredScript: false
     })
 
-    services.getUtxoStatus.mockResolvedValue({ status: 'success', isUtxo: true })
+    services.getOutpointStatuses.mockResolvedValue([{ txid, vout: 0, status: 'unspent', observedAt: Date.now() }])
     storage.findOutputById
       .mockReset()
       .mockResolvedValueOnce({ outputId: 4, txid, vout: 0, lockingScript: [0x51] })
       .mockResolvedValueOnce({ outputId: 4, txid, vout: 0, spendable: false })
-    await expect(reviewCustomOutput(storage as never, services as never, () => '51', 4, true)).rejects.toThrow(
+    await expect(reviewCustomOutput(storage as never, services as never, 4, true)).rejects.toThrow(
       'did not persist as spendable'
     )
   })

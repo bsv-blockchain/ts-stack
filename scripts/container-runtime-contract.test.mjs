@@ -44,7 +44,9 @@ test('overlay runtime fixture supplies an independent callback credential', () =
   const environment = contractEnvironment('overlay-server')
   assert.equal(typeof environment.ARC_CALLBACK_TOKEN, 'string')
   assert.ok(environment.ARC_CALLBACK_TOKEN.length >= 32)
-  assert.notEqual(environment.ARC_CALLBACK_TOKEN, environment.ARC_API_KEY)
+  assert.equal(environment.ARC_API_KEY, undefined)
+  assert.equal(environment.OVERLAY_LEGACY_PROVIDERS_ENABLED, undefined)
+  assert.equal(environment.ARCADE_URL, undefined)
 })
 
 test('every container contract probes additive CORS request headers', () => {

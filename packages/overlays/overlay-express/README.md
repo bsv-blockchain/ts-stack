@@ -154,20 +154,14 @@ const main = async () => {
   // For simple local deployments, sync can be disabled.
   server.configureEnableGASPSync(false)
 
-  // Production deployments should configure at least one transaction
-  // propagation provider. Arcade can be used as the primary provider with Arc
-  // as a fallback. A callback token is required before /arc-ingest is enabled.
+  // Use a BSV Broadcaster for the selected network and a separate callback secret.
   server.configureArcade(process.env.ARCADE_URL!, {
     apiKey: process.env.ARCADE_API_KEY,
     deploymentId: process.env.ARCADE_DEPLOYMENT_ID,
     chaintracksApiPrefix: '/chaintracks/v2'
   })
-  if (process.env.ARC_API_KEY) {
-    server.configureArcApiKey(process.env.ARC_API_KEY)
-  }
-  if (process.env.ARC_CALLBACK_TOKEN) {
-    server.configureArcCallbackToken(process.env.ARC_CALLBACK_TOKEN)
-  }
+  server.configureArcCallbackToken(process.env.ARC_CALLBACK_TOKEN!)
+  server.configureProofRecovery({ intervalMs: 60_000 })
 
   // Chaintracks-compatible services provide block headers for BASM and can
   // stream reorg notifications. Arcade exposes go-chaintracks under
@@ -177,11 +171,6 @@ const main = async () => {
     reorgStream: true,
     scanDepth: 3
   })
-
-  // TerraTestNet nodes additionally select TTN. WhatsOnChain does not serve
-  // this network, so configureChaintracks() (or an explicit ChainTracker) is
-  // required before engine initialization.
-  // server.configureNetwork('ttn')
 
   // Lastly, configure the engine and start the server!
   await server.configureEngine()
@@ -305,7 +294,6 @@ server.configureArcade('https://arcade-v2-us-1.bsvblockchain.tech', {
   chaintracksApiPrefix: '/chaintracks/v2'
 })
 
-server.configureArcApiKey(process.env.ARC_API_KEY!)
 server.configureArcCallbackToken(process.env.ARC_CALLBACK_TOKEN!)
 
 server.configureChaintracks('https://arcade-v2-us-1.bsvblockchain.tech', {
@@ -317,7 +305,7 @@ server.configureChaintracks('https://arcade-v2-us-1.bsvblockchain.tech', {
 
 - `configureArcade` registers Arcade as the first-choice broadcaster and proof
   lookup provider.
-- `configureArcApiKey` registers the standard Arc broadcaster as fallback.
+- The deprecated `configureArcApiKey` explicitly enables the legacy ARC adapter.
 - `configureArcCallbackToken` is required to enable `/arc-ingest`; inbound
   callbacks must present the expected token as `Authorization: Bearer ...` or
   `x-callback-token`. Use an independent high-entropy secret of at least 32
@@ -351,16 +339,23 @@ BASM is opt-in because it requires direct proofs and block header resolution:
 ```typescript
 server.configureEnableBASMSync(true)
 server.configureBASMBlockPollInterval(10 * 60 * 1000)
-server.configureUnprovenMaintenance({
-  intervalMs: 60 * 60 * 1000,
-  thresholdBlocks: 144
+server.configureProofRecovery({
+  intervalMs: 60_000,
+  fallbackUrl: process.env.OVERLAY_PROOF_FALLBACK_URL
 })
 ```
 
-When configured, unproven maintenance first tries the configured proof providers
-for transactions that remain unproven past the threshold. Only transactions that
-still cannot be proven are evicted. Operators can also run this manually through
-the admin endpoints documented below.
+Proof recovery can run independently of GASP and BASM peer synchronization.
+It revalidates recent local anchors at startup, on stream reconnect and on each
+configured poll. A single scheduled refresh runs at a time, starting after
+one block of age, with optional fallback to another Broadcaster serving the
+same network. The fallback receives no primary credentials. Each proof must
+validate against the chain tracker.
+
+`configureUnprovenMaintenance` retains its configured age threshold. Both
+timers and `/admin/maintainUnproven` preserve missing or failed admissions.
+Age-based removal requires a separate, explicit `/admin/evictUnproven`
+request. Back up both stores and verify independent evidence before removal.
 
 ### Registering Additional Routers
 

@@ -2,10 +2,15 @@ import { BlockHeader, Chain } from '../../../../sdk'
 import { LiveIngestorBase } from './LiveIngestorBase'
 import { LiveIngestorWhatsOnChainOptions } from './LiveIngestorWhatsOnChainPoll'
 import { StopListenerToken, WocHeadersLiveListener } from './WhatsOnChainIngestorWs'
-import { EnqueueHandler, ErrorHandler, WhatsOnChainServices } from './WhatsOnChainServices'
+import {
+  EnqueueHandler,
+  ErrorHandler,
+  WhatsOnChainServicesBackend as WhatsOnChainServices
+} from './WhatsOnChainServices'
 import { wait } from '../../../../utility/utilityHelpers'
 import { safeDiagnostic } from '../util/safeDiagnostic'
 
+/** @deprecated Configure a ChainTracks bulk or live source. */
 export class LiveIngestorWhatsOnChainWs extends LiveIngestorBase {
   static createLiveIngestorWhatsOnChainOptions(chain: Chain): LiveIngestorWhatsOnChainOptions {
     const options: LiveIngestorWhatsOnChainOptions = {

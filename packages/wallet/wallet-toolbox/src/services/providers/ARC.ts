@@ -93,8 +93,9 @@ interface ArcPostNoteContext {
 
 /**
  * Represents an ARC transaction broadcaster.
+
  */
-export class ARC {
+class ARC {
   readonly name: string
   readonly URL: string
   readonly apiKey: string | undefined
@@ -477,4 +478,11 @@ export interface ArcMinerGetTxData {
   timestamp: string // ISO Z
   txid: string
   txStatus: string // 'SEEN_IN_ORPHAN_MEMPOOL'
+}
+
+/** @internal Implementation used by the compatibility adapter. */
+export { ARC as ARCBackend }
+export {
+  /** @deprecated Retained for explicitly configured legacy integrations. */
+  ARC
 }

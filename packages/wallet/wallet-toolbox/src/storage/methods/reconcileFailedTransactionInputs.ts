@@ -1,3 +1,4 @@
+import { retainedOutpointLookup } from './retainedOutpointLookup'
 import { StorageReqWrite } from '../StorageReqWrite'
 import { Transaction, WalletLoggerInterface } from '@bsv/sdk'
 import type * as sdk from '../../sdk'
@@ -8,6 +9,7 @@ import { TableOutput, TableProvenTxReq } from '../schema/tables'
 import { verifyId } from '../../utility/utilityHelpers'
 import {
   classifyOutputUtxo,
+  classifyKnownOutputs,
   mapWithConcurrency,
   UTXO_PROVIDER_MAX_CONCURRENCY
 } from '../../services/classifyOutputUtxo'
@@ -321,27 +323,45 @@ export async function markConfirmedStaleReqInputs(
     if (!uniqueInputs.has(key)) uniqueInputs.set(key, localInput)
   }
 
-  await mapWithConcurrency([...uniqueInputs.values()], UTXO_PROVIDER_MAX_CONCURRENCY, async ({ output, outpoint }) => {
-    const key = `${outpoint.txid}.${outpoint.vout}`
-    if (output.lockingScript == null) {
-      try {
-        await storage.validateOutputScript(output, trx)
-      } catch {
-        verdicts.set(key, 'inconclusive')
-        return
+  // Avoid a second independent read while a caller already holds a SQL transaction.
+  const lookup = trx == null ? retainedOutpointLookup(storage, services) : services.getOutpointStatuses?.bind(services)
+  if (lookup) {
+    const inputs = [...uniqueInputs.values()]
+    const statuses = await classifyKnownOutputs(
+      lookup,
+      inputs.map(input => input.outpoint)
+    )
+    const classifications = { spent: 'stale', unspent: 'utxo', unknown: 'inconclusive' } as const
+    for (const [index, { outpoint }] of inputs.entries()) {
+      verdicts.set(`${outpoint.txid}.${outpoint.vout}`, classifications[statuses[index].verdict])
+    }
+  } else {
+    await mapWithConcurrency(
+      [...uniqueInputs.values()],
+      UTXO_PROVIDER_MAX_CONCURRENCY,
+      async ({ output, outpoint }) => {
+        const key = `${outpoint.txid}.${outpoint.vout}`
+        if (output.lockingScript == null) {
+          try {
+            await storage.validateOutputScript(output, trx)
+          } catch {
+            verdicts.set(key, 'inconclusive')
+            return
+          }
+        }
+        if (output.lockingScript == null) {
+          verdicts.set(key, 'inconclusive')
+          return
+        }
+        const classification = await classifyOutputUtxo(services, output)
+        let verdict: 'inconclusive' | 'stale' | 'utxo'
+        if (classification.verdict === 'unknown') verdict = 'inconclusive'
+        else if (classification.verdict === 'unspent') verdict = 'utxo'
+        else verdict = 'stale'
+        verdicts.set(key, verdict)
       }
-    }
-    if (output.lockingScript == null) {
-      verdicts.set(key, 'inconclusive')
-      return
-    }
-    const classification = await classifyOutputUtxo(services, output)
-    let verdict: 'inconclusive' | 'stale' | 'utxo'
-    if (classification.verdict === 'unknown') verdict = 'inconclusive'
-    else if (classification.verdict === 'unspent') verdict = 'utxo'
-    else verdict = 'stale'
-    verdicts.set(key, verdict)
-  })
+    )
+  }
 
   const staleOutpoints = new Set<string>()
   for (const { output, outpoint } of localInputs) {

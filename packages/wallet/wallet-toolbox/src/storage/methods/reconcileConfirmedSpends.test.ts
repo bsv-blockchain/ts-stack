@@ -1,3 +1,4 @@
+import { deserializeBlockHeader } from '../../services/chaintracker/chaintracks/util/blockHeaderUtilities'
 import { MerklePath, Script, Transaction } from '@bsv/sdk'
 import type { WalletServices } from '../../sdk/WalletServices.interfaces'
 import { StorageKnex } from '../StorageKnex'
@@ -9,6 +10,7 @@ import { _tu } from '../../../test/utils/TestUtilsWalletStorage'
 import {
   reconcileConfirmedSpender,
   reviewConfirmedSpendPage,
+  reviewExternalSpendPage,
   reviewConfirmedSpendRecoveries
 } from './reconcileConfirmedSpends'
 
@@ -192,6 +194,126 @@ test('confirmed-spend recovery is fenced and preserves later edits, data outputs
       expect((await storage.findOutputById(outputs[0].outputId))?.spendable).toBe(true)
       expect((await storage.findOutputById(outputs[2].outputId))?.spendable).toBe(false)
       expect(await storage.knex('monitor_confirmed_spends')).toHaveLength(0)
+    }
+  } finally {
+    await Promise.all(stores.map(storage => storage.destroy()))
+  }
+})
+
+test('an external spend missed by the wallet is found by exact outpoint, verified, retained and reversible', async () => {
+  const stores = await _tu.createTestStorages({ migrationName: 'external-spend', databasePrefix: 'externalSpend' })
+  try {
+    for (const storage of stores) {
+      if (!(storage instanceof StorageKnex) || !(await storage.supportsPrimaryWriteFences())) continue
+      const user = await _tu.insertTestUser(storage)
+      const fundingTx = new Transaction()
+      fundingTx.addOutput({ satoshis: 1000, lockingScript: Script.fromHex('51') })
+      const funding = makeProof(fundingTx, 10).proof
+      funding.provenTxId = await storage.insertProvenTx(funding)
+      const { tx } = await _tu.insertTestTransaction(storage, user, false, {
+        status: 'completed',
+        txid: funding.txid,
+        provenTxId: funding.provenTxId
+      })
+      const basket = await storage.findOrInsertOutputBasket(user.userId, 'external')
+      const utxo = await _tu.insertTestOutput(storage, tx, 0, 1000, basket, true, {
+        txid: funding.txid,
+        lockingScript: [0x51]
+      })
+      const spend = new Transaction()
+      spend.addInput({ sourceTXID: funding.txid, sourceOutputIndex: 0, unlockingScript: Script.fromHex('') })
+      spend.addOutput({ satoshis: 999, lockingScript: Script.fromHex('51') })
+      const evidence = makeProof(spend, 20)
+      const header = deserializeBlockHeader(evidence.header, 20)
+      const point = { txid: funding.txid, vout: 0 }
+      const lookup = jest.fn(async () => [
+        {
+          ...point,
+          observedAt: Date.now(),
+          status: 'spent',
+          source: 'independent',
+          vin: 0,
+          spender: evidence.proof.txid,
+          blockHeight: 20
+        }
+      ])
+      let active = false
+      storage.setServices({
+        getOutpointStatuses: lookup,
+        getRawTx: async () => ({ txid: evidence.proof.txid, rawTx: evidence.proof.rawTx }),
+        getMerklePath: async () => ({ header, merklePath: MerklePath.fromBinary(evidence.proof.merklePath) }),
+        getHeaderForHeight: async () => evidence.header,
+        getChainTracker: async () => ({ isValidRootForHeight: async () => active })
+      } as unknown as WalletServices)
+      const admit = async <T>(operation: () => Promise<T>) => await operation()
+      expect(await reviewExternalSpendPage(storage, 0, 121, admit)).toBe(0)
+      expect((await storage.findOutputById(utxo.outputId))?.spendable).toBe(true)
+      expect(await storage.findProvenTxs({ partial: { txid: evidence.proof.txid } })).toHaveLength(0)
+      active = true
+      const [reported] = await lookup()
+      lookup.mockResolvedValueOnce([{ ...reported, vin: 1 }])
+      expect(await storage.reviewExternalSpendBatch(0, 121, admit)).toMatchObject({ unavailable: 1, repaired: 0 })
+      expect(await storage.findProvenTxs({ partial: { txid: evidence.proof.txid } })).toHaveLength(0)
+      expect(await storage.reviewExternalSpendBatch(0, 21, admit)).toMatchObject({
+        examined: 1,
+        unavailable: 0,
+        repaired: 0,
+        after: 0
+      })
+      expect((await storage.findOutputById(utxo.outputId))?.spendable).toBe(true)
+      expect(await storage.findProvenTxs({ partial: { txid: evidence.proof.txid } })).toHaveLength(1)
+      expect(await reviewExternalSpendPage(storage, 0, 121, admit)).toBe(0)
+      expect(lookup).toHaveBeenCalledWith([point])
+      expect((await storage.findOutputById(utxo.outputId))?.spendable).toBe(false)
+      expect(await storage.findProvenTxs({ partial: { txid: evidence.proof.txid } })).toHaveLength(1)
+      const receipt = await storage.knex('monitor_confirmed_spends').where({ outputId: utxo.outputId }).first()
+      expect(JSON.parse(receipt.details)).toMatchObject({
+        spendingTxid: evidence.proof.txid,
+        vin: 0,
+        blockHash: evidence.proof.blockHash
+      })
+    }
+  } finally {
+    await Promise.all(stores.map(store => store.destroy()))
+  }
+})
+
+test('a SQL external page reuses stored funding evidence and defers outputs above its initial bound', async () => {
+  const stores = await _tu.createTestStorages({ migrationName: 'known-external', databasePrefix: 'knownExternal' })
+  try {
+    for (const storage of stores) {
+      if (!(storage instanceof StorageKnex) || !(await storage.supportsPrimaryWriteFences())) continue
+      const user = await _tu.insertTestUser(storage)
+      const funding = new Transaction()
+      for (let i = 0; i < 66; i++) funding.addOutput({ satoshis: 99, lockingScript: Script.fromHex('51') })
+      const proof = makeProof(funding, 10).proof
+      const provenTxId = await storage.insertProvenTx(proof)
+      const { tx } = await _tu.insertTestTransaction(storage, user, false, {
+        status: 'completed',
+        txid: proof.txid,
+        provenTxId
+      })
+      const basket = await storage.findOrInsertOutputBasket(user.userId, 'retained')
+      const addOutput = async (vout: number) =>
+        await _tu.insertTestOutput(storage, tx, vout, 99, basket, true, { txid: proof.txid, lockingScript: [0x51] })
+      for (let i = 0; i < 65; i++) await addOutput(i)
+      const admit = async <T>(operation: () => Promise<T>) => await operation()
+      storage.setServices({ hasOutpointProvider: false } as WalletServices)
+      expect(await storage.reviewExternalSpendBatch(0, 200, admit)).toBeUndefined()
+      const lookup: NonNullable<WalletServices['getOutpointStatuses']> = async (points, _signal, retained) => {
+        const local = await retained?.(proof.txid)
+        expect(local?.rawTx).toEqual(proof.rawTx)
+        expect(local?.merklePath.toBinary()).toEqual(proof.merklePath)
+        return points.map(point => ({ ...point, status: 'unknown', observedAt: Date.now(), source: 'operator' }))
+      }
+      storage.setServices({ getOutpointStatuses: lookup, hasOutpointProvider: true } as WalletServices)
+      const first = await storage.reviewExternalSpendBatch(0, 200, admit)
+      expect(first).toMatchObject({ examined: 64, unavailable: 64, repaired: 0 })
+      expect(first?.after).toBeGreaterThan(0)
+      await addOutput(65)
+      const last = await storage.reviewExternalSpendBatch(first!.after, 200, admit, first!.through)
+      expect(last).toMatchObject({ examined: 1, unavailable: 1, after: 0 })
+      expect(await storage.reviewExternalSpendBatch(first!.after, 200, admit)).toMatchObject({ examined: 2 })
     }
   } finally {
     await Promise.all(stores.map(storage => storage.destroy()))

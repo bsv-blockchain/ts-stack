@@ -12,7 +12,7 @@ pnpm --filter example-paymail client
 ```
 
 The commands that contact external services require operator-supplied test
-configuration. Set `ARC_API_KEY`, `PAYMAIL_EXAMPLE_SATOSHI_XPRV`,
+configuration. Set `PAYMAIL_EXAMPLE_SATOSHI_XPRV`,
 `PAYMAIL_EXAMPLE_HAL_XPRV`, and `PAYMAIL_EXAMPLE_JWT_SECRET` only in the local
 process environment when running the wallet/broadcast examples. Do not commit
 credentials, production keys, or live-user data. Examples must continue to
@@ -31,10 +31,15 @@ needs durable replay state, authenticated persistence, rate limits, and an
 application-specific transaction policy; this in-memory example does not
 provide those production controls.
 
-The mock wallet treats its configured What's On Chain service as authoritative
-for the example's current chain and unspent view; TLS does not turn that view
-into an independently verified proof. Its bounded, redirect-free client still
-requires canonical results and binds every claimed UTXO to the exact transaction
-ID, output index, value, and locally derived locking script. Production wallets
-should use their own reviewed chain and storage authorities rather than copying
-this in-memory synchronization model.
+Supply a current funding transaction with its ancestry as hex BEEF in
+`PAYMAIL_EXAMPLE_SATOSHI_FUNDING_BEEF` or `PAYMAIL_EXAMPLE_HAL_FUNDING_BEEF`.
+Pay the corresponding wallet's `start-0` address. The example verifies the
+BEEF, binds matching outputs to that address, and uses the supplied ancestry
+when sending a payment. Retain the latest unspent funding record between
+runs. A receipt proves inclusion and ownership, while current spend state
+requires a separate check.
+
+The example broadcasts using the SDK default. Existing integrations can
+explicitly select the deprecated TAAL adapter with `ARC_API_KEY`, or inject
+`legacyExplorerServices` into `createExampleUsers` to scan the historical
+five example addresses. That scan depends on the indexer's coverage.

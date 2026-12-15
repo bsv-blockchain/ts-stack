@@ -13,6 +13,7 @@ import { lockConfiguration } from '../http/ConfigurationLock.js'
 
 /**
  * Represents an WhatsOnChain transaction broadcaster.
+ * @deprecated Use defaultBroadcaster() or an explicit Teranode broadcaster.
  */
 export default class WhatsOnChainBroadcaster implements Broadcaster {
   readonly network: string

@@ -2,7 +2,8 @@ import { PrivateKey, PublicKey, KeyDeriverApi } from '@bsv/sdk'
 import type { WalletScriptVerifier } from './sdk/WalletScriptVerifier'
 import type { ManagedChangePolicyOptions } from './storage/methods/managedChangePolicy'
 
-import { Wallet } from './Wallet'
+import { Wallet, type WalletArgs } from './Wallet'
+import type { PaidOutpointSource } from './services/providers/paidOutpoints'
 import type { ActionBatchMode } from './signer/actionBatch/ActionBatchWorkspace'
 import { Chain } from './sdk/types'
 import { WalletStorageManager } from './storage/WalletStorageManager'
@@ -76,7 +77,12 @@ export interface KeyPairAddress {
  * Extension `SetupWalletIdbArgs` used by `createWalletIdb` to construct a `SetupWalletIdb`.
  */
 
-export interface SetupClientWalletArgs {
+export interface SetupOutpointOptions extends Pick<WalletArgs, 'outpointPayments' | 'outpointPaymentWallet'> {
+  /** Host-level override for verified network operators. The wallet owner only grants spending. */
+  paidOutpointSources?: readonly PaidOutpointSource[]
+}
+
+export interface SetupClientWalletArgs extends SetupOutpointOptions {
   chain: Chain
   /**
    * The non-privileged private key used to initialize the `KeyDeriver` and determine the `identityKey`.

@@ -1,7 +1,6 @@
 import { ChainTracker } from '@bsv/sdk'
 import {
   MAX_PROVIDER_ERROR_BYTES,
-  MAX_PROVIDER_JSON_BYTES,
   assertHash,
   assertNonnegativeSafeInteger,
   fetchWithDeadline,
@@ -155,6 +154,6 @@ export class ChaintracksProvider implements ChainTracker {
         `Chaintracks request failed for ${path}: ${response.status} ${JSON.stringify(detail)}`
       )
     }
-    return await readBoundedJson(response, MAX_PROVIDER_JSON_BYTES, 'Chaintracks response')
+    return await readBoundedJson(response, 64 * 1024, 'Chaintracks response', this.requestTimeoutMs)
   }
 }

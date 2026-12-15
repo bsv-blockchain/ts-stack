@@ -385,6 +385,8 @@ function mountDemo(connected: boolean, hold = false, fail = false, options: Moun
       if (found === undefined) throw new Error(`no button "${label}"`)
       return found
     },
+    txLabel: (tree: El) =>
+      walk(tree).find(e => e.type === 'code' && e.props['aria-label'])?.props['aria-label'],
     anchors: (tree: El): El[] => walk(tree).filter(e => e.type === 'a'),
     inputs: (tree: El): El[] => walk(tree).filter(e => e.type === 'input' || e.type === 'textarea'),
     /** The reader's output (a <pre> of the summary JSON), if shown. */
@@ -672,10 +674,10 @@ describe('TransactionsDemo', () => {
     expect(m.calls.actions).toHaveLength(0)
   })
 
-  test('send to myself, internalized: txid link, reader button and the added-back line', async () => {
+  test('send to myself, internalized: txid, reader button and the added-back line', async () => {
     const m = mountDemo(true, false, false, { config: 'test' })
     const tree = await sendToSelfOnce(m)
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(tree)).toBe('test transaction ' + m.txid())
     expect(m.buttons(tree).some(b => m.texts(b) === 'Try with the tx reader')).toBe(true)
     expect(m.texts(tree)).toContain('Added back to your wallet balance.')
     expect(m.texts(tree)).not.toContain('did not take the payment back')
@@ -816,38 +818,36 @@ describe('TransactionsDemo', () => {
     expect(m.anchors(tree)).toHaveLength(0)
   })
 
-  test('publish result is only the txid, linked to the test explorer in a new tab', async () => {
+  test('publish result is only the txid, labeled for the test network', async () => {
     const m = mountDemo(true, false, false, { config: 'test' })
     const tree = await publishOnce(m)
-    const [link] = m.anchors(tree)
-    expect(link.props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    expect(link.props.target).toBe('_blank')
-    expect(String(link.props.rel)).toContain('noopener')
-    expect(m.texts(link)).toBe(m.txid())
+    expect(m.anchors(tree)).toHaveLength(0)
+    expect(m.txLabel(tree)).toBe('test transaction ' + m.txid())
+    expect(m.texts(tree)).toContain(m.txid())
     expect(m.texts(tree)).not.toContain('scriptType')
     expect(m.texts(tree)).not.toContain('outputs')
   })
 
-  test('send result is only the txid link', async () => {
+  test('send result is only the txid', async () => {
     const m = mountDemo(true, false, false, { config: 'main' })
     const tree = await sendOnce(m)
-    const [link] = m.anchors(tree)
-    expect(link.props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
+    expect(m.anchors(tree)).toHaveLength(0)
+    expect(m.txLabel(tree)).toBe('main transaction ' + m.txid())
     expect(m.texts(tree)).not.toContain('scriptType')
   })
 
   test('the wallet network wins over the config network', async () => {
     const getNetwork = async () => ({ network: 'mainnet' })
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
-    const [link] = m.anchors(await publishOnce(m))
-    expect(link.props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
+    const tree = await publishOnce(m)
+    expect(m.txLabel(tree)).toBe('main transaction ' + m.txid())
   })
 
-  test('a testnet wallet gives the test explorer even when config says main', async () => {
+  test('a testnet wallet labels the transaction as test even when config says main', async () => {
     const getNetwork = async () => ({ network: 'testnet' })
     const m = mountDemo(true, false, false, { config: 'main', walletExtra: { getNetwork } })
-    const [link] = m.anchors(await publishOnce(m))
-    expect(link.props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    const tree = await publishOnce(m)
+    expect(m.txLabel(tree)).toBe('test transaction ' + m.txid())
   })
 
   test('a throwing getNetwork falls back to the config network', async () => {
@@ -856,11 +856,11 @@ describe('TransactionsDemo', () => {
     }
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
     const tree = await publishOnce(m)
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(tree)).toBe('test transaction ' + m.txid())
     expect(m.texts(tree)).not.toContain('not supported over relay')
   })
 
-  test('a getNetwork that never resolves blocks nothing: txid links to the config network and Publish re-enables', async () => {
+  test('a getNetwork that never resolves blocks nothing: txids to the config network and Publish re-enables', async () => {
     const getNetwork = () => new Promise<never>(() => {})
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
     typeInto(m.inputs(m.render())[0], 'hello')
@@ -868,7 +868,7 @@ describe('TransactionsDemo', () => {
     void (m.button(m.render(), 'Publish').props.onClick as () => unknown)()
     await new Promise(resolve => setTimeout(resolve, 20))
     const tree = m.render()
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(tree)).toBe('test transaction ' + m.txid())
     expect(m.button(tree, 'Publish').props.disabled).toBe(false)
   })
 
@@ -881,10 +881,10 @@ describe('TransactionsDemo', () => {
       })
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
     const tree = await publishOnce(m)
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(tree)).toBe('test transaction ' + m.txid())
     answerA({ network: 'mainnet' })
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(m.render())).toBe('main transaction ' + m.txid())
     m.switchWallet({
       name: 'other-wallet',
       getNetwork: () =>
@@ -893,10 +893,10 @@ describe('TransactionsDemo', () => {
         })
     })
     // The first render with the new wallet already ignores the old wallet's answer.
-    expect(m.anchors(m.render())[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(m.render())).toBe('test transaction ' + m.txid())
     answerB({ network: 'mainnet' })
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(m.render())).toBe('main transaction ' + m.txid())
   })
 
   test("a late answer from a wallet that was switched away does not overwrite the new wallet's answer", async () => {
@@ -910,14 +910,14 @@ describe('TransactionsDemo', () => {
     m.switchWallet({ name: 'other-wallet', getNetwork: async () => ({ network: 'testnet' }) })
     m.render()
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
-    // The first wallet answers only now; the link stays on the current wallet's network.
+    expect(m.txLabel(m.render())).toBe('test transaction ' + m.txid())
+    // The first wallet answers only now; the label stays on the current wallet's network.
     answerA({ network: 'mainnet' })
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(m.render())).toBe('test transaction ' + m.txid())
   })
 
-  test('a getNetwork that resolves later to mainnet updates the link', async () => {
+  test('a getNetwork that resolves later to mainnet updates the label', async () => {
     let answer: (v: { network: string }) => void = () => {}
     const getNetwork = () =>
       new Promise<{ network: string }>(resolve => {
@@ -925,10 +925,10 @@ describe('TransactionsDemo', () => {
       })
     const m = mountDemo(true, false, false, { config: 'test', walletExtra: { getNetwork } })
     const tree = await publishOnce(m)
-    expect(m.anchors(tree)[0].props.href).toBe('https://test.whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(tree)).toBe('test transaction ' + m.txid())
     answer({ network: 'mainnet' })
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(m.anchors(m.render())[0].props.href).toBe('https://whatsonchain.com/tx/' + m.txid())
+    expect(m.txLabel(m.render())).toBe('main transaction ' + m.txid())
   })
 
   test('ttn config stays ttn even when the wallet says testnet', async () => {

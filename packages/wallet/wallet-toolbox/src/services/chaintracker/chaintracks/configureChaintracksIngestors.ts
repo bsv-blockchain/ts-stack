@@ -2,8 +2,14 @@ import { Chain } from '../../../sdk'
 import { ChaintracksOptions } from './Api/ChaintracksApi'
 import { Chaintracks } from './Chaintracks'
 import { BulkIngestorCDNBabbage } from './Ingest/BulkIngestorCDNBabbage'
-import { LiveIngestorWhatsOnChainOptions, LiveIngestorWhatsOnChainPoll } from './Ingest/LiveIngestorWhatsOnChainPoll'
-import { BulkIngestorWhatsOnChainCdn, BulkIngestorWhatsOnChainOptions } from './Ingest/BulkIngestorWhatsOnChainCdn'
+import {
+  LiveIngestorWhatsOnChainOptions,
+  LiveIngestorWhatsOnChainPollBackend as LiveIngestorWhatsOnChainPoll
+} from './Ingest/LiveIngestorWhatsOnChainPoll'
+import {
+  BulkIngestorWhatsOnChainCdnBackend as BulkIngestorWhatsOnChainCdn,
+  BulkIngestorWhatsOnChainOptions
+} from './Ingest/BulkIngestorWhatsOnChainCdn'
 import { ChaintracksFetchApi } from './Api/ChaintracksFetchApi'
 import { BulkIngestorCDNOptions } from './Ingest/BulkIngestorCDN'
 import { WhatsOnChainServicesOptions } from './Ingest/WhatsOnChainServices'
@@ -26,7 +32,7 @@ export interface ChaintracksSourceOptions {
   remoteMaxHeadersPerRequest?: number
   /** Disable the configured CDN source without changing its URL. */
   disableCdn?: boolean
-  /** Disable the keyless WhatsOnChain fallback on mainnet/testnet. */
+  /** @deprecated Explicit false enables the legacy WoC ingestors on mainnet/testnet. Default is disabled. */
   disableWhatsOnChain?: boolean
   /** Persistent checkpoint/cache storage used before any remote bulk download. */
   bulkFileCache?: BulkFileDataCacheApi
@@ -37,6 +43,7 @@ export interface ChaintracksSourceOptions {
 }
 
 export type ChaintracksArgumentsTail = [
+  /** @deprecated Configures WoC header ingestion. */
   whatsonchainApiKey?: string,
   maxPerFile?: number,
   maxRetained?: number,
@@ -239,7 +246,7 @@ export function buildChaintracksOptionsWithIngestors(
     )
   }
 
-  if ((chain === 'main' || chain === 'test') && !sources.disableWhatsOnChain) {
+  if ((chain === 'main' || chain === 'test') && legacyIngestEnabled(sources, whatsonchainApiKey)) {
     const wocOptions: WhatsOnChainServicesOptions = {
       chain,
       apiKey: whatsonchainApiKey,
@@ -279,4 +286,9 @@ function createPublicChaintracksSource(chain: Chain): ChaintracksClientApi | und
   return new GoChaintracksServiceClient(chain, serviceUrl, {
     apiPrefix: '/chaintracks/v2'
   })
+}
+
+/** Interpret the original tri-state option only at the legacy ingestion boundary. */
+function legacyIngestEnabled(options: { disableWhatsOnChain?: boolean }, apiKey: string): boolean {
+  return options.disableWhatsOnChain === false || (options.disableWhatsOnChain == null && apiKey !== '')
 }

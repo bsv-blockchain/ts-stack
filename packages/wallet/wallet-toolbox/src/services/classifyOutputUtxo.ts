@@ -1,5 +1,12 @@
+import { runInSeries } from '../utility/runInSeries'
+import { outpointBatches } from './outpointStatus'
 import { toHex } from '@bsv/sdk/primitives/utils'
-import type { GetUtxoStatusOutputFormat, GetUtxoStatusResult, WalletServices } from '../sdk/WalletServices.interfaces'
+import type {
+  GetUtxoStatusOutputFormat,
+  GetUtxoStatusResult,
+  ScriptUtxoLookup,
+  WalletServices
+} from '../sdk/WalletServices.interfaces'
 import { WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
 import type { TableOutput } from '../storage/schema/tables/TableOutput'
 import { validateUtxoStatusResult } from './validateUtxoStatusResult'
@@ -12,12 +19,16 @@ export interface OutputUtxoClassification {
   error?: unknown
 }
 
+/** Minimal script lookup supplied by wallets predating exact-outpoint queries. */
+export interface LegacyUtxoLookup {
+  getUtxoStatus: ScriptUtxoLookup
+}
 /**
  * The services a classification needs. `getUtxoStatus` may accept the
- * `Services` cancellation signal in sixth position; other implementations
- * ignore it.
+ * `Services` cancellation signal in sixth position; other implementations,
+ * including a {@link LegacyUtxoLookup}, ignore it.
  */
-type UtxoServices = Pick<WalletServices, 'hashOutputScript'> & {
+type UtxoServices = Pick<WalletServices, 'hashOutputScript' | 'getOutpointStatuses'> & {
   getUtxoStatus: (
     output: string,
     outputFormat?: GetUtxoStatusOutputFormat,
@@ -47,6 +58,52 @@ export async function mapWithConcurrency<T, R>(
   return results
 }
 
+/** Page only exact coordinates. Preserve an unknown for each missing or mismatched item. */
+export async function classifyKnownOutputs(
+  getStatuses: NonNullable<WalletServices['getOutpointStatuses']>,
+  outputs: Pick<TableOutput, 'txid' | 'vout'>[],
+  timeoutMsecs = 10_000
+): Promise<OutputUtxoClassification[]> {
+  const results: OutputUtxoClassification[] = []
+  await runInSeries(outpointBatches(outputs), async batch => {
+    const points = batch.map(({ txid, vout }) => ({ txid: txid ?? '', vout }))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // The deadline also cancels the query, so an abandoned query starts no
+    // further source request or payment behind the caller.
+    const cancel = new AbortController()
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('Exact-outpoint provider timed out')
+          reject(error)
+          cancel.abort(error)
+        }, timeoutMsecs)
+      })
+      const rows = await Promise.race([getStatuses(points, cancel.signal), deadline])
+      if (rows.length !== points.length) throw new Error('Incomplete outpoint response')
+      const page = points.map((p, index): OutputUtxoClassification => {
+        const row = rows[index]
+        if (
+          p.txid.toLowerCase() === row?.txid &&
+          p.vout === row.vout &&
+          ['spent', 'unspent', 'unknown'].includes(row.status) &&
+          typeof row.source === 'string'
+        )
+          return { verdict: row.status, provider: row.source }
+        return { verdict: 'unknown', provider: '<mismatched-outpoint>' }
+      })
+      results.push(...page)
+    } catch (error) {
+      results.push(
+        ...points.map((): OutputUtxoClassification => ({ verdict: 'unknown', provider: '<outpoint-provider>', error }))
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+  })
+  return results
+}
+
 /**
  * Classify an output without ever converting provider absence or failure into
  * positive spent evidence. This helper deliberately catches provider throws so
@@ -55,9 +112,11 @@ export async function mapWithConcurrency<T, R>(
  */
 export async function classifyOutputUtxo(
   services: UtxoServices,
-  output: TableOutput,
+  output: Pick<TableOutput, 'txid' | 'vout' | 'lockingScript'>,
   signal?: AbortSignal
 ): Promise<OutputUtxoClassification> {
+  if (services.getOutpointStatuses != null)
+    return (await classifyKnownOutputs(services.getOutpointStatuses.bind(services), [output]))[0]
   if (output.lockingScript == null || output.lockingScript.length === 0) {
     return {
       verdict: 'unknown',

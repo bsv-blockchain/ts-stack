@@ -37,6 +37,8 @@ describe('classifyArcadeRejection', () => {
     { status: 471, extraInfo: 'No network verdict after 2 durable retry attempts' },
     { status: 476, extraInfo: 'not final' },
     { extraInfo: 'already spent' },
+    { status: 460, extraInfo: 'utxo conflict' },
+    { status: 462 },
     { extraInfo: 'input conflict' },
     { competingTxs: ['invalid'] },
     { competingTxs: ['11'.repeat(32)] },

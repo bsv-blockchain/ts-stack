@@ -129,7 +129,7 @@
     "build": "tsc -b && tsconfig-to-dual-package tsconfig.cjs.json",
     "dev": "tsc -b -w",
     "prepublishOnly": "pnpm build",
-    "doc": "ts2md --inputFilename=mod.ts --outputFilename=API.md --filenameSubstring=API --firstHeadingLevel=1",
+    "doc": "ts2md --inputFilename=mod.ts --outputFilename=API.md --filenameSubstring=API --firstHeadingLevel=1 && pnpm --workspace-root exec prettier --write packages/overlays/overlay-express/API.md",
     "demo": "rm -r dist && npm run build && npx tsx demo-ui.ts"
   },
   "repository": {

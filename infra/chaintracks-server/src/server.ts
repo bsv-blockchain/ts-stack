@@ -264,7 +264,10 @@ async function main() {
   const resourceProfile = readResourceProfile('CHAINTRACKS')
   const port = Number.parseInt(process.env.PORT || '3011', 10)
   const cdnPort = port + 1 // CDN runs on next port
-  const whatsonchainApiKey = process.env.WHATSONCHAIN_API_KEY || ''
+  // Old deployment secrets can outlive their integrations. Never pass one to a disabled ingestor.
+  const useLegacyHeaders =
+    (chain === 'main' || chain === 'test') && process.env.CHAINTRACKS_DISABLE_WHATSONCHAIN === 'false'
+  const whatsonchainApiKey = useLegacyHeaders ? process.env.WHATSONCHAIN_API_KEY || '' : ''
 
   // SOURCE_CDN_URL: Remote CDN to download headers FROM (if local files don't exist)
   const defaultSourceCdnUrl =
@@ -323,7 +326,7 @@ async function main() {
       chain: `${chain}Net`,
       port,
       whatsonchain_api_key_configured: Boolean(whatsonchainApiKey),
-      whatsonchain_fallback_enabled: chain === 'main' || chain === 'test',
+      whatsonchain_fallback_enabled: useLegacyHeaders,
       upstream_chaintracks_configured: upstreamChaintracks != null,
       routing_prefix: routingPrefix || '/',
       bulk_headers_cdn_enabled: enableBulkHeadersCDN,
@@ -382,7 +385,7 @@ async function main() {
         10
       ),
       disableCdn: sourceCdnUrl === '',
-      disableWhatsOnChain: process.env.CHAINTRACKS_DISABLE_WHATSONCHAIN === 'true',
+      disableWhatsOnChain: !useLegacyHeaders,
       bulkFileCache,
       bulkFileDownloadBudget,
       bulkFileDataValidator

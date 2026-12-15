@@ -262,17 +262,16 @@ Reorg recovery and lookup-layer removal are independent and do not interfere:
 - Reorg demotion touches only the admitted set (proven → unproven) via the chain
   tracker; it never consults the ban list or lookup index.
 
-A demoted transaction follows the engine's unproven lifecycle. The preferred
-maintenance path is refresh-before-evict:
+A demoted transaction follows the engine's unproven lifecycle.
 
 1. If the transaction is re-mined and a provider calls `/arc-ingest` with a
    proof, `handleNewMerkleProof` re-proves it at its new height and the anchor
    includes it again.
 2. If no callback arrives, `refreshUnprovenTransactionProofs` asks configured
    proof providers such as Arcade for a fresh proof.
-3. `maintainUnprovenTransactions` refreshes proofs first, then calls
-   `evictUnprovenTransactions` for rows that are still unproven past the
-   configured threshold.
+3. `maintainUnprovenTransactions` preserves unresolved admissions for retries.
+   Its historical eviction counters remain zero. Operators can separately
+   invoke `evictUnprovenTransactions` under an explicit retention policy.
 
 The "we received it" record survives until a proof, a terminal provider
 invalidation, or age-based eviction resolves it.
@@ -307,8 +306,8 @@ server.configureUnprovenMaintenance({
   standalone go-chaintracks deployments.
 - `reorgStream` — when enabled, the SSE adapter reconciles reorgs in real time.
 - `scanDepth` — sweep depth from tip (default `3`).
-- `thresholdBlocks` — how old an unproven row must be before maintenance tries
-  proof refresh and eviction.
+- `thresholdBlocks` sets the minimum age for the requested maintenance or
+  explicit eviction operation. Scheduled proof recovery can start after one block.
 - The block poll (`basmBlockPollIntervalMs`) runs the sweep as a fallback even
   when no stream is configured.
 
@@ -332,7 +331,7 @@ token, yet can still prove it was received and admitted.
 5. Confirm `TAC(topic, tip)` reconverges with peers that observed the same reorg.
 6. If the orphaned transaction is re-mined, confirm `/arc-ingest` or
    `refreshUnprovenTransactionProofs` re-proves it and the anchor re-includes it.
-   Otherwise confirm `maintainUnprovenTransactions` eventually evicts it as
-   unproven.
+   Otherwise confirm `maintainUnprovenTransactions` retains it through an
+   outage and a restart, then ingests the re-mined proof on retry.
 7. If a provider reports a double spend, confirm the applied transaction is
    evicted immediately and lookup services no longer return it.

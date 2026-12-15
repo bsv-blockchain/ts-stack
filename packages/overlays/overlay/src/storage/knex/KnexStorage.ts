@@ -629,6 +629,26 @@ export class KnexStorage implements Storage {
     return records
   }
 
+  async findUnprovenTransactionIds(
+    cutoffHeight: number,
+    afterTxid: string | undefined,
+    limit: number
+  ): Promise<string[]> {
+    // A proof covers all topics. Recovery needs neither the output list nor a
+    // per-topic query, and can repair admissions made during a header outage.
+    const query = this.knex('applied_transactions')
+      .where(builder => builder.where({ proven: false }).orWhereNull('proven'))
+      .where(builder =>
+        builder.where('firstSeenHeight', '<=', cutoffHeight).orWhereNull('firstSeenHeight')
+      )
+      .distinct('txid')
+      .orderBy('txid', 'asc')
+      .limit(limit)
+    if (afterTxid !== undefined) query.andWhere('txid', '>', afterTxid)
+    const rows = await query
+    return rows.map(row => row.txid)
+  }
+
   async findUnprovenAppliedTransactions(
     cutoffHeight: number,
     topic?: string,

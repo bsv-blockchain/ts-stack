@@ -1,7 +1,8 @@
-import { HttpClient, HttpClientResponse } from '@bsv/sdk'
+import { AuthFetch, HttpClient, HttpClientResponse, PrivateKey, type WalletInterface } from '@bsv/sdk'
 import { WERR_UTXO_REVIEW_INCONCLUSIVE } from '../../../sdk/WERR_errors'
 import { Services } from '../../../services/Services'
 import { WhatsOnChain } from '../../../services/providers/WhatsOnChain'
+import type { PaidOutpointSource } from '../../../services/providers/paidOutpoints'
 import { MAX_UTXO_REVIEW_CANDIDATES, reviewUtxoOutputs, UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS } from '../reviewUtxoOutputs'
 
 function output(outputId: number): any {
@@ -352,7 +353,11 @@ describe('reviewUtxoOutputs', () => {
     test('a lookup past its review deadline stops and sends no more requests', async () => {
       jest.useFakeTimers()
       // A real keyless Services: WhatsOnChain retries, Services rounds and the shared public-rate gate.
-      const services = new Services('main')
+      // WhatsOnChain is an explicit legacy selection.
+      const services = new Services({
+        ...Services.createDefaultOptions('main'),
+        legacyExplorers: { whatsOnChain: true }
+      })
       let requests = 0
       const httpClient: HttpClient = {
         async request<T>(): Promise<HttpClientResponse<T>> {
@@ -363,15 +368,142 @@ describe('reviewUtxoOutputs', () => {
       Object.defineProperty(services.whatsonchain, 'httpClient', { value: httpClient })
       const outputs = [output(26), output(27)]
       const h = harness(outputs, () => undefined)
-      h.storage.getServices = () => services as any
+      // The review uses the script lookup only for services without exact-outpoint queries.
+      h.storage.getServices = () =>
+        ({
+          hashOutputScript: services.hashOutputScript.bind(services),
+          getUtxoStatus: services.getUtxoStatus.bind(services)
+        }) as any
 
       const pending = reviewUtxoOutputs(h.storage as any, auth, outputs)
       await jest.advanceTimersByTimeAsync(2 * UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
       await expect(pending).resolves.toMatchObject({ diagnostics: { checked: 2, unknown: 2, confirmedSpent: 0 } })
 
       const requestsAtSettle = requests
+      expect(requestsAtSettle).toBeGreaterThan(0)
       await jest.advanceTimersByTimeAsync(60_000)
       expect(requests).toBe(requestsAtSettle)
+    })
+  })
+
+  describe('with paid exact-outpoint operators', () => {
+    const operator = (name: string, key: number, lastResort = false): PaidOutpointSource => ({
+      name,
+      url: `https://${name}.example/api/v1`,
+      chain: 'main',
+      identityKey: new PrivateKey(key).toPublicKey().toString(),
+      lastResort
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    })
+
+    test('a paid lookup past the review deadline starts no later request or payment', async () => {
+      jest.useFakeTimers()
+      const sources = [operator('primary', 17), operator('recovery', 21, true)]
+      const shared = new Services({ ...Services.createDefaultOptions('main'), paidOutpointSources: sources })
+      const tipHeader = Array.from({ length: 80 }, () => 7)
+      shared.getHeight = jest.fn(async () => 50)
+      shared.getHeaderForHeight = jest.fn(async () => tipHeader)
+      shared.getChainTracker = jest.fn(async () => ({
+        currentHeight: async () => 50,
+        isValidRootForHeight: async () => false
+      }))
+
+      const wire: string[] = []
+      let release!: () => void
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      jest.spyOn(AuthFetch, 'withPaymentAuthorization').mockImplementation(
+        (payer, authorize, host) =>
+          ({
+            fetch: async (url: string) => {
+              wire.push(String(host))
+              // The operator answers only after the review deadline and ignores cancellation.
+              await held
+              const serverIdentityKey = sources.find(source => new URL(source.url).hostname === host)!.identityKey
+              if (await authorize({ url, serverIdentityKey, satoshis: 1 }))
+                await payer.createAction(
+                  {
+                    description: 'BRC-105 HTTP request payment',
+                    outputs: [{ satoshis: 1, lockingScript: '51', outputDescription: 'query' }]
+                  },
+                  host
+                )
+              return new Response(null, { status: 402 })
+            }
+          }) as unknown as AuthFetch
+      )
+      const createAction = jest.fn(async () => ({}))
+      const payer = { createAction, getNetwork: async () => ({ network: 'mainnet' }) } as unknown as WalletInterface
+      const paid = shared.withOutpointPayments(payer, { maxSatoshisPerRequest: 3, maxSatoshisPerQuery: 7 })
+      const outputs = [output(31)]
+      const h = harness(outputs, () => undefined)
+      h.storage.getServices = () => paid as any
+
+      const pending = reviewUtxoOutputs(h.storage as any, auth, outputs)
+      await jest.advanceTimersByTimeAsync(UTXO_REVIEW_PROVIDER_TIMEOUT_MSECS)
+      await expect(pending).resolves.toMatchObject({ diagnostics: { checked: 1, unknown: 1, confirmedSpent: 0 } })
+      expect(wire).toEqual(['primary.example'])
+
+      release()
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(wire).toEqual(['primary.example'])
+      expect(createAction).not.toHaveBeenCalled()
+    })
+
+    test('a paid query past its own deadline starts no later request or payment', async () => {
+      jest.useFakeTimers()
+      const sources = [operator('primary', 17), operator('recovery', 21, true)]
+      const shared = new Services({ ...Services.createDefaultOptions('main'), paidOutpointSources: sources })
+      const tipHeader = Array.from({ length: 80 }, () => 7)
+      shared.getHeight = jest.fn(async () => 50)
+      shared.getHeaderForHeight = jest.fn(async () => tipHeader)
+      shared.getChainTracker = jest.fn(async () => ({
+        currentHeight: async () => 50,
+        isValidRootForHeight: async () => false
+      }))
+
+      const wire: string[] = []
+      let release!: () => void
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      jest.spyOn(AuthFetch, 'withPaymentAuthorization').mockImplementation(
+        (payer, authorize, host) =>
+          ({
+            fetch: async (url: string) => {
+              wire.push(String(host))
+              // The operator answers only after the review deadline and ignores cancellation.
+              await held
+              const serverIdentityKey = sources.find(source => new URL(source.url).hostname === host)!.identityKey
+              if (await authorize({ url, serverIdentityKey, satoshis: 1 }))
+                await payer.createAction(
+                  {
+                    description: 'BRC-105 HTTP request payment',
+                    outputs: [{ satoshis: 1, lockingScript: '51', outputDescription: 'query' }]
+                  },
+                  host
+                )
+              return new Response(null, { status: 402 })
+            }
+          }) as unknown as AuthFetch
+      )
+      const createAction = jest.fn(async () => ({}))
+      const payer = { createAction, getNetwork: async () => ({ network: 'mainnet' }) } as unknown as WalletInterface
+      const paid = shared.withOutpointPayments(payer, { maxSatoshisPerRequest: 3, maxSatoshisPerQuery: 7 })
+      const pending = paid.getOutpointStatuses!([{ txid: output(32).txid, vout: 0 }])
+      await jest.advanceTimersByTimeAsync(10_000)
+      await expect(pending).resolves.toMatchObject([{ status: 'unknown' }])
+      const requestsAtSettle = [...wire]
+
+      release()
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(wire).toEqual(requestsAtSettle)
+      expect(createAction).not.toHaveBeenCalled()
     })
   })
 })

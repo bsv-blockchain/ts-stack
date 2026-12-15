@@ -14,7 +14,9 @@ Before applying the manifests, create two secret objects through the operator's
 secret manager or deployment system:
 
 - `overlay-secrets`: `knex-url`, `mongo-url`, `server-private-key`,
-  `arc-api-key`, and `admin-token`. When `mandala-enabled` is `true`, also
+  `arc-callback-token`, and `admin-token`. Generate independent random tokens
+  of at least 32 characters. Only supply `arcade-api-key` with an explicit
+  `arcade-url` for the intended provider. When `mandala-enabled` is `true`, also
   supply independent `mandala-verifier-private-key` and
   `mandala-admin-private-key` values; neither may equal the server key.
 - `overlay-database-secrets`: `mongo-root-user`, `mongo-root-password`,
@@ -25,6 +27,12 @@ Do not commit Secret manifests or literal credentials. Update `overlay-config`
 with the public node name, hosting URL, wallet-storage URL, network, and GASP
 choice. The API remains public and credential-free wildcard CORS by default;
 origin allowlists are an explicit operator option, not a deployment prerequisite.
+
+Pin a release containing `configureProofRecovery` and the matching Overlay
+engine. Empty provider overrides select the BSVA defaults for the network.
+Set `proof-fallback-url` to a qualified independent proof reader if available.
+The public deployment enables GASP. Local Compose leaves peer sync off.
+Verify active reorg review and a nonzero maintenance interval in health.
 
 Mandala is disabled in the sample ConfigMap. Its bundled static denylist is
 only a reference/local adapter. A production regulated-token deployment must

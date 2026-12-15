@@ -1,5 +1,5 @@
 import { Beef, MerklePath, Script, Transaction } from '@bsv/sdk'
-import { WERR_NOT_ACTIVE } from '../../../sdk/WERR_errors'
+import { WERR_INVALID_MERKLE_ROOT, WERR_NOT_ACTIVE } from '../../../sdk/WERR_errors'
 import { EntityProvenTxReq } from '../../../storage/schema/entities/EntityProvenTxReq'
 import { TaskSendWaiting } from '../TaskSendWaiting'
 import { NoActiveRequestProfile } from '../../../storage/StorageReqWrite'
@@ -75,6 +75,30 @@ test('defers an inactive owner only before transport and advances to an unrelate
   expect(result).toContain('deferred: no active wallet profile')
   expect(result).toContain('deferred: incomplete or held broadcast group')
   expect(f.checked).toEqual([1, 2])
+  expect(f.allowScheduledBroadcast).toHaveBeenCalledTimes(1)
+  expect(f.provider.updateProvenTxReqDynamics).not.toHaveBeenCalled()
+  expect(f.postBeef).not.toHaveBeenCalled()
+})
+
+test('an orphaned proof defers only its scheduled group before handoff', async () => {
+  const f = setup([row(2), row(3)])
+  const stale = new WERR_INVALID_MERKLE_ROOT('00'.repeat(32), 100, '11'.repeat(32), row(2).txid)
+  f.provider.mergeReqToBeefToShareExternally.mockImplementationOnce((_, beef: Beef) => {
+    beef.mergeBump(MerklePath.fromCoinbaseTxidAndHeight(row(2).txid, 100))
+  })
+  Object.assign(f.provider, {
+    getServices: () => ({
+      postBeef: f.postBeef,
+      getChainTracker: async () => ({
+        isValidRootForHeight: async () => {
+          throw stale
+        }
+      })
+    })
+  })
+  const result = await f.task.runTask()
+  expect(result).toContain('deferred: awaiting a canonical input proof')
+  expect(f.checked).toEqual([2, 3])
   expect(f.allowScheduledBroadcast).toHaveBeenCalledTimes(1)
   expect(f.provider.updateProvenTxReqDynamics).not.toHaveBeenCalled()
   expect(f.postBeef).not.toHaveBeenCalled()

@@ -35,7 +35,7 @@ import {
   deserializeBaseBlockHeader
 } from '../../services/chaintracker/chaintracks/util/blockHeaderUtilities'
 import { TableProvenTx } from '../schema/tables/TableProvenTx'
-import { isManagedChangeOutput } from './managedChange'
+import { isWalletControlledChange } from './managedChange'
 import type { FundingRecoveryCommit } from '../fundingRecovery/FundingRecoveryCommit'
 import {
   BRC197_INTERNALIZATION_PROFILE,
@@ -474,7 +474,7 @@ class InternalizeActionContext {
       const eo = basket.eo
       if (eo == null) return
       // Widened so the type guard's false branch does not narrow `eo` to never.
-      if (isManagedChangeOutput(eo as TableOutput | undefined)) {
+      if (isWalletControlledChange(eo as TableOutput | undefined)) {
         throw new WERR_INVALID_PARAMETER(
           'outputs',
           `output ${basket.vout} is wallet-managed change and cannot be reclassified as a basket insertion`
@@ -506,7 +506,7 @@ class InternalizeActionContext {
         this.satoshis += payment.txo.satoshis!
         continue
       }
-      if (isManagedChangeOutput(payment.eo) && payment.eo.basketId === this.changeBasket.basketId) {
+      if (isWalletControlledChange(payment.eo) && payment.eo.basketId === this.changeBasket.basketId) {
         payment.ignore = true
         continue
       }

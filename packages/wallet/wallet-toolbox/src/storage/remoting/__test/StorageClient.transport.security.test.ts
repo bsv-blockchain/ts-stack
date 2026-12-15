@@ -25,6 +25,24 @@ function requestId(init?: RequestInit): number {
 }
 
 describe.each(clients)('StorageClient authenticated transport (%s)', (_name, Client) => {
+  test.each(['mock', 'main', 'test', 'ttn', undefined])(
+    'accepts a remote mock chain only for a local mock wallet (%s)',
+    async chain => {
+      const client = new Client({ chain } as unknown as WalletInterface, 'http://127.0.0.1:8081')
+      Reflect.set(client, 'authClient', {
+        fetch: jest.fn(async (_url: string, init?: RequestInit) =>
+          response({
+            jsonrpc: '2.0',
+            id: requestId(init),
+            result: { storageIdentityKey: SERVER_IDENTITY_KEY, chain: 'mock' }
+          })
+        )
+      })
+      if (chain === 'mock') await expect(client.makeAvailable()).resolves.toMatchObject({ chain: 'mock' })
+      else await expect(client.makeAvailable()).rejects.toThrow('invalid settings')
+    }
+  )
+
   test('rejects an ordinary unauthenticated HTTP response', async () => {
     const client = new Client({} as WalletInterface, 'https://storage.example.test')
     Reflect.set(client, 'authClient', {

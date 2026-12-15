@@ -342,6 +342,26 @@ describe('fundWalletP2PKH security boundaries', () => {
     expect(wallet.createAction).not.toHaveBeenCalled()
   })
 
+  it('requires scoped funding evidence and fetches a shared parent only once', async () => {
+    const { key, transaction } = spendFixture()
+    const source = transaction.inputs[0].sourceTransaction!
+    const receipt = new Beef()
+    receipt.mergeTransaction(source)
+    const wallet = {
+      createAction: jest.fn().mockResolvedValue({ txid: transaction.id('hex'), tx: transaction.toAtomicBEEF() })
+    } as unknown as WalletInterface
+    const keyPair = { privateKey: key, publicKey: key.toPublicKey(), address: key.toPublicKey().toAddress() }
+    const unlock = () => { throw new Error('not signable') }
+    const outpoints = [`${source.id('hex')}.0`, `${source.id('hex')}.1`]
+    const fetchSpy = jest.spyOn(globalThis, 'fetch')
+    await expect(fundWalletFromP2PKHOutpoints(wallet, outpoints, keyPair, unlock)).rejects.toThrow('Supply funding BEEF')
+    const provider = { getBeefForTxid: jest.fn().mockResolvedValue(receipt) }
+    const results = await fundWalletFromP2PKHOutpoints(wallet, outpoints, keyPair, unlock, provider)
+    expect(provider.getBeefForTxid).toHaveBeenCalledTimes(1)
+    expect(results.map(r => r.success)).toEqual([true, false])
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it('imports a valid supplied P2PKH output and isolates per-outpoint failures', async () => {
     const { key, transaction } = spendFixture()
     const source = transaction.inputs[0].sourceTransaction!

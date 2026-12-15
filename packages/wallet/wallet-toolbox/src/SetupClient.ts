@@ -1,5 +1,4 @@
 import {
-  BEEF,
   CachedKeyDeriver,
   CreateActionArgs,
   CreateActionOptions,
@@ -14,8 +13,14 @@ import {
   WalletInterface
 } from '@bsv/sdk'
 import type { WalletScriptVerifier } from './sdk/WalletScriptVerifier'
-import { KeyPairAddress, SetupClientWalletArgs, SetupWallet, SetupWalletClient } from './SetupWallet'
-import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints } from './fundWalletP2PKH'
+import {
+  KeyPairAddress,
+  SetupClientWalletArgs,
+  SetupWallet,
+  SetupWalletClient,
+  type SetupOutpointOptions
+} from './SetupWallet'
+import { fundWalletFromP2PKHOutpoints as _fundWalletFromP2PKHOutpoints, type FundingEvidence } from './fundWalletP2PKH'
 import { StorageIdb } from './storage/StorageIdb'
 import { WalletStorageManager } from './storage/WalletStorageManager'
 import { Services } from './services/Services'
@@ -49,9 +54,11 @@ export abstract class SetupClient {
     const keyDeriver = new CachedKeyDeriver(rootKey)
     const storage = new WalletStorageManager(identityKey, args.active, args.backups)
     if (storage.canMakeAvailable()) await storage.makeAvailable()
-    const serviceOptions = Services.createDefaultOptions(chain)
-    serviceOptions.taalApiKey = args.taalApiKey
-    const services = new Services(serviceOptions)
+    const services = new Services({
+      ...Services.createDefaultOptions(chain),
+      taalApiKey: args.taalApiKey,
+      paidOutpointSources: args.paidOutpointSources
+    })
     const monopts = Monitor.createDefaultWalletMonitorOptions(chain, storage, services, undefined, 'default')
     const monitor = new Monitor(monopts)
     const privilegedKeyManager =
@@ -63,6 +70,8 @@ export abstract class SetupClient {
       services,
       monitor,
       privilegedKeyManager,
+      outpointPayments: args.outpointPayments,
+      outpointPaymentWallet: args.outpointPaymentWallet,
       scriptVerifier: args.scriptVerifier,
       actionBatchMode: args.actionBatchMode
     })
@@ -87,19 +96,24 @@ export abstract class SetupClient {
    * @param args.storageUrl - Optional. `StorageClient` and `chain` compatible endpoint URL.
    * @param args.privilegedKeyGetter - Optional. Method that will return the privileged `PrivateKey`, on demand.
    */
-  static async createWalletClientNoEnv(args: {
-    chain: Chain
-    rootKeyHex: string
-    storageUrl?: string
-    privilegedKeyGetter?: () => Promise<PrivateKey>
-    scriptVerifier?: WalletScriptVerifier
-  }): Promise<Wallet> {
+  static async createWalletClientNoEnv(
+    args: {
+      chain: Chain
+      rootKeyHex: string
+      storageUrl?: string
+      privilegedKeyGetter?: () => Promise<PrivateKey>
+      scriptVerifier?: WalletScriptVerifier
+    } & SetupOutpointOptions
+  ): Promise<Wallet> {
     const chain = args.chain
     const endpointUrl = args.storageUrl || `https://${args.chain !== 'main' ? 'staging-' : ''}storage.babbage.systems`
     const rootKey = PrivateKey.fromHex(args.rootKeyHex)
     const keyDeriver = new CachedKeyDeriver(rootKey)
     const storage = new WalletStorageManager(keyDeriver.identityKey)
-    const services = new Services(chain)
+    const services = new Services({
+      ...Services.createDefaultOptions(chain),
+      paidOutpointSources: args.paidOutpointSources
+    })
     const privilegedKeyManager =
       args.privilegedKeyGetter != null ? new PrivilegedKeyManager(args.privilegedKeyGetter) : undefined
     const wallet = new Wallet({
@@ -108,6 +122,8 @@ export abstract class SetupClient {
       storage,
       services,
       privilegedKeyManager,
+      outpointPayments: args.outpointPayments,
+      outpointPaymentWallet: args.outpointPaymentWallet,
       scriptVerifier: args.scriptVerifier
     })
     const client = new StorageClient(wallet, endpointUrl)
@@ -243,7 +259,7 @@ export abstract class SetupClient {
     wallet: WalletInterface,
     outpoints: string[],
     p2pkhKey: KeyPairAddress,
-    inputBEEF?: BEEF
+    inputBEEF?: FundingEvidence
   ): Promise<Array<{ outpoint: string; txid?: string; success: boolean; error?: string }>> {
     return await _fundWalletFromP2PKHOutpoints(
       wallet,

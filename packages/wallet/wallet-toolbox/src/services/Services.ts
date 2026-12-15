@@ -1,3 +1,14 @@
+import { AuthFetch, type WalletInterface } from '@bsv/sdk'
+import { paidOutpointProviders, paidSourcesForChain, type OutpointPaymentLimits } from './providers/paidOutpoints'
+import { throwIfAborted } from './requestDeadline'
+import {
+  outpointOperatorNames,
+  retainEvidence,
+  retainedProof,
+  retainedTransaction,
+  type RetainedOutpointEvidence
+} from './outpointEvidence'
+import { queryOutpointStatuses, type OutpointProvider, type KnownOutpoint, type OutpointStatus } from './outpointStatus'
 import { awaitFromSync, mapAwaitFromSync } from '../utility/promiseFromSync'
 import {
   Transaction as BsvTransaction,
@@ -9,13 +20,21 @@ import {
 } from '@bsv/sdk'
 import { Writer, toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { ServiceCollection, ServiceToCall } from './ServiceCollection'
-import { createDefaultWalletServicesOptions } from './createDefaultWalletServicesOptions'
-import { WalletToolboxWhatsOnChainConfig, WhatsOnChain } from './providers/WhatsOnChain'
+import {
+  legacyTaalUrl,
+  legacyGorillaPoolUrl,
+  createDefaultWalletServicesOptions
+} from './createDefaultWalletServicesOptions'
+import { WalletToolboxWhatsOnChainConfig, WhatsOnChainBackend as WhatsOnChain } from './providers/WhatsOnChain'
 import { waitForWhatsOnChainPublicRate, waitOrAbort } from './providers/whatsOnChainPublicRate'
-import { updateChaintracksFiatExchangeRates, updateExchangeratesapi } from './providers/exchangeRates'
-import { ARC } from './providers/ARC'
+import {
+  updateBsvMarketRate,
+  updateChaintracksFiatExchangeRates,
+  updateExchangeratesapi
+} from './providers/exchangeRates'
+import { ARCBackend as ARC } from './providers/ARC'
 import { Arcade } from './providers/Arcade'
-import { Bitails } from './providers/Bitails'
+import { BitailsBackend as Bitails } from './providers/Bitails'
 import { getBeefForTxid } from './providers/getBeefForTxid'
 import {
   BaseBlockHeader,
@@ -39,9 +58,11 @@ import {
   WalletServices,
   WalletServicesOptions
 } from '../sdk/WalletServices.interfaces'
+import type { ArcConfig } from './providers/arcProviderConfig'
 import type { FiatCurrencyCode } from '../sdk/WalletServices.interfaces'
 import { Chain } from '../sdk/types'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER } from '../sdk/WERR_errors'
+import { deserializeBlockHeader } from './chaintracker/chaintracks/util/blockHeaderUtilities'
 import { ChaintracksChainTracker } from './chaintracker/ChaintracksChainTracker'
 import { WalletError } from '../sdk/WalletError'
 import { doubleSha256BE, sha256Hash } from '../utility/utilityHelpers'
@@ -70,6 +91,18 @@ import {
 } from './fiatRateValidation'
 import { validateCanonicalMerklePathResult } from './getCanonicalMerklePath'
 
+/** Pull one provider at a time and stop as soon as a candidate succeeds. */
+async function firstProviderResult<T>(
+  count: number,
+  attempt: (index: number) => Promise<T | undefined>
+): Promise<T | undefined> {
+  async function* candidates() {
+    for (let index = 0; index < count; index++) yield attempt(index)
+  }
+  for await (const candidate of candidates()) if (candidate !== undefined) return candidate
+  return undefined
+}
+
 function copyFiatExchangeRates(rates: FiatExchangeRates): FiatExchangeRates {
   return {
     timestamp: new Date(rates.timestamp.getTime()),
@@ -84,7 +117,34 @@ function copyFiatExchangeRates(rates: FiatExchangeRates): FiatExchangeRates {
   }
 }
 
+/** Fields used to reconstitute explicitly configured explorer and ARC clients. */
+interface CompatibilityProviderOptions {
+  legacyExplorers?: { whatsOnChain?: boolean; bitails?: boolean }
+  arcUrl: string
+  arcConfig: ArcConfig
+  arcGorillaPoolUrl?: string
+  arcGorillaPoolConfig?: ArcConfig
+  bitailsApiKey?: string
+  whatsOnChainApiKey?: string
+}
+
+interface CompatibilityProviders {
+  whatsonchain: WhatsOnChain
+  arcTaal: ARC
+  arcGorillaPool?: ARC
+  bitails?: Bitails
+}
+
+/** Network services for a wallet, including compatibility properties from earlier releases. */
 export class Services implements WalletServices {
+  private get compatibilityProviders(): CompatibilityProviders {
+    return this
+  }
+
+  private get compatibilityOptions(): CompatibilityProviderOptions {
+    return this.options
+  }
+
   private identityChainTracker?: ChaintracksChainTracker
   private identityChainTrackerInit?: Promise<ChaintracksChainTracker>
   static readonly getStatusForTxidsBatchLimit = 20
@@ -94,11 +154,15 @@ export class Services implements WalletServices {
   }
 
   options: WalletServicesOptions
-  whatsonchain: WhatsOnChain
-  arcTaal: ARC
+  /** @deprecated Use the configured service collections. */
+  whatsonchain!: WhatsOnChain
+  /** @deprecated Use the configured BSV Broadcaster. */
+  arcTaal!: ARC
+  /** @deprecated Use the configured BSV Broadcaster. */
   arcGorillaPool?: ARC
   /** Primary Arcade (bsv-blockchain/arcade) broadcaster, when `options.arcadeUrl` is set. */
   arcade?: Arcade
+  /** @deprecated Use the configured service collections. */
   bitails?: Bitails
 
   getMerklePathServices!: ServiceCollection<GetMerklePathService>
@@ -113,6 +177,7 @@ export class Services implements WalletServices {
   readonly telemetry: Telemetry
 
   constructor(optionsOrChain: Chain | WalletServicesOptions) {
+    const providers = this.compatibilityProviders
     this.chain = typeof optionsOrChain === 'string' ? optionsOrChain : optionsOrChain.chain
 
     if (this.chain === 'mock') {
@@ -125,9 +190,13 @@ export class Services implements WalletServices {
     this.options = typeof optionsOrChain === 'string' ? Services.createDefaultOptions(this.chain) : optionsOrChain
     this.telemetry = new Telemetry(this.options.telemetry)
 
-    this.whatsonchain = new WhatsOnChain(this.chain, this.whatsOnChainConfig(), this)
+    providers.whatsonchain = new WhatsOnChain(this.chain, this.whatsOnChainConfig(), this)
 
-    this.arcTaal = new ARC(this.options.arcUrl, this.options.arcConfig, 'arcTaal')
+    providers.arcTaal = new ARC(
+      this.compatibilityOptions.arcUrl || legacyTaalUrl(this.chain),
+      this.compatibilityOptions.arcConfig,
+      'arcTaal'
+    )
     const { hasBitails, hasWhatsOnChain } = this.configureOptionalProviders()
     this.initializeReadServices(hasBitails, hasWhatsOnChain)
     this.initializePostBeefServices(hasBitails, hasWhatsOnChain)
@@ -140,33 +209,43 @@ export class Services implements WalletServices {
    * public allowance. A configured API key is not paced.
    */
   private whatsOnChainConfig(): WalletToolboxWhatsOnChainConfig {
-    const apiKey = this.options.whatsOnChainApiKey
+    const apiKey = this.compatibilityOptions.whatsOnChainApiKey
     if (typeof apiKey === 'string' && apiKey.trim() !== '') return { apiKey }
     return { apiKey, requestGate: async signal => await waitForWhatsOnChainPublicRate(signal) }
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {
-    if (this.options.arcGorillaPoolUrl != null && this.options.arcGorillaPoolUrl !== '') {
-      this.arcGorillaPool = new ARC(this.options.arcGorillaPoolUrl, this.options.arcGorillaPoolConfig, 'arcGorillaPool')
+    const providers = this.compatibilityProviders
+    const poolUrl = this.compatibilityOptions.arcGorillaPoolUrl ?? legacyGorillaPoolUrl(this.chain)
+    if (poolUrl) {
+      providers.arcGorillaPool = new ARC(poolUrl, this.compatibilityOptions.arcGorillaPoolConfig, 'arcGorillaPool')
     }
     if (this.options.arcadeUrl != null && this.options.arcadeUrl !== '') {
       this.arcade = new Arcade(this.options.arcadeUrl, this.options.arcadeConfig, 'arcade')
     }
 
-    const hasBitails = this.chain === 'main' || this.chain === 'test'
+    const supportsExplorers = this.chain === 'main' || this.chain === 'test'
 
-    // The public WhatsOnChain API documents mainnet and testnet only.
-    // Teranode-family networks use Arcade/ChainTracks and explicit operator
-    // endpoints instead of being silently aliased to testnet.
-    const hasWhatsOnChain = this.chain === 'main' || this.chain === 'test'
+    const hasBitails =
+      supportsExplorers &&
+      (this.compatibilityOptions.legacyExplorers?.bitails ?? Boolean(this.compatibilityOptions.bitailsApiKey))
+    const hasWhatsOnChain = this.usesWhatsOnChain
 
-    if (hasBitails) {
-      this.bitails = new Bitails(this.chain, { apiKey: this.options.bitailsApiKey })
+    if (supportsExplorers) {
+      providers.bitails = new Bitails(this.chain, { apiKey: this.compatibilityOptions.bitailsApiKey })
     }
     return { hasBitails, hasWhatsOnChain }
   }
 
+  private get usesWhatsOnChain(): boolean {
+    return (
+      (this.chain === 'main' || this.chain === 'test') &&
+      (this.compatibilityOptions.legacyExplorers?.whatsOnChain ?? Boolean(this.compatibilityOptions.whatsOnChainApiKey))
+    )
+  }
+
   private initializeReadServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
+    const providers = this.compatibilityProviders
     this.getMerklePathServices = new ServiceCollection<GetMerklePathService>('getMerklePath')
     // Arcade is first when configured: it can return proofs for transactions
     // it broadcast and otherwise allows the collection to fall through.
@@ -174,79 +253,98 @@ export class Services implements WalletServices {
       // prettier-ignore
       this.getMerklePathServices.add({ name: 'Arcade', service: this.arcade.getMerklePath.bind(this.arcade) })
     }
+    this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
+    this.addEvidenceReaders(this.options.outpointProviders ?? [])
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getMerklePathServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getMerklePath.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getMerklePath.bind(providers.whatsonchain) })
     }
-    if (hasBitails && this.bitails != null) {
-      this.getMerklePathServices.add({ name: 'Bitails', service: this.bitails.getMerklePath.bind(this.bitails) })
+    if (hasBitails && providers.bitails != null) {
+      this.getMerklePathServices.add({
+        name: 'Bitails',
+        service: providers.bitails.getMerklePath.bind(providers.bitails)
+      })
     }
 
-    this.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getRawTxServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getRawTxResult.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: (txid, _chain, signal) => providers.whatsonchain.getRawTxResult(txid, signal) })
     }
 
     this.getUtxoStatusServices = new ServiceCollection<GetUtxoStatusService>('getUtxoStatus')
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getUtxoStatusServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getUtxoStatus.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getUtxoStatus.bind(providers.whatsonchain) })
     }
 
     this.getStatusForTxidsServices = new ServiceCollection<GetStatusForTxidsService>('getStatusForTxids')
-    if (hasWhatsOnChain) {
-      // prettier-ignore
-      this.getStatusForTxidsServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getStatusForTxids.bind(this.whatsonchain) })
-    }
     if (this.arcade != null) {
-      // Arcade's lifecycle store keeps status reconciliation available when
-      // the explorer is disabled or unavailable. Keep the existing explorer
-      // first when configured because a successful `unknown` is a valid,
-      // conservative answer and the shared collection does not merge partial
-      // results from multiple providers.
       this.getStatusForTxidsServices.add({
         name: 'Arcade',
         service: this.arcade.getStatusForTxids.bind(this.arcade)
       })
     }
 
+    if (hasWhatsOnChain) {
+      // prettier-ignore
+      this.getStatusForTxidsServices
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getStatusForTxids.bind(providers.whatsonchain) })
+    }
+
     this.getScriptHashHistoryServices = new ServiceCollection<GetScriptHashHistoryService>('getScriptHashHistory')
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.getScriptHashHistoryServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.getScriptHashHistory.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.getScriptHashHistory.bind(providers.whatsonchain) })
+    }
+  }
+
+  private addEvidenceReaders(providers: readonly OutpointProvider[]): void {
+    for (const provider of providers) {
+      if (provider.getMerklePath)
+        this.getMerklePathServices.add({ name: provider.name, service: provider.getMerklePath.bind(provider) })
+      const getRawTx = provider.getRawTx?.bind(provider)
+      if (getRawTx)
+        this.getRawTxServices.add({ name: provider.name, service: (txid, _chain, signal) => getRawTx(txid, signal) })
     }
   }
 
   private initializePostBeefServices(hasBitails: boolean, hasWhatsOnChain: boolean): void {
+    const providers = this.compatibilityProviders
     this.postBeefServices = new ServiceCollection<PostBeefService>('postBeef')
     // Arcade remains the primary broadcaster. ARC and explorer providers
     // retain their existing fallback order under the default UntilSuccess mode.
     if (this.arcade != null) {
       // prettier-ignore
-      this.postBeefServices.add({ name: 'ArcadeBeef', service: this.arcade.postBeef.bind(this.arcade) })
+      const broadcaster = this.arcade
+      this.postBeefServices.add({
+        name: 'ArcadeBeef',
+        service: (beef, txids) =>
+          broadcaster.postBeef(beef, txids, this.getRawTxServices.count === 0 ? undefined : txid => this.getRawTx(txid))
+      })
     }
-    if (this.arcGorillaPool != null) {
+    if (
+      providers.arcGorillaPool &&
+      (this.compatibilityOptions.arcGorillaPoolUrl || this.compatibilityOptions.arcGorillaPoolConfig?.apiKey)
+    ) {
       // prettier-ignore
-      this.postBeefServices.add({ name: 'GorillaPoolArcBeef', service: this.arcGorillaPool.postBeef.bind(this.arcGorillaPool) })
+      this.postBeefServices.add({ name: 'GorillaPoolArcBeef', service: providers.arcGorillaPool.postBeef.bind(providers.arcGorillaPool) })
     }
-    if (this.options.arcUrl != null && this.options.arcUrl !== '') {
+    if (providers.arcTaal.URL && (this.compatibilityOptions.arcUrl || providers.arcTaal.apiKey)) {
       // prettier-ignore
       this.postBeefServices
-        .add({ name: 'TaalArcBeef', service: this.arcTaal.postBeef.bind(this.arcTaal) })
+        .add({ name: 'TaalArcBeef', service: providers.arcTaal.postBeef.bind(providers.arcTaal) })
     }
-    if (hasBitails && this.bitails != null) {
-      this.postBeefServices.add({ name: 'Bitails', service: this.bitails.postBeef.bind(this.bitails) })
+    if (hasBitails && providers.bitails != null) {
+      this.postBeefServices.add({ name: 'Bitails', service: providers.bitails.postBeef.bind(providers.bitails) })
     }
     if (hasWhatsOnChain) {
       // prettier-ignore
       this.postBeefServices
-        .add({ name: 'WhatsOnChain', service: this.whatsonchain.postBeef.bind(this.whatsonchain) })
+        .add({ name: 'WhatsOnChain', service: providers.whatsonchain.postBeef.bind(providers.whatsonchain) })
     }
   }
 
@@ -312,10 +410,15 @@ export class Services implements WalletServices {
   }
 
   async getBsvExchangeRate(): Promise<number> {
-    this.options.bsvExchangeRate = await this.whatsonchain.updateBsvExchangeRate(
-      this.options.bsvExchangeRate,
-      this.options.bsvUpdateMsecs
-    )
+    const providers = this.compatibilityProviders
+    if (this.usesWhatsOnChain) {
+      this.options.bsvExchangeRate = await providers.whatsonchain.updateBsvExchangeRate(
+        this.options.bsvExchangeRate,
+        this.options.bsvUpdateMsecs
+      )
+    } else {
+      this.options.bsvExchangeRate = await updateBsvMarketRate(this.options)
+    }
     return this.options.bsvExchangeRate.rate
   }
 
@@ -384,7 +487,7 @@ export class Services implements WalletServices {
 
   async getStatusForTxids(txids: string[], useNext?: boolean): Promise<GetStatusForTxidsResult> {
     const services = this.getStatusForTxidsServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
     const normalizedTxids = txids.map((txid, index) => normalizeTxid(txid, `txids[${index}]`))
 
     let fallback: GetStatusForTxidsResult = {
@@ -405,8 +508,10 @@ export class Services implements WalletServices {
       return 1
     }
 
-    for (let tries = 0; tries < services.count; tries++) {
-      const stc = services.serviceToCall
+    const calls = services.allServicesToCall
+    const start = services.index
+    for (let tries = 0; tries < calls.length; tries++) {
+      const stc = calls[(start + tries) % calls.length]
       try {
         const requestedTxids = [...unresolved]
         if (requestedTxids.length === 0) break
@@ -420,7 +525,6 @@ export class Services implements WalletServices {
             if (current == null || rank(result) > rank(current)) resultsByTxid.set(result.txid, result)
             if (result.status === 'mined' || result.status === 'known') unresolved.delete(result.txid)
           }
-          services.next()
           continue
         }
         fallback = r
@@ -431,7 +535,6 @@ export class Services implements WalletServices {
         fallback = { name: stc.providerName, status: 'error', error: e, results: [] }
         services.addServiceCallError(stc, e)
       }
-      services.next()
     }
 
     if (!successfulProvider) return fallback
@@ -476,13 +579,96 @@ export class Services implements WalletServices {
     return hash
   }
 
+  // Only wallet views have a payer. Never put a paying reader into the shared
+  // collections or hand an already spent budget to an independent call.
+  private readPaidEvidence?: <T>(
+    cancel: AbortSignal | undefined,
+    read: (services: Services, signal: AbortSignal) => Promise<T>
+  ) => Promise<T | undefined>
+
+  /** Bind a payer to this wallet view. Explicit ordinary sources keep their original priority. */
+  withOutpointPayments(wallet: WalletInterface, policy?: OutpointPaymentLimits, signal?: AbortSignal): WalletServices {
+    const sources = paidSourcesForChain(this.chain, this.options.paidOutpointSources).map(source => ({ ...source }))
+    if (!sources.length || typeof AuthFetch?.withPaymentAuthorization !== 'function') return this
+    outpointOperatorNames([...(this.options.outpointProviders ?? []), ...sources])
+    const limits = policy && { ...policy }
+    let active = false
+    const query = async <T>(
+      cancel: AbortSignal | undefined,
+      run: (providers: OutpointProvider[], stop: AbortSignal) => Promise<T>
+    ): Promise<T | undefined> => {
+      if (active || signal?.aborted || cancel?.aborted) return undefined
+      active = true
+      const stop = new AbortController()
+      const abort = (): void => stop.abort()
+      signal?.addEventListener('abort', abort, { once: true })
+      cancel?.addEventListener('abort', abort, { once: true })
+      try {
+        return await run(paidOutpointProviders(sources, wallet, limits, stop.signal), stop.signal)
+      } finally {
+        signal?.removeEventListener('abort', abort)
+        cancel?.removeEventListener('abort', abort)
+        // The answer is final. No outstanding wallet operation may authorize a new payment.
+        stop.abort()
+        active = false
+      }
+    }
+    // Preserve custom service implementations and mutable collections installed by the host.
+    const available = () => (signal?.aborted ? 0 : sources.length)
+    const view = Object.create(this, {
+      hasOutpointProvider: { get: () => available() > 0 || this.hasOutpointProvider },
+      getProofsCount: { get: () => this.getProofsCount + available() },
+      getRawTxsCount: { get: () => this.getRawTxsCount + available() }
+    }) as Services
+    view.getChainTracker = async () => await this.getChainTracker()
+    view.getOutpointStatuses = async (points, cancel, retained) => {
+      const ordinary = this.options.outpointProviders ?? []
+      const result = await query(
+        cancel,
+        async (paid, stop) => await queryOutpointStatuses(view, [...ordinary, ...paid], points, stop, retained)
+      )
+      return result ?? (await queryOutpointStatuses(view, ordinary, points, cancel, retained))
+    }
+    view.readPaidEvidence = async (cancel, read) =>
+      await query(cancel, async (paid, stop) => {
+        const readers = Object.create(this) as Services
+        readers.readPaidEvidence = undefined
+        readers.getChainTracker = view.getChainTracker
+        readers.getMerklePathServices = new ServiceCollection<GetMerklePathService>('getMerklePath')
+        readers.getRawTxServices = new ServiceCollection<GetRawTxService>('getRawTx')
+        readers.addEvidenceReaders(paid)
+        return await read(readers, stop)
+      })
+    return view
+  }
+
+  get hasOutpointProvider(): boolean {
+    return (this.options.outpointProviders?.length ?? 0) > 0
+  }
+
+  async getOutpointStatuses(
+    points: readonly KnownOutpoint[],
+    cancel?: AbortSignal,
+    retained?: RetainedOutpointEvidence
+  ): Promise<OutpointStatus[]> {
+    return await queryOutpointStatuses(this, this.options.outpointProviders ?? [], points, cancel, retained)
+  }
+
+  /** @deprecated Use getOutpointStatuses for explicit unknown results and chain context. */
   async isUtxo(output: TableOutput): Promise<boolean> {
-    return requireConclusiveUtxo(await classifyOutputUtxo(this, output))
+    const services = this.hasOutpointProvider
+      ? this
+      : {
+          hashOutputScript: this.hashOutputScript.bind(this),
+          getUtxoStatus: this.getUtxoStatus.bind(this)
+        }
+    return requireConclusiveUtxo(await classifyOutputUtxo(services, output))
   }
 
   /**
    * @param signal optional cancellation. After it aborts, no further provider,
    * retry round or retry wait starts, and the last result (an error) returns.
+   * @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service.
    */
   async getUtxoStatus(
     output: string,
@@ -496,7 +682,7 @@ export class Services implements WalletServices {
     const normalizedOutput = output.toLowerCase()
     const normalizedOutpoint = normalizeWalletOutpoint(outpoint)
     const services = this.getUtxoStatusServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     let r0: GetUtxoStatusResult = {
       name: '<noservices>',
@@ -505,6 +691,7 @@ export class Services implements WalletServices {
       details: []
     }
 
+    if (services.count === 0) return r0
     logger?.group('services getUtxoStatus')
     for (let retry = 0; retry < 2 && signal?.aborted !== true; retry++) {
       r0 =
@@ -560,6 +747,7 @@ export class Services implements WalletServices {
     return undefined
   }
 
+  /** @deprecated Use known-outpoint reconciliation or an explicitly configured discovery service. */
   async getScriptHashHistory(
     hash: string,
     useNext?: boolean,
@@ -567,7 +755,7 @@ export class Services implements WalletServices {
   ): Promise<GetScriptHashHistoryResult> {
     const normalizedHash = normalizeTxid(hash, 'hash')
     const services = this.getScriptHashHistoryServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     let r0: GetScriptHashHistoryResult = {
       name: '<noservices>',
@@ -714,29 +902,42 @@ export class Services implements WalletServices {
     return Math.min(maxMs, baseMs + extraMs)
   }
 
-  async getRawTx(txid: string, useNext?: boolean): Promise<GetRawTxResult> {
+  async getRawTx(txid: string, useNext?: boolean, signal?: AbortSignal): Promise<GetRawTxResult> {
     const normalizedTxid = normalizeTxid(txid)
+    throwIfAborted(signal)
+    const retained = !useNext && retainedTransaction(this, normalizedTxid)
+    if (retained) return retained
     const services = this.getRawTxServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     const r0: GetRawTxResult = { txid: normalizedTxid }
 
-    for (let tries = 0; tries < services.count; tries++) {
-      const stc = services.serviceToCall
+    // Concurrent evidence readers must not rotate one another past a recovery provider.
+    const calls = services.allServicesToCall
+    const start = services.index
+    await firstProviderResult(calls.length, async i => {
+      throwIfAborted(signal)
+      const stc = calls[(start + i) % calls.length]
       try {
         const result = validateRawTxResult(
-          await stc.service(normalizedTxid, this.chain),
+          await stc.service(normalizedTxid, this.chain, signal),
           normalizedTxid,
           stc.providerName
         )
         const done = this.applyRawTxResult(r0, normalizedTxid, result, services, stc)
-        if (done) break
+        if (done) return true
       } catch (error_: unknown) {
         services.addServiceCallError(stc, WalletError.fromUnknown(error_))
       }
-      services.next()
-    }
-    return r0
+      return undefined
+    })
+    if (r0.rawTx || !this.readPaidEvidence) return r0
+    const paid = await this.readPaidEvidence(
+      signal,
+      async (readers, stop) => await readers.getRawTx(normalizedTxid, undefined, stop)
+    )
+    if (paid?.rawTx && paid.name) retainEvidence(this, normalizedTxid, paid.rawTx, undefined, paid.name)
+    return paid ?? r0
   }
 
   private applyRawTxResult(
@@ -812,9 +1013,10 @@ export class Services implements WalletServices {
     throw new WERR_INVALID_OPERATION('hashToHeader service unavailable')
   }
 
-  getHeaderForHeight(height: number): Promise<number[]> {
+  getHeaderForHeight(height: number, signal?: AbortSignal): Promise<number[]> {
     return awaitFromSync(() => {
       const method = async (): Promise<number[]> => {
+        throwIfAborted(signal)
         const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
         const header = await chaintracks.findHeaderForHeight(height)
         if (header == null)
@@ -825,39 +1027,40 @@ export class Services implements WalletServices {
     })
   }
 
-  async getHeight(): Promise<number> {
+  async getHeight(signal?: AbortSignal): Promise<number> {
+    const providers = this.compatibilityProviders
     const method = (): Promise<number> =>
       awaitFromSync(() => {
+        throwIfAborted(signal)
         const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
         return chaintracks.currentHeight()
       })
     try {
       return await this.invokeChaintracksWithRetry(method, 'current_height')
     } catch (error_: unknown) {
-      // Chaintracks is otherwise this method's single point of failure, and a
-      // wallet UI that cannot read the present height is broadly unusable
-      // (observed live 2026-08-11: a CORS-blocked chaintracks fetch in a
-      // webview-hosted wallet). Mirror `hashToHeader`'s existing belt: fall
-      // back to WhatsOnChain, and rethrow the ORIGINAL chaintracks error when
-      // the fallback cannot answer either.
+      throwIfAborted(signal)
+      if (!this.usesWhatsOnChain) throw error_
       try {
-        return (await this.whatsonchain.getChainInfo()).blocks
+        return (await providers.whatsonchain.getChainInfo()).blocks
       } catch {
         throw error_
       }
     }
   }
 
-  async hashToHeader(hash: string): Promise<BlockHeader> {
+  async hashToHeader(hash: string, signal?: AbortSignal): Promise<BlockHeader> {
+    const providers = this.compatibilityProviders
     const normalizedHash = normalizeTxid(hash, 'hash')
     const method = async (): Promise<BlockHeader | undefined> => {
+      throwIfAborted(signal)
       const chaintracks = this.options.chaintracks as NonNullable<typeof this.options.chaintracks>
       const header = await chaintracks.findHeaderForBlockHash(normalizedHash)
       return header
     }
     let header = await this.invokeChaintracksWithRetry(method, 'find_header_for_hash')
-    if (header == null && this.whatsonchain.isAvailable) {
-      header = await this.whatsonchain.getBlockHeaderByHash(normalizedHash)
+    throwIfAborted(signal)
+    if (header == null && this.usesWhatsOnChain && providers.whatsonchain.isAvailable) {
+      header = await providers.whatsonchain.getBlockHeaderByHash(normalizedHash)
     }
     if (header == null)
       throw new WERR_INVALID_PARAMETER('hash', `valid blockhash '${normalizedHash}' on mined chain ${this.chain}`)
@@ -870,7 +1073,8 @@ export class Services implements WalletServices {
 
   private async authenticateProviderMerklePath(
     txid: string,
-    result: GetMerklePathResult
+    result: GetMerklePathResult,
+    signal?: AbortSignal
   ): Promise<ValidatedMerklePathResult> {
     // First copy and bind the provider's mutable proof/header response. Then
     // resolve that header hash through the wallet's own chain service and bind
@@ -879,7 +1083,8 @@ export class Services implements WalletServices {
     // declared hash as a lookup key. `hashToHeader` then authenticates that
     // hash and returns the canonical owned header.
     const providerResult = validateMerklePathResult(txid, result, false, false)
-    const canonicalHeader = await this.hashToHeader(providerResult.header.hash)
+    throwIfAborted(signal)
+    const canonicalHeader = await this.hashToHeader(providerResult.header.hash, signal)
     // `hashToHeader` already returns an owned, format-checked,
     // proof-of-work-valid header. This second pass only binds the copied path
     // to that canonical header's height and root.
@@ -895,12 +1100,13 @@ export class Services implements WalletServices {
     txid: string,
     service: ServiceToCall<GetMerklePathService>,
     aggregate: GetMerklePathResult,
-    logger?: WalletLoggerInterface
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
   ): Promise<boolean> {
     let result: GetMerklePathResult
     try {
       result = snapshotMerklePathResult(
-        await service.service(txid, this),
+        await service.service(txid, this, signal),
         true,
         service.providerName
       ) as GetMerklePathResult
@@ -915,9 +1121,10 @@ export class Services implements WalletServices {
     aggregate.name ??= result.name ?? service.providerName
     if (result.merklePath != null) {
       try {
-        await validateCanonicalMerklePathResult(txid, result, await this.getChainTracker())
+        throwIfAborted(signal)
+        await validateCanonicalMerklePathResult(txid, result, await this.getChainTracker(), signal)
         if (result.header != null) {
-          const authenticated = await this.authenticateProviderMerklePath(txid, result)
+          const authenticated = await this.authenticateProviderMerklePath(txid, result, signal)
           result.merklePath = authenticated.merklePath
           result.header = authenticated.header
         }
@@ -944,50 +1151,103 @@ export class Services implements WalletServices {
     return false
   }
 
-  async getMerklePath(txid: string, useNext?: boolean, logger?: WalletLoggerInterface): Promise<GetMerklePathResult> {
+  private async currentRetainedProof(
+    txid: string,
+    signal?: AbortSignal,
+    validate?: (result: GetMerklePathResult) => Promise<void>
+  ): Promise<GetMerklePathResult | undefined> {
+    const retained = retainedProof(this, txid)
+    if (!retained?.merklePath) return undefined
+    try {
+      await validateCanonicalMerklePathResult(txid, retained, await this.getChainTracker(), signal)
+      // SQL evidence carries BUMP and transaction bytes. Resolve its header
+      // locally through ChainTracks rather than buying another copy of the proof.
+      if (!retained.header) {
+        const height = retained.merklePath.blockHeight
+        const bytes = await this.getHeaderForHeight(height, signal)
+        if (bytes.length !== 80) return undefined
+        retained.header = deserializeBlockHeader(bytes, height)
+      }
+      const proof = await this.authenticateProviderMerklePath(txid, retained, signal)
+      const result = { name: retained.name, merklePath: proof.merklePath, header: proof.header }
+      throwIfAborted(signal)
+      await validate?.(result)
+      return result
+    } catch {
+      // A reorg may have replaced this proof. Ask the configured readers.
+      throwIfAborted(signal)
+      return undefined
+    }
+  }
+
+  async getMerklePath(
+    txid: string,
+    useNext?: boolean,
+    logger?: WalletLoggerInterface,
+    signal?: AbortSignal
+  ): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
+    throwIfAborted(signal)
+    const retained = !useNext && (await this.currentRetainedProof(normalizedTxid, signal))
+    if (retained) return retained
     const services = this.getMerklePathServices
-    if (useNext === true) services.next()
+    if (useNext === true && services.count > 0) services.next()
 
     const result: GetMerklePathResult = { notes: [] }
 
     logger?.group('services getMerklePath')
-    for (let tries = 0; tries < services.count; tries++) {
-      if (await this.tryMerklePathProvider(normalizedTxid, services.serviceToCall, result, logger)) break
-      services.next()
-    }
+    const calls = services.allServicesToCall
+    const start = services.index
+    await firstProviderResult(calls.length, async i => {
+      throwIfAborted(signal)
+      const call = calls[(start + i) % calls.length]
+      if (await this.tryMerklePathProvider(normalizedTxid, call, result, logger, signal)) return true
+      return undefined
+    })
     logger?.groupEnd?.()
-    return result
+    if (result.merklePath || !this.readPaidEvidence) return result
+    const paid = await this.readPaidEvidence(
+      signal,
+      async (readers, stop) => await readers.getMerklePath(normalizedTxid, undefined, logger, stop)
+    )
+    if (paid?.merklePath && paid.name) retainEvidence(this, normalizedTxid, undefined, paid, paid.name)
+    return paid ?? result
   }
 
   async getValidatedMerklePath(
     txid: string,
-    validate: (result: GetMerklePathResult) => Promise<void>
+    validate: (result: GetMerklePathResult) => Promise<void>,
+    signal?: AbortSignal
   ): Promise<GetMerklePathResult> {
     const normalizedTxid = normalizeTxid(txid)
+    throwIfAborted(signal)
+    const retained = await this.currentRetainedProof(normalizedTxid, signal, validate)
+    if (retained) return retained
     const services = this.getMerklePathServices
     const calls = services.allServicesToCall
     const start = services.index
     let error: WalletError | undefined
-    for (let i = 0; i < calls.length; i++) {
+    const accepted = await firstProviderResult(calls.length, async i => {
+      throwIfAborted(signal)
       const call = calls[(start + i) % calls.length]
       try {
         const result = snapshotMerklePathResult(
-          await call.service(normalizedTxid, this),
+          await call.service(normalizedTxid, this, signal),
           true,
           call.providerName
         ) as GetMerklePathResult
         if (result.merklePath == null) {
           throw result.error ?? new WERR_INVALID_OPERATION('Proof provider returned no Merkle path')
         }
-        await validateCanonicalMerklePathResult(normalizedTxid, result, await this.getChainTracker())
+        throwIfAborted(signal)
+        await validateCanonicalMerklePathResult(normalizedTxid, result, await this.getChainTracker(), signal)
         // Some legacy/custom proof providers return a path without a header;
         // this method's explicit validator contract exists so its caller can
         // resolve and authenticate that header independently. When a provider
         // does supply a header, apply the standard built-in boundary first.
         let candidate = result
         if (result.header != null) {
-          const authenticated = await this.authenticateProviderMerklePath(normalizedTxid, result)
+          const authenticated = await this.authenticateProviderMerklePath(normalizedTxid, result, signal)
           candidate = {
             name: call.providerName,
             notes: result.notes,
@@ -995,15 +1255,22 @@ export class Services implements WalletServices {
             header: authenticated.header
           }
         }
+        throwIfAborted(signal)
         await validate(candidate)
         services.addServiceCallSuccess(call)
         return candidate
       } catch (cause) {
         error = WalletError.fromUnknown(cause)
         services.addServiceCallError(call, error)
+        return undefined
       }
-    }
-    return { error, notes: [] }
+    })
+    if (accepted) return accepted
+    const paid = await this.readPaidEvidence?.(
+      signal,
+      async (readers, stop) => await readers.getValidatedMerklePath(normalizedTxid, validate, stop)
+    )
+    return paid ?? { error, notes: [] }
   }
 
   async updateFiatExchangeRates(

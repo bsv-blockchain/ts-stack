@@ -1,43 +1,41 @@
-/** eslint-env jest */
 import { defaultChainTracker } from '../DefaultChainTracker'
-import WhatsOnChain from '../WhatsOnChain'
+import * as http from '../../http/DefaultHttpClient'
 
-// --- Tests ------------------------------------------------------------------
+const root = 'ab'.repeat(32)
+const base = 'https://arcade-v2-us-1.bsvblockchain.tech/chaintracks/v2'
 
 describe('defaultChainTracker', () => {
-  describe('return type and instance', () => {
-    it('returns an instance of WhatsOnChain', () => {
-      const tracker = defaultChainTracker()
-      expect(tracker).toBeInstanceOf(WhatsOnChain)
-    })
+  afterEach(() => jest.restoreAllMocks())
 
-    it('satisfies the ChainTracker interface by having isValidRootForHeight method', () => {
-      const tracker = defaultChainTracker()
-      expect(typeof tracker.isValidRootForHeight).toBe('function')
-    })
+  function fixture(...bodies: unknown[]) {
+    const request = jest.fn()
+    for (const data of bodies) request.mockResolvedValueOnce({ ok: true, status: 200, data })
+    jest.spyOn(http, 'defaultHttpClient').mockReturnValue({ request })
+    return { request, tracker: defaultChainTracker() }
+  }
 
-    it('returns a new instance on each call', () => {
-      const tracker1 = defaultChainTracker()
-      const tracker2 = defaultChainTracker()
-      expect(tracker1).not.toBe(tracker2)
-    })
+  it('reads the active header by height and queries the current height', async () => {
+    const { request, tracker } = fixture({ height: 7, merkleRoot: root }, { height: 7 })
+    await expect(tracker.isValidRootForHeight(root.toUpperCase(), 7)).resolves.toBe(true)
+    await expect(tracker.currentHeight()).resolves.toBe(7)
+    expect(request.mock.calls.map(call => call[0])).toEqual([
+      `${base}/header/height/7`,
+      `${base}/height`
+    ])
   })
 
-  describe('WhatsOnChain defaults', () => {
-    it('defaults to mainnet network', () => {
-      const tracker = defaultChainTracker() as WhatsOnChain
-      expect(tracker.network).toBe('main')
-    })
-
-    it('returns a tracker that responds to isValidRootForHeight as a function', () => {
-      const tracker = defaultChainTracker()
-      // The method exists and is callable (we do not make real HTTP calls in unit tests)
-      expect(tracker.isValidRootForHeight).toBeDefined()
-      const returnValue = tracker.isValidRootForHeight('someRoot', 0)
-      // It must return a Promise (thenable)
-      expect(typeof returnValue.then).toBe('function')
-      // Prevent unhandled rejection from real network call
-      returnValue.catch(() => {})
-    })
+  it('distinguishes a different root, unavailable height and failure', async () => {
+    const { request, tracker } = fixture(
+      { height: 7, merkleRoot: '11'.repeat(32) },
+      { height: 8, merkleRoot: root }
+    )
+    await expect(tracker.isValidRootForHeight(root, 7)).resolves.toBe(false)
+    await expect(tracker.isValidRootForHeight(root, 7)).rejects.toThrow('height 7')
+    request.mockResolvedValueOnce({ ok: false, status: 404 })
+    await expect(tracker.isValidRootForHeight(root, 7)).resolves.toBe(false)
+    request.mockResolvedValueOnce({ ok: false, status: 503 })
+    await expect(tracker.currentHeight()).rejects.toThrow()
+    await expect(tracker.isValidRootForHeight('invalid', 7)).rejects.toThrow(TypeError)
+    expect(request).toHaveBeenCalledTimes(4)
   })
 })

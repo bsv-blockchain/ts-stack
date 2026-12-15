@@ -16,7 +16,7 @@ import {
   MAX_MONITOR_PAGE_SIZE,
   requireMonitorInteger
 } from '../monitorValidation'
-import { WERR_INVALID_PARAMETER } from '../../sdk/WERR_errors'
+import { WERR_INVALID_MERKLE_ROOT, WERR_INVALID_PARAMETER } from '../../sdk/WERR_errors'
 
 class DeferredBroadcast extends Error {}
 
@@ -308,6 +308,8 @@ export class TaskSendWaiting extends WalletMonitorTask {
           ? await writes.prepare(post)
           : await this.storage.runAsStorageProvider(post)
     } catch (error) {
+      if (!handingOff && error instanceof WERR_INVALID_MERKLE_ROOT)
+        throw new DeferredBroadcast('awaiting a canonical input proof')
       if (!handingOff && error instanceof NoActiveRequestProfile)
         throw new DeferredBroadcast('no active wallet profile')
       throw error

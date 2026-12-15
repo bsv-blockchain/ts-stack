@@ -1,3 +1,4 @@
+import { operatorServiceOptions } from '../operatorServices'
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 
@@ -109,9 +110,7 @@ function isArtifact(value: unknown): value is ProofHistoryArtifact {
   )
 }
 
-async function analyzeProofHistory(
-  plan: Parameters<OperatorCommand['execute']>[1]
-): Promise<EvidenceResult> {
+async function analyzeProofHistory(plan: Parameters<OperatorCommand['execute']>[1]): Promise<EvidenceResult> {
   const input = plan.parameters.input as string
   const maxRecords = plan.parameters.maxRecords as number
   const inputJson = await readBoundedRegularFile(
@@ -342,14 +341,12 @@ export const walletProofHistoryCommand: OperatorCommand = {
       const { Services, Setup, StorageKnex } = await import('../../out/src/index.js')
       const chain = plan.parameters.chain as Chain
       const databaseEnvironment = plan.parameters.databaseEnvironment as string
-      const whatsonchainApiKeyEnvironment = plan.parameters.whatsonchainApiKeyEnvironment as string
       const storage = new StorageKnex({
         ...StorageKnex.defaultOptions(),
         chain,
         knex: Setup.createMySQLKnex(requiredEnvironment(databaseEnvironment))
       })
-      const servicesOptions = Services.createDefaultOptions(chain)
-      servicesOptions.whatsOnChainApiKey = process.env[whatsonchainApiKeyEnvironment]
+      const servicesOptions = await operatorServiceOptions(chain, _options, plan)
       const services = new Services(servicesOptions)
       storage.setServices(services)
       try {

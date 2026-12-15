@@ -31,8 +31,10 @@ function makeMonitor(options: {
     async ({ height }: { height: number }) => options.staleRootsByHeight?.[height] ?? []
   )
   const findMonitorEvents = jest.fn(async () => options.monitorEvents || [])
-  const getProvenTxsReviewStartHeight = jest.fn(async () => {
-    const heights = (options.provenTxs ?? [{ height: 0 }]).map(row => row.height)
+  const getProvenTxsReviewStartHeight = jest.fn(async (after?: number) => {
+    const heights = (options.provenTxs ?? (after == null ? [{ height: 0 }] : []))
+      .map(row => row.height)
+      .filter(h => after == null || h > after)
     return heights.length === 0 ? undefined : Math.min(...heights)
   })
   const runAsStorageProvider = jest.fn(
@@ -543,7 +545,7 @@ describe('TaskReviewProvenTxs tests', () => {
     const result = JSON.parse(await task.runTask())
     expect(result.startHeight).toBe(201)
     expect(result.bootstrapComplete).toBe(true)
-    expect(minimum).not.toHaveBeenCalled()
+    expect(minimum.mock.calls).toEqual([[-1]])
   })
   test('retry-only work in an empty legacy wallet does not finish bootstrap before its first proof', async () => {
     const provenTxs: Array<{ height: number }> = []

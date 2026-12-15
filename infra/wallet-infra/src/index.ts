@@ -10,7 +10,6 @@ import {
   Monitor,
   MonitorDaemon,
   AdminServer,
-  type MonitorStartupTaskMode,
   KnexSessionManager,
   WalletLogger,
   type WalletLoggerLevel,
@@ -27,6 +26,14 @@ import { createRequire } from 'node:module'
 import packageJson from '../package.json' with { type: 'json' }
 import { trace, SpanStatusCode } from '@opentelemetry/api'
 import { log } from './logger.js'
+import {
+  configureWalletServiceOptions,
+  readBoolean,
+  readMonitorStartupTaskMode,
+  readWalletProviderConfig,
+  supportsScannerFreeDefaults,
+  type WalletToolboxProviders
+} from './outpointProviders.js'
 import { KnexPaymentReplayStore } from './KnexPaymentReplayStore.js'
 
 import * as dotenv from 'dotenv'
@@ -70,13 +77,6 @@ const {
   ENABLE_NGINX = 'true',
   HTTP_PORT = 8081, // Must be 8081 if ENABLE_NGINX 'true',
   SERVER_PRIVATE_KEY,
-  TAAL_API_KEY,
-  WHATSONCHAIN_API_KEY,
-  BITAILS_API_KEY,
-  ARCADE_URL,
-  ARCADE_API_KEY,
-  ARCADE_CALLBACK_TOKEN,
-  EXCHANGERATESAPI_KEY,
   COMMISSION_FEE = 0,
   COMMISSION_PUBLIC_KEY,
   FEE_MODEL = '{"model":"sat/kb","value":1}',
@@ -171,14 +171,6 @@ function readOptionalProxyHops(): number | undefined {
   return value
 }
 
-function readBoolean(name: string, fallback: boolean): boolean {
-  const raw = process.env[name]
-  if (raw == null || raw.trim() === '') return fallback
-  if (raw === 'true') return true
-  if (raw === 'false') return false
-  throw new Error(`${name} must be true or false`)
-}
-
 function readStorageBindHost(): string {
   const configured = process.env.WALLET_STORAGE_BIND_HOST?.trim()
   if (configured != null && configured !== '') return configured
@@ -198,27 +190,6 @@ function readRole(): WalletInfraRole {
     throw new Error('WALLET_INFRA_ROLE must be all, api, or monitor')
   }
   return role
-}
-
-function readMonitorStartupTaskMode(): MonitorStartupTaskMode {
-  const mode = (
-    process.env.WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE ??
-    process.env.MONITOR_STARTUP_TASK_MODE ??
-    'default'
-  )
-    .trim()
-    .toLowerCase()
-  if (
-    mode === 'none' ||
-    mode === 'default' ||
-    mode === 'multiuser' ||
-    mode === 'alltoother'
-  ) {
-    return mode
-  }
-  throw new Error(
-    'WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE must be none, default, multiuser, or alltoother'
-  )
 }
 
 function readMonitorTasksEnabled(): boolean {
@@ -381,56 +352,12 @@ function readWalletChain(): WalletChain {
   }
 }
 
-function configuredServiceOptions(chain: Exclude<WalletChain, 'mock'>) {
-  const options = Services.createDefaultOptions(chain)
-  const headers = configuredChaintracks(
-    chain,
-    process.env.WALLET_STORAGE_CHAINTRACKS_URL
-  )
-  if (headers) options.chaintracks = headers
-  if (providerConfig.taalApiKey) {
-    options.arcConfig.apiKey = providerConfig.taalApiKey
-    options.taalApiKey = providerConfig.taalApiKey
-  }
-  if (providerConfig.whatsOnChainApiKey) {
-    options.whatsOnChainApiKey = providerConfig.whatsOnChainApiKey
-  }
-  if (providerConfig.bitailsApiKey)
-    options.bitailsApiKey = providerConfig.bitailsApiKey
-  if (providerConfig.exchangeRatesApiKey) {
-    options.exchangeratesapiKey = providerConfig.exchangeRatesApiKey
-  }
-  if (process.env.WALLET_STORAGE_TAAL_ARC_URL) {
-    options.arcUrl = process.env.WALLET_STORAGE_TAAL_ARC_URL
-  }
-  let gorillaPoolDefault = true
-  if (process.env.GORILLAPOOL_ARC_ENABLED != null) {
-    gorillaPoolDefault = readBoolean('GORILLAPOOL_ARC_ENABLED', true)
-  }
-  const gorillaPoolEnabled = readBoolean(
-    'WALLET_STORAGE_GORILLAPOOL_ARC_ENABLED',
-    gorillaPoolDefault
-  )
-  if (!gorillaPoolEnabled) options.arcGorillaPoolUrl = undefined
-  if (process.env.WALLET_STORAGE_GORILLAPOOL_ARC_URL) {
-    options.arcGorillaPoolUrl = process.env.WALLET_STORAGE_GORILLAPOOL_ARC_URL
-  }
-  if (providerConfig.arcadeUrl) {
-    options.arcadeUrl = providerConfig.arcadeUrl
-    options.arcadeConfig = {
-      apiKey: providerConfig.arcadeApiKey || undefined,
-      callbackToken: providerConfig.arcadeCallbackToken || undefined
-    }
-  }
-  return options
-}
-
 async function createServicesAndMonitorOptions(
   chain: WalletChain,
   knex: Knex,
   storage: WalletStorageManager
 ) {
-  const startupTaskMode = readMonitorStartupTaskMode()
+  const startupTaskMode = readMonitorStartupTaskMode(process.env)
   if (chain === 'mock') {
     const services = new MockServices(knex)
     await services.initialize()
@@ -451,14 +378,71 @@ async function createServicesAndMonitorOptions(
       }
     }
   }
-  const services = new Services(configuredServiceOptions(chain))
+  const toolbox = createRequire(import.meta.url)(
+    '@bsv/wallet-toolbox'
+  ) as WalletToolboxProviders
+  const options = configureWalletServiceOptions(
+    Services.createDefaultOptions(chain),
+    toolbox,
+    process.env,
+    providerConfig
+  )
+  const headers = configuredChaintracks(
+    chain,
+    process.env.WALLET_STORAGE_CHAINTRACKS_URL
+  )
+  if (headers) options.chaintracks = headers
+  if (!supportsScannerFreeDefaults(toolbox)) {
+    log.warn(
+      { operation: 'storage.providers', outcome: 'degraded' },
+      'Installed Wallet Toolbox can use legacy providers by default. Upgrade the image before scanner-free cutover.'
+    )
+  }
+  if (providerConfig.hasLegacyKeys) {
+    log.warn(
+      {
+        operation: 'storage.providers',
+        legacy_enabled: providerConfig.legacyEnabled
+      },
+      providerConfig.legacyEnabled
+        ? 'Deprecated provider credentials explicitly enabled'
+        : 'Ignored deprecated credentials. Use WALLET_STORAGE_LEGACY_PROVIDERS_ENABLED only for compatibility.'
+    )
+  }
+  if (!process.env.WALLET_STORAGE_OUTPOINT_CONNECTIONS?.trim()) {
+    log.warn(
+      { operation: 'storage.providers', outcome: 'degraded' },
+      'External spend reconciliation unavailable. Configure WALLET_STORAGE_OUTPOINT_CONNECTIONS on API and monitor roles.'
+    )
+  }
+  const services = new Services(options)
   const monitorOptions = Monitor.createDefaultWalletMonitorOptions(
     chain,
     storage,
     services,
-    undefined,
+    headers,
     startupTaskMode
   )
+  // Only forward aggregate reconciliation results. Other monitor messages can
+  // carry user data or transport errors and stay in authenticated storage.
+  monitorOptions.logging = message => {
+    if (
+      typeof message !== 'string' ||
+      !message.startsWith('TaskReviewConfirmedSpends external=')
+    )
+      return
+    if (
+      message.includes('external=degraded') ||
+      message.includes('external=disabled')
+    ) {
+      log.warn(
+        { operation: 'monitor.spend_review', outcome: 'degraded' },
+        message
+      )
+    } else {
+      log.info({ operation: 'monitor.spend_review', outcome: 'ok' }, message)
+    }
+  }
   if (providerConfig.arcadeUrl && providerConfig.arcadeCallbackToken) {
     monitorOptions.callbackToken = providerConfig.arcadeCallbackToken
     monitorOptions.EventSourceClass = EventSource
@@ -486,18 +470,7 @@ function createWalletLoggerFactory() {
   }
 }
 
-const providerConfig = {
-  taalApiKey: process.env.WALLET_STORAGE_TAAL_API_KEY ?? TAAL_API_KEY,
-  whatsOnChainApiKey:
-    process.env.WALLET_STORAGE_WHATSONCHAIN_API_KEY ?? WHATSONCHAIN_API_KEY,
-  bitailsApiKey: process.env.WALLET_STORAGE_BITAILS_API_KEY ?? BITAILS_API_KEY,
-  arcadeUrl: process.env.WALLET_STORAGE_ARCADE_URL ?? ARCADE_URL,
-  arcadeApiKey: process.env.WALLET_STORAGE_ARCADE_API_KEY ?? ARCADE_API_KEY,
-  arcadeCallbackToken:
-    process.env.WALLET_STORAGE_ARCADE_CALLBACK_TOKEN ?? ARCADE_CALLBACK_TOKEN,
-  exchangeRatesApiKey:
-    process.env.WALLET_STORAGE_EXCHANGE_RATES_API_KEY ?? EXCHANGERATESAPI_KEY
-}
+const providerConfig = readWalletProviderConfig(process.env)
 
 interface WalletRuntimeContext {
   chain: WalletChain
@@ -824,6 +797,7 @@ await tracer.startActiveSpan('wallet-infra.bootstrap', async span => {
         if (role !== 'monitor' && context.server.server != null) {
           await closeHttpServer(context.server.server as Server)
         }
+        await context.monitor.destroy()
         await context.wallet.destroy()
         log.info(
           { operation: 'shutdown', outcome: 'ok', signal },

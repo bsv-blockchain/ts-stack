@@ -14,10 +14,7 @@ import { WalletClient, WalletInterface, KeyDeriver, PrivateKey } from '@bsv/sdk'
 const walletServices: Map<Chain, Services | undefined> = new Map()
 const pendingInitializations: Map<Chain, Promise<Services>> = new Map()
 
-async function getWalletServices(
-  chain: Chain,
-  source: 'localIdb' | 'babbage.systems'
-): Promise<Services> {
+async function getWalletServices(chain: Chain, source: 'localIdb' | 'remote'): Promise<Services> {
   const pending = pendingInitializations.get(chain)
   if (pending) {
     return pending
@@ -29,17 +26,7 @@ async function getWalletServices(
       try {
         if (source === 'localIdb') {
           // Try to create local in-browser IndexedDB block headers database
-          const wocApiKey = '' // Replace with secret WhatsOnChain API key for reliable performance.
-          // The default cdn is https://cdn.projectbabbage.com/blockheaders
-          const cdnUrl = u //'http://localhost:8300/blockheaders'
-          const { chaintracks, available } = await createIdbChaintracks(
-            chain,
-            wocApiKey,
-            u,
-            u,
-            u,
-            cdnUrl
-          )
+          const { chaintracks, available } = await createIdbChaintracks(chain)
           try {
             await available
             const serviceOptions = createDefaultWalletServicesOptions(
@@ -56,9 +43,11 @@ async function getWalletServices(
             walletServices.set(chain, s)
             return s
           } catch (e) {
-            // fall back to babbage.systems
+            // fall back to configured remote ChainTracks
             console.log(`Error creating local IDB chaintracks: ${e}`)
-            console.log(`Falling back to babbage.systems service for chaintracks headers`)
+            console.log(
+              `Falling back to configured remote ChainTracks service for chaintracks headers`
+            )
             try {
               await chaintracks.destroy()
             } catch {
@@ -66,7 +55,7 @@ async function getWalletServices(
             }
           }
         }
-        // Use babbage.systems for chaintracks headers
+        // Use configured remote ChainTracks for chaintracks headers
         const serviceOptions = createDefaultWalletServicesOptions(chain)
         s = new Services(serviceOptions)
         walletServices.set(chain, s)

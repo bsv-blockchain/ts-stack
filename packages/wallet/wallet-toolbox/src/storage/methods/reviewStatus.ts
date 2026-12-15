@@ -264,6 +264,7 @@ export async function reviewStatusPage(
       db.raw(
         `CASE WHEN
         (r.status IN ('invalid','doubleSpend') AND ${col('t.provenTxId')} IS NULL AND t.status NOT IN ('failed','completed'))
+        OR (r.status = 'unprocessed' AND t.status = 'failed')
         OR (r.status = 'unmined' AND t.status IN ('nosend','unprocessed','sending'))
         OR (t.status = 'failed' AND (${col('r.provenTxReqId')} IS NULL OR r.status IN ('invalid','doubleSpend')) AND (
           EXISTS (SELECT 1 FROM outputs o
@@ -377,6 +378,8 @@ async function reviewFencedTransaction(
         if (current == null) return ''
         const req =
           current.txid == null ? undefined : await EntityProvenTxReq.fromStorageTxid(storage, current.txid, trx)
+        if (current.status === 'failed' && req?.status === 'unprocessed')
+          await storage.retireAbandonedProofRequest(current, trx, req)
         if (req?.status === 'unmined' && ['nosend', 'unprocessed', 'sending'].includes(current.status))
           await storage.updateTransactionStatus('unproven', transactionId, user.userId, undefined, trx)
         const protectedTargets =

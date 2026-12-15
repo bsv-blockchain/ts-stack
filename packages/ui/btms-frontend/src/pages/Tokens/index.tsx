@@ -91,7 +91,6 @@ const getRangeMs = (range: BalanceRange) => {
   }
 }
 
-const WOC_BASE_URL = 'https://whatsonchain.com/tx/'
 const SHOW_TEST_CLEAN_BAD_OUTPUTS = false
 
 const formatDate = (tx: TokenTransaction) => {
@@ -590,7 +589,6 @@ const Tokens: React.FC = () => {
                     const debitColor = isTransfer ? 'warning' : 'error'
 
                     const txidLabel = shortTxid(tx.txid)
-                    const wocUrl = `${WOC_BASE_URL}${tx.txid}`
 
                     return (
                       <TableRow key={tx.txid}>
@@ -648,10 +646,7 @@ const Tokens: React.FC = () => {
                         <TableCell align="right">
                           <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
                             <Typography
-                              component="a"
-                              href={wocUrl}
-                              target="_blank"
-                              rel="noreferrer"
+                              title={tx.txid}
                               variant="body2"
                               sx={{
                                 fontFamily: 'monospace',

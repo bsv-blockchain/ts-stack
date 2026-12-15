@@ -35,6 +35,7 @@ const requiredExports =
   profile === 'browser'
     ? [
         'Services',
+        'TeranodeOutpointProvider',
         'FixedWindowBulkFileDownloadBudget',
         'LocalChainTracker',
         'SetupClient',
@@ -62,6 +63,7 @@ const requiredExports =
         'FixedWindowBulkFileDownloadBudget',
         'LocalChainTracker',
         'Services',
+        'TeranodeOutpointProvider',
         'StorageClient',
         'Wallet',
         'WalletPermissionsManager',

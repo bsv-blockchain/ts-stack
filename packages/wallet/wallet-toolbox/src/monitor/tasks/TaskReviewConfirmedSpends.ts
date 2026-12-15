@@ -4,8 +4,14 @@ import type { StorageProvider } from '../../storage/StorageProvider'
 import { Monitor } from '../Monitor'
 import { optionalMonitorInteger, requireMonitorInteger } from '../monitorValidation'
 import { WalletMonitorTask } from './WalletMonitorTask'
+import {
+  externalReviewLog,
+  readExternalProgress,
+  reviewExternalSpends,
+  type ExternalProgress
+} from './externalSpendReview'
 
-interface SpendProgress {
+interface SpendProgress extends ExternalProgress {
   after: number
   partial?: ConfirmedSpendCursor
   recoveryAfter: number
@@ -13,7 +19,13 @@ interface SpendProgress {
   recoveryFinishedAt: number
 }
 
-const emptyProgress: SpendProgress = { after: 0, recoveryAfter: 0, legacyAfter: 0, recoveryFinishedAt: 0 }
+const emptyProgress: SpendProgress = {
+  after: 0,
+  ...readExternalProgress({}),
+  recoveryAfter: 0,
+  legacyAfter: 0,
+  recoveryFinishedAt: 0
+}
 const maxCursor = Number.MAX_SAFE_INTEGER
 
 function readPartial(value: unknown): ConfirmedSpendCursor | undefined {
@@ -54,6 +66,7 @@ export class TaskReviewConfirmedSpends extends WalletMonitorTask {
         this.progress = {
           after,
           partial: readPartial(value.partial),
+          ...readExternalProgress(value),
           recoveryAfter:
             value.legacyAfter === undefined ? 0 : (optionalMonitorInteger(value.recoveryAfter, 0, maxCursor) ?? 0),
           legacyAfter:
@@ -70,7 +83,11 @@ export class TaskReviewConfirmedSpends extends WalletMonitorTask {
   trigger(now: number): { run: boolean } {
     const progress = this.progress
     const continuation =
-      progress.after > 0 || progress.partial != null || progress.recoveryAfter > 0 || (progress.legacyAfter ?? 0) > 0
+      progress.after > 0 ||
+      ((progress.externalAfter > 0 || progress.externalNextAt > 0) && now >= progress.externalNextAt) ||
+      progress.partial != null ||
+      progress.recoveryAfter > 0 ||
+      (progress.legacyAfter ?? 0) > 0
     return {
       run:
         this.monitor.lastNewHeader != null &&
@@ -108,7 +125,10 @@ export class TaskReviewConfirmedSpends extends WalletMonitorTask {
     const recovery = recoveryDue
       ? await provider.reviewConfirmedSpendRecoveries(progress.recoveryAfter, admission, progress.legacyAfter)
       : undefined
+    const external = await reviewExternalSpends(provider, progress, tip.height, admission)
     const next: SpendProgress = {
+      ...progress,
+      ...external,
       after: result.after,
       partial: result.partial,
       recoveryAfter: recovery?.after ?? progress.recoveryAfter,
@@ -122,6 +142,6 @@ export class TaskReviewConfirmedSpends extends WalletMonitorTask {
       )
     )
     this.progress = next
-    return ''
+    return externalReviewLog(external, progress)
   }
 }

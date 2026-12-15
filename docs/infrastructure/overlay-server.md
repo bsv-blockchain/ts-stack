@@ -50,7 +50,7 @@ Clients submit transaction outputs via HTTP, the server routes valid outputs thr
 | POST   | /admin/startBASMSync         | Run BASM sync                                                                |
 | POST   | /admin/refreshUnprovenProofs | Try proof providers for old unproven transactions                            |
 | POST   | /admin/evictUnproven         | Evict old unproven transactions without proof refresh                        |
-| POST   | /admin/maintainUnproven      | Refresh proofs, then evict remaining old unproven transactions               |
+| POST   | /admin/maintainUnproven      | Retry proofs and retain unresolved admissions                                |
 | POST   | /admin/evictOutpoint         | Remove an outpoint from lookup service indexes                               |
 | POST   | /admin/janitor               | Run SHIP/SLAP host health checks and cleanup                                 |
 
@@ -75,43 +75,47 @@ None (HTTP-only OverlayExpress endpoints).
 
 ## Configuration (env vars)
 
-| Variable                         | Required      | Description                                                                                                                                                 |
-| -------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| NODE_NAME                        | Yes           | One-word, lowercase overlay service node identifier                                                                                                         |
-| SERVER_PRIVATE_KEY               | Yes           | 32-byte hex root private key for server wallet                                                                                                              |
-| HOSTING_URL                      | Yes           | Public URL where the node is reachable                                                                                                                      |
-| ADMIN_TOKEN                      | Yes           | Independent random secret of at least 32 characters for admin API access                                                                                    |
-| WALLET_STORAGE_URL               | Yes           | BSV wallet storage endpoint (e.g., `https://store-us-1.bsvb.tech`)                                                                                          |
-| NETWORK                          | Yes           | `main`, `test` or `ttn` (BSV blockchain network)                                                                                                            |
-| ARC_API_KEY                      | Conditionally | Arc key for fallback transaction broadcasting. Required only when `ARCADE_URL` is unset.                                                                    |
-| ARC_CALLBACK_TOKEN               | No            | Independent random secret of at least 32 characters expected on `/arc-ingest` callbacks                                                                     |
-| ARCADE_URL                       | Conditionally | Arcade endpoint used as the first-choice broadcaster and proof lookup provider. Required only when `ARC_API_KEY` is unset.                                  |
-| ARCADE_API_KEY                   | No            | Arcade API key, when the deployment requires one.                                                                                                           |
-| ARCADE_DEPLOYMENT_ID             | No            | Stable Arcade deployment identifier used for callback/proof routing.                                                                                        |
-| CHAINTRACKS_URL                  | No            | Explicit go-chaintracks compatible endpoint for headers and reorg SSE. If unset, Arcade can be reused when `USE_ARCADE_CHAINTRACKS=true`.                   |
-| CHAINTRACKS_API_PREFIX           | No            | Chaintracks API prefix. Defaults to `/chaintracks/v2` for Arcade-mounted Chaintracks.                                                                       |
-| USE_ARCADE_CHAINTRACKS           | No            | Reuse `ARCADE_URL` for Chaintracks when `CHAINTRACKS_URL` is unset. Defaults to true when `ARCADE_URL` is set.                                              |
-| THROW_ON_BROADCAST_FAIL          | No            | Reject overlay admission if no broadcast provider accepts the transaction. Defaults to `true`.                                                              |
-| MONGO_URL                        | Yes           | MongoDB connection string                                                                                                                                   |
-| KNEX_URL                         | Yes           | MySQL connection string for Knex                                                                                                                            |
-| GASP_ENABLED                     | No            | `true` or `false` (Graph Aware Sync Protocol for overlay sync)                                                                                              |
-| DISCOVERY_ROOT                   | No            | Opt in to public SHIP/SLAP root registration and self-origin advertisement bootstrap. Defaults to `false`; requires a credential-free HTTPS hosting origin. |
-| MANDALA_ENABLED                  | No            | Enable the regulated Mandala topic. Defaults to `false`; see the production restriction below.                                                              |
-| MANDALA_VERIFIER_PRIVATE_KEY     | When enabled  | Dedicated 32-byte linkage-verifier root, distinct from the node and Mandala admin roots.                                                                    |
-| MANDALA_ADMIN_PRIVATE_KEY        | When enabled  | Dedicated 32-byte administrative root, distinct from the node and verifier roots.                                                                           |
-| MANDALA_STATIC_DENYLIST_JSON     | When enabled  | Explicit bounded JSON array of compressed identity keys for reference/local screening only.                                                                 |
-| BASM_ENABLED                     | No            | Enable BRC-136 BASM synchronization. Defaults to `false`.                                                                                                   |
-| BASM_REORG_STREAM_ENABLED        | No            | Subscribe to Chaintracks reorg SSE when Chaintracks is configured. Defaults to `true`.                                                                      |
-| BASM_REORG_SCAN_DEPTH            | No            | Number of recent blocks to revalidate on reorg reconnect/poll.                                                                                              |
-| BASM_BLOCK_POLL_INTERVAL_MS      | No            | Interval for BASM anchor/header polling. Set to `0` to disable periodic polling.                                                                            |
-| UNPROVEN_EVICTION_BLOCKS         | No            | Block-age threshold for unproven transaction eviction.                                                                                                      |
-| UNPROVEN_MAINTENANCE_INTERVAL_MS | No            | Periodic refresh-then-evict cadence for unproven transactions. `0` disables periodic maintenance.                                                           |
-| LOG_LEVEL                        | No            | pino log level. Defaults to `info`.                                                                                                                         |
-| OTEL_*                           | No            | OpenTelemetry exporter/resource configuration. See `infra/OBSERVABILITY.md`.                                                                                |
+| Variable                         | Required     | Description                                                                                                                                                 |
+| -------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NODE_NAME                        | Yes          | One-word, lowercase overlay service node identifier                                                                                                         |
+| SERVER_PRIVATE_KEY               | Yes          | 32-byte hex root private key for server wallet                                                                                                              |
+| HOSTING_URL                      | Yes          | Public URL where the node is reachable                                                                                                                      |
+| ADMIN_TOKEN                      | Yes          | Independent random secret of at least 32 characters for admin API access                                                                                    |
+| WALLET_STORAGE_URL               | Yes          | BSV wallet storage endpoint (e.g., `https://store-us-1.bsvb.tech`)                                                                                          |
+| NETWORK                          | Yes          | `main`, `test` or `ttn` (BSV blockchain network)                                                                                                            |
+| OVERLAY_LEGACY_PROVIDERS_ENABLED | No           | Enable deprecated ARC explicitly on mainnet or testnet. Defaults to false.                                                                                  |
+| ARC_API_KEY                      | No           | Deprecated ARC key. Use only with explicit legacy enablement.                                                                                               |
+| ARC_CALLBACK_TOKEN               | Yes          | Independent random secret of at least 32 characters for authenticating callbacks.                                                                           |
+| ARCADE_URL                       | No           | BSV Broadcaster override. Defaults to the public origin for the selected network.                                                                           |
+| OVERLAY_PROOF_FALLBACK_URL       | No           | Independent Broadcaster-compatible GET /tx/{txid} source without credentials.                                                                               |
+| ARCADE_API_KEY                   | No           | Optional credential bound to an explicit ARCADE_URL.                                                                                                        |
+| ARCADE_DEPLOYMENT_ID             | No           | Stable Arcade deployment identifier used for callback/proof routing.                                                                                        |
+| CHAINTRACKS_URL                  | No           | Explicit go-chaintracks compatible endpoint for headers and reorg SSE. If unset, Arcade can be reused when `USE_ARCADE_CHAINTRACKS=true`.                   |
+| CHAINTRACKS_API_PREFIX           | No           | Chaintracks API prefix. Defaults to `/chaintracks/v2` for Arcade-mounted Chaintracks.                                                                       |
+| USE_ARCADE_CHAINTRACKS           | No           | Use the configured Broadcaster for headers. False selects public ChainTracks for the network unless CHAINTRACKS_URL is set.                                 |
+| THROW_ON_BROADCAST_FAIL          | No           | Reject overlay admission if no broadcast provider accepts the transaction. Defaults to `true`.                                                              |
+| MONGO_URL                        | Yes          | MongoDB connection string                                                                                                                                   |
+| KNEX_URL                         | Yes          | MySQL connection string for Knex                                                                                                                            |
+| GASP_ENABLED                     | No           | `true` or `false` (Graph Aware Sync Protocol for overlay sync)                                                                                              |
+| DISCOVERY_ROOT                   | No           | Opt in to public SHIP/SLAP root registration and self-origin advertisement bootstrap. Defaults to `false`; requires a credential-free HTTPS hosting origin. |
+| MANDALA_ENABLED                  | No           | Enable the regulated Mandala topic. Defaults to `false`; see the production restriction below.                                                              |
+| MANDALA_VERIFIER_PRIVATE_KEY     | When enabled | Dedicated 32-byte linkage-verifier root, distinct from the node and Mandala admin roots.                                                                    |
+| MANDALA_ADMIN_PRIVATE_KEY        | When enabled | Dedicated 32-byte administrative root, distinct from the node and verifier roots.                                                                           |
+| MANDALA_STATIC_DENYLIST_JSON     | When enabled | Explicit bounded JSON array of compressed identity keys for reference/local screening only.                                                                 |
+| BASM_ENABLED                     | No           | Enable BRC-136 BASM synchronization. Defaults to `false`.                                                                                                   |
+| BASM_REORG_STREAM_ENABLED        | No           | Subscribe to Chaintracks reorg SSE when Chaintracks is configured. Defaults to `true`.                                                                      |
+| BASM_REORG_SCAN_DEPTH            | No           | Local proof review window on restart, reconnect and polling. Defaults to 144 blocks.                                                                        |
+| BASM_BLOCK_POLL_INTERVAL_MS      | No           | Interval for BASM anchor/header polling. Set to `0` to disable periodic polling.                                                                            |
+| UNPROVEN_EVICTION_BLOCKS         | No           | Age threshold for manual proof maintenance and explicit age-based eviction.                                                                                 |
+| UNPROVEN_MAINTENANCE_INTERVAL_MS | No           | Proof retry interval. Defaults to 60000 ms with a supported provider. Zero disables periodic refresh.                                                       |
+| LOG_LEVEL                        | No           | pino log level. Defaults to `info`.                                                                                                                         |
+| OTEL_*                           | No           | OpenTelemetry exporter/resource configuration. See `infra/OBSERVABILITY.md`.                                                                                |
 
-At least one transaction propagation provider must be configured:
-`ARCADE_URL` or `ARC_API_KEY`. Production deployments should prefer
-Arcade-first plus Arc fallback when both are available.
+New deployments use public BSV Broadcaster and ChainTracks endpoints for
+`NETWORK`. Generate an independent callback secret before startup. Existing
+ARC-only deployments must remove `ARC_API_KEY` and rotate `ARC_CALLBACK_TOKEN`
+before switching origins, or explicitly select the deprecated provider. An API
+key for a private Broadcaster always requires an explicit `ARCADE_URL`.
 
 The bundled server leaves Mandala disabled because its in-memory screening
 adapter is not an authoritative sanctions source. Enabling the reference
@@ -155,14 +159,9 @@ docker run -d \
   -e WALLET_STORAGE_URL=https://store-us-1.bsvb.tech \
   -e NETWORK=main \
   -e ARCADE_URL=https://arcade-v2-us-1.bsvblockchain.tech \
-  -e ARCADE_API_KEY=<arcade-key> \
   -e ARCADE_DEPLOYMENT_ID=overlay-node-1 \
-  -e ARC_API_KEY=<arc-key> \
   -e ARC_CALLBACK_TOKEN=<callback-token> \
   -e USE_ARCADE_CHAINTRACKS=true \
-  -e BASM_ENABLED=true \
-  -e UNPROVEN_EVICTION_BLOCKS=144 \
-  -e UNPROVEN_MAINTENANCE_INTERVAL_MS=3600000 \
   -e MONGO_URL=mongodb://mongo:27017/overlay \
   -e KNEX_URL=mysql://user:pass@mysql:3306/overlay \
   -p 8080:8080 \
@@ -178,14 +177,30 @@ Service listens on port 8080 by default. Kubernetes deployment files available i
 
 Managed by @bsv/overlay-express and Knex. Auto-run on startup. Tables: outputs, topic_managers, lookup_services, with indexes on identity_key, output_hash, blockchain_height.
 
+## Proof recovery indexes
+
+The `2026-12-12-001-proof-recovery-indexes` Knex migration follows the satoshi
+column widening. It adds three indexes on `applied_transactions` for queries
+across topics by pending transaction ID, proven height and orphaned block hash.
+Take a coordinated backup and plan capacity for index construction before
+upgrading. Stop writes and migrate before listening. Verify index presence and
+review the query plans against a representative store. To return to a release
+without this migration, reverse only this index migration using the current
+migration source before starting the older image. No records are removed.
+
 ## Provider and maintenance behavior
 
-The deployment wrapper configures providers in this order:
+The deployment wrapper chooses a network-specific BSV Broadcaster and
+ChainTracks v2. Set `ARCADE_URL` or `CHAINTRACKS_URL` to override either
+origin. A separate `OVERLAY_PROOF_FALLBACK_URL` can cover historical proofs
+missing at the primary. Both sources must track the requested transactions.
+Verify coverage and retention before deployment. Fallback requests exclude
+the primary's credentials and callback settings.
 
-1. Arcade, when `ARCADE_URL` is set.
-2. Arc fallback, when `ARC_API_KEY` is set.
-3. Chaintracks header validation and reorg support from `CHAINTRACKS_URL`, or from
-   `ARCADE_URL` when `USE_ARCADE_CHAINTRACKS=true`.
+For deprecated ARC-only deployments set `OVERLAY_LEGACY_PROVIDERS_ENABLED=true`
+and `ARC_API_KEY`. Explicitly configuring `ARCADE_URL` as well makes ARC
+a fallback and authorizes both providers to send authenticated callbacks.
+Neither bundled template enables ARC.
 
 `THROW_ON_BROADCAST_FAIL=true` is the production default. With that setting, a
 submitted transaction is not committed to overlay state unless a provider accepts
@@ -198,9 +213,29 @@ terminal outcomes. Double-spend or terminal invalid callbacks evict the
 transaction from admitted overlay state and notify lookup services through the
 normal eviction path.
 
-When `UNPROVEN_MAINTENANCE_INTERVAL_MS` is greater than zero, the server
-periodically runs proof refresh followed by unproven eviction. The same behavior
-is available manually through `POST /admin/maintainUnproven`.
+On a release with `configureProofRecovery`, the server rechecks local proof
+anchors on startup, stream reconnect and periodic polls, independently of
+GASP and BASM peer sync. The default recent window covers 144 blocks.
+For longer gaps, extend `BASM_REORG_SCAN_DEPTH` to cover the downtime before
+restart, bounded by the engine's row and height limits. Reconcile the affected
+topics against a qualified peer or coordinated backup for larger gaps.
+GASP exchanges topic graphs. BASM peers synchronize block-anchored admissions.
+Enable each only where peer and storage support has been verified.
+
+After a missed callback, the default timer retries up to 128 distinct unproven
+transaction IDs per minute from Knex, starting after one block. Provider failure,
+missing data and invalid proofs retain the admission for another pass. The
+authenticated `POST /admin/refreshUnprovenProofs` retries immediately at the
+requested age. On the updated engine, `POST /admin/maintainUnproven` also
+preserves unresolved rows. Explicit `POST /admin/evictUnproven` is destructive.
+Back up both stores and verify retained evidence first.
+
+Upgrade both Overlay and Overlay Express in the pinned service image before
+cutover. Older packages can evict admissions during maintenance. The wrapper
+leaves their timer off, warns and reports a zero interval. Explicit recovery
+configuration requires a supported package. Verify a nonzero interval in
+health and demonstrate re-mining after a missed callback with the primary
+offline before retiring an old provider.
 
 ## Health checks
 

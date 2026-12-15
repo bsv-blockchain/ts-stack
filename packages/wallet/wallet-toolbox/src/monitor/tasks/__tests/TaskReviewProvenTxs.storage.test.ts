@@ -121,6 +121,33 @@ describe.each(['sqlite', 'indexeddb'])(
       })
     })
 
+    test('cycles below both cursors and retries an old mismatch after Monitor restart', async () => {
+      await insert(provider, 971215, 1)
+      await monitor(storage).runOnce()
+      // Imported long after the lagged cursor and the short tip window moved past it.
+      await insert(provider, 965771, 2)
+      const next = monitor(storage)
+      const oldRoot = 'ef'.repeat(32)
+      await provider.updateProvenTx(2, { merkleRoot: oldRoot })
+      const first = jest.spyOn(storage, 'reproveHeightMerkleRoot').mockResolvedValue({
+        log: '',
+        updated: [],
+        unchanged: [],
+        unavailable: [{} as never]
+      })
+      await next.runOnce()
+      expect(first).toHaveBeenCalledWith(965771, oldRoot)
+      expect(await checkpoint(provider)).toMatchObject({ historicalHeight: 965771, retryHeights: [965771] })
+      first.mockClear().mockImplementation(async () => {
+        await provider.updateProvenTx(2, { merkleRoot: root, height: 965773 })
+        return { log: '', updated: [{} as never], unchanged: [], unavailable: [] }
+      })
+      await monitor(storage).runOnce()
+      expect(first).toHaveBeenCalledWith(965771, oldRoot)
+      expect(await checkpoint(provider)).toMatchObject({ retryHeights: [] })
+      expect((await provider.findProvenTxs({ partial: { provenTxId: 2 } }))[0].height).toBe(965773)
+    })
+
     test('a minimum proof newer than the age window does not create a premature checkpoint', async () => {
       await insert(provider, 971450, 1)
       await monitor(storage).runOnce()

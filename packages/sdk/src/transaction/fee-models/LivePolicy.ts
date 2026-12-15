@@ -1,3 +1,4 @@
+import { publicBSVBroadcasterUrl } from '../BSVBroadcasterEndpoints.js'
 import SatoshisPerKilobyte from './SatoshisPerKilobyte.js'
 import Transaction from '../Transaction.js'
 import { defaultHttpClient } from '../http/DefaultHttpClient.js'
@@ -7,7 +8,7 @@ import type { HttpClient } from '../http/HttpClient.js'
 export interface LivePolicyOptions {
   /**
    * An ARC-compatible policy endpoint answering `{ policy: { miningFee: { satoshis, bytes } } }`,
-   * such as the `/v1/policy` route of the broadcaster in use. Default: GorillaPool's mainnet ARC.
+   * such as the `/v1/policy` route of the broadcaster in use. Default: the BSVA mainnet Broadcaster.
    */
   policyUrl?: string
   /**
@@ -21,18 +22,18 @@ export interface LivePolicyOptions {
 
 /**
  * Represents a live fee policy that fetches current rates from an ARC policy endpoint
- * (GorillaPool unless configured). Extends SatoshisPerKilobyte to reuse transaction size
+ * (BSVA mainnet Broadcaster unless configured). Extends SatoshisPerKilobyte to reuse transaction size
  * calculation logic.
  *
  * `LivePolicy.getInstance()`, which `Transaction.fee()` uses by default, always reads
- * GorillaPool's mainnet endpoint. Pass a configured instance to use another network.
+ * the BSVA mainnet policy endpoint. Pass a configured instance to use another network.
  *
  * @example
- * // Fee rate from a testnet ARC instead of mainnet GorillaPool:
+ * // Fee rate from a testnet ARC instead of mainnet:
  * await tx.fee(new LivePolicy(undefined, { policyUrl: 'https://testnet-arc.example/v1/policy' }))
  */
 export default class LivePolicy extends SatoshisPerKilobyte {
-  private static readonly ARC_POLICY_URL = 'https://arc.gorillapool.io/v1/policy'
+  private static readonly ARC_POLICY_URL = `${publicBSVBroadcasterUrl()}/policy`
   private static instance: LivePolicy | null = null
   private cachedRate: number | null = null
   private cacheTimestamp: number = 0
