@@ -32,10 +32,10 @@ when keys rotate. Use `wallet.resolveBsvDID(did)` for a read-only lookup. The re
 sees the DID and any requested version, so get consent before looking up someone
 else's identifier. The request sends no wallet credentials.
 
-Try this public example with an existing server wallet. The default resolver,
-`https://did.bsvblockchain.com`, does not allow cross-origin browser requests.
-For a browser wallet, set `resolverUrl` to a trusted public HTTPS resolver that
-allows your origin through CORS.
+Try this public example with a browser or server wallet. The default resolver,
+`https://did.bsvblockchain.com`, serves mainnet and allows cross-origin `GET`
+requests without credentials. A custom `resolverUrl` must do the same for
+browser wallets.
 
 ```typescript
 const exampleDid = 'did:bsv:665e37443a885965495a123608fbf518832b54474974371a8904c11f8782aec2'

@@ -73,8 +73,8 @@ Identity-key DIDs resolve deterministically offline. They establish a public-key
 
 For a [`did:bsv` lookup](docs/guides/did.md#resolve-a-didbsv-identifier), use
 `await wallet.resolveBsvDID(did)`. The resolver sees the identifier. The default
-service works from a server. Browser apps need a resolver that allows their
-origin through CORS. Existing `wallet.resolveDID(did)` calls stay synchronous
+mainnet service works from servers and browsers. A custom browser resolver must
+allow cross-origin requests. Existing `wallet.resolveDID(did)` calls stay synchronous
 and offline. No migration is required.
 
 The generated server-wallet handler defaults every action closed. Applications
