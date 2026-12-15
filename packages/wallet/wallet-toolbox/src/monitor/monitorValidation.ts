@@ -136,6 +136,7 @@ export function validateMonitorOptions(value: unknown): void {
 
   for (const property of [
     'logging',
+    'allowScheduledBroadcast',
     'loadLastSSEEventId',
     'saveLastSSEEventId',
     'onTransactionBroadcasted',

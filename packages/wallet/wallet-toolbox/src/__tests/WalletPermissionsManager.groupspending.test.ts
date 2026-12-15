@@ -42,6 +42,38 @@ describe('WalletPermissionsManager - grouped flow spending re-request', () => {
     jest.clearAllMocks()
   })
 
+  it.each(['legacy', 'outcome', 'group'])(
+    'refuses timed %s spending authority before settling or minting',
+    async route => {
+      jest.spyOn(manager as any, 'findSpendingToken').mockResolvedValue(undefined)
+      jest
+        .spyOn(manager as any, 'fetchManifestGroupPermissions')
+        .mockResolvedValue(route === 'group' ? groupPermissions : null)
+      let id = ''
+      const prompt = ({ requestID }: { requestID: string }) => {
+        id = requestID
+      }
+      manager.bindCallback('onGroupedPermissionRequested', prompt)
+      manager.bindCallback('onSpendingAuthorizationRequested', prompt)
+      const result = expect(
+        manager.ensureSpendingAuthorization({ originator: ORIGINATOR, satoshis: 5 })
+      ).rejects.toThrow(/expiry/)
+      await new Promise(resolve => setImmediate(resolve))
+      const options = { requestID: id, amount: 10000, expiry: Math.floor(Date.now() / 1000) + 3600 }
+      if (route === 'group') {
+        await expect(
+          manager.grantGroupedPermissionWithOutcome({ ...options, granted: groupPermissions })
+        ).rejects.toThrow(/expiry/)
+      } else {
+        const grant =
+          route === 'legacy' ? manager.grantPermission(options) : manager.grantPermissionWithOutcome(options)
+        await expect(grant).rejects.toThrow(/expiry/)
+      }
+      await result
+      expect(underlying.createAction).not.toHaveBeenCalled()
+    }
+  )
+
   it('does not re-request spending after part of the monthly allowance is used', async () => {
     jest.spyOn(manager as any, 'findSpendingToken').mockResolvedValue(dsapToken)
     // Any nonzero usage made the old headroom check (spent + amount <= amount)

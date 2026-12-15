@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
   root: '..',
+  // Core Jest temporarily stages CommonJS worker siblings next to hashWasm.ts and
+  // Argon2idBackend.ts. Keep mobile coverage and mocks on the TypeScript sources.
+  resolve: { extensions: ['.ts', '.mjs', '.js', '.mts', '.jsx', '.tsx', '.json'] },
   test: {
     environment: 'node',
     include: ['mobile/test/**/*.test.ts'],
