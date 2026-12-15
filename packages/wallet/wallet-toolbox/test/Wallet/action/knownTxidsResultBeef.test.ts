@@ -215,15 +215,62 @@ describe('knownTxids in the result BEEF', () => {
     }
   })
 
+  const reorgSpend = {
+    description: 'Spend a re-mined receipt',
+    outputs: [{ satoshis: 5000, lockingScript: '51', outputDescription: 'recipient' }],
+    options: { randomizeOutputs: false, acceptDelayedBroadcast: false }
+  }
+
+  test('preserves the original signed payment and its reserved funding across a stale proof', async () => {
+    const original = await createWallet()
+    try {
+      const userId = await original.wallet.storage.getUserId()
+      const [coin] = await original.provider.findOutputs({ partial: { userId, spendable: true } })
+      const [previous] = await original.provider.findProvenTxs({ partial: { txid: coin.txid } })
+      await services.reorg(previous.height, 1)
+      await expect(
+        original.wallet.createAction({ ...reorgSpend, options: { ...reorgSpend.options, returnTXIDOnly: true } })
+      ).rejects.toMatchObject({ code: 'WERR_INVALID_MERKLE_ROOT', txid: coin.txid })
+      const [pendingSend] = await original.provider.findTransactions({ partial: { userId }, status: ['unprocessed'] })
+      expect(pendingSend.txid).toBeDefined()
+      const signedTxid = pendingSend.txid!
+      const [request] = await original.provider.findProvenTxReqs({ partial: { txid: signedTxid } })
+      expect(request.status).toBe('unprocessed')
+      original.wallet.monitor!.options.abandonedMsecs = 0
+      await original.wallet.monitor!.runTask('FailAbandoned')
+      expect(
+        (await original.provider.findTransactions({ partial: { transactionId: pendingSend.transactionId } }))[0].status
+      ).toBe('unprocessed')
+      expect((await original.provider.findProvenTxReqs({ partial: { txid: pendingSend.txid } }))[0].status).toBe(
+        'unprocessed'
+      )
+      const [held] = await original.provider.findOutputs({ partial: { outputId: coin.outputId } })
+      expect(held).toMatchObject({ purpose: 'change-proof-hold', spendable: false, spentBy: pendingSend.transactionId })
+      await services.reorg(previous.height, 2, { [coin.txid!]: 1 })
+      const broadcast = jest.spyOn(services, 'postBeef')
+      try {
+        const result = await original.wallet.createAction({
+          description: 'Submit original after re-mining',
+          options: { sendWith: [signedTxid], acceptDelayedBroadcast: false }
+        })
+        expect(result.sendWithResults).toContainEqual(expect.objectContaining({ txid: signedTxid, status: 'unproven' }))
+        expect(broadcast).toHaveBeenCalledTimes(1)
+        const [posted, txids] = broadcast.mock.calls[0]
+        expect(txids).toEqual([signedTxid])
+        expect(await posted.verify(services.tracker)).toBe(true)
+        expect(posted.findTxid(signedTxid)?.tx?.toBinary()).toEqual(asArray(request.rawTx))
+      } finally {
+        broadcast.mockRestore()
+      }
+    } finally {
+      await original.destroy()
+    }
+  })
+
   test('preserves the orphaned-change hold through encrypted portable restore and spends after re-mining', async () => {
     const key = PrivateKey.fromRandom()
     const password = randomBytesHex(32)
     const original = await createWallet(key)
-    const spend = {
-      description: 'Spend a re-mined receipt',
-      outputs: [{ satoshis: 5000, lockingScript: '51', outputDescription: 'recipient' }],
-      options: { randomizeOutputs: false, acceptDelayedBroadcast: false }
-    }
     let archive: number[] | Uint8Array
     let outpoint: string
     try {
@@ -257,23 +304,10 @@ describe('knownTxids in the result BEEF', () => {
       })
       expect(listing).toHaveBeenCalledTimes(2)
       listing.mockClear()
+      // Include the funding proof so the stale root is caught before signing.
       await expect(
-        original.wallet.createAction({ ...spend, options: { ...spend.options, returnTXIDOnly: true } })
-      ).rejects.toMatchObject({ code: 'WERR_INVALID_MERKLE_ROOT', txid: coin.txid })
-      const [failedSend] = await original.provider.findTransactions({ partial: { userId }, status: ['unprocessed'] })
-      expect(failedSend.txid).toBeDefined()
-      expect((await original.provider.findProvenTxReqs({ partial: { txid: failedSend.txid } }))[0].status).toBe(
-        'unprocessed'
-      )
-      original.wallet.monitor!.options.abandonedMsecs = 0
-      await original.wallet.monitor!.runTask('FailAbandoned')
-      expect(
-        (await original.provider.findTransactions({ partial: { transactionId: failedSend.transactionId } }))[0].status
-      ).toBe('failed')
-      expect((await original.provider.findProvenTxReqs({ partial: { txid: failedSend.txid } }))[0].status).toBe(
-        'invalid'
-      )
-      await expect(original.wallet.createAction(spend)).rejects.toMatchObject({
+        original.wallet.createAction({ ...reorgSpend, options: { ...reorgSpend.options, knownTxids: [] } })
+      ).rejects.toMatchObject({
         code: 'WERR_INVALID_MERKLE_ROOT',
         txid: coin.txid
       })
@@ -309,12 +343,12 @@ describe('knownTxids in the result BEEF', () => {
       const [coin] = await restored.provider.findOutputs({ partial: { purpose: 'change-proof-hold' } })
       expect(`${coin.txid}.${coin.vout}`).toBe(outpoint)
       const unavailable = jest.spyOn(replacement, 'getOutpointStatuses').mockResolvedValueOnce([])
-      await expect(restored.wallet.createAction(spend)).rejects.toThrow('confirmed unspent evidence')
+      await expect(restored.wallet.createAction(reorgSpend)).rejects.toThrow('confirmed unspent evidence')
       expect((await restored.provider.findOutputs({ partial: { outputId: coin.outputId } }))[0].purpose).toBe(
         'change-proof-hold'
       )
       unavailable.mockRestore()
-      const recovered = await restored.wallet.createAction(spend)
+      const recovered = await restored.wallet.createAction(reorgSpend)
       expect(recovered.txid).toBeDefined()
       expect(await Beef.fromBinary(recovered.tx!).verify(replacement.tracker)).toBe(true)
       expect((await restored.provider.findOutputs({ partial: { outputId: coin.outputId } }))[0]).toMatchObject({
