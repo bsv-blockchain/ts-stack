@@ -3,8 +3,8 @@ id: explorer-migration
 title: 'Migrating explorer-dependent wallets and services'
 kind: reference
 version: '1.0.0'
-last_updated: '2026-12-03'
-last_verified: '2026-12-03'
+last_updated: '2026-12-15'
+last_verified: '2026-12-15'
 review_cadence_days: 90
 status: stable
 tags: [reference, wallet, migration, infrastructure]
@@ -45,6 +45,8 @@ const [answer] = await services.getOutpointStatuses([{ txid, vout }])
 Each URL points to an operator's Asset Server API root, including `/api/v1`. Wallet Storage exposes the same ordered configuration through `WALLET_STORAGE_OUTPOINT_CONNECTIONS`. The deployed bulk protocol can identify a candidate spender. The client verifies its transaction, input index and canonical inclusion. A bulk response with no spender cannot establish confirmed unspentness. Use the fourth constructor argument `'anchored'` only for a qualified deployment of the status route. It must report a stable matching chain tip and verifiable funding placement. An operator's before/after tip comparison cannot make its underlying database read atomic. [Bulk protocol](https://github.com/bsv-blockchain/teranode/pull/950) · [Anchored protocol and consistency limits](https://github.com/bsv-blockchain/teranode/pull/2280)
 
 The batch accepts up to 64 known outpoints and up to four named providers. Ordinary queries share a ten-second deadline across providers. Once a paid status quote is authorized, the whole query gets one additional 45-second allowance for settlement and a same-payment retry. Each authenticated exchange has a 35-second limit. Signed observations must still be less than ten seconds old. A shorter caller deadline, including the five-second wallet review limit, cancels the query even if settlement is pending. Reconcile an unanswered submission before starting another paid query. Track the source, observation time, tip, and item verdict. After a reorg or missed update, query again. Lack of a notification, including after reconnecting, says nothing about a coin's current state. Keep a retained copy of a confirmed spender and its proof before clearing a reservation or admitting the balance change.
+
+When a provider at the accepted chain tip reports an output as `reassigned`, `frozen` or `locked`, the wallet returns `unknown` for that output. It keeps the reporting provider as the source and excludes that output from subsequent requests in the same query. Other outputs in the batch can still use a fallback for pruned or unavailable records. A fresh query checks the current state again.
 
 ### Paid queries and wallet approval
 

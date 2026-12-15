@@ -6,6 +6,10 @@ export type RetainedOutpointEvidence = (
   txid: string
 ) => Promise<{ rawTx: number[]; merklePath: MerklePath } | undefined>
 
+// Private to the provider and query pipeline. This marker survives the
+// observation snapshot and is never copied onto a wallet result.
+export const restrictedOutpoint = Symbol('restrictedOutpoint')
+
 // Authenticated evidence purchases share one wallet budget. Keep them sequential
 // so a denial or an unanswered submission rules out every subsequent payment.
 export const serialEvidenceProviders = new WeakSet<object>()

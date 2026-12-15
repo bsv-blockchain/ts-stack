@@ -100,6 +100,52 @@ test('stale, wrong-fork and reordered results fail closed; unavailable or pruned
       observation: status
     })
 })
+test.each(['reassigned', 'frozen', 'locked'])(
+  'an anchored %s result stays unknown while a pruned sibling recovers',
+  async reason => {
+    const services = makeServices() as unknown as WalletServices
+    const sibling = { txid: spender, vout: 0 }
+    const primary = new TeranodeOutpointProvider(
+      'primary',
+      'https://primary.example/api/v1',
+      async () =>
+        Response.json({
+          bestBlock: tip,
+          bestBlockChanged: false,
+          results: [
+            { ...point, status: 'unknown', reason },
+            { ...sibling, status: 'unknown', reason: 'not_found_may_be_pruned' }
+          ]
+        }),
+      'anchored'
+    )
+    const recovery = provider({ status: 'unspent' }, true, 'recovery')
+    const rows = await queryOutpointStatuses(services, [primary, recovery], [point, sibling, point])
+    expect(recovery.lookup).toHaveBeenCalledWith([sibling], expect.any(AbortSignal))
+    expect(rows[0]).toEqual({ ...point, status: 'unknown', source: primary.name, observedAt: expect.any(Number), tip })
+    expect(rows[1]).toMatchObject({ ...sibling, status: 'unspent', source: recovery.name })
+    expect(rows[2]).toEqual(rows[0])
+    expect(await queryOutpointStatuses(services, [recovery], [point])).toMatchObject([{ ...point, status: 'unspent' }])
+  }
+)
+
+test('a restriction on another fork does not block recovery on the accepted chain', async () => {
+  const primary = new TeranodeOutpointProvider(
+    'primary',
+    'https://primary.example/api/v1',
+    async () =>
+      Response.json({
+        bestBlock: { ...tip, hash: '11'.repeat(32) },
+        bestBlockChanged: false,
+        results: [{ ...point, status: 'unknown', reason: 'frozen' }]
+      }),
+    'anchored'
+  )
+  const recovery = provider(confirmedSpend, false, 'recovery')
+  const [row] = await queryOutpointStatuses(makeServices() as unknown as WalletServices, [primary, recovery], [point])
+  expect(row).toMatchObject({ ...point, status: 'spent', source: recovery.name, spender })
+})
+
 test('Teranode binary route uses internal hash order, LE vout and fixed-size ordered responses', async () => {
   const bytes = new Uint8Array(3 * 48)
   bytes[0] = 1

@@ -87,7 +87,7 @@ function userWallet(services: Services, id: number, maximum?: number) {
   return { wallet, approve }
 }
 
-function simulateOperator(now: () => string | undefined = () => String(Date.now()), settleMs = 0) {
+function simulateOperator(now: () => string | undefined = () => String(Date.now()), settleMs = 0, reason?: string) {
   const wire: string[] = []
   const charges: number[] = []
   const factory = jest.spyOn(AuthFetch, 'withPaymentAuthorization').mockImplementation((payer, authorize, host) => {
@@ -118,7 +118,7 @@ function simulateOperator(now: () => string | undefined = () => String(Date.now(
           {
             bestBlock: tip,
             bestBlockChanged: false,
-            results: [operator === primary ? { ...point, status: 'unknown' } : qualifiedRow]
+            results: [operator === primary ? { ...point, status: 'unknown', reason } : qualifiedRow]
           },
           { headers: timestamp === undefined ? undefined : { 'x-bsv-outpoint-observed-at': timestamp } }
         )
@@ -149,6 +149,30 @@ test.each([
       expect(result.source).toBe('recovery')
       expect(wire.slice(1)).toEqual(['recovery.example:utxos', 'recovery.example:tx', 'recovery.example:merkle_proof'])
     }
+  }
+)
+
+test.each(['reassigned', 'frozen', 'locked'])(
+  'a paid %s observation ends the query without a second charge',
+  async reason => {
+    const { charges, wire } = simulateOperator(undefined, 0, reason)
+    const { wallet } = userWallet(setup(), 15)
+    const [result] = await wallet.getServices().getOutpointStatuses!([point])
+    expect(result).toMatchObject({ ...point, status: 'unknown', source: primary.name })
+    expect(result).not.toMatchObject({ observation: expect.anything() })
+    expect(wire).toEqual(['primary.example:utxos'])
+    expect(charges).toEqual([1])
+  }
+)
+
+test.each(['not_found_may_be_pruned', 'store_unavailable', 'funding_body_unavailable'])(
+  'a paid %s observation allows verified recovery',
+  async reason => {
+    const { charges } = simulateOperator(undefined, 0, reason)
+    const { wallet } = userWallet(setup(), 15)
+    const [result] = await wallet.getServices().getOutpointStatuses!([point])
+    expect(result).toMatchObject({ ...point, status: 'unspent', source: recovery.name })
+    expect(charges).toEqual([1, 2, 2, 3])
   }
 )
 

@@ -1,6 +1,7 @@
 import { runInSeries } from '../utility/runInSeries'
 import { settlingProviders, throwIfAborted, withDeadline } from './requestDeadline'
 import {
+  restrictedOutpoint,
   serialEvidenceProviders,
   outpointOperatorNames,
   retainedProof,
@@ -285,10 +286,12 @@ function groupObservations(batch: OutpointObservationBatch, points: KnownOutpoin
   return groups
 }
 
+type RecordOutpoint = (row: OutpointStatus, index: number, restricted?: boolean) => void
+
 async function readSource(
   request: Omit<EvidenceRequest, 'headers'>,
   points: KnownOutpoint[],
-  record: (row: OutpointStatus, index: number) => void
+  record: RecordOutpoint
 ): Promise<void> {
   const { provider, tip, signal } = request
   const response = await provider.lookup(
@@ -320,16 +323,16 @@ async function verifyBatch(
   request: EvidenceRequest,
   batch: OutpointObservationBatch,
   points: KnownOutpoint[],
-  record: (row: OutpointStatus, index: number) => void
+  record: RecordOutpoint
 ): Promise<void> {
   const { provider, tip, signal, headers } = request
   const groups = groupObservations(batch, points)
   const base = (i: number) => ({ ...points[i], tip, source: provider.name, observedAt: batch.observedAt })
-  // Resolve pending and conflicting observations before waiting on unrelated evidence.
+  // Record restrictions before an unrelated evidence read can time out.
   for (const i of groups.get('') ?? []) {
     const { status } = batch.results[i]
     const observation = status === 'pending' || status === 'conflicting' ? status : undefined
-    record({ ...base(i), status: 'unknown', observation }, i)
+    record({ ...base(i), status: 'unknown', observation }, i, restrictedOutpoint in batch.results[i])
   }
   groups.delete('')
   // A worker owns one decoded transaction at a time, including non-adjacent
@@ -358,7 +361,7 @@ async function verifyBatch(
 
 /** Resolve only the named outputs. A proved spend survives pruning of the funding transaction.
  * An unspent result also requires an explicit current-tip assertion from a configured operator.
- * Unknowns can be retried against the configured recovery source. */
+ * Missing data can fall back to another provider. An observed restriction stays unknown for this query. */
 export async function queryOutpointStatuses(
   services: WalletServices,
   providers: readonly OutpointProvider[],
@@ -385,17 +388,12 @@ export async function queryOutpointStatuses(
     const slice = Math.floor(deadlineMsecs / providers.length)
     const finalReadBy = started + deadlineMsecs - Math.max(500, elapsed)
     const results = unknown(source)
-    // Each operator sees only unresolved outpoints. Pending/conflicting observations remain visible
-    // and are never converted to unspent by falling through to a less complete source.
+    // A provider can fill gaps in another operator's history. It cannot
+    // override a restriction or a pending or conflicting observation.
+    const remaining = new Set(points.keys())
     await runInSeries(providers, async provider => {
-      if (signal.aborted) return
-      const unresolved = points
-        .map((_, index) => index)
-        .filter(index => {
-          const result = results[index]
-          return result.status === 'unknown' && !result.observation
-        })
-      if (!unresolved.length) return
+      if (signal.aborted || remaining.size === 0) return
+      const unresolved = [...remaining]
       try {
         const batch = unresolved.map(index => points[index])
         // Keep each primary's full slice. An earlier paid failover can race a
@@ -407,9 +405,11 @@ export async function queryOutpointStatuses(
         await withDeadline(
           budget,
           sourceSignal =>
-            readSource({ services, provider, tip, signal: sourceSignal, retained }, batch, (row, index) => {
+            readSource({ services, provider, tip, signal: sourceSignal, retained }, batch, (row, index, restricted) => {
               throwIfAborted(sourceSignal)
-              results[unresolved[index]] = row
+              const position = unresolved[index]
+              results[position] = row
+              if (restricted || row.status !== 'unknown' || row.observation) remaining.delete(position)
             }),
           signal,
           () => settlingProviders.has(provider)

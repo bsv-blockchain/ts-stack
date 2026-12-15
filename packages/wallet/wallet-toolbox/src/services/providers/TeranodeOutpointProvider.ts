@@ -1,4 +1,5 @@
 import { readTeranodeBody } from './readTeranodeBody'
+import { restrictedOutpoint } from '../outpointEvidence'
 import { stripTrailingSlash } from '../networkConfig'
 import { PAID_STATUS_TIMEOUT_MS, throwIfAborted } from '../requestDeadline'
 import { MerklePath } from '@bsv/sdk'
@@ -53,8 +54,13 @@ function uint32(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff
 }
 
+const restricted = { status: 'unknown', [restrictedOutpoint]: true } as const
+
 function anchoredObservation(row: Record<string, unknown>): OutpointObservation {
-  if (row.status === 'unknown') return { status: row.reason === 'conflicting' ? 'conflicting' : 'unknown' }
+  if (row.status === 'unknown') {
+    if (row.reason === 'reassigned' || row.reason === 'frozen' || row.reason === 'locked') return restricted
+    return { status: row.reason === 'conflicting' ? 'conflicting' : 'unknown' }
+  }
   if ((row.immature !== undefined && row.immature !== false) || row.reason !== undefined) return { status: 'unknown' }
   if (row.status === 'spent' && row.spender != null) {
     const spender = record(row.spender)
