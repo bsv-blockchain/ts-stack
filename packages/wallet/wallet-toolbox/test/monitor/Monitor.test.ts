@@ -252,6 +252,49 @@ describe('Monitor tests', () => {
     }
   })
 
+  test('a held retry still resolves from a later proof without SSE or a second post', async () => {
+    const ctx = await offlineLegacyWallet('monitor-held-retry')
+    const { activeStorage: storage, services } = ctx
+    const monitor = ctx.monitor!
+    const proof = mockGetMerklePathResults[0]
+    const txid = 'c099c52277426abb863dc902d0389b008ddf2301d6b40ac718746ac16ca59136'
+    const req = verifyTruthy(await EntityProvenTxReq.fromStorageTxid(storage, txid))
+    monitor.lastNewHeader = proof.header!
+    monitor.options.allowScheduledBroadcast = jest.fn(() => false)
+    const post = jest.spyOn(services, 'postBeef').mockResolvedValue([])
+    const observed: string[] = []
+    let proofAvailable = false
+    _tu.mockMerklePathServicesAsCallback([ctx], async requested => {
+      observed.push(requested)
+      return proofAvailable && requested === txid ? proof : { name: 'offline' }
+    })
+    req.status = 'sending'
+    req.addHistoryNote({ what: 'submissionStarted' })
+    expect(req.applyProofTimeout().action).toBe('rebroadcast')
+    await req.updateStorageDynamicProperties(storage)
+    const task = new TaskSendWaiting(monitor)
+    await task.processUnsent([req.toApi()])
+    expect(monitor.options.allowScheduledBroadcast).toHaveBeenCalledTimes(1)
+    expect((await EntityProvenTxReq.fromStorageTxid(storage, txid))?.status).toBe('unsent')
+    const fresh = await storage.findProvenTxReqs({ partial: { status: 'unsent' } })
+    expect(fresh.length).toBeGreaterThan(1)
+    const pending = verifyOne(fresh.filter(row => row.txid === txid))
+    TaskCheckForProofs.checkNow = true
+    await new TaskCheckForProofs(monitor).runTask()
+    const unchanged = verifyTruthy(await EntityProvenTxReq.fromStorageTxid(storage, txid))
+    expect(unchanged.updated_at).toEqual(pending.updated_at)
+    expect(unchanged.rebroadcastAttempts).toEqual(pending.rebroadcastAttempts)
+    expect(observed.filter(id => fresh.some(row => row.txid === id))).toEqual([txid])
+    observed.length = 0
+    proofAvailable = true
+    await new TaskCheckForProofs(monitor).runTask()
+    expect(observed.filter(id => fresh.some(row => row.txid === id))).toEqual([txid])
+    const completed = await EntityProvenTxReq.fromStorageTxid(storage, txid)
+    expect(completed?.status).toBe('completed')
+    expect(completed?.provenTxId).toBeTruthy()
+    expect(post).not.toHaveBeenCalled()
+  })
+
   test('6 TaskCheckForProofs fail', async () => {
     const ctxs: TestWallet<{}>[] = []
     ctxs.push(await offlineLegacyWallet('monitorTest6'))

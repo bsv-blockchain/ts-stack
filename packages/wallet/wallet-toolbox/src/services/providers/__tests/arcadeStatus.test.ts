@@ -26,26 +26,34 @@ describe('classifyArcadeRejection', () => {
       reqStatus: 'invalid'
     })
   })
-})
 
-test.each([
-  'transaction could not be transformed to extended format: missing input source data: input 0',
-  'already spent',
-  'utxo conflict'
-])('validator prose does not establish a conflict: %s', extraInfo => {
-  expect(classifyArcadeRejection({ txStatus: 'REJECTED', status: 460, extraInfo })).toMatchObject({
-    terminal: true,
-    inputConflict: false,
-    reqStatus: 'invalid'
+  test.each([
+    {
+      status: 460,
+      extraInfo: 'transaction could not be transformed to extended format: missing input source data: input 0'
+    },
+    { status: 462, extraInfo: 'inputs too large' },
+    { status: 466, extraInfo: 'no network verdict after 12 durable retry attempts: giving up' },
+    { status: 471, extraInfo: 'No network verdict after 2 durable retry attempts' },
+    { status: 476, extraInfo: 'not final' },
+    { extraInfo: 'already spent' },
+    { status: 460, extraInfo: 'utxo conflict' },
+    { status: 462 },
+    { extraInfo: 'input conflict' },
+    { competingTxs: ['invalid'] },
+    { competingTxs: ['11'.repeat(32)] },
+    { competingTxs: ['22'.repeat(32), '22'.repeat(32)] }
+  ])('keeps inconclusive evidence pending: %j', fields => {
+    expect(classifyArcadeRejection({ txStatus: 'REJECTED', txid: '11'.repeat(32), ...fields })).toMatchObject({
+      terminal: false,
+      inputConflict: false
+    })
   })
-})
-test.each([{ status: 462 }, { status: 466 }, { competingTxs: ['12'.repeat(32)] }])(
-  'structured data identifies a reported conflict (%j)',
-  extra => {
-    expect(classifyArcadeRejection({ txStatus: 'REJECTED', ...extra })).toMatchObject({
+  test.each([{ status: 466 }, { competingTxs: ['22'.repeat(32)] }])('recognizes structured conflict: %j', fields => {
+    expect(classifyArcadeRejection({ txStatus: 'REJECTED', txid: '11'.repeat(32), ...fields })).toMatchObject({
       terminal: true,
       inputConflict: true,
       reqStatus: 'doubleSpend'
     })
-  }
-)
+  })
+})

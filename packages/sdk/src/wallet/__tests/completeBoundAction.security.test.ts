@@ -994,3 +994,60 @@ describe('completeBoundAction', () => {
     expect(wallet.abortAction).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('journaled bound actions', () => {
+  const inputSigners = { [requestedOutpoint]: async () => Script.fromASM('OP_1') }
+
+  it('journals an isolated template and leaves an uncertain original reserved', async () => {
+    const wallet = new TestWallet()
+    const onSignable = jest.fn(async (reference: string, tx: Transaction, fee: number) => {
+      expect(reference).toBe('Ym91bmQtYWN0aW9u')
+      expect(fee).toBe(109)
+      expect(wallet.signAction).not.toHaveBeenCalled()
+      tx.outputs[0].satoshis = 2
+    })
+    wallet.signAction.mockRejectedValueOnce(new Error('Reply lost'))
+    await expect(
+      completeBoundAction(wallet as unknown as WalletInterface, createArgs(), {
+        inputSigners,
+        onSignable,
+        abortAfterSignFailure: false,
+        maxFee: 109
+      })
+    ).rejects.toThrow('Reply lost')
+    expect(onSignable).toHaveBeenCalledTimes(1)
+    expect(wallet.partial?.outputs[0].satoshis).toBe(1)
+    expect(wallet.abortAction).not.toHaveBeenCalled()
+  })
+
+  it('aborts only the unsigned plan on failed journaling or a fee over the ceiling', async () => {
+    for (const maxFee of [108, 109]) {
+      const wallet = new TestWallet()
+      const onSignable = jest.fn(async () => {
+        throw new Error('Journal full')
+      })
+      await expect(
+        completeBoundAction(wallet as unknown as WalletInterface, createArgs(), {
+          inputSigners,
+          onSignable,
+          abortAfterSignFailure: false,
+          maxFee
+        })
+      ).rejects.toThrow(maxFee === 108 ? /fee exceeds/ : /Journal full/)
+      expect(onSignable).toHaveBeenCalledTimes(maxFee === 108 ? 0 : 1)
+      expect(wallet.signAction).not.toHaveBeenCalled()
+      expect(wallet.abortAction).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('keeps the legacy signing cleanup by default', async () => {
+    const wallet = new TestWallet()
+    wallet.signAction.mockRejectedValueOnce(new Error('declined'))
+    await expect(
+      completeBoundAction(wallet as unknown as WalletInterface, createArgs(), {
+        inputSigners
+      })
+    ).rejects.toThrow('declined')
+    expect(wallet.abortAction).toHaveBeenCalledTimes(1)
+  })
+})

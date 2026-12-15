@@ -1,3 +1,4 @@
+import { recoverInputProofs } from './methods/recoverInputProofs'
 import {
   parseSnapshotSyncContentPosition,
   parseSnapshotSyncContentRevision,
@@ -848,7 +849,7 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
       },
       userId
     )
-    return results
+    return await recoverInputProofs(this, userId, args, results)
   }
 
   async findOutputBasketsAuth(auth: AuthId, args: FindOutputBasketsArgs): Promise<TableOutputBasket[]> {

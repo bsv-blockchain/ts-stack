@@ -1,3 +1,5 @@
+import { recoverInputProofs } from './methods/recoverInputProofs'
+import { decodeMysqlCheckpoint, encodeMysqlCheckpoint } from './sync/mysqlCheckpoint'
 import { validateInternalizeActionArgs } from '../utility/validateInternalizeActionArgs'
 import { SNAPSHOT_ARCHIVE_PACKET_LABEL_MIGRATION } from './schema/snapshotArchivePacketLabels'
 import { isSnapshotArchiveChain } from './snapshot/archive/SnapshotArchiveChain'
@@ -3136,7 +3138,8 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
   }
 
   override async insertSyncState(syncState: TableSyncState, trx?: TrxToken): Promise<number> {
-    const id = await this.insertPackedWalletRow('sync_states', 'syncStateId', syncState, trx, ['when'], ['init'])
+    const value = this.dbtype === 'MySQL' ? encodeMysqlCheckpoint(syncState) : syncState
+    const id = await this.insertPackedWalletRow('sync_states', 'syncStateId', value, trx, ['when'], ['init'])
     syncState.syncStateId = id
     return syncState.syncStateId
   }
@@ -3259,7 +3262,8 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
   }
 
   override async updateSyncState(id: number, update: Partial<TableSyncState>, trx?: TrxToken): Promise<number> {
-    return await this.updatePackedWalletRows('sync_states', 'syncStateId', id, update, trx, ['when'], ['init'])
+    const value = this.dbtype === 'MySQL' ? encodeMysqlCheckpoint(update) : update
+    return await this.updatePackedWalletRows('sync_states', 'syncStateId', id, value, trx, ['when'], ['init'])
   }
 
   override async updateTransaction(
@@ -3589,7 +3593,8 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
           .where('transactions.userId', userId)
       )
     })
-    return this.validateEntities(rows, undefined, ['notified', 'wasBroadcast'])
+    const requests = this.validateEntities(rows, undefined, ['notified', 'wasBroadcast'])
+    return await recoverInputProofs(this, userId, fixed, requests)
   }
 
   override async findOutputBasketsAuth(auth: AuthId, args: FindOutputBasketsArgs): Promise<TableOutputBasket[]> {
@@ -3760,7 +3765,8 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
         query.forUpdate()
       return await query
     })
-    return this.validateEntities(r, ['when'], ['init'])
+    const rows = this.validateEntities(r, ['when'], ['init'])
+    return this.dbtype === 'MySQL' ? rows.map(decodeMysqlCheckpoint) : rows
   }
 
   override async findTransactions(args: FindTransactionsArgs): Promise<TableTransaction[]> {

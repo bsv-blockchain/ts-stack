@@ -15,6 +15,7 @@ import {
   type WalletLoggerLevel,
   type WalletArgs
 } from '@bsv/wallet-toolbox'
+import { configuredChaintracks } from './configuredChaintracks.js'
 import { EventSource } from 'eventsource'
 import knexPkg from 'knex'
 const { knex: makeKnex } = knexPkg
@@ -386,6 +387,11 @@ async function createServicesAndMonitorOptions(
     process.env,
     providerConfig
   )
+  const headers = configuredChaintracks(
+    chain,
+    process.env.WALLET_STORAGE_CHAINTRACKS_URL
+  )
+  if (headers) options.chaintracks = headers
   if (!supportsScannerFreeDefaults(toolbox)) {
     log.warn(
       { operation: 'storage.providers', outcome: 'degraded' },
@@ -414,7 +420,7 @@ async function createServicesAndMonitorOptions(
     chain,
     storage,
     services,
-    undefined,
+    headers,
     startupTaskMode
   )
   // Only forward aggregate reconciliation results. Other monitor messages can
@@ -594,6 +600,10 @@ async function setupWalletStorageAndMonitor(): Promise<WalletRuntimeContext> {
     const storageOptions = {
       chain,
       knex,
+      recoverMissingInputProofs: readBoolean(
+        'WALLET_STORAGE_RECOVER_INPUT_PROOFS',
+        false
+      ),
       commissionSatoshis,
       commissionPubKeyHex: COMMISSION_PUBLIC_KEY || undefined,
       feeModel: JSON.parse(decodeJsonSetting('FEE_MODEL', String(FEE_MODEL))),
@@ -787,6 +797,7 @@ await tracer.startActiveSpan('wallet-infra.bootstrap', async span => {
         if (role !== 'monitor' && context.server.server != null) {
           await closeHttpServer(context.server.server as Server)
         }
+        await context.monitor.destroy()
         await context.wallet.destroy()
         log.info(
           { operation: 'shutdown', outcome: 'ok', signal },

@@ -104,6 +104,22 @@ describe('AuthFetch prepared BRC-118 payments', () => {
     }
   })
 
+  it('keeps a journaled delivery single-attempt even when a service offers paid retries', async () => {
+    const { pay, wallet, send } = setup()
+    const save = jest.fn(async () => {})
+    send.mockResolvedValue(new Response(null, { status: 503 }))
+    await expect(
+      pay({
+        expectedIdentityKey: identity,
+        paymentJournal: { orderId: 'order-1', save },
+        retryPaidServiceUnavailable: true
+      })
+    ).resolves.toMatchObject({ status: 503 })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(wallet.createAction).toHaveBeenCalledTimes(2)
+  })
+
   it('respects cancellation and the payment attempt limit during service recovery', async () => {
     for (const cancel of [false, true]) {
       const controller = new AbortController()
@@ -323,5 +339,83 @@ describe('AuthFetch prepared BRC-118 payments', () => {
     expect(wallet.createAction).toHaveBeenCalledTimes(1)
     expect(wallet.abortAction).toHaveBeenCalledTimes(1)
     expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('journaled BRC-105 delivery', () => {
+  it.each([
+    { paymentContext: {} as never },
+    { headers: { 'X-BSV-Payment-Order': 'other' } },
+    { headers: { 'X-BSV-Payment': 'other' } }
+  ])('rejects mixed journal and existing delivery state before wallet work %#', async supplied => {
+    const { client, wallet, send } = setup()
+    send.mockRestore()
+    const save = jest.fn()
+    await expect(
+      client.fetch('https://orders.example/paid', {
+        ...supplied,
+        paymentJournal: { orderId: 'one', save }
+      })
+    ).rejects.toThrow(/cannot be combined/)
+    expect(save).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
+  it('refuses broadcast when an atomic journal insert reports an occupied order', async () => {
+    const { pay, wallet, send } = setup()
+    await expect(
+      pay({ paymentJournal: { orderId: 'one', save: async () => false } })
+    ).rejects.toMatchObject({
+      payment: { state: 'prepared', aborted: true }
+    })
+    expect(wallet.createAction).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('waits for the original receipt and avoids re-sending after a lost paid response', async () => {
+    const { wallet, prepared, pay, send } = setup()
+    const save = jest.fn(async () => {
+      expect(wallet.createAction).toHaveBeenCalledTimes(1)
+    })
+    send.mockRejectedValueOnce(new Error('reply lost'))
+    await expect(pay({ paymentJournal: { orderId: 'order-1', save } })).rejects.toMatchObject({
+      code: 'ERR_PAYMENT_OUTCOME_UNKNOWN',
+      payment: { state: 'submitted' }
+    })
+    expect(save).toHaveBeenCalledWith({
+      txid: prepared[0],
+      orderId: 'order-1',
+      satoshis: 10,
+      clientIdentityKey: identity,
+      serverIdentityKey: identity
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(wallet.createAction).toHaveBeenCalledTimes(2)
+    expect(wallet.abortAction).not.toHaveBeenCalled()
+  })
+  it('releases the prepared reservation if persistence fails before submission', async () => {
+    const { wallet, pay, send } = setup()
+    const save = async () => {
+      throw new Error('journal unavailable')
+    }
+    await expect(pay({ paymentJournal: { orderId: 'order-1', save } })).rejects.toMatchObject({
+      payment: { state: 'prepared', aborted: true }
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect(wallet.createAction).toHaveBeenCalledTimes(1)
+  })
+  it('rejects mismatched identities before a recovery request', async () => {
+    const { client, wallet, send } = setup()
+    await expect(
+      client.lookupPayment('https://orders.example/status', {
+        txid: 'a'.repeat(64),
+        satoshis: 10,
+        orderId: 'one',
+        serverIdentityKey: identity,
+        clientIdentityKey: new PrivateKey(18).toPublicKey().toString()
+      })
+    ).rejects.toThrow('paying identity changed')
+    expect(send).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
   })
 })

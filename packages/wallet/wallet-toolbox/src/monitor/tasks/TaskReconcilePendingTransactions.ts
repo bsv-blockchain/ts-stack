@@ -24,7 +24,12 @@ import {
 } from '../monitorValidation'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 
-const REVIEW_STATUSES = ['callback', 'unmined', 'sending', 'unknown', 'unconfirmed'] as const
+const REVIEW_STATUSES = ['callback', 'unmined', 'sending', 'unknown', 'unconfirmed', 'unsent'] as const
+
+function eligibleForReview(req: EntityProvenTxReq): boolean {
+  if (req.status === 'unsent') return req.awaitingRebroadcast
+  return REVIEW_STATUSES.includes(req.status as (typeof REVIEW_STATUSES)[number])
+}
 
 interface ReconcilePendingCheckpoint {
   reviewed: number
@@ -110,16 +115,8 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     return undefined
   }
 
-  async runTask(): Promise<string> {
-    const checkpoint = await this.getCheckpoint()
-    // Proof checks and lifecycle events legitimately refresh updated_at while a
-    // request remains pending. Use the immutable creation time so that routine
-    // monitoring cannot postpone reconciliation forever.
-    const createdBefore = new Date(Date.now() - this.minAgeMinutes * 60 * 1000)
-    const reqs = await this.findReqsToReview(checkpoint)
-    const eligible = reqs.filter(req => req.created_at <= createdBefore)
+  private async captureEligible(eligible: TableProvenTxReq[]) {
     const captures = new Map<number, StorageReqWrite | undefined>()
-    const inactive = new Set<number>()
     for (const req of eligible) {
       try {
         const writes = await captureMonitorReqWrite(this, [req.txid], true)
@@ -127,10 +124,23 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
         captures.set(req.provenTxReqId, writes)
       } catch (error) {
         if (WalletError.fromUnknown(error).code !== 'WERR_NOT_ACTIVE') throw error
-        inactive.add(req.provenTxReqId)
       }
     }
-    const observable = eligible.filter(req => !inactive.has(req.provenTxReqId))
+    const observable = eligible.filter(req => captures.has(req.provenTxReqId))
+    return { captures, observable }
+  }
+
+  async runTask(): Promise<string> {
+    const checkpoint = await this.getCheckpoint()
+    // Proof checks and lifecycle events legitimately refresh updated_at while a
+    // request remains pending. Use the immutable creation time so that routine
+    // monitoring cannot postpone reconciliation forever.
+    const createdBefore = new Date(Date.now() - this.minAgeMinutes * 60 * 1000)
+    const reqs = await this.findReqsToReview(checkpoint)
+    const eligible = reqs.filter(
+      req => req.created_at <= createdBefore && eligibleForReview(new EntityProvenTxReq(req))
+    )
+    const { captures, observable } = await this.captureEligible(eligible)
     const provider =
       observable.length === 0
         ? undefined
@@ -143,7 +153,7 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     const retained: TableProvenTxReq[] = []
     for (const req of reqs) {
       const result = results.get(req.txid)
-      if (req.created_at > createdBefore || inactive.has(req.provenTxReqId)) {
+      if (!captures.has(req.provenTxReqId)) {
         retained.push(req)
         continue
       }
@@ -227,7 +237,7 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
       await sp.transaction(async trx => {
         const req = new EntityProvenTxReq(reqApi)
         await req.refreshFromStorage(sp, trx)
-        if (!REVIEW_STATUSES.includes(req.status as (typeof REVIEW_STATUSES)[number])) return
+        if (!eligibleForReview(req)) return
         if (req.created_at > createdBefore) return
 
         const failedParentTxids = await this.findFailedLocalParentTxids(req, sp, trx)
@@ -300,11 +310,7 @@ export class TaskReconcilePendingTransactions extends WalletMonitorTask {
     const req = new EntityProvenTxReq(reqApi)
     let plan: { result: StatusForTxidResult; parents: string[] } | undefined
     const recorded = await writes.request(req, async (current, trx) => {
-      if (
-        !REVIEW_STATUSES.includes(current.status as (typeof REVIEW_STATUSES)[number]) ||
-        current.created_at > createdBefore
-      )
-        return false
+      if (!eligibleForReview(current) || current.created_at > createdBefore) return false
       const parents = await this.findFailedLocalParentTxids(current, provider, trx)
       const result =
         providerResult?.terminal === true

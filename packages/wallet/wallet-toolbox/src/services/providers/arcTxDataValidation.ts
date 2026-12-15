@@ -35,6 +35,15 @@ function denseArcArray(value: unknown): unknown[] {
   return value
 }
 
+export function validateArcCompetitors(value: unknown, txid?: string): string[] | null {
+  if (value == null) return null
+  const ids = denseArcArray(value).map((candidate, index) =>
+    normalizeTxid(candidate, `ARC transaction data competingTxs[${index}]`)
+  )
+  if (new Set(ids).size !== ids.length || (txid !== undefined && ids.includes(txid.toLowerCase()))) invalidArcData()
+  return ids
+}
+
 /** Validate and snapshot an untrusted ARC-compatible `GET /tx/{txid}` response. */
 export function validateArcTxData(value: unknown, expectedTxid: string, responseStatus = 200): ArcMinerGetTxData {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) invalidArcData()
@@ -76,7 +85,7 @@ export function validateArcTxData(value: unknown, expectedTxid: string, response
   const merklePath = boundedArcText(read('merklePath'), MAX_ARC_MERKLE_PATH_HEX_LENGTH)
   if (merklePath !== '' && (merklePath.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(merklePath))) invalidArcData()
 
-  const competingTxs = normalizeArcCompetitors(read('competingTxs'), txid)
+  const competingTxs = validateArcCompetitors(read('competingTxs'), txid)
 
   return {
     status: statusValue as number,
@@ -90,16 +99,4 @@ export function validateArcTxData(value: unknown, expectedTxid: string, response
     txid,
     txStatus
   }
-}
-
-export function normalizeArcCompetitors(value: unknown, txid: string): string[] | null {
-  const competingTxs =
-    value == null
-      ? null
-      : denseArcArray(value).map((candidate, index) =>
-          normalizeTxid(candidate, `ARC transaction data competingTxs[${index}]`)
-        )
-  if (competingTxs != null && (new Set(competingTxs).size !== competingTxs.length || competingTxs.includes(txid)))
-    invalidArcData()
-  return competingTxs
 }

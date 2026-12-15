@@ -198,6 +198,19 @@ If you prefer a serverless, production-grade setup, follow the [**Google Cloud D
 
 The license for the code in this repository is the Apache License 2.0. Refer to [LICENSE](./LICENSE) for the license text.
 
+### Optional header and recovery settings
+
+`WALLET_STORAGE_CHAINTRACKS_URL` selects an explicit mainnet Go Chaintracks
+endpoint such as `https://headers.example/chaintracks/v2`. The service rejects
+credentials, query strings, fragments, other networks and non-HTTPS endpoints.
+Omit it to retain the network default. The same client verifies headers and
+consumes reorganization events. After building, run
+`node --test scripts/configuredChaintracks.test.mjs`.
+
+`WALLET_STORAGE_RECOVER_INPUT_PROOFS=true` opts into bounded proof recovery
+on supported Toolbox versions. The default is off. Upgrade the storage provider
+before enabling it. Recovery reads do not authorize broadcast.
+
 ## Exact outpoint reconciliation
 
 Supply an ordered JSON array through `WALLET_STORAGE_OUTPOINT_CONNECTIONS` on API

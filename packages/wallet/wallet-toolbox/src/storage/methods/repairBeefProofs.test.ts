@@ -510,9 +510,9 @@ describe.each(['IndexedDB', 'SQLite'])('canonical BEEF recovery on %s', backend 
     const funded = await storage.createAction(auth, args)
     expect(funded.inputs.map(input => input.sourceTxid)).toEqual([current.record.txid])
     expect(stale.getOutpointStatuses.mock.calls).toEqual([[[{ txid: current.record.txid, vout: 0 }]]])
-    expect(
-      await storage.findOutputs({ partial: { userId: user.userId, purpose: 'change-proof-hold' } })
-    ).toHaveLength(64)
+    expect(await storage.findOutputs({ partial: { userId: user.userId, purpose: 'change-proof-hold' } })).toHaveLength(
+      64
+    )
   })
 
   test('a still-orphaned coin cannot displace clean funding or another action’s reservation', async () => {
@@ -560,6 +560,19 @@ describe.each(['IndexedDB', 'SQLite'])('canonical BEEF recovery on %s', backend 
     if (backend === 'SQLite') await storage.reviewStatusPage({ agedLimit: new Date(), pageSize: 2048 }, 0)
     else await storage.reviewStatus({ agedLimit: new Date() })
     expect((await storage.findProvenTxReqs({ partial: { txid: signed } }))[0].status).toBe('invalid')
+    // An earlier handoff can have reached a provider without a local receipt.
+    const ambiguous = new EntityProvenTxReq((await storage.findProvenTxReqs({ partial: { txid: signed } }))[0])
+    ambiguous.status = 'unprocessed'
+    ambiguous.addHistoryNote({ what: 'submissionStarted' })
+    await storage.updateProvenTxReq(ambiguous.id, { status: 'unprocessed', history: ambiguous.apiHistory })
+    await storage.updateOutput(output.outputId, { spentBy: prior.transactionId, spendable: false })
+    if (backend === 'SQLite') await storage.reviewStatusPage({ agedLimit: new Date(), pageSize: 2048 }, 0)
+    else await storage.reviewStatus({ agedLimit: new Date() })
+    expect((await storage.findProvenTxReqs({ partial: { txid: signed } }))[0].status).toBe('unprocessed')
+    expect((await storage.findOutputs({ partial: { outputId: output.outputId } }))[0]).toMatchObject({
+      spentBy: prior.transactionId,
+      spendable: false
+    })
   })
 
   test.each([false, true])(

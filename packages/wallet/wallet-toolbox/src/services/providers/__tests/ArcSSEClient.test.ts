@@ -475,6 +475,7 @@ describe('ArcSSEClient', () => {
           txStatus: 'REJECTED',
           timestamp: '',
           status: 465,
+          competingTxs: [TXID_B.toUpperCase()],
           extraInfo: 'script rejected',
           blockHash: TXID_B.toUpperCase(),
           blockHeight: 0,
@@ -489,6 +490,7 @@ describe('ArcSSEClient', () => {
           timestamp: '',
           eventId: 'cursor-1',
           status: 465,
+          competingTxs: [TXID_B],
           extraInfo: 'script rejected',
           blockHash: TXID_B,
           blockHeight: 0,
@@ -500,6 +502,7 @@ describe('ArcSSEClient', () => {
     test.each([
       ['txid', { txid: 'bad', txStatus: 'MINED', timestamp: '' }],
       ['status token', { txid: TXID_A, txStatus: 'mined', timestamp: '' }],
+      ['self conflict', { txid: TXID_A, txStatus: 'REJECTED', timestamp: '', competingTxs: [TXID_A] }],
       ['status code', { txid: TXID_A, txStatus: 'REJECTED', timestamp: '', status: -1 }],
       ['block hash', { txid: TXID_A, txStatus: 'MINED', timestamp: '', blockHash: 'bad' }],
       ['block height', { txid: TXID_A, txStatus: 'MINED', timestamp: '', blockHeight: 0x100000000 }]

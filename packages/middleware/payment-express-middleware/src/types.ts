@@ -30,7 +30,21 @@ export interface PaymentLogger {
   warn?: (message: string, context?: Record<string, unknown>) => void
 }
 
+export interface PaymentLookupKey {
+  identityKey: string
+  orderId: string
+  txid: string
+  satoshis: number
+}
+
 export interface PaymentMiddlewareOptions {
+  /**
+   * Opt a paid route into order recovery. Atomically reserve the authenticated
+   * customer's order as pending before wallet internalization. Only true admits
+   * this request. Keep this separate from the validated transaction replay claim.
+   */
+  reserveOrder?: (key: Readonly<PaymentLookupKey>) => Promise<boolean>
+
   calculateRequestPrice?: (req: PaymentRequest) => number | Promise<number>
   wallet: WalletInterface
   replayStore?: PaymentReplayStore

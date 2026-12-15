@@ -22,10 +22,17 @@ import {
   validatePostTxResultOrServiceError
 } from '../validatePostBeefResult'
 import { normalizeArcProviderConfig, type ArcConfig } from './arcProviderConfig'
+import {
+  applyNetworkPostOutcome,
+  applyNetworkPostResponse,
+  isArcDoubleSpendTxStatus,
+  isArcInvalidTxStatus
+} from './arcadeStatus'
 import { validateArcTxData } from './arcTxDataValidation'
 import { normalizeTxid } from '../validateMerklePathResult'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 
+export { isArcDoubleSpendTxStatus, isArcInvalidTxStatus } from './arcadeStatus'
 export type { ArcConfig } from './arcProviderConfig'
 
 function defaultDeploymentId(): string {
@@ -43,20 +50,8 @@ const arcAcceptedTxStatuses = new Set([
   'IMMUTABLE'
 ])
 
-const arcDoubleSpendTxStatuses = new Set(['DOUBLE_SPEND_ATTEMPTED', 'SEEN_IN_ORPHAN_MEMPOOL'])
-
-const arcInvalidTxStatuses = new Set(['INVALID', 'MALFORMED', 'REJECTED'])
-
 export function isArcAcceptedTxStatus(txStatus: string | undefined): boolean {
   return txStatus != null && arcAcceptedTxStatuses.has(txStatus)
-}
-
-export function isArcDoubleSpendTxStatus(txStatus: string | undefined): boolean {
-  return txStatus != null && arcDoubleSpendTxStatuses.has(txStatus)
-}
-
-export function isArcInvalidTxStatus(txStatus: string | undefined): boolean {
-  return txStatus != null && arcInvalidTxStatuses.has(txStatus)
 }
 
 export function isArcServiceErrorStatus(status: number | undefined, detail?: string): boolean {
@@ -109,6 +104,7 @@ class ARC {
   readonly callbackToken: string | undefined
   readonly headers: Record<string, string> | undefined
   private readonly httpClient: HttpClient
+  private readonly requireNetworkAcceptance: boolean
 
   /**
    * Constructs an instance of the ARC broadcaster.
@@ -131,6 +127,7 @@ class ARC {
     const normalized = normalizeArcProviderConfig(config, defaultDeploymentId)
     this.apiKey = normalized.apiKey
     this.httpClient = normalized.httpClient
+    this.requireNetworkAcceptance = normalized.requireNetworkAcceptance
     this.deploymentId = normalized.deploymentId
     this.callbackToken = normalized.callbackToken
     this.callbackUrl = normalized.callbackUrl
@@ -240,7 +237,8 @@ class ARC {
       errorData.detail ??= reason
       note.detail ??= reason
     }
-    result.serviceError = authRefused || isArcServiceErrorStatus(numericStatus, errorData.detail)
+    result.serviceError =
+      this.requireNetworkAcceptance || authRefused || isArcServiceErrorStatus(numericStatus, errorData.detail)
     result.notes!.push(note)
   }
 
@@ -249,6 +247,7 @@ class ARC {
     response: HttpClientResponse<ArcResponse>,
     notes: ArcPostNoteContext
   ): void {
+    if (this.requireNetworkAcceptance && applyNetworkPostResponse(result, response, notes.nn())) return
     if (response.ok) {
       this.applySuccessfulPostRawTx(result, response.data, notes)
     } else {
@@ -407,6 +406,8 @@ class ARC {
         txid,
         returnedTxid: dr.txid
       })
+    } else if (this.requireNetworkAcceptance) {
+      applyNetworkPostOutcome(tr, dr, nn())
     } else if (isArcAcceptedTxStatus(dr.txStatus)) {
       tr.data = dr.txStatus
       tr.notes!.push({
