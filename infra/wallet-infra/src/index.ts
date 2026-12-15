@@ -16,6 +16,7 @@ import {
   type WalletLoggerLevel,
   type WalletArgs
 } from '@bsv/wallet-toolbox'
+import { configuredChaintracks } from './configuredChaintracks.js'
 import { EventSource } from 'eventsource'
 import knexPkg from 'knex'
 const { knex: makeKnex } = knexPkg
@@ -382,6 +383,11 @@ function readWalletChain(): WalletChain {
 
 function configuredServiceOptions(chain: Exclude<WalletChain, 'mock'>) {
   const options = Services.createDefaultOptions(chain)
+  const headers = configuredChaintracks(
+    chain,
+    process.env.WALLET_STORAGE_CHAINTRACKS_URL
+  )
+  if (headers) options.chaintracks = headers
   if (providerConfig.taalApiKey) {
     options.arcConfig.apiKey = providerConfig.taalApiKey
     options.taalApiKey = providerConfig.taalApiKey
@@ -621,6 +627,10 @@ async function setupWalletStorageAndMonitor(): Promise<WalletRuntimeContext> {
     const storageOptions = {
       chain,
       knex,
+      recoverMissingInputProofs: readBoolean(
+        'WALLET_STORAGE_RECOVER_INPUT_PROOFS',
+        false
+      ),
       commissionSatoshis,
       commissionPubKeyHex: COMMISSION_PUBLIC_KEY || undefined,
       feeModel: JSON.parse(decodeJsonSetting('FEE_MODEL', String(FEE_MODEL))),

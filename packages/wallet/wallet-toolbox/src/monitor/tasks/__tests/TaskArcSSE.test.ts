@@ -335,12 +335,14 @@ describe('TaskArcadeSSE', () => {
     async function runWithStatus(
       txStatus: string,
       reqStatus: string,
-      extra: Partial<ArcSSEEvent> = {}
+      extra: Partial<ArcSSEEvent> = {},
+      requireNetworkAcceptance = false
     ): Promise<{ log: string; monitor: any }> {
       FakeEventSource.instances = []
       const reqApi = makeReqApi(reqStatus)
       const storage = makeStorageWithReqs([reqApi])
       const monitor = makeMonitor({ storageOverride: storage })
+      if (requireNetworkAcceptance) monitor.services.options.arcadeConfig = { requireNetworkAcceptance }
       const task = new TaskArcadeSSE(monitor)
       await task.asyncSetup()
       FakeEventSource.instances[0].emit('status', {
@@ -363,6 +365,19 @@ describe('TaskArcadeSSE', () => {
     test('SENT_TO_NETWORK advances callback req to unmined', async () => {
       const { log } = await runWithStatus('SENT_TO_NETWORK', 'callback')
       expect(log).toContain('=> unmined')
+    })
+
+    test('strict SSE keeps a forwarded payment pending until the network observes it', async () => {
+      const { log, monitor } = await runWithStatus('SENT_TO_NETWORK', 'sending', {}, true)
+      expect(log).toContain('SENT_TO_NETWORK recorded; awaiting resolution')
+      expect(monitor.storage.sp.updateProvenTxReqDynamics).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ status: 'sending' }),
+        undefined
+      )
+      expect(monitor.storage.sp.updateTransactionsStatus).not.toHaveBeenCalled()
+      const accepted = await runWithStatus('ACCEPTED_BY_NETWORK', 'sending', {}, true)
+      expect(accepted.log).toContain('=> unmined')
     })
 
     test('SEEN_MULTIPLE_NODES is accepted without an unhandled warning', async () => {
@@ -398,20 +413,21 @@ describe('TaskArcadeSSE', () => {
       expect(monitor.storage.sp.updateTransactionsStatus).not.toHaveBeenCalled()
     })
 
-    test('REJECTED with a permanent validator code fails the request and releases reusable inputs', async () => {
-      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', {
-        status: 465,
-        extraInfo: 'fee too low'
-      })
-      expect(log).toContain('=> invalid')
-      expect(monitor.storage.sp.updateTransactionsStatus).toHaveBeenCalledWith([1], 'failed', undefined)
+    test.each([
+      { status: 460, extraInfo: 'missing input source data: input 0' },
+      { status: 462, extraInfo: 'inputs too large' },
+      { status: 465, extraInfo: 'fee too low' },
+      { extraInfo: 'validator policy rejection' },
+      { status: 466, extraInfo: 'no network verdict after 5 durable retry attempts: giving up' }
+    ])('REJECTED without a network verdict keeps inputs held: %j', async fields => {
+      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', fields)
+      expect(log).toContain('awaiting resolution')
+      expect(monitor.storage.sp.updateTransactionsStatus).not.toHaveBeenCalled()
       expect(monitor.storage.sp.updateOutput).not.toHaveBeenCalled()
     })
 
-    test('REJECTED with unclassified validator detail is terminal invalid', async () => {
-      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', {
-        extraInfo: 'validator policy rejection'
-      })
+    test('REJECTED with a terminal network verdict records invalid', async () => {
+      const { log, monitor } = await runWithStatus('REJECTED', 'unmined', { status: 471 })
       expect(log).toContain('=> invalid')
       expect(monitor.storage.sp.updateTransactionsStatus).toHaveBeenCalledWith([1], 'failed', undefined)
       expect(monitor.storage.sp.updateOutput).not.toHaveBeenCalled()
@@ -460,11 +476,16 @@ describe('TaskArcadeSSE', () => {
       )
     })
 
-    test('REJECTED with a permanent validator code reports an invalid dispute', async () => {
-      const { monitor } = await runWithStatus('REJECTED', 'unmined', { status: 461, extraInfo: 'script rejected' })
+    test('REJECTED with a terminal network verdict reports an invalid dispute', async () => {
+      const { monitor } = await runWithStatus('REJECTED', 'unmined', { status: 471, extraInfo: 'script rejected' })
       expect(monitor.callOnTransactionDisputed).toHaveBeenCalledWith(
-        expect.objectContaining({ txid: DEFAULT_TXID, reason: 'invalid', statusCode: 461, competingTxs: [] })
+        expect.objectContaining({ txid: DEFAULT_TXID, reason: 'invalid', statusCode: 471, competingTxs: [] })
       )
+    })
+
+    test('REJECTED with a validator code that is no network verdict reports no dispute', async () => {
+      const { monitor } = await runWithStatus('REJECTED', 'unmined', { status: 461, extraInfo: 'script rejected' })
+      expect(monitor.callOnTransactionDisputed).not.toHaveBeenCalled()
     })
 
     test('a retryable REJECTED and an accepted status report no dispute', async () => {

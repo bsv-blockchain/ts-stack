@@ -1261,3 +1261,56 @@ There is one encoding for generation and verification. Existing tags and
 persisted HMAC-derived identifiers remain reproducible. The fixed-width
 encoding change from #1370 is backed out; no alternate mode or relaxed verifier
 is provided. BRC-2 AES-GCM encryption retains its existing 32-byte key encoding.
+
+## Recovering an interrupted payment
+
+For bound wallet actions, check `completeBoundAction.reviewVersion === 1` when
+supporting older peers. The following options wait for a durable write after the
+SDK binds the transaction and checks the fee, before any input signer runs.
+
+```ts
+const transaction = await completeBoundAction(wallet, args, {
+  inputSigners,
+  maxFee: 50,
+  abortAfterSignFailure: false,
+  async onSignable(reference, partial, networkFee) {
+    await journal.save({ reference, template: partial.toHex(), networkFee })
+  }
+})
+```
+
+The fee ceiling covers mining only. A host must separately authorize service
+charges and requested outputs. A declined review or failed journal write aborts
+the unsigned plan. With this option a failure after signing starts leaves the
+reference available for reconciliation. Existing callers retain the original
+cleanup behavior. Keep journal data in private, durable wallet storage.
+
+For HTTP, allocate a unique application order before starting a purchase. Save
+a reference before submission and retain the same order across process restarts.
+
+```ts
+const response = await client.fetch(purchaseUrl, {
+  method: 'POST',
+  expectedIdentityKey: merchant,
+  paymentJournal: { orderId, save: reference => orders.insertOrThrow(reference) }
+})
+// After interruption, with the same authenticated wallet:
+const status = await client.lookupPayment(statusUrl, await orders.load(orderId))
+```
+
+Journaled requests require mutual authentication and make one paid delivery
+attempt. The order ID is sent on the challenge and paid requests. Use an
+atomic, durable insert that rejects an occupied order before broadcast. Keep
+the first reference even on interruption. Never combine a journal with a
+payment context or a manually supplied payment or order header. The server must support a dedicated lookup route. Lookup pins the
+original service identity, refuses automatic payment and sends no payment bytes.
+An absent result, a pending result or an unreachable server leaves the outcome
+unresolved. Do not create another payment until the original is reconciled.
+
+### Local BRC-29 diagnostics
+
+When a BRC-29 operation terminates, call `module.getDiagnostic(result.termination)`
+on the same module instance. The optional result gives a finite stage and, where
+recognized, a wallet error code. The diagnostic is held separately from the wire
+message and is unavailable on a copy. A signing or internalization failure
+can occur after a wallet write. Reconcile the original payment before retrying.

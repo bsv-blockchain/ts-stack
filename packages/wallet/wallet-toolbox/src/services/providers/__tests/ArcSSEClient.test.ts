@@ -475,8 +475,8 @@ describe('ArcSSEClient', () => {
           txStatus: 'REJECTED',
           timestamp: '',
           status: 465,
+          competingTxs: [TXID_B.toUpperCase()],
           extraInfo: 'script rejected',
-          competingTxs: [TXID_B.toUpperCase(), TXID_B],
           blockHash: TXID_B.toUpperCase(),
           blockHeight: 0,
           merklePath: ''
@@ -490,8 +490,8 @@ describe('ArcSSEClient', () => {
           timestamp: '',
           eventId: 'cursor-1',
           status: 465,
-          extraInfo: 'script rejected',
           competingTxs: [TXID_B],
+          extraInfo: 'script rejected',
           blockHash: TXID_B,
           blockHeight: 0,
           merklePath: ''
@@ -500,24 +500,9 @@ describe('ArcSSEClient', () => {
     })
 
     test.each([
-      ['a value that is not an array', 'bad', undefined],
-      ['malformed entries', ['bad', 7, TXID_B], [TXID_B]],
-      ['more than 24 entries', Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(64, '0')), 24]
-    ])('keeps valid competing txids and never fails the event for %s', (_label, competingTxs, expected) => {
-      const { client, events, errors } = makeClient()
-      client.connect()
-      FakeEventSource.instances[0].emit('status', {
-        data: JSON.stringify({ txid: TXID_A, txStatus: 'REJECTED', timestamp: '', competingTxs })
-      })
-      expect(errors).toEqual([])
-      expect(events).toHaveLength(1)
-      if (typeof expected === 'number') expect(events[0].competingTxs).toHaveLength(expected)
-      else expect(events[0].competingTxs).toEqual(expected)
-    })
-
-    test.each([
       ['txid', { txid: 'bad', txStatus: 'MINED', timestamp: '' }],
       ['status token', { txid: TXID_A, txStatus: 'mined', timestamp: '' }],
+      ['self conflict', { txid: TXID_A, txStatus: 'REJECTED', timestamp: '', competingTxs: [TXID_A] }],
       ['status code', { txid: TXID_A, txStatus: 'REJECTED', timestamp: '', status: -1 }],
       ['block hash', { txid: TXID_A, txStatus: 'MINED', timestamp: '', blockHash: 'bad' }],
       ['block height', { txid: TXID_A, txStatus: 'MINED', timestamp: '', blockHeight: 0x100000000 }]

@@ -16,6 +16,7 @@ import { TaskReorg } from './tasks/TaskReorg'
 import { TaskArcadeSSE } from './tasks/TaskArcSSE'
 import { TaskMineBlock } from './tasks/TaskMineBlock'
 
+import type { ScheduledBroadcast } from './tasks/scheduledBroadcast'
 import { TaskSendWaiting } from './tasks/TaskSendWaiting'
 import { TaskCheckNoSends } from './tasks/TaskCheckNoSends'
 import { TaskNoSendExpiry } from './tasks/TaskNoSendExpiry'
@@ -53,6 +54,9 @@ export interface MonitorOptions {
   /** Maximum deactivated block headers retained for reproof. Default: 4096. */
   maxQueuedDeactivatedHeaders?: number
 
+  /** Synchronous, hold-only policy for scheduled groups. Only an explicit true allows submission. */
+  allowScheduledBroadcast?: (group: ScheduledBroadcast) => boolean
+
   /** Optional bounded operational logger. Monitor library code is silent by default. */
   logging?: (...args: unknown[]) => void
 
@@ -82,8 +86,9 @@ export interface MonitorOptions {
    * rebroadcast after proof check timeout (circuit breaker).
    *
    * Default 0 means unlimited — the tx is rebroadcast indefinitely until a proof
-   * is found. Set to a positive integer to cap rebroadcast cycles; once the limit
-   * is reached the req is marked 'invalid'.
+   * is found. A positive cap stops further automatic sends of unresolved
+   * attempts while proof lookup continues. Previously accepted requests keep
+   * their existing terminal policy at this explicit cap.
    */
   maxRebroadcastAttempts: number
 

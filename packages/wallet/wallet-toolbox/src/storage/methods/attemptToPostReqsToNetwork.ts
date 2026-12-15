@@ -1,5 +1,5 @@
 import { promiseFromSync, awaitFromSync } from '../../utility/promiseFromSync'
-import { StorageReqWrite } from '../StorageReqWrite'
+import { resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
 import { Beef, Transaction, WalletLoggerInterface } from '@bsv/sdk'
 import { repairBeefProofs } from './repairBeefProofs'
 import { StorageProvider } from '../StorageProvider'
@@ -24,7 +24,8 @@ export async function attemptToPostReqsToNetwork(
   reqs: EntityProvenTxReq[],
   trx?: sdk.TrxToken,
   logger?: WalletLoggerInterface,
-  capturedWrites?: StorageReqWrite
+  capturedWrites?: StorageReqWrite,
+  beforeScheduledPost?: (beef: Beef, txids: string[]) => () => void
 ): Promise<PostReqsToNetworkResult> {
   const writes =
     capturedWrites ??
@@ -36,11 +37,24 @@ export async function attemptToPostReqsToNetwork(
       : undefined)
   writes?.assertProvider(storage)
   writes?.assertRequests(reqs)
-  await writes?.assertCurrent()
-  // initialize results, validate reqs ready to post, txids are of the transactions in the beef that we care about.
+  const assertOwners =
+    beforeScheduledPost == null ? () => writes?.assertCurrent() : () => writes?.assertScheduledOwners()
+  await assertOwners()
+  // A direct retry must not post a subset or retire it on a local merge
+  // failure. The monitor already expands and checks its own selection.
+  if (beforeScheduledPost == null && reqs.some(req => req.batch != null)) {
+    await resolveSubmissionBatch(storage, reqs, trx)
+  }
 
   const { r, vreqs, txids } = await validateReqsAndMergeBeefs(storage, reqs, trx, writes)
   logger?.log('validated request and merged beefs')
+  // The final BEEF is rebuilt after the foreground sendWith readiness check.
+  // A local read failure here must never turn one approval into a partial post.
+  if (txids.length !== reqs.length) {
+    r.status = 'error'
+    for (const detail of vreqs) detail.status = 'serviceError'
+    return r
+  }
   if (txids.length === 0) return r
 
   const services = storage.getServices()
@@ -48,7 +62,15 @@ export async function attemptToPostReqsToNetwork(
   // Rebuilding stored input BEEF may reintroduce an orphaned ancestor even
   // after an earlier foreground check. This is also the monitor's send path.
   r.beef = await repairBeefProofs(storage, r.beef, trx)
-  await writes?.assertCurrent()
+  await assertOwners()
+  const onHandoff = beforeScheduledPost?.(r.beef, txids)
+  // An ambiguous reply must leave durable evidence of the original handoff.
+  // Unpersisted requests have no storage row to reserve or reconcile.
+  if (writes != null) {
+    await writes.beginSubmission(vreqs.map(detail => detail.req).filter(req => req.id > 0))
+    await assertOwners()
+  }
+  onHandoff?.()
   const pbrs = await services.postBeef(r.beef, txids, logger)
 
   // post beef results (pbrs) is an array by service provider
@@ -61,6 +83,13 @@ export async function attemptToPostReqsToNetwork(
   await updateReqsFromAggregateResults(txids, r, apbrs, storage, services, trx, logger, writes)
 
   return r
+}
+
+function invalidateUnsentRequest(req: EntityProvenTxReq, grouped: boolean): void {
+  // Retiring just one member would let the monitor post the rest on its next pass.
+  if (grouped || req.batch != null) return
+  // Legacy immediate sends can lack a history note even after handoff.
+  if (req.status !== 'unprocessed' && !req.submissionAttempted && !req.wasBroadcast) req.status = 'invalid'
 }
 
 async function validateReqsAndMergeBeefs(
@@ -93,9 +122,9 @@ async function validateReqsAndMergeBeefs(
             noTxIds,
             noInputBEEF
           })
-          if (!['completed', 'unmined'].includes(current.status)) current.status = 'invalid'
+          invalidateUnsentRequest(current, reqs.length > 1)
         })
-        r.details.push({ txid: req.txid, req, status: 'invalid' })
+        r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })
       } else {
         const vreq: PostReqsToNetworkDetails = { txid: req.txid, req, status: 'unknown' }
         await storage.mergeReqToBeefToShareExternally(req.api, r.beef, [], trx)
@@ -115,10 +144,10 @@ async function validateReqsAndMergeBeefs(
         })
         current.attempts++
         if (current.attempts > 6 || message.startsWith('The txid parameter must be known to storage')) {
-          if (!['completed', 'unmined'].includes(current.status)) current.status = 'invalid'
-          r.details.push({ txid: req.txid, req, status: 'invalid' })
+          invalidateUnsentRequest(current, reqs.length > 1)
         }
       })
+      r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })
     }
   }
   return { r, vreqs, txids: vreqs.map(r => r.txid) }

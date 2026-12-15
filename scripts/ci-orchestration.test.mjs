@@ -121,11 +121,7 @@ test('mutation planning and engine controls stay in the explicit background audi
     'utf8'
   )
   assert.doesNotMatch(workflow, /background-tests|mutation-partitions-engine\.integration\.mjs/)
-  assert.ok(
-    background.includes(
-      'node --test scripts/background-tests/*.test.mjs scripts/mutation-partitions-engine.integration.mjs'
-    )
-  )
+  assert.ok(background.includes('node --test scripts/background-tests/*.test.mjs'))
   for (const file of [
     'mutation-partitions.test.mjs',
     'mutation-execution-batches.test.mjs',

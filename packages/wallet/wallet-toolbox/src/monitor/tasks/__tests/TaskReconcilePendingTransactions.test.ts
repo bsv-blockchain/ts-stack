@@ -87,6 +87,24 @@ describe('TaskReconcilePendingTransactions', () => {
     jest.restoreAllMocks()
   })
 
+  test('polls an attempted held retry but never a first-send queue entry', async () => {
+    const fresh = makeReq('unsent')
+    const retry = {
+      ...makeReq('unsent'),
+      txid: '33'.repeat(32),
+      provenTxReqId: 2,
+      history: JSON.stringify({ notes: [{ what: 'submissionStarted' }] })
+    }
+    const harness = makeMonitor([fresh, retry], { name: 'offline', status: 'success', results: [] })
+    const task = new TaskReconcilePendingTransactions(harness.monitor as any)
+    await task.runTask()
+    expect(harness.findProvenTxReqs).toHaveBeenCalledWith(
+      expect.objectContaining({ status: expect.arrayContaining(['unsent']) })
+    )
+    expect(harness.monitor.services.getStatusForTxids).toHaveBeenCalledWith([retry.txid])
+    expect(harness.sp.updateProvenTxReqDynamics).not.toHaveBeenCalled()
+  })
+
   test('proactively fails an aged orphan-mempool loser and quarantines its local inputs', async () => {
     const req = makeReq()
     const harness = makeMonitor([req], {
