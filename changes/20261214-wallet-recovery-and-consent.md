@@ -18,6 +18,6 @@ Existing wire calls remain supported. Hosts and applications can see these stric
 - `signAction` through the permissions manager signs only caller inputs that declared an `unlockingScriptLength` in `createAction`. The supplied unlocking script cannot exceed that length.
 - A device with a saved UMP checkpoint accepts only a verified successor of that revision. Supply `readPredecessor` when the overlay omits the parent transactions of a mined renewal.
 - Recoverable PeerPay needs a wallet that returns the complete source chain up to each proof for a deferred action. A partial preview is refused before signing.
-- A new action cannot name a `sendWith` transaction that already waits in another queued broadcast group. The wallet refuses the action before it stores the signed transaction, and the caller can abort the action.
+- A new action cannot name a `sendWith` transaction that already waits in another queued broadcast group. The wallet refuses the action before it stores the signed transaction. The action stays an unsigned draft: abort it by its reference, or the monitor fails it as an abandoned action.
 
 Use a compatible SDK for reviewed actions. Configure durable journals and a read-only authenticated order lookup before enabling HTTP recovery. Enable peer receipts only with participating wallets. Reconcile uncertain submissions before authorizing another action. No schema migration is required.
