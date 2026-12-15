@@ -23,7 +23,7 @@ import { verifyId, verifyOne } from '../../utility/utilityHelpers'
 import { TableOutputX } from '../schema/tables/TableOutput'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { makeBrc114ActionTimeLabel, parseBrc114ActionTimeLabels } from '../../utility/brc114ActionTimeLabels'
-import { applyBrc153ReferenceLabel } from '../../utility/brc153ReferenceLabels'
+import { applyBrc153ReferenceLabel, partitionBrc153ReferenceLabels } from '../../utility/brc153ReferenceLabels'
 import { isOwnedNativeSqlite } from '../schema/ownedNativeSqliteRuntimeNode'
 
 async function enrichActionLabels(
@@ -102,6 +102,11 @@ async function enrichActionInputs(
   }
 }
 
+function storedLabelsCannotMatch(requireAll: boolean, storedLabelCount: number, requestedLabelCount: number): boolean {
+  if (requireAll && storedLabelCount < requestedLabelCount) return true
+  return !requireAll && storedLabelCount === 0 && requestedLabelCount > 0
+}
+
 export async function listActions(
   storage: StorageKnex,
   auth: AuthId,
@@ -128,7 +133,12 @@ export async function listActions(
   const createdAtFrom = actionTimeFrom === undefined ? undefined : new Date(actionTimeFrom)
   const createdAtTo = actionTimeTo === undefined ? undefined : new Date(actionTimeTo)
 
-  const { specOp, specOpLabels, labels } = partitionActionLabels(ordinaryLabelsPreSpecOp)
+  const { specOp, specOpLabels, labels: specOpRemainingLabels } = partitionActionLabels(ordinaryLabelsPreSpecOp)
+  const referenceFilter = partitionBrc153ReferenceLabels(specOpRemainingLabels)
+  // Two different reference labels cannot name one transaction.
+  if (referenceFilter.conflict) return r
+  const labels = referenceFilter.labels
+  const actionReference = referenceFilter.reference
 
   let labelIds: number[] = []
   if (labels.length > 0) {
@@ -145,17 +155,8 @@ export async function listActions(
   }
 
   const isQueryModeAll = vargs.labelQueryMode === 'all'
-  if (isQueryModeAll && labelIds.length < labels.length)
-  // all the required labels don't exist, impossible to satisfy.
-  {
-    return r
-  }
-
-  if (!isQueryModeAll && labelIds.length === 0 && labels.length > 0)
-  // any and only non-existing labels, impossible to satisfy.
-  {
-    return r
-  }
+  // Missing required labels cannot match, whether every label or any label is required.
+  if (storedLabelsCannotMatch(isQueryModeAll, labelIds.length, labels.length)) return r
 
   const columns: string[] = [
     'created_at',
@@ -196,6 +197,7 @@ export async function listActions(
                     ) AS lc
             FROM transactions AS t
             WHERE ?? = ?
+            ${actionReference == null ? '' : 'AND ?? = ?'}
             AND t.status in (${stati.map(() => '?').join(',')})
             `,
       [
@@ -206,6 +208,7 @@ export async function listActions(
         ...labelIds,
         't.userId',
         userId,
+        ...(actionReference == null ? [] : ['t.reference', actionReference]),
         ...stati
       ]
     )
@@ -223,6 +226,7 @@ export async function listActions(
 
   const makeWithoutLabelsQueries = () => {
     const q = k('transactions').where('userId', userId).whereIn('status', stati)
+    if (actionReference != null) q.where('reference', actionReference)
     applyTimestampFilters(q)
     const qcount = q.clone().count('transactionId as total')
     // Native main rows contain internal packed markers. This metadata listing

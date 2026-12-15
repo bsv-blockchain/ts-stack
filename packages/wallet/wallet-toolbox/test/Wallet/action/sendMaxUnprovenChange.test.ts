@@ -176,6 +176,36 @@ describe('sendMax funded from unproven change', () => {
       await destroy()
     }
   })
+
+  test('aborting a staged payment drains its speculative funding read before releasing storage', async () => {
+    const { wallet, destroy } = await createWallet(100, 'auto')
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    try {
+      await fundWallet(wallet, [200000], true)
+      const extend = wallet.storage.extendActionBatch.bind(wallet.storage)
+      const read = jest.spyOn(wallet.storage, 'extendActionBatch').mockImplementationOnce(async args => {
+        await gate
+        return await extend(args)
+      })
+      const abort = jest.spyOn(wallet.storage, 'abortActionBatch')
+      await sendMax(wallet, 100)
+      expect(read).toHaveBeenCalledTimes(1)
+      const retiring = wallet.actionBatch.abort()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const premature = abort.mock.calls.length
+      resume()
+      await expect(retiring).resolves.toBe(true)
+      expect(premature).toBe(0)
+      expect(abort).toHaveBeenCalledTimes(1)
+    } finally {
+      resume()
+      await destroy()
+    }
+  })
+
   // In auto mode a noSend sendMax is planned from the action batch's reservation, which already
   // includes unproven change, so that case is a control.
 

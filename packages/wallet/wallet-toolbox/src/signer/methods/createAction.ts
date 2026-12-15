@@ -241,12 +241,18 @@ function makeSignableTransactionResult(
   if (prior.dcr.inputBeef == null) throw new WERR_INTERNAL('prior.dcr.inputBeef must be valid')
 
   const txid = prior.tx.id('hex')
+  // A wallet-funded deferred payment may need to fit a recipient's transport
+  // before signing. Quote the same proof chain signAction already has in
+  // storage. Keep the compact signing view for explicit inputs, batches and
+  // callers that have declared their own ancestors.
+  const quoteProofs =
+    !args.isNoSend && !args.isSendWith && args.inputs.length === 0 && args.options.knownTxids.length === 0
 
   const r: CreateActionResult = {
     noSendChange: args.isNoSend ? prior.dcr.noSendChangeOutputVouts?.map(vout => `${txid}.${vout}`) : undefined,
     signableTransaction: {
       reference: prior.dcr.reference,
-      tx: makeSignableTransactionBeef(prior.tx)
+      tx: makeSignableTransactionBeef(prior.tx, quoteProofs ? prior.dcr.inputBeef : undefined)
     }
   }
   setExactActionSpend(r, prior.amount)
@@ -267,15 +273,15 @@ function makeSignableTransactionResult(
   return r
 }
 
-function makeSignableTransactionBeef(tx: Transaction): number[] {
-  // This is a special case beef for transaction signing.
-  // We only need the transaction being signed, and for each input, the raw source transaction.
-  const beef = new Beef()
+function makeSignableTransactionBeef(tx: Transaction, inputBeef?: number[] | Uint8Array): number[] {
+  const beef = inputBeef == null ? new Beef() : Beef.fromBinaryStrict(inputBeef)
   for (const input of tx.inputs) {
     if (input.sourceTransaction == null) {
       throw new WERR_INTERNAL('Every signableTransaction input must have a sourceTransaction')
     }
-    beef.mergeRawTx(input.sourceTransaction.toUint8Array())
+    if (inputBeef == null || beef.findTxid(input.sourceTransaction.id('hex'))?.isTxidOnly !== false) {
+      beef.mergeRawTx(input.sourceTransaction.toUint8Array())
+    }
   }
   beef.mergeRawTx(tx.toUint8Array())
   // BRC-100 historically returns number[] here. Keep that observable shape;

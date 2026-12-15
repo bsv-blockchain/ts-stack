@@ -185,7 +185,41 @@ describe('color module registered on a WalletPermissionsManager', () => {
     await expect(
       manager.listOutputs({ basket: `p color balance ${assetTag(assetId)}` }, APP)
     ).resolves.toEqual({ totalOutputs: 180, outputs: [] })
-    expect((await manager.getVersion({}, APP)).version).toContain('brc207-color=4')
+    // BRC-263 flags 0 (this module, BRC-207 revision 4) and 3 (the built-in BRC-177 module).
+    expect((await manager.getVersion({}, APP)).version).toBe('fake-1.0.0~J')
+  })
+
+  it('advertises flag 0 only while the host leaves capabilities in place', async () => {
+    const wallet = new FakeWallet()
+    const color = createModule(wallet, new FakeProvider(), async () => true)
+    // A host guard in the shape BSV Desktop uses for remote storage: it empties the deprecated
+    // capabilities while it refuses requests, and every other property reaches the module.
+    let local = true
+    const guarded = new Proxy(color, {
+      get(target, prop) {
+        if (prop === 'capabilities') return local ? target.capabilities : {}
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    })
+    const manager = new WalletPermissionsManager(wallet.asWallet(), ADMIN, {
+      permissionModules: { color: guarded }
+    })
+    expect((await manager.getVersion({}, APP)).version).toBe('fake-1.0.0~J')
+    local = false
+    expect((await manager.getVersion({}, APP)).version).toBe('fake-1.0.0~I')
+
+    // A module from before BRC-263 flags (0.2.x) sets only capabilities and keeps discovery.
+    const legacy = new WalletPermissionsManager(wallet.asWallet(), ADMIN, {
+      permissionModules: {
+        color: {
+          capabilities: { 'brc207-color': '4' },
+          onRequest: async req => ({ args: req.args }),
+          onResponse: async res => res
+        }
+      }
+    })
+    expect((await legacy.getVersion({}, APP)).version).toBe('fake-1.0.0~J')
   })
 
   it('aborts a declined send, so the inputs it reserved are spendable again', async () => {

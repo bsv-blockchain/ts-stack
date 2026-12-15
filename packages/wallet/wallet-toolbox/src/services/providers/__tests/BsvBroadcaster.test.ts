@@ -239,6 +239,36 @@ describe('BsvBroadcaster', () => {
       expect(result.results).toEqual([{ txid, status: 'unknown', depth: undefined }])
     })
 
+    test('keeps an intake refusal and a stale retry code pending while reporting a bound competing transaction', async () => {
+      const txids = ['11', '22', '33'].map(part => part.repeat(32))
+      const competingTxs = ['44'.repeat(32)]
+      const events = [
+        {
+          status: 460,
+          extraInfo: 'transaction could not be transformed to extended format: missing input source data: input 0'
+        },
+        { status: 466, extraInfo: 'no network verdict after 8 durable retry attempts: giving up' },
+        { competingTxs }
+      ]
+      const httpClient = mockHttpClientSequence(
+        events.map((data, index) => ({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          data: { txid: txids[index], txStatus: 'REJECTED', ...data }
+        })),
+        []
+      )
+      const result = await new BsvBroadcaster('https://arcade.example', { httpClient }).getStatusForTxids(txids)
+      expect(result.status).toBe('success')
+      for (const item of result.results.slice(0, 2)) {
+        expect(item.status).toBe('unknown')
+        expect(item.terminal).toBeUndefined()
+        expect(item.inputConflict).toBeUndefined()
+      }
+      expect(result.results[2]).toMatchObject({ status: 'unknown', terminal: true, inputConflict: true, competingTxs })
+    })
+
     test('does not invoke accessor-backed Arcade response fields', async () => {
       const txid = '66'.repeat(32)
       let invoked = false
@@ -260,6 +290,72 @@ describe('BsvBroadcaster', () => {
   })
 
   describe('response classification', () => {
+    describe.each([
+      ['ARC', (config: ArcConfig) => new ARC('https://arc.example', config)],
+      ['BsvBroadcaster', (config: ArcConfig) => new BsvBroadcaster('https://arcade.example', config)]
+    ] as const)('%s network acceptance', (_name, create) => {
+      const txid = '11'.repeat(32)
+      function post(data: Record<string, unknown>, status = 202) {
+        const httpClient = mockHttpClient(
+          { ok: status < 300, status, statusText: 'Status', data: { txid, ...data } },
+          []
+        )
+        const config = { httpClient, requireNetworkAcceptance: true }
+        const provider = create(config)
+        config.requireNetworkAcceptance = false
+        return provider.postRawTx(RAW_TX, [txid])
+      }
+      test('rejects non-boolean configuration', () => {
+        expect(() => create({ requireNetworkAcceptance: 'true' as never })).toThrow(/boolean/)
+      })
+      test.each([
+        'RECEIVED',
+        'PENDING_RETRY',
+        'SENT_TO_NETWORK',
+        'ANNOUNCED_TO_NETWORK',
+        'STORED',
+        'QUEUED',
+        'REJECTED'
+      ])('defers %s', async txStatus => {
+        await expect(post({ txStatus })).resolves.toMatchObject({ status: 'error', serviceError: true })
+      })
+      test.each(['ACCEPTED_BY_NETWORK', 'SEEN_ON_NETWORK', 'SEEN_MULTIPLE_NODES', 'MINED', 'IMMUTABLE'])(
+        'accepts %s',
+        async txStatus => {
+          await expect(post({ txStatus })).resolves.toMatchObject({ status: 'success', txid })
+        }
+      )
+      test('defers stale, intake-only, malformed and unrelated verdicts', async () => {
+        for (const data of [
+          { txStatus: 'REJECTED', status: 466, extraInfo: 'no network verdict after 5 attempts' },
+          { txStatus: 'REJECTED', status: 460, extraInfo: 'missing input source data' },
+          { txStatus: 'REJECTED', status: 462, extraInfo: 'inputs too large' },
+          { txStatus: 'REJECTED', competingTxs: [txid] },
+          { txStatus: 'REJECTED', status: 466, txid: '44'.repeat(32) }
+        ]) {
+          const r = await post(data, 400)
+          expect(r).toMatchObject({ status: 'error', serviceError: true })
+          expect(r.doubleSpend).toBeFalsy()
+        }
+      })
+      test.each([202, 400])('preserves a bound conflict at HTTP %i', async status => {
+        const competingTxs = ['22'.repeat(32)]
+        await expect(post({ txStatus: 'REJECTED', competingTxs }, status)).resolves.toMatchObject({
+          status: 'error',
+          doubleSpend: true,
+          competingTxs
+        })
+        await expect(post({ txStatus: 'REJECTED', status: 466 }, status)).resolves.toMatchObject({
+          status: 'error',
+          doubleSpend: true
+        })
+        await expect(post({ txStatus: 'REJECTED', status: 471 }, status)).resolves.toMatchObject({
+          status: 'error',
+          serviceError: false
+        })
+      })
+    })
+
     test('202 RECEIVED is a success (not a double spend), with clean data text', async () => {
       const captured: CapturedRequest[] = []
       // Echo back the caller-supplied txid so the "txid altered" annotation is not triggered,
@@ -587,6 +683,28 @@ describe('BsvBroadcaster', () => {
       beef.mergeTransaction(primaryTx)
       return { beef, primaryTxid: primaryTx.id('hex'), extraTxid: extraTx.id('hex') }
     }
+
+    test.each(['RECEIVED', 'PENDING_RETRY', 'SEEN_MULTIPLE_NODES', 'REJECTED'])(
+      'strict ARC scores additional BEEF txid %s independently',
+      async txStatus => {
+        const { beef, primaryTxid, extraTxid } = twoTransactionBeef()
+        const httpClient = mockHttpClientSequence(
+          [
+            { ok: true, status: 200, statusText: 'OK', data: { txid: primaryTxid, txStatus: 'SEEN_ON_NETWORK' } },
+            { ok: true, status: 200, statusText: 'OK', data: { txid: extraTxid, txStatus } }
+          ],
+          []
+        )
+        const arc = new ARC('https://arc.example', { httpClient, requireNetworkAcceptance: true })
+        const result = await arc.postBeef(beef, [extraTxid, primaryTxid])
+        expect(result.txidResults.find(r => r.txid === primaryTxid)?.status).toBe('success')
+        const accepted = txStatus === 'SEEN_MULTIPLE_NODES'
+        expect(result.status).toBe(accepted ? 'success' : 'error')
+        expect(result.txidResults.find(r => r.txid === extraTxid)).toMatchObject(
+          accepted ? { status: 'success' } : { status: 'error', serviceError: true }
+        )
+      }
+    )
 
     test('standard ARC postBeef with a refused key marks every txid a service error instead of throwing', async () => {
       const { beef, primaryTxid, extraTxid } = twoTransactionBeef()

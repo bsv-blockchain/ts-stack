@@ -22,6 +22,7 @@
  * @license Open BSV License
  */
 
+import { MAX_MESSAGE_BODY_BYTES } from './messageBodySize.js'
 import { AuthFetch } from '@bsv/sdk/auth/clients/AuthFetch'
 import { PublicKey, Random } from '@bsv/sdk/primitives'
 import { toArray, toBase64, toHex, toUTF8, toUTF8Strict } from '@bsv/sdk/primitives/utils'
@@ -85,7 +86,6 @@ const MAX_ADVERTISEMENT_OUTPUTS = 256
 const MAX_ADVERTISEMENT_BEEF_BYTES = 32 * 1024 * 1024
 const MAX_MESSAGE_BOX_BYTES = 128
 const MAX_MESSAGE_ID_BYTES = 256
-const MAX_MESSAGE_BODY_BYTES = 4 * 1024 * 1024
 const MAX_MESSAGE_CIPHERTEXT_BYTES = MAX_MESSAGE_BODY_BYTES + 256
 const MAX_MESSAGE_RECIPIENTS = 100
 const MAX_ACKNOWLEDGMENT_IDS = 1_000

@@ -275,7 +275,6 @@ export class TaskBsvBroadcasterSSE extends WalletMonitorTask {
     writes?: StorageReqWrite
   ): Promise<string> {
     switch (event.txStatus) {
-      case 'SENT_TO_NETWORK':
       case 'ACCEPTED_BY_NETWORK':
       case 'SEEN_ON_NETWORK':
       case 'SEEN_MULTIPLE_NODES':
@@ -292,6 +291,13 @@ export class TaskBsvBroadcasterSSE extends WalletMonitorTask {
       case 'PENDING_RETRY':
       case 'STUMP_PROCESSING':
       case 'UNKNOWN':
+      case 'SENT_TO_NETWORK':
+        // Forwarding alone does not establish acceptance under strict BSV Broadcaster policy.
+        if (
+          event.txStatus === 'SENT_TO_NETWORK' &&
+          (this.monitor.services as Services).options?.arcadeConfig?.requireNetworkAcceptance !== true
+        )
+          return await this.applyAcceptedStatus(req, note, writes)
         await this.record(req, writes, current => {
           current.addHistoryNote(note)
         })

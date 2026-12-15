@@ -98,7 +98,7 @@ function syncVersions() {
 }
 
 // Run the function if this script is executed directly
-if (require.main === module) {
+if (require.main?.filename === __filename) {
   syncVersions();
 }
 

@@ -467,7 +467,8 @@ describe('WalletPermissionsManager hostile boundary coverage', () => {
         description: 'Revoke 1 permissions',
         inputs: [expect.objectContaining({ outpoint: `${first.txid}.0` })]
       }),
-      [first]
+      [first],
+      undefined
     )
   })
 
@@ -732,7 +733,7 @@ describe('WalletPermissionsManager hostile boundary coverage', () => {
     ).toThrow('Signed input index is invalid')
   })
 
-  test('aborts and clears pending action state after signing fails or the caller aborts', async () => {
+  test('retains ambiguous signing references and clears unsigned actions after cancellation', async () => {
     const signFailure = new Error('storage refused to sign')
     const signAction = jest.fn().mockRejectedValue(signFailure)
     const abortAction = jest.fn().mockResolvedValue({ aborted: true })
@@ -741,10 +742,11 @@ describe('WalletPermissionsManager hostile boundary coverage', () => {
     manager.pendingActionTemplates.set('failed-sign', new Transaction())
 
     await expect(manager.signAction({ reference: 'failed-sign', spends: {} }, 'example.com')).rejects.toBe(signFailure)
-    expect(abortAction).toHaveBeenCalledWith({ reference: 'failed-sign' })
-    expect(manager.pendingActionOriginators.has('failed-sign')).toBe(false)
+    expect(abortAction).not.toHaveBeenCalled()
+    expect(manager.listUnresolvedSubmissions()).toEqual(['failed-sign'])
+    expect(manager.pendingActionOriginators.has('failed-sign')).toBe(true)
     expect(manager.pendingActionTemplates.has('failed-sign')).toBe(false)
-    expect(manager.blockedActionReferences.has('failed-sign')).toBe(false)
+    expect(manager.blockedActionReferences.has('failed-sign')).toBe(true)
 
     manager.pendingActionOriginators.set('caller-abort', 'example.com')
     manager.pendingActionTemplates.set('caller-abort', new Transaction())

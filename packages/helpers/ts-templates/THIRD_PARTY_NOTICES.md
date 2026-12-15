@@ -48,6 +48,17 @@ blocked while any item marked `required` remains unresolved.
 
 Copyright (c) 2023 BSV Blockchain Association (Bitcoin Association)
 
+## Runar PostQuantumWallet contract artifact (dbcc4269f8e0895c4738cf86948b05b7d62a2010)
+
+- License: `MIT`
+- Use in this stack: compiled locking script artifact, base64-encoded
+- Upstream: https://github.com/icellan/runar/blob/dbcc4269f8e0895c4738cf86948b05b7d62a2010/examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
 ## Runar R1K1Wallet contract artifact (c4ed1ab6c593e0d0a5f57c0db1267c16e362d9cf)
 
 - License: `MIT`
@@ -56,5 +67,27 @@ Copyright (c) 2023 BSV Blockchain Association (Bitcoin Association)
 - License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
 - Incorporated paths:
   - `packages/helpers/ts-templates/src/R1K1Wallet.artifact.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
+## Runar SLH-DSA reference implementation (f906b348a244c953f98212ce98e3515813afa278)
+
+- License: `MIT`
+- Use in this stack: TypeScript source port with @bsv/sdk hashes, SLH-DSA-SHA2-128s only
+- Upstream: https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/packages/runar-testing/src/crypto/slh-dsa.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/SlhDsa.ts`
+
+Copyright (c) 2025 Rúnar Contributors
+
+## Runar SPHINCSWallet contract artifact (f906b348a244c953f98212ce98e3515813afa278)
+
+- License: `MIT`
+- Use in this stack: compiled locking script artifact, base64-encoded
+- Upstream: https://github.com/icellan/runar/blob/f906b348a244c953f98212ce98e3515813afa278/examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/SPHINCSWallet.artifact.ts`
 
 Copyright (c) 2025 Rúnar Contributors

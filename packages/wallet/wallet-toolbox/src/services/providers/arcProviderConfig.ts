@@ -2,6 +2,8 @@ import { defaultHttpClient, type HttpClient } from '@bsv/sdk'
 
 /** Configuration options shared by ARC-compatible broadcasters. */
 export interface ArcConfig {
+  /** Only report success after the provider observes network acceptance. Defaults to false. */
+  requireNetworkAcceptance?: boolean
   /** Authentication token for the ARC API. */
   apiKey?: string
   /** The explicitly trusted HTTP adapter used to make provider requests. */
@@ -17,6 +19,7 @@ export interface ArcConfig {
 }
 
 export interface NormalizedArcProviderConfig {
+  requireNetworkAcceptance: boolean
   apiKey?: string
   httpClient: HttpClient
   deploymentId: string
@@ -101,6 +104,7 @@ export function normalizeArcProviderConfig(
 ): NormalizedArcProviderConfig {
   if (typeof config === 'string') {
     return Object.freeze({
+      requireNetworkAcceptance: false,
       apiKey: optionalHeaderText(config, 'ARC API key', 16 * 1024),
       httpClient: defaultHttpClient(),
       deploymentId: defaultDeploymentId()
@@ -109,7 +113,11 @@ export function normalizeArcProviderConfig(
 
   const properties = plainOwnDataProperties(config ?? {}, 'ARC config', MAX_CONFIGURATION_PROPERTIES)
   const read = (name: string): unknown => properties[name]?.value
+  const requireNetworkAcceptance = read('requireNetworkAcceptance')
+  if (requireNetworkAcceptance !== undefined && typeof requireNetworkAcceptance !== 'boolean')
+    throw new TypeError('ARC requireNetworkAcceptance must be a boolean.')
   return Object.freeze({
+    requireNetworkAcceptance: requireNetworkAcceptance === true,
     apiKey: optionalHeaderText(read('apiKey'), 'ARC API key', 16 * 1024),
     httpClient: validateHttpClient(read('httpClient')),
     deploymentId: optionalHeaderText(read('deploymentId'), 'ARC deployment ID', 256) ?? defaultDeploymentId(),

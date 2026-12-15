@@ -27,10 +27,8 @@ import {
 } from '../validatePostBeefResult'
 import { validateStatusForTxidsResult } from '../validateStatusForTxidsResult'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
-// Shared wire-contract types only (no behavior coupling): BSV Broadcaster is ARC-compatible on the
-// configuration and `getTxData` response shape, so it reuses those interfaces.
 import { ArcConfig, ArcMinerGetTxData, isArcDoubleSpendTxStatus, isArcServiceErrorStatus } from './ARC'
-import { classifyArcadeRejection } from './arcadeStatus'
+import { applyNetworkPostResponse, classifyArcadeRejection, isNetworkAcceptance } from './arcadeStatus'
 import { normalizeArcProviderConfig } from './arcProviderConfig'
 import { validateArcTxData } from './arcTxDataValidation'
 
@@ -118,8 +116,8 @@ function dependencyWaves(prepared: PreparedEf[]): number[][] {
  * the `getTxData` response shape — but differs where it must:
  *
  *  - Endpoints are served at the root: `/tx` and `/tx/{txid}` (no `/v1` prefix).
- *  - A submit returns HTTP 202; HTTP 400 is a terminal validation failure (REJECTED) and is
- *    surfaced as an invalid-transaction status error rather than a transient service error.
+ *  - By default HTTP 202 reports submission and HTTP 400 reports validation failure.
+ *    Set requireNetworkAcceptance to defer reports without a bound network verdict.
  *  - Submission encoding is Extended Format (EF), not BEEF: BSV Broadcaster's `/tx` parser rejects BEEF
  *    ("failed to parse transaction") and runs fee/script validation that needs per-input source
  *    data, which EF carries inline.
@@ -133,6 +131,7 @@ export class BsvBroadcaster {
   readonly callbackToken: string | undefined
   readonly headers: Record<string, string> | undefined
   private readonly httpClient: HttpClient
+  private readonly requireNetworkAcceptance: boolean
 
   /**
    * @param URL - The BSV Broadcaster endpoint base URL.
@@ -146,6 +145,7 @@ export class BsvBroadcaster {
     const normalized = normalizeArcProviderConfig(config, defaultDeploymentId)
     this.apiKey = normalized.apiKey
     this.httpClient = normalized.httpClient
+    this.requireNetworkAcceptance = normalized.requireNetworkAcceptance
     this.deploymentId = normalized.deploymentId
     this.callbackToken = normalized.callbackToken
     this.callbackUrl = normalized.callbackUrl
@@ -256,7 +256,7 @@ export class BsvBroadcaster {
       errorData.detail ??= reason
       note.detail ??= reason
     }
-    result.serviceError = isBsvBroadcasterServiceErrorStatus(numericStatus, errorData.detail)
+    result.serviceError = this.requireNetworkAcceptance || isBsvBroadcasterServiceErrorStatus(numericStatus, errorData.detail)
     result.notes!.push(note)
   }
 
@@ -265,6 +265,7 @@ export class BsvBroadcaster {
     response: HttpClientResponse<BsvBroadcasterResponse>,
     notes: BsvBroadcasterPostNoteContext
   ): void {
+    if (this.requireNetworkAcceptance && applyNetworkPostResponse(result, response, notes.nn())) return
     if (response.ok) {
       this.applySuccessfulPostRawTx(result, response.data, notes)
     } else {
@@ -473,7 +474,7 @@ export class BsvBroadcaster {
           if (status === 'MINED' || status === 'IMMUTABLE') {
             return { txid, status: 'mined' as const, depth: 1 }
           }
-          if (status === 'ACCEPTED_BY_NETWORK' || status === 'SEEN_ON_NETWORK' || status === 'SEEN_MULTIPLE_NODES') {
+          if (isNetworkAcceptance(status)) {
             return { txid, status: 'known' as const, depth: 0 }
           }
           const classification = classifyArcadeRejection(data)

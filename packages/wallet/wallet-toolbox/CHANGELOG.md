@@ -304,6 +304,20 @@ This document captures the history of significant changes to the wallet-toolbox 
 The git commit history contains the details but is unable to draw
 attention to changes that materially alter behavior or extend functionality.
 
+## wallet-toolbox 2.19.0
+
+- Wallets can gate revealCounterpartyKeyLinkage and revealSpecificKeyLinkage independently. The new optional seekPermissionsForCounterpartyKeyLinkageRevelation and seekPermissionsForSpecificKeyLinkageRevelation flags each follow seekPermissionsForKeyLinkageRevelation when unset, which remains the legacy combined default (true). Counterparty linkage reveals the root ECDH shared secret for a counterparty; specific linkage reveals one per-invoice HMAC. Permission prompts for the two calls use counterpartyLinkageRevelation and specificLinkageRevelation; ensureProtocolPermission still accepts the legacy linkageRevelation usage. Client and mobile builds move in lockstep.
+
+  Migration: No BRC-100 wire or stored-permission migration is required. Existing configs keep today's behavior.
+
+- Spending authorization no longer counts the action being checked twice. A spend that is still within the monthly limit is allowed, including one larger than half of the remaining authorization. Other actions, including other unsigned actions, still count toward the limit.
+
+  Migration: No consumer migration is required. `ensureSpendingAuthorization` and `querySpentSince` accept an optional action reference to omit one stored action from the monthly sum. Existing calls keep working. A spending request includes `actionReference` when a stored action is being authorized; pass that reference to `querySpentSince` to omit it. A query that does not pass the reference counts every labeled action.
+
+- UTXO review no longer fails as inconclusive when keyless WhatsOnChain rate-limits it. Keyless UTXO-status, header and chain-info lookups now share the public-rate scheduler that ChainTracks uses (other WhatsOnChain calls are not paced by it), WhatsOnChain 429 responses are detected by status code and retried with Retry-After or jittered exponential backoff, and a review retries timed-out or failed lookups once in a second pass before reporting them unknown. A lookup that passes its review deadline is cancelled and sends no further requests. Lookups with a WhatsOnChain API key are not paced. Rate limiting never counts as evidence that an output is spent.
+
+  Migration: No consumer migration is required.
+
 ## wallet-toolbox 2.18.2
 
 - Knex storage now advances `updated_at` when it reserves change inputs, so wallet sync sends the reservation and a backup no longer keeps that coin spendable.

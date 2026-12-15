@@ -482,6 +482,34 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
     this.api.wasBroadcast = v
   }
 
+  /** A submission could have reached a provider even without an acceptance
+   * receipt. This deliberately does not qualify as proof of broadcast. */
+  get submissionAttempted(): boolean {
+    return (
+      this.status === 'sending' ||
+      this.history.notes?.some(
+        note =>
+          note.what === 'submissionStarted' ||
+          (note.what === 'status' && (note.status_now === 'sending' || note.status_was === 'sending'))
+      ) === true
+    )
+  }
+
+  /** A retry may be held indefinitely while its original is still mineable. */
+  get awaitingRebroadcast(): boolean {
+    return this.status === 'unsent' && (this.submissionAttempted || this.wasBroadcast || this.rebroadcastAttempts > 0)
+  }
+
+  /** A configured retry ceiling stops transport while proof monitoring continues. */
+  holdUnconfirmedSubmission(maxRebroadcastAttempts: number): boolean {
+    return (
+      !this.wasBroadcast &&
+      this.submissionAttempted &&
+      maxRebroadcastAttempts > 0 &&
+      this.rebroadcastAttempts >= maxRebroadcastAttempts
+    )
+  }
+
   get rebroadcastAttempts(): number {
     return this.api.rebroadcastAttempts ?? 0
   }
@@ -490,10 +518,15 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
     this.api.rebroadcastAttempts = v
   }
 
-  applyProofTimeout(maxRebroadcastAttempts = 0): { action: 'invalid' | 'rebroadcast'; rebroadcastAttempts: number } {
+  applyProofTimeout(maxRebroadcastAttempts = 0): {
+    action: 'invalid' | 'rebroadcast' | 'hold'
+    rebroadcastAttempts: number
+  } {
+    if (this.awaitingRebroadcast || this.holdUnconfirmedSubmission(maxRebroadcastAttempts))
+      return { action: 'hold', rebroadcastAttempts: this.rebroadcastAttempts }
     this.notified = false
 
-    if (!this.wasBroadcast) {
+    if (!this.wasBroadcast && !this.submissionAttempted) {
       this.status = 'invalid'
       return { action: 'invalid', rebroadcastAttempts: this.rebroadcastAttempts }
     }
