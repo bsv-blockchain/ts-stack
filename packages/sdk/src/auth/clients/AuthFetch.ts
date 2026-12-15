@@ -1080,14 +1080,7 @@ export class AuthFetch {
     try {
       if (nextConfig.paymentJournal) this.#journalDeliveries.add(nextConfig)
       const response = await this.fetch(url, nextConfig)
-      if (
-        response.status === 503 &&
-        nextConfig.retryPaidServiceUnavailable === true &&
-        nextConfig.expectedIdentityKey === paymentContext.serverIdentityKey &&
-        paymentContext.state === 'submitted' &&
-        paymentContext.attempts === 1 &&
-        paymentContext.maxAttempts > 1
-      ) {
+      if (canRetryPaidServiceUnavailable(response, nextConfig, paymentContext)) {
         // Re-enter with the original quote and submitted context. Never
         // request another authorization or broadcast a second transaction.
         await this.wait(1000)
@@ -1785,6 +1778,21 @@ export class AuthFetch {
     // 9. Fallback
     throw new Error('Unsupported body type in this SimplifiedFetch implementation.')
   }
+}
+
+function canRetryPaidServiceUnavailable(
+  response: Response,
+  config: SimplifiedFetchRequestOptions,
+  payment: PaymentRetryContext
+): boolean {
+  return (
+    response.status === 503 &&
+    config.retryPaidServiceUnavailable === true &&
+    config.expectedIdentityKey === payment.serverIdentityKey &&
+    payment.state === 'submitted' &&
+    payment.attempts === 1 &&
+    payment.maxAttempts > 1
+  )
 }
 
 function assertPaymentActive(signal?: AbortSignal): void {
