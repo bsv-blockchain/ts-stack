@@ -332,6 +332,57 @@ test('overlapping delayed or immediate submissions cannot split a queued group',
   }
 })
 
+test('a new action that names a member of a queued group is refused before it is signed into storage', async () => {
+  const ctx = await _tu.createLegacyWalletSQLiteCopy('new-action-queued-group', 'legacy')
+  try {
+    await _tu.installOfflineLegacyChainTracker(ctx)
+    const { activeStorage: storage, userId } = ctx
+    const auth = { userId, identityKey: ctx.identityKey, isActive: true }
+    const post = jest.spyOn(ctx.services, 'postBeef').mockResolvedValue([])
+    const create = async (satoshis: number, options: object) =>
+      await ctx.wallet.createAction({
+        description: 'queued group membership',
+        outputs: [{ satoshis, lockingScript: '51', outputDescription: 'synthetic payment' }],
+        options: { randomizeOutputs: false, ...options }
+      })
+    const a = (await create(741, { noSend: true })).txid!
+    const b = (await create(742, { noSend: true })).txid!
+    const c = (await create(743, { sendWith: [a, b], acceptDelayedBroadcast: true })).txid!
+    const load = async (txid: string) => (await EntityProvenTxReq.fromStorageTxid(storage, txid))!
+    const group = (await load(a)).batch
+    expect(group).toBeTruthy()
+    const rows = async () => await storage.findTransactions({ partial: { userId }, noRawTx: true })
+    const requests = async () => (await storage.findProvenTxReqs({ partial: {} })).length
+
+    for (const acceptDelayedBroadcast of [true, false]) {
+      const before = await rows()
+      const requestCount = await requests()
+      await expect(create(744, { sendWith: [a], acceptDelayedBroadcast })).rejects.toMatchObject({
+        code: 'WERR_INVALID_OPERATION'
+      })
+      // The refusal comes before the signed transaction reaches storage: the
+      // action stays an unsigned draft that the caller can abort.
+      expect(await requests()).toBe(requestCount)
+      const added = (await rows()).filter(row => !before.some(old => old.transactionId === row.transactionId))
+      expect(added.map(row => [row.status, row.txid])).toEqual([['unsigned', undefined]])
+      await expect(storage.abortAction(auth, { reference: added[0].reference })).resolves.toEqual({ aborted: true })
+      expect(await storage.findOutputs({ partial: { userId, spentBy: added[0].transactionId } })).toEqual([])
+      for (const txid of [a, b, c]) expect(await load(txid)).toMatchObject({ batch: group, status: 'unsent' })
+      expect(post).not.toHaveBeenCalled()
+    }
+
+    // An accepted member needs no further submission, so a new action that
+    // names it is still allowed and does not change the outstanding group.
+    await storage.updateProvenTxReq((await load(a)).id, { status: 'unmined' })
+    const later = (await create(745, { sendWith: [a], acceptDelayedBroadcast: true })).txid!
+    expect((await load(later)).status).toBe('unsent')
+    expect((await load(later)).batch).toBeUndefined()
+    for (const txid of [b, c]) expect(await load(txid)).toMatchObject({ batch: group, status: 'unsent' })
+  } finally {
+    await ctx.wallet.destroy()
+  }
+})
+
 test('a lost recipient submission protects the original sender even when the chain reports unknown', async () => {
   const ctx = await _tu.createLegacyWalletSQLiteCopy('recipient-post-lost', 'legacy')
   try {

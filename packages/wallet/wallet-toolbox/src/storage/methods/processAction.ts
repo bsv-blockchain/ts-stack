@@ -1,6 +1,6 @@
 import { awaitFromSync, mapAwaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite } from '../StorageActiveWrite'
-import { resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
+import { assertNewMemberCanJoin, resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
 import { repairBeefProofs } from './repairBeefProofs'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import {
@@ -121,6 +121,7 @@ async function processActionCore(
       awaitFromSync(() => validateCommitNewTxToStorageArgs(storage, auth, args))
     )
     logger?.log('validated new tx updates to storage')
+    if (args.sendWith.length > 0) await assertSendWithAcceptsNewTx(storage, userId, args.sendWith)
     ;({ req } = await traceProcessStep(storage, 'wallet.storage.process_action.commit', parent, () =>
       awaitFromSync(() => commitNewTxToStorage(storage, userId, vargs, write))
     ))
@@ -166,6 +167,26 @@ async function processActionCore(
   logger?.groupEnd()
 
   return r
+}
+
+/**
+ * Refuses a new transaction before it is stored when the later group check
+ * would refuse it. It reads the same classification as the share step and
+ * throws only where that step reaches `resolveSubmissionBatch`: every member
+ * is sent or ready, and this wallet owns each ready member. Every other case
+ * keeps its existing result from the share step.
+ */
+async function assertSendWithAcceptsNewTx(storage: StorageProvider, userId: number, txids: string[]): Promise<void> {
+  const { details } = await getReqDetailsForDelayedShare(storage, txids)
+  if (!details.every(detail => detail.status === 'alreadySent' || detail.status === 'readyToSend')) return
+  const pending: TableProvenTxReq[] = []
+  for (const detail of details) {
+    if (detail.status !== 'readyToSend' || detail.req == null) continue
+    const owned = await storage.findTransactions({ partial: { userId, txid: detail.txid }, noRawTx: true })
+    if (owned.length === 0) return
+    pending.push(detail.req)
+  }
+  assertNewMemberCanJoin(pending)
 }
 
 async function traceProcessStep<T>(

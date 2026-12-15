@@ -46,6 +46,17 @@ export async function resolveSubmissionBatch(
   return existing
 }
 
+/** A newly signed transaction has no group. `resolveSubmissionBatch` therefore
+ * refuses it whenever a pending member of its sendWith set already has one.
+ * Callers apply this same rule before they store the new transaction, so that
+ * a refusal does not leave a signed action behind. The later check remains
+ * the authority, because the group can change between the two reads. */
+export function assertNewMemberCanJoin(pending: Array<{ batch?: string }>): void {
+  if (pending.some(req => req.batch != null)) {
+    throw new WERR_INVALID_OPERATION('Cannot change a pending broadcast group')
+  }
+}
+
 /** @internal Captures real participating profiles before asynchronous work.
  * A request is shared cache data; its notification IDs never authorize another
  * user's financial writes. No SQL connection survives any callback here.
