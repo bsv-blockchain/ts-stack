@@ -4,7 +4,7 @@ title: '@bsv/ecpm-permission-module'
 kind: package
 domain: wallet
 npm: '@bsv/ecpm-permission-module'
-version: '0.2.0'
+version: '0.3.0'
 last_updated: '2026-12-07'
 last_verified: '2026-12-07'
 review_cadence_days: 30

@@ -160,7 +160,28 @@ async function peers(
 }
 
 describe('Peer zero-field certificate exchange', () => {
-  afterEach(() => jest.restoreAllMocks())
+  // Rejecting an inbound message does not settle the outbound handshake.
+  // Observe its own deadline while this test still owns the peer.
+  async function expectUnansweredHandshake(handshake: Promise<PeerSession>): Promise<void> {
+    const rejection = expect(handshake).rejects.toThrow(
+      'Timeout waiting for the BRC-103 initial response.'
+    )
+    await jest.advanceTimersByTimeAsync(30_000)
+    await rejection
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    try {
+      expect(jest.getTimerCount()).toBe(0)
+    } finally {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    }
+  })
 
   it('authenticates a signed metadata-only core in a real initial response and sends a general message', async () => {
     const f = await peers()
@@ -215,11 +236,12 @@ describe('Peer zero-field certificate exchange', () => {
         message.requestedCertificates.types[f.master.type].length = 0
       }
     }
-    void f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
+    const handshake = f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
     await f.holderTransport.deliver(await f.verifierTransport.next())
     await expect(f.verifierTransport.deliver(await f.holderTransport.next())).rejects.toThrow(
       'A keyring is required'
     )
+    await expectUnansweredHandshake(handshake)
     expect(f.certificatesReceived).not.toHaveBeenCalled()
     expect(f.decrypt).not.toHaveBeenCalled()
   })
@@ -242,7 +264,7 @@ describe('Peer zero-field certificate exchange', () => {
 
   it('refuses a same-type nonempty-to-empty downgrade despite mutated config and sender request', async () => {
     const f = await peers(['name'])
-    void f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
+    const handshake = f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
     await f.holderTransport.deliver(await f.verifierTransport.next())
     const response = await f.holderTransport.next()
     const live = f.verifierPeer.certificatesToRequest
@@ -251,13 +273,14 @@ describe('Peer zero-field certificate exchange', () => {
     if (response.certificates === undefined) throw new Error('Expected a certificate')
     response.certificates[0].keyring = {}
     await expect(f.verifierTransport.deliver(response)).rejects.toThrow('A keyring is required')
+    await expectUnansweredHandshake(handshake)
     expect(f.certificatesReceived).not.toHaveBeenCalled()
     expect(f.decrypt).not.toHaveBeenCalled()
   })
 
   it('does not take zero-field authority from a changed live default after the snapshot is lost', async () => {
     const f = await peers(['name'])
-    void f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
+    const handshake = f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
     await f.holderTransport.deliver(await f.verifierTransport.next())
     const response = await f.holderTransport.next()
     const session = f.verifierPeer.sessionManager.getSession(response.yourNonce ?? '')
@@ -267,19 +290,21 @@ describe('Peer zero-field certificate exchange', () => {
     if (response.certificates === undefined) throw new Error('Expected a certificate')
     response.certificates[0].keyring = {}
     await expect(f.verifierTransport.deliver(response)).rejects.toThrow('A keyring is required')
+    await expectUnansweredHandshake(handshake)
     expect(f.certificatesReceived).not.toHaveBeenCalled()
     expect(f.decrypt).not.toHaveBeenCalled()
   })
 
   it('fails closed if an external session store loses the local request snapshot', async () => {
     const f = await peers()
-    void f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
+    const handshake = f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
     await f.holderTransport.deliver(await f.verifierTransport.next())
     const response = await f.holderTransport.next()
     const session = f.verifierPeer.sessionManager.getSession(response.yourNonce ?? '')
     if (session === undefined) throw new Error('Expected a session')
     delete session.certificatePolicy
     await expect(f.verifierTransport.deliver(response)).rejects.toThrow('A keyring is required')
+    await expectUnansweredHandshake(handshake)
     expect(f.certificatesReceived).not.toHaveBeenCalled()
   })
 
@@ -294,6 +319,7 @@ describe('Peer zero-field certificate exchange', () => {
     const response = await f.holderTransport.next()
     if (required && fields.length === 0) {
       await expect(f.verifierTransport.deliver(response)).rejects.toThrow('A keyring is required')
+      await expectUnansweredHandshake(handshake)
       expect(f.certificatesReceived).not.toHaveBeenCalled()
       expect(f.decrypt).not.toHaveBeenCalled()
     } else {
@@ -312,7 +338,7 @@ describe('Peer zero-field certificate exchange', () => {
     'rejects an altered initial-response %s',
     async field => {
       const f = await peers()
-      void f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
+      const handshake = f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
       await f.holderTransport.deliver(await f.verifierTransport.next())
       const response = await f.holderTransport.next()
       if (field === 'nonce') {
@@ -337,6 +363,7 @@ describe('Peer zero-field certificate exchange', () => {
       await expect(f.verifierTransport.deliver(response)).rejects.toThrow(
         field === 'nonce' ? 'Initial response nonce verification failed' : 'Signature is not valid'
       )
+      await expectUnansweredHandshake(handshake)
       expect(f.certificatesReceived).not.toHaveBeenCalled()
       expect(f.decrypt).not.toHaveBeenCalled()
     }
@@ -368,12 +395,14 @@ describe('Peer zero-field certificate exchange', () => {
   it('refuses zero fields in an initialResponse sent to a responder session', async () => {
     const f = await peers()
     // The holder initiates, so the verifier is the responder here.
-    void f.holderPeer.getAuthenticatedSession(f.verifierIdentity)
+    const handshake = f.holderPeer.getAuthenticatedSession(f.verifierIdentity)
     await f.verifierTransport.deliver(await f.holderTransport.next())
     const verifierResponse = await f.verifierTransport.next()
     expect(verifierResponse.messageType).toBe('initialResponse')
     const forged = await forgedInitialResponse(f, verifierResponse.initialNonce ?? '')
     await expect(f.verifierTransport.deliver(forged)).rejects.toThrow('A keyring is required')
+    await f.holderTransport.deliver(verifierResponse)
+    await expect(handshake).resolves.toMatchObject({ isAuthenticated: true })
     expect(f.certificatesReceived).not.toHaveBeenCalled()
     expect(f.decrypt).not.toHaveBeenCalled()
   })
@@ -394,7 +423,7 @@ describe('Peer zero-field certificate exchange', () => {
 
   it('rejects a correctly signed response relabeled to another holder identity', async () => {
     const f = await peers()
-    void f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
+    const handshake = f.verifierPeer.getAuthenticatedSession(f.holderIdentity)
     const request = await f.verifierTransport.next()
     await f.holderTransport.deliver(request)
     const response = await f.holderTransport.next()
@@ -425,6 +454,7 @@ describe('Peer zero-field certificate exchange', () => {
     await expect(f.verifierTransport.deliver(response)).rejects.toThrow(
       'initialResponse identity does not match the requested peer identity'
     )
+    await expectUnansweredHandshake(handshake)
     expect(f.certificatesReceived).not.toHaveBeenCalled()
     expect(f.decrypt).not.toHaveBeenCalled()
   })
