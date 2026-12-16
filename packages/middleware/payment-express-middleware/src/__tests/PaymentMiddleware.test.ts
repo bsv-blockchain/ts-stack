@@ -1,5 +1,9 @@
 import { Beef, P2PKH, PrivateKey, Script, Transaction, Utils, type WalletInterface } from '@bsv/sdk'
-import { InMemoryPaymentReplayStore, createPaymentMiddleware } from '../index.js'
+import {
+  InMemoryPaymentReplayStore,
+  createPaymentLookup,
+  createPaymentMiddleware
+} from '../index.js'
 import type { PaymentLogger, PaymentReplayStore, PaymentRequest } from '../types.js'
 
 const IDENTITY_KEY = new PrivateKey(1).toPublicKey().toString()
@@ -578,4 +582,155 @@ describe('createPaymentMiddleware request handling', () => {
     expect(second.body?.code).toBe('ERR_PAYMENT_REPLAYED')
     expect(next).not.toHaveBeenCalled()
   })
+})
+
+describe('authenticated order status', () => {
+  const key = { identityKey: IDENTITY_KEY, orderId: 'order-1', txid: '01'.repeat(32), satoshis: 10 }
+  function request() {
+    return Object.assign(makeRequest(), {
+      method: 'GET',
+      headers: {
+        'x-bsv-payment-order': key.orderId,
+        'x-bsv-payment-txid': key.txid,
+        'x-bsv-payment-amount': '10'
+      }
+    })
+  }
+
+  it.each([
+    { auth: undefined },
+    { method: 'POST' },
+    { headers: { ...request().headers, 'x-bsv-payment': 'payload' } },
+    { headers: { ...request().headers, 'x-bsv-payment-order': ['first', 'second'] } },
+    { headers: { ...request().headers, 'x-bsv-payment-amount': '10.0' } },
+    { headers: { ...request().headers, 'x-bsv-payment-txid': 'invalid' } }
+  ])('rejects invalid lookup without reaching the store %#', async overrides => {
+    const lookup = jest.fn()
+    const res = makeResponse()
+    await createPaymentLookup(lookup)(Object.assign(request(), overrides), res as never, jest.fn())
+    expect(res.statusCode).toBe('auth' in overrides ? 401 : 400)
+    expect(res.headers['Cache-Control']).toBe('no-store')
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { satoshis: 11 },
+    { orderId: 'other' },
+    { identityKey: 'other' },
+    { txid: '02'.repeat(32) }
+  ])('does not disclose another record %#', async changed => {
+    const res = makeResponse()
+    await createPaymentLookup(async () => ({
+      ...key,
+      ...changed,
+      state: 'fulfilled',
+      result: 'other record'
+    }))(request(), res as never, jest.fn())
+    expect(res.statusCode).toBe(404)
+    expect(JSON.stringify(res.body)).not.toContain('other record')
+  })
+
+  it('returns pending without fulfilment and distinguishes store failure from absence', async () => {
+    const lookup = jest
+      .fn()
+      .mockResolvedValueOnce({ ...key, state: 'pending' })
+      .mockRejectedValueOnce(new Error('private'))
+      .mockResolvedValueOnce(undefined)
+    const handler = createPaymentLookup(lookup)
+    const next = jest.fn()
+    for (const status of [202, 503, 404]) {
+      const res = makeResponse()
+      await handler(request(), res as never, next)
+      expect(res.statusCode).toBe(status)
+      expect(JSON.stringify(res.body)).not.toContain('private')
+      if (status === 202)
+        expect(res.body).toEqual({ state: 'pending', txid: key.txid, orderId: key.orderId })
+    }
+    expect(next).not.toHaveBeenCalled()
+    expect(lookup).toHaveBeenCalledWith(key)
+  })
+})
+
+describe('pending purchase reservation', () => {
+  const orderId = 'item-1'
+  const payment = makeAtomicPayment()
+  const key = { identityKey: IDENTITY_KEY, orderId, txid: payment.transactionId, satoshis: 100 }
+  const request = () => {
+    const req = makeRequest(payment.header)
+    req.headers['x-bsv-payment-order'] = orderId
+    return req
+  }
+  it('requires a valid order on enrolled paid routes before issuing a chargeable challenge', async () => {
+    const wallet = makeWallet()
+    const reserveOrder = jest.fn()
+    expect(() => createPaymentMiddleware({ wallet, reserveOrder: true as never })).toThrow(
+      /reserveOrder/
+    )
+    const missing = await invoke({ wallet, reserveOrder })
+    expect(missing.response.body?.code).toBe('ERR_PAYMENT_ORDER')
+    const invalid = request()
+    invalid.headers['x-bsv-payment-order'] = ['one', 'two']
+    expect((await invoke({ wallet, reserveOrder }, invalid)).response.statusCode).toBe(400)
+    const free = await invoke({ wallet, reserveOrder, calculateRequestPrice: () => 0 })
+    expect(free.next).toHaveBeenCalledTimes(1)
+    expect(reserveOrder).not.toHaveBeenCalled()
+    expect(wallet.internalizeAction).not.toHaveBeenCalled()
+  })
+  it('records a pending order after pricing and nonce checks but before wallet and replay writes', async () => {
+    const wallet = makeWallet()
+    const claim = jest.fn().mockResolvedValue(true)
+    const reserveOrder = jest.fn(async received => {
+      expect(received).toEqual(key)
+      expect(Object.isFrozen(received)).toBe(true)
+      expect(claim).not.toHaveBeenCalled()
+      expect(wallet.internalizeAction).not.toHaveBeenCalled()
+      return true
+    })
+    const { next } = await invoke({ wallet, reserveOrder, replayStore: { claim } }, request())
+    expect(reserveOrder).toHaveBeenCalledTimes(1)
+    expect(wallet.internalizeAction).toHaveBeenCalledTimes(1)
+    expect(claim).toHaveBeenCalledWith(key.txid)
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+  it('holds the original after a replay-store outage and refuses a second wallet write', async () => {
+    const wallet = makeWallet()
+    const claim = jest.fn().mockRejectedValue(new Error('claim unavailable'))
+    const reserveOrder = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
+    const options = { wallet, reserveOrder, replayStore: { claim } }
+    const first = await invoke(options, request())
+    const second = await invoke(options, request())
+    expect(first.response.statusCode).toBe(503)
+    expect(second.response.statusCode).toBe(409)
+    expect(first.next).not.toHaveBeenCalled()
+    expect(second.next).not.toHaveBeenCalled()
+    expect(wallet.internalizeAction).toHaveBeenCalledTimes(1)
+    expect(claim).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reserve malformed or underpaid requests', async () => {
+    const wallet = makeWallet()
+    const reserveOrder = jest.fn()
+    for (const value of ['invalid', makeAtomicPayment(1).header]) {
+      const req = request()
+      req.headers['x-bsv-payment'] = value
+      expect((await invoke({ wallet, reserveOrder }, req)).response.statusCode).toBe(400)
+    }
+    expect(reserveOrder).not.toHaveBeenCalled()
+    expect(wallet.internalizeAction).not.toHaveBeenCalled()
+  })
+  it.each([false, undefined, 'yes', 'throw'])(
+    'stops before the wallet on a refused or unavailable reservation %j',
+    async result => {
+      const wallet = makeWallet()
+      const reserveOrder = jest.fn(async () => {
+        if (result === 'throw') throw new Error('private order context')
+        return result as boolean
+      })
+      const { response, next } = await invoke({ wallet, reserveOrder }, request())
+      expect(response.statusCode).toBe(result === false ? 409 : 503)
+      expect(JSON.stringify(response.body)).not.toContain('private order context')
+      expect(wallet.internalizeAction).not.toHaveBeenCalled()
+      expect(next).not.toHaveBeenCalled()
+    }
+  )
 })
