@@ -320,10 +320,10 @@
     },
     {
       "name": "@bsv/epic",
-      "publishedVersion": null,
+      "publishedVersion": "0.1.0",
       "summary": "Introduces the EPIC SDK for BRC-265 payment codes, wallet-local baskets, authenticated checkout, overlay resolution and the ten default profiles. Applications can register additional profiles and choose their own publication, verification and storage providers.",
       "migration": "This is a new package. Configure the trusted chain view, wallet, evidence providers and persistence for the deployment. Production processing requires a current TPNIL-signed decision for the exact artifact, role, profile and mode. Persist the register checkpoint independently of wallet backups and start the supervised checkout recovery worker with the receiver host.",
-      "releaseType": "initial"
+      "releaseType": "none"
     }
   ]
 }
