@@ -2,9 +2,9 @@
 id: dependency-release-policy
 title: 'Dependency and Release Policy'
 kind: reference
-version: '1.5.0'
-last_updated: '2026-10-23'
-last_verified: '2026-10-23'
+version: '1.6.0'
+last_updated: '2026-12-16'
+last_verified: '2026-12-16'
 review_cadence_days: 30
 status: stable
 tags: [reference, dependencies, security, releases]
@@ -84,8 +84,8 @@ advisory fixes are reviewed in the same CI run. It runs
   lockfile changes;
 - never moves a first-party `@bsv/*` resolution;
 - disables lifecycle scripts and runs package managers without a token;
-- keeps the seven-day release-age delay (`minimumReleaseAge` for pnpm,
-  `--before` for npm) and pnpm's trust-downgrade protection; and
+- applies the scheduled npm cutoff with `--before` and keeps pnpm's
+  trust-downgrade protection enabled, and
 - refreshes each lockfile independently, committing the ones that succeed and
   failing the workflow with a per-lockfile summary for the rest.
 
@@ -314,31 +314,48 @@ Two paths have no compatible upstream release:
 
 No public npm package changes.
 
-Moderate and low findings remain in both graphs and do not fail the
-high-severity gate. The `minimatch` and `glob` findings in the Jest, Stryker
-and Swagger tooling graphs have no patched release inside the declared
-ranges. The `qs@<6.16.0` substitution selects 6.16.0, which is affected by the
-moderate [GHSA-6pq8-jhm2-2vcw](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw);
-its floor needs a separate review.
+## December 16 dependency maintenance
 
-## Temporary standalone service watcher repair
+The workspace now uses Vite 8.3.8, Vitest 4.1.12 and 5.1.2 with matching
+coverage packages. The service locks refresh XML, protobuf and semver
+dependencies without advancing any first-party package. The OpenAPI toolchain
+uses kin-openapi 0.149.0, Black 26.10.1 and the isolated Redocly matcher
+substitution. Run `pnpm codegen:check` to compare all nine generated files.
 
-The basic and cloud UHRP services and WAB use Nodemon 3.1.14 with a parent-scoped
-Chokidar 4.0.3 substitution, removing the same affected braces closure without
-an advisory exclusion. Nodemon already resolves watched globs to literal
-directories; the source-owned adapter retains the old anymatch 3 ignore
-semantics, including recursive literal directories, custom cwd, dotfiles,
-regex and function options. WAB replaces ts-node-dev with this same CLI.
-The existing Node/ts-node/telemetry execution paths remain intact, with explicit
-TypeScript and env extensions, manual `rs` and graceful shutdown regressions
-run before each service's ordinary tests. The service-copy policy keeps both
-adapter and native regression identical across all three service contexts.
+Several upstream ranges still exclude patched releases. The following
+constraints apply only until the removal tests in
+`governance/repository-health/exceptions.json` pass.
 
-The three new registered substitutions bring the combined retained count to 30. Remove them and the adapter together after a compatible official Nodemon
-release resolves the dependency path natively and all watcher, frozen audit,
-service and protected Linux image gates pass. These standalone development
-tools change no public npm candidate version, service HTTP API, production
-startup or persisted schema; deployed images require separate promotion.
+- Jest, test-exclude, Stryker, Swagger and rimraf use the sync or promise
+  APIs of glob 14.0.6 and named exports of minimatch 11.0.10. The standalone
+  services apply the matcher substitution directly to test-exclude 7.0.2
+  where it is installed. Keep the callable minimatch 3 interface for older
+  consumers. For flat-cache 3, select rimraf 6.1.3, whose sync entry point
+  still accepts a literal path and `glob: false`. Replacing glob 7 directly
+  would break rimraf 3's callback interface.
+- The typography plugin pins postcss-selector-parser 6.0.10. Limit the
+  substitution to version 0.5.20 of that plugin and verify a Registrant
+  production build. The qs floor is 6.16.1 for
+  [GHSA-6pq8-jhm2-2vcw](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw).
+- Mermaid 12.4.1 no longer requires the old Chevrotain lodash-es pin.
+  The four Jest services and Redocly now get brace-expansion 5.0.12 through
+  minimatch without a separate pin.
+
+For each matcher update, verify that coverage discovers source files and
+excludes tests in both sync and async mode, Swagger expands a wildcard to
+the expected paths, and deleting a cache named `literal[1]` preserves its
+sibling `literal1`. Repeat service tests and the frozen audits. If an API
+contract fails, revert the affected manifest, lock and corresponding policy
+entries together. Keep the affected artifact off the release path until a
+compatible patch passes these checks. Service image publication and deployment
+remain separate operations.
+
+## Standalone service watchers
+
+The basic and cloud UHRP services and WAB delegate local source watching
+to `infra/dev-watch.mjs`. It starts the installed tsx CLI, watches the
+service's source tree, and requests a restart on changes to `.env`. The
+former Nodemon and Chokidar substitutions have been retired.
 
 ## Supply-chain controls
 
@@ -347,8 +364,8 @@ startup or persisted schema; deployed images require separate promotion.
 - dependency build scripts are denied unless explicitly listed in `allowBuilds`;
 - peer dependencies must be declared explicitly instead of being installed
   implicitly (including unused optional tooling peers);
-- ordinary releases wait seven days before automatic installation; the governed
-  inventory floor remains 24 hours, including explicitly reviewed security updates;
+- the routine automation applies its configured cooldown independently of
+  installation. Release age alone does not block a reviewed pnpm install,
 - first-party `@bsv/*` packages are exempt so coordinated releases can complete;
 - registry provenance downgrades are rejected for recent packages; and
 - `pnpm audit --audit-level=high` blocks high and critical advisories in CI and
@@ -433,28 +450,16 @@ retains the middleware API used here; Node and Express peer requirements fit the
 existing toolchain. Only that importer reference is added to the generated lock.
 No package resolution, production route, runtime dependency or wallet graph changes.
 
-The combined workspace and standalone registries carry 32 audited dependency overrides, including:
+The combined workspace and standalone registries carry 35 registered dependency overrides, including:
 
-- Jest 30.4.2 still constrains parts of its reporting and coverage graph to
-  minimatch releases with older `brace-expansion` ranges. The follow-up
-  advisories GHSA-qhr7-859c-m2p7, GHSA-6j4f-fj2g-mc7p and
-  GHSA-q2hr-2g5m-vwhr require `brace-expansion` 5.0.12, so the workspace
-  and existing standalone substitutions select 5.0.12 until every supported
-  path resolves it natively. The release preserves the existing module exports,
-  types and Node engine range.
-- Express/body-parser, Superagent, and Stryker's `typed-rest-client@2.3.1` can
-  retain vulnerable `qs` releases. A version-bounded substitution selects
-  6.16.0, the first release that also fixes the bracket/comma array-limit bypass
-  and attacker-controlled `isBuffer` denial-of-service advisories. This
-  replaces fragile lock-only selections that an unrelated graph refresh could
-  silently undo.
+- The workspace retains a brace-expansion 5.0.12 floor for minimatch 3.
+  Standalone service locks no longer need it.
+- Express/body-parser, Superagent and Stryker's typed-rest-client can retain
+  older qs releases. The workspace sets the patched 6.16.1 floor so that
+  regenerating the lock cannot restore older versions.
 - Vite's PostCSS graph can select `nanoid` releases below the current patched
   3.x boundary, so the workspace selects 3.3.18 until that graph resolves it
   natively.
-- `remark-mdx-frontmatter@5.2.0` still requires vulnerable `toml` 3.x while
-  consuming only its compatible `parse()` API. The workspace selects TOML
-  4.2.0, which fixes both current high-severity parser advisories, until the
-  docs plugin adopts the patched line directly.
 - Jest's Istanbul reporting chain and the standalone WAB server can still
   select `js-yaml` 3.15.1. The workspace and WAB lock select the compatible
   3.15.2 security release until those parent ranges advance naturally.
@@ -471,16 +476,9 @@ changed, stale, unowned, or upstream-unlinked override. Elapsed review dates
 produce maintenance reminders in source CI and fail the separate weekly
 maintenance audit (`node scripts/repository-health.mjs --maintenance`).
 
-The 2026-10-02 reconciliation retains 26 selectors from the reviewed main
-updates, including the Mermaid/chevrotain `lodash-es` remediation and the
-Yamux-scoped stream-interface compatibility substitution. It preserves the
-qualified `brace-expansion` 5.0.12 workspace and standalone floor for
-GHSA-q2hr-2g5m-vwhr; Jest and Stryker still admit vulnerable earlier ranges.
-The `engine.io` substitution remains. Metro 0.87.1 replaced its `image-size`
-dependency with an in-tree parser, so the former Metro-scoped substitution
-was retired; the mobile platform contract verifies that boundary. The method,
-result, count and next rehearsal are enforced in
-`governance/dependency-release-policy.json`.
+The removal review, current count and next rehearsal are recorded in
+`governance/dependency-release-policy.json`. Each exception has its own
+owner, evidence and removal condition.
 
 The independently locked OpenAPI generator also carries a narrow Redocly
 compatibility override. It is isolated from runtime packages, registered with
