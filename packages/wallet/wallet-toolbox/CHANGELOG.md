@@ -304,6 +304,12 @@ This document captures the history of significant changes to the wallet-toolbox 
 The git commit history contains the details but is unable to draw
 attention to changes that materially alter behavior or extend functionality.
 
+## wallet-toolbox 2.19.1
+
+- Wallet Storage now scopes large shared proof and request scans to the profile being archived. Unrelated profiles no longer consume the page budget for a new journal backup.
+
+  Migration: No database or protocol migration is required. Upgrade the wallet storage provider. Existing archives and receipts retain their original limits.
+
 ## wallet-toolbox 2.19.0
 
 - Wallets can gate revealCounterpartyKeyLinkage and revealSpecificKeyLinkage independently. The new optional seekPermissionsForCounterpartyKeyLinkageRevelation and seekPermissionsForSpecificKeyLinkageRevelation flags each follow seekPermissionsForKeyLinkageRevelation when unset, which remains the legacy combined default (true). Counterparty linkage reveals the root ECDH shared secret for a counterparty; specific linkage reveals one per-invoice HMAC. Permission prompts for the two calls use counterpartyLinkageRevelation and specificLinkageRevelation; ensureProtocolPermission still accepts the legacy linkageRevelation usage. Client and mobile builds move in lockstep.
