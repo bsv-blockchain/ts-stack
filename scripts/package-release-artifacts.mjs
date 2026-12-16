@@ -9,6 +9,7 @@ import process from 'node:process'
 import { promisify } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
+import { pendingInitialEntries } from './release-changes.mjs'
 import { createCommandRunner } from './lib/command-runner.mjs'
 import {
   EXPECTED_LICENSE_SHA256,
@@ -309,6 +310,16 @@ async function mapWithConcurrency(items, concurrency, operation) {
     Array.from({ length: Math.min(concurrency, Math.max(items.length, 1)) }, () => worker())
   )
   return results
+}
+
+// Cascade releases can run between a new package's feature merge and its
+// version PR. Explicit requests must fail visibly instead of staging nothing.
+export function versionedCandidates(projects, explicit, pending = pendingInitialEntries()) {
+  return projects.filter(project => {
+    if (!pending.has(project.name)) return true
+    if (explicit) throw new Error(`${project.name} must wait for the initial Version packages PR`)
+    return false
+  })
 }
 
 async function unpublishedProjects(projects) {
@@ -1030,7 +1041,9 @@ async function stageArtifacts(arguments_) {
   }
   const selected = arguments_.includes('--include-published')
     ? candidates
-    : await unpublishedProjects(candidates)
+    : await unpublishedProjects(
+        versionedCandidates(candidates, Boolean(filter) || requested.length > 0)
+      )
   const ordered = topologicallyOrderProjects(selected)
   const packagesDirectory = path.join(outputDirectory, 'packages')
   const sbomDirectory = path.join(outputDirectory, 'sbom')
@@ -1414,7 +1427,11 @@ export async function settleWithConcurrency(items, concurrency, operation) {
 
 async function publishArtifacts(manifestOption, dryRun) {
   const { manifest, releaseRoot } = await verifyArtifacts(manifestOption)
-  if (!dryRun) validatePublishEnvironment()
+  if (!dryRun) {
+    validatePublishEnvironment()
+    // A verification run can stage pending packages with --include-published.
+    versionedCandidates(manifest.packages, true)
+  }
   // A dependent never becomes installable before its first-party dependencies:
   // each wave publishes concurrently and is registry-verified before the next.
   const projects = await Promise.all(

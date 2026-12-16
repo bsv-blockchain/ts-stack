@@ -3,7 +3,7 @@ id: pkg-simple
 title: '@bsv/simple'
 kind: package
 domain: helpers
-version: '0.7.3'
+version: '0.8.0'
 source_repo: 'bsv-blockchain/ts-stack'
 last_updated: '2026-11-20'
 last_verified: '2026-11-20'
