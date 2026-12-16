@@ -1824,7 +1824,7 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_SCANNER_JAVA_OPTS: -Xmx4g
         with:
-          args: -Dsonar.qualitygate.wait=false
+          args: -Dsonar.qualitygate.wait=false -Dsonar.buildString=${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Report the main-branch Sonar quality gate
         # Waits until SonarQube Cloud processes the analysis, then writes the

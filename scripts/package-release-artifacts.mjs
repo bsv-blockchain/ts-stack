@@ -31,8 +31,8 @@ const POLICY_PATH = path.join(REPOSITORY_ROOT, 'governance/npm-package-supply-ch
 const COMMAND_TIMEOUT_MS = 10 * 60_000
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024
 // npm can acknowledge publication before its public metadata exposes the version.
-// Keep reconciliation bounded while allowing the observed propagation delay.
-const REGISTRY_RETRY_ATTEMPTS = 41
+// A large package took more than 12 minutes to become visible. Allow 20 minutes per wave.
+const REGISTRY_RETRY_ATTEMPTS = 81
 const REGISTRY_RETRY_DELAY_MS = 15_000
 // Each tarball publishes and reconciles independently; a rerun accepts only
 // versions already present with the staged digest, so order is irrelevant.
@@ -1342,9 +1342,12 @@ function validatePublishEnvironment() {
   }
 }
 
-async function waitForPublishedArtifact(item) {
+export async function waitForPublishedArtifact(
+  item,
+  { lookup = registryMetadata, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}
+) {
   for (let attempt = 1; attempt <= REGISTRY_RETRY_ATTEMPTS; attempt += 1) {
-    const metadata = await registryMetadata(item.name, item.version)
+    const metadata = await lookup(item.name, item.version)
     if (metadata.published && metadata.integrity === item.integrity) {
       console.log(`Verified npm registry bytes for ${item.name}@${item.version}.`)
       return
@@ -1355,7 +1358,7 @@ async function waitForPublishedArtifact(item) {
       )
     }
     if (attempt < REGISTRY_RETRY_ATTEMPTS) {
-      await new Promise(resolve => setTimeout(resolve, REGISTRY_RETRY_DELAY_MS))
+      await sleep(REGISTRY_RETRY_DELAY_MS)
     }
   }
   throw new Error(`npm did not expose ${item.name}@${item.version} with the staged digest`)

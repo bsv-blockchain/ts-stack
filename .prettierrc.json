@@ -15,7 +15,16 @@
       }
     },
     {
-      "files": "packages/wallet/wallet-toolbox/**/*",
+      "files": "infra/wallet-infra/src/telemetry.ts",
+      "options": {
+        "printWidth": 100
+      }
+    },
+    {
+      "files": [
+        "packages/wallet/wallet-toolbox/**/*",
+        "infra/wallet-infra/src/KnexPaymentReplayStore.ts"
+      ],
       "options": {
         "printWidth": 120
       }

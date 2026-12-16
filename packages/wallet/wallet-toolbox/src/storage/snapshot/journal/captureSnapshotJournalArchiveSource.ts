@@ -11,6 +11,7 @@ import type { SnapshotJournalPosition } from './SnapshotJournalTypes'
 import type { SnapshotJournalReconciliationSource } from './SnapshotJournalProvider'
 import {
   parseSnapshotJournalArchiveBinding,
+  snapshotJournalArchiveRows,
   snapshotJournalArchiveStreams,
   type SnapshotJournalArchiveManifest
 } from './SnapshotJournalArchiveBinding'
@@ -102,7 +103,7 @@ export async function captureSnapshotJournalArchiveSource(
           low,
           ...(incremental ? {} : { bootstrap: true as const }),
           after,
-          maximumRows: 8,
+          maximumRows: snapshotJournalArchiveRows,
           maximumBytes: 262144
         }
         let captured: Awaited<ReturnType<SnapshotJournalReconciliationSource['readDeltaPage']>>

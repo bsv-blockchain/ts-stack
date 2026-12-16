@@ -271,8 +271,14 @@ jobs:
         # Every tarball and predicate is verified independently; xargs fails the
         # step if any single verification fails.
         run: |
+          # Initialise the verified Sigstore roots once, before the parallel
+          # readers start. No reader may proceed after a failed refresh.
+          export TRUSTED_ROOT="$RUNNER_TEMP/release-trusted-root.jsonl"
+          gh attestation trusted-root > "$TRUSTED_ROOT"
+          test -s "$TRUSTED_ROOT"
           verify() {
             gh attestation verify "$1" \
+              --custom-trusted-root "$TRUSTED_ROOT" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yaml" \
               --source-digest "$SOURCE_DIGEST" \
@@ -500,6 +506,17 @@ jobs:
           - [x] Documentation, changelog, migration, and operational guidance are current
 
           The protected infrastructure release builds Linux/amd64 images, rejects high and critical findings, publishes immutable GHCR tags, and attaches SBOM, provenance, and signature evidence after merge. Existing immutable tags remain the rollback path.
+
+          ## Release note
+
+          \`\`\`release-note
+          {
+            "schemaVersion": 1,
+            "packages": "none",
+            "summary": "Synchronize infrastructure dependencies and record the protected release. No additional npm package is published by this reconciliation.",
+            "migration": "none"
+          }
+          \`\`\`
 
           ## Completion evidence
 

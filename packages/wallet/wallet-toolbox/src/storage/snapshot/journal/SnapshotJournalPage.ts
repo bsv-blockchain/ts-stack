@@ -52,7 +52,7 @@ function sqlite(k: Knex): boolean {
   throw new WERR_INVALID_OPERATION('Unsupported snapshot journal SQL driver')
 }
 
-function compare(left: SnapshotJournalPosition, right: SnapshotJournalPosition): number {
+export function compareSnapshotJournalPositions(left: SnapshotJournalPosition, right: SnapshotJournalPosition): number {
   return (
     compareSnapshotJournalRevisions(left.revision, right.revision) ||
     left.id1 - right.id1 ||
@@ -157,35 +157,44 @@ export async function readSnapshotJournalMetadataPage(
   if (interval.low === interval.high) return { rows: [], examined: 0, complete: true }
   const records: Array<Record<string, unknown>> = await query
   if (records.length > interval.limit) invalid()
-  const rows = records.map(record => {
-    const revision = snapshotJournalRevision(record.revisionText)
-    if (
-      compareSnapshotJournalRevisions(revision, interval.low) <= 0 ||
-      compareSnapshotJournalRevisions(revision, interval.high) > 0
-    )
-      invalid()
-    if (
-      ![0, 1, false, true].includes(record.present as number | boolean) ||
-      (interval.bootstrap === true && !(record.present === 1 || record.present === true))
-    )
-      invalid()
-    const row: SnapshotJournalMetadata = {
-      revision,
-      id1: integer(record.id1, interval.tableId === 7 ? -Number.MAX_SAFE_INTEGER : 1),
-      id2: integer(record.id2, 0),
-      exactText: textKey(record.exactText),
-      present: record.present === 1 || record.present === true
-    }
-    if (interval.stream === 'physical') {
-      const generation = snapshotJournalRevision(record.generationText)
-      if (generation === '0' || compareSnapshotJournalRevisions(generation, revision) > 0) invalid()
-      row.generation = generation
-    }
-    return row
-  })
+  const rows = records.map(record => parseSnapshotJournalMetadata(record, interval))
+  return snapshotJournalMetadataPage(rows, interval)
+}
+
+export function parseSnapshotJournalMetadata(
+  record: Record<string, unknown>,
+  interval: SnapshotJournalInterval
+): SnapshotJournalMetadata {
+  const revision = snapshotJournalRevision(record.revisionText)
+  if (
+    compareSnapshotJournalRevisions(revision, interval.low) <= 0 ||
+    compareSnapshotJournalRevisions(revision, interval.high) > 0
+  )
+    invalid()
+  if (
+    ![0, 1, false, true].includes(record.present as number | boolean) ||
+    (interval.bootstrap === true && !(record.present === 1 || record.present === true))
+  )
+    invalid()
+  const row: SnapshotJournalMetadata = {
+    revision,
+    id1: integer(record.id1, interval.tableId === 7 ? -Number.MAX_SAFE_INTEGER : 1),
+    id2: integer(record.id2, 0),
+    exactText: textKey(record.exactText),
+    present: record.present === 1 || record.present === true
+  }
+  if (interval.stream === 'physical') {
+    const generation = snapshotJournalRevision(record.generationText)
+    if (generation === '0' || compareSnapshotJournalRevisions(generation, revision) > 0) invalid()
+    row.generation = generation
+  }
+  return row
+}
+
+export function snapshotJournalMetadataPage(rows: SnapshotJournalMetadata[], interval: SnapshotJournalInterval) {
   let previous = interval.after
   for (const row of rows) {
-    if (previous !== undefined && compare(previous, row) >= 0) invalid()
+    if (previous !== undefined && compareSnapshotJournalPositions(previous, row) >= 0) invalid()
     previous = row
   }
   const last = rows.at(-1)

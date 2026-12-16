@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { parseReleaseNote, validateReleaseNote } from './pr-release-note.mjs'
 
 import {
   canonicalizePackedManifest,
@@ -19,7 +20,8 @@ import {
   topologicallyOrderProjects,
   validateBuildRuntime,
   validateRelativeArtifactPath,
-  validateStagedLockfile
+  validateStagedLockfile,
+  waitForPublishedArtifact
 } from './package-release-artifacts.mjs'
 import { REPOSITORY_ROOT } from './repository-health.mjs'
 
@@ -565,4 +567,52 @@ test('concurrent publication is bounded and settles every package before failing
   await settleWithConcurrency([], 2, async () => {
     throw new Error('never called')
   })
+})
+
+test('the sync description contains a valid no-release note after shell expansion', () => {
+  const workflow = fs.readFileSync(RELEASE_WORKFLOW, 'utf8')
+  const body = workflow.split('body="$(cat <<EOF')[1].split('\n          EOF')[0]
+  const note = parseReleaseNote(body.replace(/^          /gm, '').replaceAll('\\`', '`'))
+  assert.equal(note.packages, 'none')
+  assert.deepEqual(validateReleaseNote(note, []), [])
+})
+
+test('parallel attestations share a trusted root fetched before the first verification', () => {
+  const workflow = fs.readFileSync(RELEASE_WORKFLOW, 'utf8')
+  const block = workflow.slice(
+    workflow.indexOf('- name: Verify npm package attestations'),
+    workflow.indexOf('- name: Collect offline attestation bundles')
+  )
+  assert.match(
+    block,
+    /export TRUSTED_ROOT=[^\n]+\s+gh attestation trusted-root > "\$TRUSTED_ROOT"\s+test -s "\$TRUSTED_ROOT"[\s\S]+gh attestation verify[\s\S]+--custom-trusted-root "\$TRUSTED_ROOT"/
+  )
+})
+
+test('a slow npm publication remains bounded and cannot admit a different tarball', async () => {
+  const item = { name: 'package', version: '1.0.0', integrity: 'sha512-expected' }
+  let elapsed = 0
+  const sleep = async ms => {
+    elapsed += ms
+  }
+  await waitForPublishedArtifact(item, {
+    lookup: async () =>
+      elapsed < 13 * 60000 ? { published: false } : { published: true, integrity: item.integrity },
+    sleep
+  })
+  assert.equal(elapsed, 13 * 60000)
+  elapsed = 0
+  await assert.rejects(
+    waitForPublishedArtifact(item, {
+      lookup: async () => ({ published: true, integrity: 'sha512-wrong' }),
+      sleep
+    }),
+    /bytes that differ/
+  )
+  assert.equal(elapsed, 0)
+  await assert.rejects(
+    waitForPublishedArtifact(item, { lookup: async () => ({ published: false }), sleep }),
+    /did not expose/
+  )
+  assert.equal(elapsed, 20 * 60000)
 })
