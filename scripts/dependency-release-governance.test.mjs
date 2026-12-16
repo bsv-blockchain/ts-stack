@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
+import { parse } from 'yaml'
 
 import {
   classifyDirectDependency,
@@ -31,7 +32,7 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 28)
+  assert.equal(overrides.length, 34)
   assert.equal(overrides.find(entry => entry.selector === 'engine.io-client>ws')?.value, '8.23.1')
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'engine.io-client').map(entry => entry.value),
@@ -48,10 +49,9 @@ test('dependency and release governance is internally complete', () => {
   )
   assert.equal(overrides.filter(entry => entry.selector === 'gaxios').length, 8)
   assert.equal(overrides.filter(entry => entry.selector === 'uuid').length, 3)
-  assert.equal(overrides.filter(entry => entry.selector === 'brace-expansion').length, 4)
   assert.equal(
-    overrides.find(entry => entry.selector === 'brace-expansion@<5.0.12')?.value,
-    '5.0.12'
+    overrides.some(entry => entry.selector.startsWith('brace-expansion')),
+    false
   )
   assert.deepEqual(
     overrides.filter(entry => entry.selector.split('@')[0] === 'engine.io'),
@@ -65,13 +65,39 @@ test('dependency and release governance is internally complete', () => {
   assert.equal(overrides.filter(entry => entry.selector.startsWith('toml')).length, 0)
   assert.equal(overrides.filter(entry => entry.selector === 'js-yaml@<3.15.2').length, 1)
   assert.equal(overrides.filter(entry => entry.selector === 'js-yaml').length, 1)
-  assert.equal(overrides.find(entry => entry.selector === 'lodash-es@<4.18.0')?.value, '4.18.1')
+  assert.equal(
+    overrides.some(entry => entry.selector.startsWith('lodash-es@')),
+    false
+  )
+  assert.equal(overrides.find(entry => entry.selector === 'qs@<6.16.1')?.value, '6.16.1')
+  const globPins = overrides.filter(entry => entry.selector === 'glob@>=10.0.0 <14.0.6')
+  assert.equal(globPins.length, 6)
+  assert.ok(globPins.every(entry => entry.value === '14.0.6'))
+  const coveragePins = overrides.filter(entry => entry.selector === 'test-exclude@7.0.2')
+  assert.equal(coveragePins.length, 4)
+  assert.ok(coveragePins.every(entry => entry.value.minimatch === '11.0.10'))
+  assert.equal(
+    overrides.find(entry => entry.selector === 'flat-cache@3.2.0>rimraf')?.value,
+    '6.1.3'
+  )
   assert.equal(overrides.filter(entry => entry.selector.includes('image-size')).length, 0)
   assert.deepEqual(
     overrides.filter(entry => entry.source.includes('nodemon')),
     []
   )
   assert.equal(overrides.filter(entry => entry.selector.startsWith('metro-file-map')).length, 0)
+})
+
+test('legacy matcher consumers keep callable dependency exports', () => {
+  const lock = parse(fs.readFileSync('pnpm-lock.yaml', 'utf8'))
+  for (const [key, entry] of Object.entries(lock.snapshots)) {
+    if (key.startsWith('minimatch@3.')) assert.match(entry.dependencies['brace-expansion'], /^1\./)
+  }
+  const { packages } = JSON.parse(fs.readFileSync('tools/codegen/node/package-lock.json', 'utf8'))
+  // npm may hoist Redocly's matcher or keep it nested.
+  const core = 'node_modules/@redocly/openapi-core'
+  const matcher = packages[core + '/node_modules/minimatch'] ?? packages['node_modules/minimatch']
+  assert.equal(matcher.version, packages[core].dependencies.minimatch)
 })
 
 test('pnpm override parsing preserves scoped parent selectors', () => {
