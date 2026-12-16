@@ -21,6 +21,10 @@ const {
   copySnapshotJournalBootstrapPage
 } = require('../../out/src/storage/snapshot/journal/SnapshotJournalBootstrap.js')
 const { readSnapshotJournalReceipt } = require('../../out/src/storage/snapshot/journal/SnapshotJournalReceipt.js')
+const {
+  archiveProfileMetadata,
+  archiveProfileQuery
+} = require('../../out/src/storage/snapshot/journal/SnapshotJournalArchiveProfile.js')
 const { snapshotArchiveTables } = require('../../out/src/storage/snapshot/archive/KnexSnapshotArchiveStore.js')
 const identity = '02' + '11'.repeat(32)
 const request = { ceiling: '9223372036854775807', receiptPolicy: { receiptLimit: 128, receiptLifetimeMs: 600000 } }
@@ -49,6 +53,49 @@ async function killAt(phase, marker) {
     await output.close()
   }
 }
+async function verifyProfilePages(userId) {
+  const db = open(true)
+  try {
+    await db.transaction(async trx => {
+      const read = archiveProfileMetadata(async () => {})
+      await runInSeries([8, 9], async tableId => {
+        await runInSeries([undefined, 1], async after => {
+          const sql = archiveProfileQuery(trx, userId, tableId, after).toSQL()
+          const [plan] = await trx.raw('EXPLAIN ' + sql.sql, sql.bindings)
+          assert.deepEqual(
+            plan.map(step => [step.table, step.key]),
+            [
+              ['g', 'PRIMARY'],
+              ['j', 'PRIMARY'],
+              ['s', 'PRIMARY']
+            ]
+          )
+          assert(['ref', 'range'].includes(plan[0].type))
+          assert.equal(plan[1].type, 'eq_ref')
+          assert.equal(plan[2].type, 'ref')
+          assert(!plan.some(step => /filesort|temporary/i.test(step.Extra)))
+        })
+        const page = await read(trx, {
+          stream: 'physical',
+          tableId,
+          userId,
+          bootstrap: true,
+          floor: '0',
+          low: '0',
+          high: request.ceiling,
+          limit: 8
+        })
+        assert.equal(page.complete, true)
+        assert.deepEqual(
+          page.rows.map(row => row.id1).sort((a, b) => a - b),
+          [1, 3]
+        )
+      })
+    })
+  } finally {
+    await db.destroy()
+  }
+}
 async function main() {
   const k = open(),
     peer = open(),
@@ -72,6 +119,7 @@ async function main() {
     assert(finished)
     await completeSnapshotJournalMysqlGeneration(k, request.ceiling, request.receiptPolicy)
     await exact(k)
+    await verifyProfilePages(user.userId)
     await runInSeries(['READ COMMITTED', 'REPEATABLE READ'], async isolation => {
       const foreground = open(),
         provider = new StorageKnex({ ...StorageProvider.createStorageBaseOptions('test'), knex: foreground })
