@@ -236,22 +236,22 @@
     },
     {
       "name": "@bsv/wallet-toolbox",
-      "publishedVersion": "2.19.0",
-      "releaseType": "patch",
+      "publishedVersion": "2.19.1",
+      "releaseType": "none",
       "summary": "Wallet Storage now scopes large shared proof and request scans to the profile being archived. Unrelated profiles no longer consume the page budget for a new journal backup.",
       "migration": "No database or protocol migration is required. Upgrade the wallet storage provider. Existing archives and receipts retain their original limits."
     },
     {
       "name": "@bsv/wallet-toolbox-client",
-      "publishedVersion": "2.19.0",
-      "releaseType": "patch",
+      "publishedVersion": "2.19.1",
+      "releaseType": "none",
       "summary": "Wallet Storage now scopes large shared proof and request scans to the profile being archived. Unrelated profiles no longer consume the page budget for a new journal backup.",
       "migration": "No database or protocol migration is required. Upgrade the wallet storage provider. Existing archives and receipts retain their original limits."
     },
     {
       "name": "@bsv/wallet-toolbox-mobile",
-      "publishedVersion": "2.19.0",
-      "releaseType": "patch",
+      "publishedVersion": "2.19.1",
+      "releaseType": "none",
       "summary": "Wallet Storage now scopes large shared proof and request scans to the profile being archived. Unrelated profiles no longer consume the page budget for a new journal backup.",
       "migration": "No database or protocol migration is required. Upgrade the wallet storage provider. Existing archives and receipts retain their original limits."
     },
