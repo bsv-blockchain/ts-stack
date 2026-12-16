@@ -319,8 +319,8 @@ No public npm package changes.
 The workspace now uses Vite 8.3.8, Vitest 4.1.12 and 5.1.2 with matching
 coverage packages. The service locks refresh XML, protobuf and semver
 dependencies without advancing any first-party package. The OpenAPI toolchain
-uses kin-openapi 0.149.0, Black 26.10.1 and the isolated Redocly matcher
-substitution. Run `pnpm codegen:check` to compare all nine generated files.
+uses kin-openapi 0.149.0, Black 26.10.1 and Redocly’s native
+minimatch 5.1.9. Run `pnpm codegen:check` to compare all nine generated files.
 
 Several upstream ranges still exclude patched releases. The following
 constraints apply only until the removal tests in
@@ -338,8 +338,9 @@ constraints apply only until the removal tests in
   production build. The qs floor is 6.16.1 for
   [GHSA-6pq8-jhm2-2vcw](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw).
 - Mermaid 12.4.1 no longer requires the old Chevrotain lodash-es pin.
-  The four Jest services and Redocly now get brace-expansion 5.0.12 through
-  minimatch without a separate pin.
+  Retire the brace-expansion substitutions. The four Jest services now
+  use minimatch 11.0.10. The older minimatch 3 and 5 callers require callable
+  brace-expansion exports and resolve 1.1.22 and 2.1.8 respectively.
 
 For each matcher update, verify that coverage discovers source files and
 excludes tests in both sync and async mode, Swagger expands a wildcard to
@@ -450,10 +451,8 @@ retains the middleware API used here; Node and Express peer requirements fit the
 existing toolchain. Only that importer reference is added to the generated lock.
 No package resolution, production route, runtime dependency or wallet graph changes.
 
-The combined workspace and standalone registries carry 35 registered dependency overrides, including:
+The combined workspace and standalone registries carry 34 registered dependency overrides, including:
 
-- The workspace retains a brace-expansion 5.0.12 floor for minimatch 3.
-  Standalone service locks no longer need it.
 - Express/body-parser, Superagent and Stryker's typed-rest-client can retain
   older qs releases. The workspace sets the patched 6.16.1 floor so that
   regenerating the lock cannot restore older versions.

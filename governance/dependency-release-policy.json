@@ -157,9 +157,9 @@
   },
   "overrideRemovalReview": {
     "reviewedAt": "2026-12-16",
-    "method": "Compared frozen and range-refreshed graphs, then checked each new selector against its requesting parents. Rehearsed removal of the Mermaid lodash-es pin, the Redocly brace-expansion pin and four service brace-expansion pins. Rechecked audits, service tests, generated types and the scoped matcher interfaces. Unrelated pre-existing exceptions retain their own deadlines.",
-    "retainedCount": 35,
-    "result": "Retired six redundant selectors. Added four workspace selectors and nine service selectors for dependency paths whose upstream ranges exclude patched releases. Advanced the existing qs and Redocly floors. No change to audit thresholds, lifecycle permissions or provenance controls.",
+    "method": "Compared frozen and range-refreshed graphs. Rehearsed removing the Mermaid lodash-es pin, all six brace-expansion pins and the Redocly minimatch override. The older minimatch generations now use their native callable APIs with patched dependencies. Verified wildcard header selection, brace alternatives, literal cache removal, service suites, generated types and audits. Unrelated exceptions retain their own deadlines.",
+    "retainedCount": 34,
+    "result": "Retired seven selectors and one nested minimatch substitution. Added four workspace selectors and nine service selectors for dependency paths whose upstream ranges exclude patched releases. Advanced the qs floor. No change to audit thresholds, lifecycle permissions or provenance controls.",
     "nextReview": "Rehearse removal monthly and after changes to the governed upstream dependencies; the recheck of Puppeteer/Chromium-BiDi provenance and the mutation-server-protocol/Zod security floor was due by 2026-12-01 and is not part of this rehearsal; review the qs floor by 2027-01-01; rehearse removal of the engine.io-client ws selector after each upstream release, and by 2027-01-02."
   },
   "overrideRegistry": [
@@ -168,12 +168,6 @@
       "selector": "@chainsafe/libp2p-yamux>@libp2p/utils",
       "value": "7.4.1",
       "exceptionId": "libp2p-yamux-utils-interface-override"
-    },
-    {
-      "source": "pnpm-workspace.yaml",
-      "selector": "brace-expansion@<5.0.12",
-      "value": "5.0.12",
-      "exceptionId": "brace-expansion-jest-override"
     },
     {
       "source": "pnpm-workspace.yaml",
@@ -197,8 +191,7 @@
       "source": "tools/codegen/node/package.json",
       "selector": "@redocly/openapi-core@1.34.17",
       "value": {
-        "js-yaml": "4.3.2",
-        "minimatch": "11.0.10"
+        "js-yaml": "4.3.2"
       },
       "exceptionId": "openapi-typescript-redocly-overrides"
     },

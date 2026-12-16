@@ -25,9 +25,6 @@ blockExoticSubdeps: true
 # keeps unused optional tooling peers out of the frozen dependency graph.
 autoInstallPeers: false
 
-# Jest 30's current coverage/reporting graph still constrains minimatch to
-# brace-expansion 1.x/2.x. Keep this narrow, tested substitution on the latest
-# security-patched release until Jest adopts it directly.
 overrides:
   # Jest, test-exclude, Stryker and rimraf constrain the matcher graph below
   # the patched releases. Keep the callable minimatch 3 API on its own line.
@@ -42,7 +39,6 @@ overrides:
   # readableEnded. Yamux 8.0.1 allows @libp2p/utils ^7.0.0 but the lock selected
   # 7.3.0, whose AbstractStream does not declare that field. 7.4.1 does.
   '@chainsafe/libp2p-yamux>@libp2p/utils': 7.4.1
-  brace-expansion@<5.0.12: 5.0.12
   # Vite's PostCSS graph permits nanoid 3 releases older than the security
   # fix. Select the first patched 3.x release without changing its public API.
   nanoid@<3.3.18: 3.3.18
