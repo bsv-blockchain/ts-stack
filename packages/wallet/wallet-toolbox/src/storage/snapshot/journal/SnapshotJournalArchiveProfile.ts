@@ -74,6 +74,34 @@ export function archiveProfileQuery(k: Knex, userId: number, tableId: number, af
   return query
 }
 
+function profileKey(record: Record<string, unknown>, after = 0): number {
+  const id = record.rowId
+  if (record.malformed !== null || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= after) invalid()
+  return id
+}
+
+function profileRow(
+  record: Record<string, unknown>,
+  id: number,
+  interval: SnapshotJournalInterval
+): SnapshotJournalMetadata | undefined {
+  const reference = { refs: record.refs, present: record.membership }
+  if (record.matched === null) {
+    // A never-created proof or collected tombstone has no physical row.
+    snapshotJournalPhysicalReference(reference, false)
+    return
+  }
+  // The join fixes all four physical coordinates. Use the original unsigned
+  // membership key so BIGINT driver options cannot change its representation.
+  if (record.matched !== interval.tableId) invalid()
+  const row = parseSnapshotJournalMetadata({ ...record, id1: id, id2: 0, exactText: '' }, interval)
+  return snapshotJournalPhysicalReference(reference, row.present) ? row : undefined
+}
+
+function inWindow(row: SnapshotJournalMetadata, interval: SnapshotJournalInterval): boolean {
+  return interval.bootstrap ? row.present : compareSnapshotJournalRevisions(row.revision, interval.low) > 0
+}
+
 async function profileRows(k: Knex, interval: SnapshotJournalInterval, check: () => Promise<void>) {
   const rows: SnapshotJournalMetadata[] = []
   const all = { ...interval, low: snapshotJournalRevision('0'), bootstrap: undefined }
@@ -87,22 +115,10 @@ async function profileRows(k: Knex, interval: SnapshotJournalInterval, check: ()
     )
     if (records.length > batch) invalid()
     for (const record of records) {
-      const id = record.rowId
-      if (record.malformed !== null || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= (after ?? 0))
-        invalid()
+      const id = profileKey(record, after)
       after = id
-      const reference = { refs: record.refs, present: record.membership }
-      if (record.matched === null) {
-        // A never-created proof or collected tombstone has no physical row.
-        snapshotJournalPhysicalReference(reference, false)
-        continue
-      }
-      // All four physical key coordinates are fixed by the join. rowId is
-      // the original unsigned user key, independent of BIGINT driver options.
-      if (record.matched !== interval.tableId) invalid()
-      const row = parseSnapshotJournalMetadata({ ...record, id1: id, id2: 0, exactText: '' }, all)
-      if (!snapshotJournalPhysicalReference(reference, row.present)) continue
-      if (interval.bootstrap ? !row.present : compareSnapshotJournalRevisions(row.revision, interval.low) <= 0) continue
+      const row = profileRow(record, id, all)
+      if (!row || !inWindow(row, interval)) continue
       // Even without identity or field prefixes, another row cannot fit.
       if (rows.length >= snapshotArchiveLimits.pages * snapshotJournalArchiveRows)
         throw new SnapshotResourceLimitError('Journal profile exceeds the archive packet bound')
