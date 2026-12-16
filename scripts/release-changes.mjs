@@ -14,7 +14,7 @@
  * public package versions.
  *
  * Usage:
- *   node scripts/release-changes.mjs new <package>:<patch|minor|major> [...] \
+ *   node scripts/release-changes.mjs new <package>:<patch|minor|major|initial> [...] \
  *     --summary "<consumer-visible change>" --migration "<migration decision>" [--slug <name>]
  *   node scripts/release-changes.mjs status
  *   node scripts/release-changes.mjs release-note
@@ -112,8 +112,8 @@ export const nextVersion = ({ publishedVersion, currentVersion, impact }) => {
  */
 function addReleaseEntry(release, entry, file, errors) {
   const [, name, impact] = entry
-  if (!IMPACTS.includes(impact)) {
-    errors.push(`${file} gives ${name} impact ${impact}; use patch, minor or major`)
+  if (impact !== 'initial' && !IMPACTS.includes(impact)) {
+    errors.push(`${file} gives ${name} impact ${impact}; use patch, minor, major or initial`)
   } else if (name in release) {
     errors.push(`${file} names ${name} more than once`)
   } else {
@@ -245,17 +245,81 @@ function groupChanges(packages, changes) {
   return groups
 }
 
+// An initial fragment supplies a provisional note to the same validators as a
+// committed note. Only applyRelease may persist it and the source baseline.
+function matchesInitialManifest(manifest, name) {
+  const parts = parseVersion(manifest.version)
+  return (
+    manifest.name === name &&
+    manifest.private !== true &&
+    parts?.every(Number.isSafeInteger) &&
+    parts.join('.') === manifest.version
+  )
+}
+
+function initialEntries(root, { packages, changes, errors }, notes) {
+  const pending = new Map()
+  const recorded = new Set(notes.entries.map(entry => entry.name))
+  for (const change of changes) {
+    for (const [name, impact] of Object.entries(change.release)) {
+      if (impact !== 'initial' || !packages.has(name)) continue
+      if (
+        pending.has(name) ||
+        recorded.has(name) ||
+        Object.hasOwn(readJson(root, BASELINES).publicPackageVersions, name)
+      ) {
+        errors.push(
+          `${change.file}: initial requires a new package with no release record, baseline or other initial change for ${name}`
+        )
+        continue
+      }
+      const project = packages.get(name)
+      const manifest = readJson(root, `${project.path}/package.json`)
+      if (!matchesInitialManifest(manifest, name)) {
+        errors.push(
+          `${name}: initial requires a matching public manifest and exact MAJOR.MINOR.PATCH version`
+        )
+        continue
+      }
+      pending.set(name, {
+        name,
+        publishedVersion: null,
+        releaseType: 'initial',
+        summary: collapse(change.summary),
+        migration: collapse(change.migration)
+      })
+    }
+  }
+  return pending
+}
+
+export function pendingInitialEntries(root = ROOT) {
+  if (listChangeFiles(root).length === 0) return new Map()
+  const model = loadChanges(root)
+  const pending = initialEntries(root, model, readJson(root, RELEASE_NOTES))
+  if (model.errors.length > 0) throw new Error(model.errors.join('\n'))
+  return pending
+}
+
 export function planRelease(root = ROOT) {
-  const { packages, changes, errors } = loadChanges(root)
+  const model = loadChanges(root)
+  const { packages, changes, errors } = model
   const notes = readJson(root, RELEASE_NOTES)
+  const pending = initialEntries(root, model, notes)
   const entries = new Map(notes.entries.map(entry => [entry.name, entry]))
+  for (const name of packages.keys()) {
+    if (pending.has(name)) entries.set(name, pending.get(name))
+    if (!entries.has(name))
+      errors.push(
+        `${RELEASE_NOTES} has no entry for ${name}. Add an initial change for a new package.`
+      )
+  }
   const plan = []
   for (const [leader, group] of groupChanges(packages, changes)) {
     const leaderProject = packages.get(leader)
     const leaderManifest = readJson(root, `${leaderProject.path}/package.json`)
     const leaderEntry = entries.get(leader)
     if (leaderEntry === undefined) {
-      errors.push(`${RELEASE_NOTES} has no entry for ${leader}`)
       continue
     }
     const version = nextVersion({
@@ -266,10 +330,14 @@ export function planRelease(root = ROOT) {
     for (const project of groupOf(packages, leader)) {
       const entry = entries.get(project.name)
       if (entry === undefined) {
-        errors.push(`${RELEASE_NOTES} has no entry for ${project.name}`)
         continue
       }
       const manifest = readJson(root, `${project.path}/package.json`)
+      if (pending.has(project.name) && manifest.version !== version) {
+        errors.push(
+          `${project.name}: initial version must match its release group version ${version}`
+        )
+      }
       plan.push({
         name: project.name,
         path: project.path,
@@ -425,7 +493,11 @@ export function applyRelease(root = ROOT, { date = new Date().toISOString().slic
       setManifestVersion(readFileSync(manifestPath, 'utf8'), item.version)
     )
 
-    const entry = notes.entries.find(candidate => candidate.name === item.name)
+    let entry = notes.entries.find(candidate => candidate.name === item.name)
+    if (!entry) {
+      entry = { name: item.name, publishedVersion: null }
+      notes.entries.push(entry)
+    }
     const replace = entry.releaseType === 'none'
     entry.summary = appendNote(
       entry.summary,
@@ -439,7 +511,7 @@ export function applyRelease(root = ROOT, { date = new Date().toISOString().slic
     )
     entry.releaseType = item.releaseType
 
-    if (baselines.publicPackageVersions && item.name in baselines.publicPackageVersions) {
+    if (baselines.publicPackageVersions) {
       baselines.publicPackageVersions[item.name] = item.version
     }
 
@@ -472,6 +544,31 @@ const showJson = (root, revision, path) => {
   }
 }
 
+function readBaseProjects(root, ancestor) {
+  return JSON.parse(git(root, ['show', `${ancestor}:${PROJECTS}`])).projects
+}
+
+function checkInitialChanges(root, ancestor, changedPaths, errors) {
+  // Compare with the merge base, not a newer main that might have registered
+  // another package while this pull request was in flight.
+  const existing = new Set(
+    readBaseProjects(root, ancestor)
+      .filter(project => project.release === 'npm-oidc')
+      .map(project => project.name)
+  )
+  const initialNames = new Set()
+  for (const change of loadChanges(root).changes) {
+    if (!changedPaths.has(change.file)) continue
+    for (const [name, impact] of Object.entries(change.release)) {
+      if (impact !== 'initial') continue
+      initialNames.add(name)
+      if (existing.has(name))
+        errors.push(`${name}: initial cannot replace an existing public package on the base branch`)
+    }
+  }
+  return { existing, initialNames }
+}
+
 /**
  * Only the version-packages pull request (which deletes the change files it
  * applies) may move a public package version. Every other pull request
@@ -490,12 +587,21 @@ export function checkDiff(root, base, head) {
       path.startsWith(`${CHANGES_DIRECTORY}/`) &&
       path !== `${CHANGES_DIRECTORY}/README.md`
   )
-  if (appliesChanges) return { errors, warnings, appliesChanges }
   const changedPaths = new Set(diff.map(([, path]) => path))
+  const ancestor = git(root, ['merge-base', base, head]).trim()
+  const { existing, initialNames } = checkInitialChanges(root, ancestor, changedPaths, errors)
+  if (appliesChanges) return { errors, warnings, appliesChanges }
+  const added = new Set(diff.filter(([status]) => status === 'A').map(([, path]) => path))
   for (const project of loadPublicPackages(root).values()) {
     const manifest = `${project.path}/package.json`
     if (!changedPaths.has(manifest)) continue
-    const before = showJson(root, base, manifest)
+    if (added.has(manifest)) {
+      if (!existing.has(project.name) && !initialNames.has(project.name)) {
+        errors.push(`${project.name}: add an initial change file for the new public package`)
+      }
+      continue
+    }
+    const before = showJson(root, ancestor, manifest)
     const after = showJson(root, head, manifest)
     if (
       before?.version !== undefined &&
@@ -612,7 +718,7 @@ function commandNew(rest, root) {
   const release = {}
   for (const spec of positional(rest)) {
     const at = spec.lastIndexOf(':')
-    if (at <= 0) return fail([`expected <package>:<patch|minor|major>, got ${spec}`])
+    if (at <= 0) return fail([`expected <package>:<patch|minor|major|initial>, got ${spec}`])
     release[spec.slice(0, at)] = spec.slice(at + 1)
   }
   const [summary] = optionValues(rest, '--summary')

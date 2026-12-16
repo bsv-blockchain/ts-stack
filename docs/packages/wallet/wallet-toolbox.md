@@ -4,9 +4,9 @@ title: '@bsv/wallet-toolbox'
 kind: package
 domain: wallet
 npm: '@bsv/wallet-toolbox'
-version: '2.18.2'
-last_updated: '2026-11-21'
-last_verified: '2026-11-21'
+version: '2.19.1'
+last_updated: '2026-12-14'
+last_verified: '2026-12-14'
 review_cadence_days: 30
 status: stable
 tags: ['wallet', 'brc100']
@@ -40,6 +40,40 @@ The 2.18.1 source candidate lets a sendMax (`maxPossibleSatoshis`) `createAction
 be funded from unproven change when the wallet holds no confirmed coins, instead
 of failing with an invalid output amount. No API, wire or schema migration is
 required. Source is not publication or deployment.
+
+## Key-linkage permission
+
+The next minor release can ask for permission on
+`revealCounterpartyKeyLinkage` and `revealSpecificKeyLinkage` separately.
+`seekPermissionsForCounterpartyKeyLinkageRevelation` and
+`seekPermissionsForSpecificKeyLinkageRevelation` are optional. When either is
+omitted it follows `seekPermissionsForKeyLinkageRevelation`, still the legacy
+combined default (`true`). Existing configs therefore keep today's behavior.
+
+Counterparty linkage reveals the root ECDH shared secret with a counterparty.
+Every BRC-2 symmetric encryption key and HMAC for that pair, at any protocol
+and key ID, can be computed from it. Specific linkage reveals one per-invoice
+HMAC. A wallet that wants a prompt only for the root secret sets the
+counterparty flag to `true` and the specific flag to `false`.
+
+```ts
+import { WalletPermissionsManager } from '@bsv/wallet-toolbox'
+
+declare const wallet: ConstructorParameters<typeof WalletPermissionsManager>[0]
+new WalletPermissionsManager(wallet, 'wallet.example', {
+  seekPermissionsForCounterpartyKeyLinkageRevelation: true,
+  seekPermissionsForSpecificKeyLinkageRevelation: false
+})
+```
+
+The protocol ID strings stay `counterparty key linkage revelation …` and
+`specific key linkage revelation …`. `revealSpecificKeyLinkage` still refuses
+reserved admin and permission-module protocol names for a non-admin originator.
+Permission prompts use `counterpartyLinkageRevelation` and
+`specificLinkageRevelation`. `ensureProtocolPermission` still accepts the
+legacy `linkageRevelation` usage, which follows only the combined flag.
+No BRC-100 wire or stored-permission migration is required. The browser client
+and mobile packages publish the same manager and stay on this version.
 
 ## Certificate pagination
 
@@ -468,6 +502,19 @@ this hook to implement point multiplication under `p ecpm` while keeping
 [@bsv/sigma-permission-module](./sigma-permission-module.md) uses it to
 return statement points and zero-knowledge proofs under `p sigma` through
 `encrypt`.
+
+## Opt-in permission sessions
+
+`WalletPermissionsManager` can grant bounded, memory-only protocol, basket and
+certificate permissions for at most 30 minutes. `listSessionPermissions()`
+shows active grants; `revokeSessionPermissions(originator?)` clears them on app
+revocation, lock or logout. Recreate the manager on profile or network change.
+Session grants require the default privileged-operation differentiation and
+never cover spending or protected-key requests. Existing on-chain grants and
+BRC-100 wire behavior retain their defaults. Hosts can also opt into separate
+Action Label apply/list grants; legacy broad label tokens still cover both.
+See the [package README](https://github.com/bsv-blockchain/ts-stack/tree/main/packages/wallet/wallet-toolbox#explicit-session-consent-and-action-label-presentation)
+for group selection, consent and migration details.
 
 ## Action Flow
 

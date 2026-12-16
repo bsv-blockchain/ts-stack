@@ -9,6 +9,7 @@ import process from 'node:process'
 import { promisify } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
+import { pendingInitialEntries } from './release-changes.mjs'
 import { createCommandRunner } from './lib/command-runner.mjs'
 import {
   EXPECTED_LICENSE_SHA256,
@@ -31,8 +32,8 @@ const POLICY_PATH = path.join(REPOSITORY_ROOT, 'governance/npm-package-supply-ch
 const COMMAND_TIMEOUT_MS = 10 * 60_000
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024
 // npm can acknowledge publication before its public metadata exposes the version.
-// Keep reconciliation bounded while allowing the observed propagation delay.
-const REGISTRY_RETRY_ATTEMPTS = 41
+// A large package took more than 12 minutes to become visible. Allow 20 minutes per wave.
+const REGISTRY_RETRY_ATTEMPTS = 81
 const REGISTRY_RETRY_DELAY_MS = 15_000
 // Each tarball publishes and reconciles independently; a rerun accepts only
 // versions already present with the staged digest, so order is irrelevant.
@@ -309,6 +310,16 @@ async function mapWithConcurrency(items, concurrency, operation) {
     Array.from({ length: Math.min(concurrency, Math.max(items.length, 1)) }, () => worker())
   )
   return results
+}
+
+// Cascade releases can run between a new package's feature merge and its
+// version PR. Explicit requests must fail visibly instead of staging nothing.
+export function versionedCandidates(projects, explicit, pending = pendingInitialEntries()) {
+  return projects.filter(project => {
+    if (!pending.has(project.name)) return true
+    if (explicit) throw new Error(`${project.name} must wait for the initial Version packages PR`)
+    return false
+  })
 }
 
 async function unpublishedProjects(projects) {
@@ -1030,7 +1041,9 @@ async function stageArtifacts(arguments_) {
   }
   const selected = arguments_.includes('--include-published')
     ? candidates
-    : await unpublishedProjects(candidates)
+    : await unpublishedProjects(
+        versionedCandidates(candidates, Boolean(filter) || requested.length > 0)
+      )
   const ordered = topologicallyOrderProjects(selected)
   const packagesDirectory = path.join(outputDirectory, 'packages')
   const sbomDirectory = path.join(outputDirectory, 'sbom')
@@ -1342,9 +1355,12 @@ function validatePublishEnvironment() {
   }
 }
 
-async function waitForPublishedArtifact(item) {
+export async function waitForPublishedArtifact(
+  item,
+  { lookup = registryMetadata, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}
+) {
   for (let attempt = 1; attempt <= REGISTRY_RETRY_ATTEMPTS; attempt += 1) {
-    const metadata = await registryMetadata(item.name, item.version)
+    const metadata = await lookup(item.name, item.version)
     if (metadata.published && metadata.integrity === item.integrity) {
       console.log(`Verified npm registry bytes for ${item.name}@${item.version}.`)
       return
@@ -1355,7 +1371,7 @@ async function waitForPublishedArtifact(item) {
       )
     }
     if (attempt < REGISTRY_RETRY_ATTEMPTS) {
-      await new Promise(resolve => setTimeout(resolve, REGISTRY_RETRY_DELAY_MS))
+      await sleep(REGISTRY_RETRY_DELAY_MS)
     }
   }
   throw new Error(`npm did not expose ${item.name}@${item.version} with the staged digest`)
@@ -1411,7 +1427,11 @@ export async function settleWithConcurrency(items, concurrency, operation) {
 
 async function publishArtifacts(manifestOption, dryRun) {
   const { manifest, releaseRoot } = await verifyArtifacts(manifestOption)
-  if (!dryRun) validatePublishEnvironment()
+  if (!dryRun) {
+    validatePublishEnvironment()
+    // A verification run can stage pending packages with --include-published.
+    versionedCandidates(manifest.packages, true)
+  }
   // A dependent never becomes installable before its first-party dependencies:
   // each wave publishes concurrently and is registry-verified before the next.
   const projects = await Promise.all(

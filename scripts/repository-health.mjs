@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { pendingInitialEntries } from './release-changes.mjs'
+
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -829,7 +831,7 @@ function validateBaselineWorkspace(baselines, registry, discovered) {
   return errors
 }
 
-function validateBaselineVersions(baselines, discovered) {
+function validateBaselineVersions(baselines, discovered, pending) {
   const errors = []
   const discoveredPublic = discovered.filter(project => project.manifest.private !== true)
   const versions = baselines?.publicPackageVersions
@@ -843,7 +845,7 @@ function validateBaselineVersions(baselines, discovered) {
     if (!SEMVER_PATTERN.test(version ?? '')) {
       errors.push(`${project.path} has invalid public package version ${JSON.stringify(version)}`)
     }
-    if (versions[name] !== version) {
+    if (versions[name] !== version && !pending.has(name)) {
       errors.push(
         `baselines.json version for ${name} is ${JSON.stringify(versions[name])}; ` +
           `package.json is ${JSON.stringify(version)}`
@@ -909,11 +911,11 @@ function validateBaselineAlertSet(alertSet) {
   return errors
 }
 
-export function validateBaselines(baselines, registry, discovered) {
+export function validateBaselines(baselines, registry, discovered, pending = new Map()) {
   const errors = [
     ...validateBaselineMetadata(baselines),
     ...validateBaselineWorkspace(baselines, registry, discovered),
-    ...validateBaselineVersions(baselines, discovered)
+    ...validateBaselineVersions(baselines, discovered, pending)
   ]
   for (const alertSet of baselineAlertSets(baselines)) {
     errors.push(...validateBaselineAlertSet(alertSet))
@@ -1361,7 +1363,7 @@ export function evaluateRepositoryHealth({
   const errors = [
     ...validateProjectRegistry(registry, discovered),
     ...validateExceptionRegistry(exceptions, today, registry.ownerDefinitions),
-    ...validateBaselines(baselines, registry, discovered),
+    ...validateBaselines(baselines, registry, discovered, pendingInitialEntries(root)),
     ...validatePackageAuthorIdentity(packageManifests)
   ]
 

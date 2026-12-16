@@ -1,10 +1,10 @@
 # @bsv/epic
 
-Create, resolve, pay, and track Everett Payment and Invoice Codes with a BRC-100 wallet. This package implements the ten reference profiles in the [BRC-265 proposal](https://github.com/bsv-blockchain/BRCs/pull/395). It uses the BSV SDK for transactions, Script, wallet operations and authentication, and Output Knowledge for overlay observations. The lightest entry point handles codes and registration bytes.
+Create, resolve, pay, and track Everett Payment and Invoice Codes with a BRC-100 wallet. This package implements the ten reference profiles in [BRC-265](https://github.com/bsv-blockchain/BRCs/blob/master/payments/0265.md). It uses the BSV SDK for transactions, Script, wallet operations and authentication, and Output Knowledge for overlay observations. The lightest entry point handles codes and registration bytes.
 
 ## Install
 
-In a TS Stack workspace use `@bsv/epic: workspace:^` and a compatible `@bsv/sdk` peer. The initial package is an npm release candidate. After publication install it with `pnpm add @bsv/epic @bsv/sdk`. The public API is ESM with TypeScript declarations. Node adapters require Node with `node:sqlite` support. Mobile hosts can supply their own durable `EpicEventStore` and a wallet transport.
+Install with `pnpm add @bsv/epic @bsv/sdk`. In a TS Stack workspace use `"@bsv/epic": "workspace:^"` and a compatible `@bsv/sdk` peer. The public API is ESM with TypeScript declarations. SQLite adapters require Node with `node:sqlite` support. Mobile hosts can supply their own durable `EpicEventStore` and a wallet transport.
 
 ```ts
 import { decodeCode, encodeCode } from '@bsv/epic'
@@ -13,7 +13,9 @@ const { scheme, digest } = decodeCode('epic-unsafe:6pAawKp4tJXTqnPF6v7oenjrUq')
 const canonical = encodeCode(digest, scheme)
 ```
 
-Use the entire URI for QR or clipboard sharing. Binary QR is reserved for certified deployments. Codecs can manipulate conformance fixtures in isolation. Interactive development uses `epic-unsafe:`. A production host needs a current TPNIL decision for its own artifact, profile, role and enabled modes. Configure `SignedEpicCertificationGate` with the independently pinned [TPNIL ISI-7 register and trust anchor](https://github.com/p2ppsr/interop/pull/28). The SDK checks Ed25519 signatures, exact artifact and scope, freshness, and the monotonic register checkpoint before dispatching production actions. Use `EpicJournalCertificationCheckpoint` with a dedicated durable SQLite or IndexedDB store. Preserve the checkpoint across restarts, trust-root changes and recovery from application backups. The TPNIL companion proposal contains a laboratory self-test vector. Deployments need a separately approved trust anchor, signed live decisions and assessed host integrations.
+Use the entire URI for QR or clipboard sharing. Use `epic-unsafe:` for interactive development and isolate its identities, routes, journals and caches. Reserve `epic:` and binary QR for certified deployments. An isolated conformance harness may compare fixture bytes.
+
+Under [BRC-265 §8.1](https://github.com/bsv-blockchain/BRCs/blob/master/payments/0265.md#81-certification-and-implementation), each production host needs a current TPNIL decision for its own product, artifact digest, profile, role and enabled modes. Configure `SignedEpicCertificationGate` with a loader for the signed ISI-7 register and an independently provisioned Ed25519 public key and minimum epoch. Use `EpicJournalCertificationCheckpoint` with a dedicated durable SQLite or IndexedDB store. Preserve the highest verified epoch and its digest across restarts, trust-root changes and backup restores. If certification evidence becomes unavailable or expires, stop new production actions and reconcile previously released transactions by their stored identities. See [production dispatch and fulfillment](API.md#production-dispatch-and-fulfillment).
 
 ## Wallet integration
 

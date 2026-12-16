@@ -121,7 +121,8 @@ app.use('/demo', (req, res, next) => {
   }
   if (req.path === '/info' && req.method === 'GET') {
     res.json({
-      supportedAuthMethods: ['DemoPhone'],
+      supportedAuthMethods: ['DemoPhone', 'TwilioPhone'],
+      authMethodAliases: { TwilioPhone: 'DemoPhone' },
       faucetEnabled: true,
       faucetAmount: readFaucetAmount()
     })

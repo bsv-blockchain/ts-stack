@@ -4462,7 +4462,7 @@ follow-up was pushed: the early repository-health job deliberately has no
 installed dependencies. The new actual pinned-instrumenter inventory regression
 and actual serialized Jest normalization regression require the frozen installed
 tools. Both complete test blocks were relocated unchanged to
-`scripts/mutation-partitions-engine.integration.mjs`; a before/after SHA-256
+`scripts/background-tests/mutation-partitions-engine.integration.test.mjs`; a before/after SHA-256
 receipt confirms byte-for-byte preservation. Their execution is unconditional in
 CI prepare immediately after the existing frozen, scripts-disabled installation,
 before audited rebuild or workspace build. A required orchestration control

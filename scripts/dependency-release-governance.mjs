@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { pendingInitialEntries } from './release-changes.mjs'
+
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -577,6 +579,7 @@ export async function verifyPublishedPackages() {
     project => project.release === 'npm-oidc'
   )
   const notes = readJson(RELEASE_NOTES_PATH)
+  notes.entries.push(...pendingInitialEntries(ROOT).values())
   const baselines = publishedBaselines(notes)
   const initialNames = new Set(
     notes.entries.filter(isInitialReleaseRecord).map(entry => entry.name)
@@ -771,7 +774,10 @@ export function publishedInstallContexts(
   expectedNames = readJson(PROJECTS_PATH)
     .projects.filter(project => project.release === 'npm-oidc')
     .map(project => project.name),
-  initialReleaseEntries = readJson(RELEASE_NOTES_PATH).entries.filter(isInitialReleaseRecord)
+  initialReleaseEntries = [
+    ...readJson(RELEASE_NOTES_PATH).entries.filter(isInitialReleaseRecord),
+    ...pendingInitialEntries(ROOT).values()
+  ]
 ) {
   if (
     report?.schemaVersion !== 1 ||

@@ -121,9 +121,17 @@ disagreement, missing API pages, and stale generated output. After an authorized
 publication, the release-sync change advances the recorded published baseline;
 merging a candidate record never publishes it.
 
-A new, unpublished package uses `publishedVersion: null` and
-`releaseType: initial`, with an exact source version and substantive API and
-migration documentation. Registry verification must confirm an explicit npm
+For a new public package, set the exact first version in its new manifest,
+register its `npm-oidc` project, adjust workspace counts, document the API and add
+one `initial` change file. Reviewers check the npm name is unused. The change
+provides a provisional `publishedVersion: null` and `releaseType: initial` record
+for documentation, health and registry checks. The two generated ledgers remain
+at the last versioned inventory until Version packages consumes the change,
+records the source version and release note, and regenerates them. Later changes
+use ordinary impacts. Existing packages cannot be reintroduced as initial.
+Until the version PR merges, cascades skip that package and a targeted release
+fails. Verification may still stage the package with `--include-published` and
+exercise `publish --dry-run`. Registry verification must confirm an explicit npm
 not-found response; authentication, network and server failures are not proof of
 absence. If the package already exists, reconcile its actual published baseline
 before the release gate can pass. Never invent a `0.0.0` publication to register a

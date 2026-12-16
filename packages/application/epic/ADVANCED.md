@@ -61,9 +61,17 @@ packet and BRC-207 admission. Its `live` argument distinguishes checking the
 committed inventory from rechecking a selected input. `assertActive` checks
 the issuer and campaign marker and the one-shot fee reserve. `approveDestination`
 classifies the complete destination script and obtains approval for its terms.
-The basic mode can settle more than once. The one-shot mode consumes the
-marker and reserve and admits only exact inventory subsets. `cancelCampaign`
-builds an issuer revocation. `withdrawGuardedCoin` spends a contributor's
+
+Show the campaign mode before releasing a pledge. In basic BSV mode, disjoint
+sets of pledges can each fund the full payout. Each pledge spends its own
+outpoint at most once. The assembler must enforce the aggregate fee ceiling.
+The signature fixes the contributor's full debit and the payout outputs, but
+other inputs can change the aggregate fee. Revoking the marker cannot recall
+an exported basic signature. For a single payout, use `mode: "once"` with BSV
+or 1Color. Settlement consumes the marker and reserve and requires an exact
+subset of the committed inventory. See [BRC-265 §5.9](https://github.com/bsv-blockchain/BRCs/blob/master/payments/0265.md#59-crowdfunding).
+
+`cancelCampaign` builds an issuer revocation. `withdrawGuardedCoin` spends a contributor's
 own guard with an independent owner signature. Confirm actual outpoints after
 a withdrawal or a competing settlement.
 

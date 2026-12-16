@@ -58,6 +58,7 @@ test('BRC-265 §9 encoding matches literal interimplementation vector', () => {
   assert.equal(hex(encodeBinary(d, 'epic')), '455049431fc0f70dae1ee029d0b56a73d5fa5aab0a0e32')
   assert.deepEqual(decodeCode('EPIC:6pAawKp4tJXTqnPF6v7oenjrUq'), { scheme: 'epic', digest: d })
   assert.throws(() => decodeCode('epic:3wKwQW38n7hAiowrJwQTP3JW4RUT'))
+  assert.throws(() => decodeCode('epic:SfBJnn2k9SMTUKKBF7T2unt9Pps'))
   assert.throws(() => encodeBinary(d, 'epic-unsafe'))
   const tx = new Transaction()
   tx.addInput({ sourceTXID: txid, sourceOutputIndex: 7 })
