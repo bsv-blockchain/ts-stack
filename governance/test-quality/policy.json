@@ -46,6 +46,7 @@
       "packages/wallet/sigma-permission-module/package.json",
       "packages/network/chirp/package.json",
       "packages/content/lch/package.json",
+      "packages/application/epic/package.json",
       "packages/application/output-knowledge/package.json",
       "packages/messaging/webrtpay/package.json",
       "packages/messaging/group-messaging/package.json",
@@ -497,6 +498,18 @@
         "invariants": [
           "Every supported value round-trips to the identical deterministic byte sequence.",
           "Text and map keys remain normalized and canonical across independent encode and decode passes."
+        ]
+      },
+      {
+        "path": "packages/application/epic/test/property/overlay.property.test.ts",
+        "manifest": "packages/application/epic/package.json",
+        "risk": "critical",
+        "reviewBy": "2027-03-03",
+        "boundary": "Wallet registration decoding and hash-only overlay lookup for payment recipients",
+        "target": "Canonical code transport and exact BRC-265 registration input commitments",
+        "invariants": [
+          "Independent code and lookup representations preserve the complete registered digest.",
+          "Changing the consumed input index rejects the registration regardless of nonce or transaction identity."
         ]
       },
       {
