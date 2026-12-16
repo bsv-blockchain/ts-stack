@@ -301,27 +301,31 @@ export function pendingInitialEntries(root = ROOT) {
   return pending
 }
 
+function releaseInventory(root, model) {
+  const notes = readJson(root, RELEASE_NOTES)
+  const pending = initialEntries(root, model, notes)
+  const entries = new Map(pending)
+  for (const entry of notes.entries) entries.set(entry.name, entry)
+  for (const name of model.packages.keys()) {
+    if (!entries.has(name)) {
+      model.errors.push(
+        `${RELEASE_NOTES} has no entry for ${name}. Add an initial change for a new package.`
+      )
+    }
+  }
+  return { entries, pending }
+}
+
 export function planRelease(root = ROOT) {
   const model = loadChanges(root)
   const { packages, changes, errors } = model
-  const notes = readJson(root, RELEASE_NOTES)
-  const pending = initialEntries(root, model, notes)
-  const entries = new Map(notes.entries.map(entry => [entry.name, entry]))
-  for (const name of packages.keys()) {
-    if (pending.has(name)) entries.set(name, pending.get(name))
-    if (!entries.has(name))
-      errors.push(
-        `${RELEASE_NOTES} has no entry for ${name}. Add an initial change for a new package.`
-      )
-  }
+  const { entries, pending } = releaseInventory(root, model)
   const plan = []
+  if (errors.length > 0) return { plan, changes, errors }
   for (const [leader, group] of groupChanges(packages, changes)) {
     const leaderProject = packages.get(leader)
     const leaderManifest = readJson(root, `${leaderProject.path}/package.json`)
     const leaderEntry = entries.get(leader)
-    if (leaderEntry === undefined) {
-      continue
-    }
     const version = nextVersion({
       publishedVersion: leaderEntry.publishedVersion,
       currentVersion: leaderManifest.version,
@@ -329,9 +333,6 @@ export function planRelease(root = ROOT) {
     })
     for (const project of groupOf(packages, leader)) {
       const entry = entries.get(project.name)
-      if (entry === undefined) {
-        continue
-      }
       const manifest = readJson(root, `${project.path}/package.json`)
       if (pending.has(project.name) && manifest.version !== version) {
         errors.push(
