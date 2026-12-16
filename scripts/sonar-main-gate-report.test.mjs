@@ -13,6 +13,13 @@ const REPORT_TASK = [
   'ceTaskUrl=https://sonarcloud.io/api/ce/task?id=AZtask1'
 ].join('\n')
 
+const RUN = {
+  GITHUB_SHA: 'a'.repeat(40),
+  GITHUB_RUN_ID: '12345',
+  GITHUB_RUN_ATTEMPT: '2'
+}
+const ANALYSIS = { key: 'AN1', revision: RUN.GITHUB_SHA, buildString: '12345-2' }
+
 const RED_GATE = {
   projectStatus: {
     status: 'ERROR',
@@ -37,15 +44,17 @@ const RED_GATE = {
 
 // Each step is the task state one poll sees: 'QUEUED', 'REPLACED', or a
 // processing status of the current task.
-function sonarDouble(steps, gate = RED_GATE) {
+function sonarDouble(steps, gate = RED_GATE, history = [[ANALYSIS]]) {
   const calls = []
   let index = 0
+  let searches = 0
   const fetchImpl = async (url, init) => {
     calls.push({ url, init })
     const { pathname, searchParams } = new URL(url)
     if (pathname === '/api/ce/component') {
       assert.equal(searchParams.get('component'), 'bsv-blockchain_ts-stack')
       const step = steps[Math.min(index++, steps.length - 1)]
+      if (typeof step === 'number') return new Response('{}', { status: step })
       if (step === 'QUEUED')
         return Response.json({
           queue: [{ id: 'AZtask1' }],
@@ -61,12 +70,15 @@ function sonarDouble(steps, gate = RED_GATE) {
         current: { id: 'AZtask1', status: step, analysisId: step === 'SUCCESS' ? 'AN1' : undefined }
       })
     }
+    if (pathname === '/api/project_analyses/search') {
+      assert.equal(searchParams.get('project'), 'bsv-blockchain_ts-stack')
+      assert.equal(searchParams.get('branch'), 'main')
+      const analyses = history[Math.min(searches++, history.length - 1)]
+      if (typeof analyses === 'number') return new Response('{}', { status: analyses })
+      return Response.json({ analyses })
+    }
     if (pathname === '/api/qualitygates/project_status') {
-      const byAnalysis = searchParams.get('analysisId') === 'AN1'
-      const byBranch =
-        searchParams.get('projectKey') === 'bsv-blockchain_ts-stack' &&
-        searchParams.get('branch') === 'main'
-      assert.ok(byAnalysis || byBranch)
+      assert.equal(searchParams.toString(), 'analysisId=AN1')
       return Response.json(gate)
     }
     return new Response('{}', { status: 404 })
@@ -80,6 +92,7 @@ function run(fetchImpl, extra = {}) {
   let clock = 0
   const promise = reportMainGate({
     fetchImpl,
+    env: RUN,
     readFile: () => REPORT_TASK,
     appendSummary: text => summaries.push(text),
     log: line => logs.push(line),
@@ -113,12 +126,49 @@ test('a green main gate logs a pass and no warning', async () => {
   assert.ok(!logs.some(line => line.startsWith('::warning')))
 })
 
-test('a replaced analysis reports the latest main gate', async () => {
-  const { fetchImpl, calls } = sonarDouble(['REPLACED'])
-  const { promise, logs } = run(fetchImpl)
-  assert.equal(await promise, 'ERROR')
-  assert.ok(calls.some(call => call.url.includes('branch=main')))
-  assert.match(logs[0], /A later main-branch analysis replaced this one/)
+test('a private or replaced task waits for the exact main revision and run attempt', async () => {
+  const unrelated = [
+    { ...ANALYSIS, key: 'new', revision: 'b'.repeat(40) },
+    { ...ANALYSIS, key: 'old', buildString: '12345-1' },
+    { ...ANALYSIS, key: 'other', buildString: '999-2' }
+  ]
+  for (const step of [401, 403, 'REPLACED']) {
+    const { fetchImpl, calls } = sonarDouble([step], RED_GATE, [
+      unrelated,
+      [...unrelated, ANALYSIS]
+    ])
+    const { promise, summaries, logs } = run(fetchImpl)
+    assert.equal(await promise, 'ERROR')
+    assert.ok(calls.every(call => call.init === undefined))
+    assert.equal(calls.filter(call => call.url.includes('/api/ce/component')).length, 1)
+    assert.equal(calls.filter(call => call.url.includes('/api/project_analyses/search')).length, 2)
+    assert.match(summaries[0], /Main-branch Sonar quality gate: ERROR/)
+    assert.match(logs.at(-1), /new_coverage=63\.9/)
+  }
+})
+
+test('a missing, stale or unidentifiable analysis cannot produce a gate report', async () => {
+  for (const analyses of [
+    [],
+    [{ ...ANALYSIS, revision: 'b'.repeat(40) }],
+    [{ ...ANALYSIS, buildString: '12345-1' }]
+  ]) {
+    const { fetchImpl, calls } = sonarDouble([401], RED_GATE, [analyses])
+    await assert.rejects(run(fetchImpl, { timeoutMs: 5000 }).promise, /in time/)
+    assert.ok(calls.every(call => !call.url.includes('qualitygates')))
+  }
+  for (const env of [{}, { ...RUN, GITHUB_SHA: 'abc123' }, { ...RUN, GITHUB_RUN_ATTEMPT: '' }]) {
+    await assert.rejects(
+      run(sonarDouble([401]).fetchImpl, { env }).promise,
+      /revision and run attempt/
+    )
+  }
+  const invalid = sonarDouble([401], RED_GATE, [[{ ...ANALYSIS, key: '' }]])
+  await assert.rejects(run(invalid.fetchImpl).promise, /analysisId/)
+  const denied = sonarDouble([401], RED_GATE, [403])
+  await assert.rejects(run(denied.fetchImpl).promise, /403 for .*project_analyses/)
+  const missing = sonarDouble([401], { projectStatus: { status: 'NONE' } })
+  await assert.rejects(run(missing.fetchImpl).promise, /quality gate status/)
 })
 
 test('an analysis that does not land fails the step', async () => {
@@ -160,6 +210,7 @@ test('the main-branch scan uploads without the gate wait and then reports the ga
   assert.ok(scan > 0 && report > scan)
   const scanStep = workflow.slice(scan, report)
   assert.match(scanStep, /args: -Dsonar\.qualitygate\.wait=false/)
+  assert.ok(scanStep.includes('-Dsonar.buildString=${{ github.run_id }}-${{ github.run_attempt }}'))
   assert.ok(!scanStep.includes('continue-on-error'))
   const reportStep = workflow.slice(report, report + 600)
   assert.match(reportStep, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/)

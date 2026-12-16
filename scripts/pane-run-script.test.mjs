@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -12,6 +13,23 @@ const runner = require('./pane-run-script.js')
 const MAIN = '/repo/ts-stack'
 const WORKTREE = '/repo/ts-stack/worktrees/feature'
 const OTHER = '/repo/ts-stack/worktrees/other'
+
+test('the CLI runs only when invoked directly', () => {
+  const script = require.resolve('./pane-run-script.js')
+  const direct = spawnSync(process.execPath, [script, 'unknown-target'], { encoding: 'utf8' })
+  assert.equal(direct.status, 1)
+  assert.match(direct.stdout, /unknown target "unknown-target"/)
+
+  const imported = spawnSync(
+    process.execPath,
+    ['-e', 'require(process.argv[1])', script, 'unknown-target'],
+    {
+      encoding: 'utf8'
+    }
+  )
+  assert.equal(imported.status, 0)
+  assert.equal(imported.stdout, '')
+})
 
 test('isOwnedPath excludes worktrees nested inside the main checkout', () => {
   const worktrees = [WORKTREE, OTHER]

@@ -823,7 +823,7 @@ async function main() {
   startDevServer(command, context, port)
 }
 
-if (require.main === module) {
+if (require.main?.filename === __filename) {
   main().catch(error => {
     log(`error: ${error.message}`)
     process.exit(1)
