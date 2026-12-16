@@ -34,8 +34,9 @@ You can also write the file by hand. Name it `YYYYMMDD-<lowercase-slug>.md`:
 ```markdown
 ---
 release:
-  "@bsv/sdk": minor
+  '@bsv/sdk': minor
 ---
+
 Adds X so that Y. Use complete sentences; this text goes into the release
 notes and the package changelog.
 
@@ -46,6 +47,7 @@ No consumer migration is required.
 
 ## Choose the impact
 
+- `initial` declares a new public package once. Set its first exact version in the new manifest and add it to the project inventory. Run `pnpm change @bsv/example:initial --summary "…" --migration "…"`. Version packages creates its release note and version baseline. Existing packages, including those awaiting publication, use the usual impacts below.
 - `patch`: a fix with no change to the public contract.
 - `minor`: a backward-compatible addition.
 - `major`: an incompatible change. For a `0.y.z` package, use `minor` for an

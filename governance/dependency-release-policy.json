@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-02",
+  "lastReviewed": "2026-12-16",
   "owner": "ts-stack-maintainers",
   "routineUpdates": {
     "dependabotConfig": ".github/dependabot.yml",
@@ -156,10 +156,10 @@
     "closeImplementationWaveAfterPublication": false
   },
   "overrideRemovalReview": {
-    "reviewedAt": "2026-12-02",
-    "method": "Rehearsed removal of the engine.io substitution after GHSA-v775-f652-7rv6 made its selected 6.6.10 release vulnerable. The selector engine.io@<6.6.10 matched the socket.io range ~6.6.0 and replaced it with the exact 6.6.10 release, so the frozen graph could not take a later patch. Removed the selector, its exception and its registry row together. The unmodified socket.io 4.8.3 range then resolves engine.io 6.6.13 with ws 8.23.1. On 2026-12-02, GHSA-37g9-w4hg-h9qr and the tar 7 advisory family arrived with no compatible upstream release: engine.io-client 6.6.8 constrains ws to ~8.21.0, and sqlite3 6.0.1 and node-gyp 13.1.0 constrain tar to ^7. A lockfile refresh within declared ranges cleared every other path. Two parent-scoped ws selectors were added under one registered exception. A parent-scoped tar 8 selector was rehearsed and withdrawn: node-gyp's header download calls the tar 7 stream API that tar 8 removes, so the WAB better-sqlite3 build failed. The tar path was then closed without a selector: sqlite3, the only parent of tar and node-gyp, was removed from the wallet-toolbox examples (unused) and replaced by better-sqlite3 as the WAB development and test knex client. The other 26 selector/value registrations remain unchanged with their existing removal evidence.",
-    "retainedCount": 28,
-    "result": "One temporary repair retired and one parent-scoped repair added, with no advisory exclusion, threshold change, provenance exception or public application-wallet API change. The frozen graphs qualify the ws repair. The removal of sqlite3 clears the tar 7 advisories; the unexcluded high-severity audits of the workspace and all eight infrastructure locks and the WAB build and test suite qualify it. The Puppeteer/Chromium-BiDi and Zod 4 repairs from the 2026-10-23 rehearsal remain open. The qs 6.16.0 substitution selects a release affected by the moderate advisory GHSA-6pq8-jhm2-2vcw and needs its own review.",
+    "reviewedAt": "2026-12-16",
+    "method": "Compared frozen and range-refreshed graphs. Rehearsed removing the Mermaid lodash-es pin, all six brace-expansion pins and the Redocly minimatch override. The older minimatch generations now use their native callable APIs with patched dependencies. Verified wildcard header selection, brace alternatives, literal cache removal, service suites, generated types and audits. Unrelated exceptions retain their own deadlines.",
+    "retainedCount": 34,
+    "result": "Retired seven selectors and one nested minimatch substitution. Added four workspace selectors and nine service selectors for dependency paths whose upstream ranges exclude patched releases. Advanced the qs floor. No change to audit thresholds, lifecycle permissions or provenance controls.",
     "nextReview": "Rehearse removal monthly and after changes to the governed upstream dependencies; the recheck of Puppeteer/Chromium-BiDi provenance and the mutation-server-protocol/Zod security floor was due by 2026-12-01 and is not part of this rehearsal; review the qs floor by 2027-01-01; rehearse removal of the engine.io-client ws selector after each upstream release, and by 2027-01-02."
   },
   "overrideRegistry": [
@@ -171,20 +171,14 @@
     },
     {
       "source": "pnpm-workspace.yaml",
-      "selector": "brace-expansion@<5.0.12",
-      "value": "5.0.12",
-      "exceptionId": "brace-expansion-jest-override"
-    },
-    {
-      "source": "pnpm-workspace.yaml",
       "selector": "nanoid@<3.3.18",
       "value": "3.3.18",
       "exceptionId": "nanoid-postcss-advisory-override"
     },
     {
       "source": "pnpm-workspace.yaml",
-      "selector": "qs@<6.16.0",
-      "value": "6.16.0",
+      "selector": "qs@<6.16.1",
+      "value": "6.16.1",
       "exceptionId": "qs-advisory-override"
     },
     {
@@ -194,25 +188,10 @@
       "exceptionId": "js-yaml-jest-istanbul-advisory-override"
     },
     {
-      "source": "pnpm-workspace.yaml",
-      "selector": "lodash-es@<4.18.0",
-      "value": "4.18.1",
-      "exceptionId": "lodash-es-chevrotain-advisory-override"
-    },
-    {
       "source": "tools/codegen/node/package.json",
       "selector": "@redocly/openapi-core@1.34.17",
       "value": {
-        "js-yaml": "4.3.2",
-        "minimatch": "10.2.5"
-      },
-      "exceptionId": "openapi-typescript-redocly-overrides"
-    },
-    {
-      "source": "tools/codegen/node/package.json",
-      "selector": "minimatch@10.2.5",
-      "value": {
-        "brace-expansion": "5.0.12"
+        "js-yaml": "4.3.2"
       },
       "exceptionId": "openapi-typescript-redocly-overrides"
     },
@@ -221,12 +200,6 @@
       "selector": "gaxios",
       "value": "7.3.0",
       "exceptionId": "standalone-gaxios-advisory-override"
-    },
-    {
-      "source": "infra/message-box-server/package.json",
-      "selector": "brace-expansion",
-      "value": "5.0.12",
-      "exceptionId": "brace-expansion-jest-override"
     },
     {
       "source": "infra/message-box-server/package.json",
@@ -248,21 +221,9 @@
     },
     {
       "source": "infra/uhrp-server-basic/package.json",
-      "selector": "brace-expansion",
-      "value": "5.0.12",
-      "exceptionId": "brace-expansion-jest-override"
-    },
-    {
-      "source": "infra/uhrp-server-basic/package.json",
       "selector": "gaxios",
       "value": "7.3.0",
       "exceptionId": "standalone-gaxios-advisory-override"
-    },
-    {
-      "source": "infra/uhrp-server-cloud-bucket/package.json",
-      "selector": "brace-expansion",
-      "value": "5.0.12",
-      "exceptionId": "brace-expansion-jest-override"
     },
     {
       "source": "infra/uhrp-server-cloud-bucket/package.json",
@@ -287,12 +248,6 @@
       "selector": "uuid",
       "value": "11.1.1",
       "exceptionId": "standalone-uuid-advisory-override"
-    },
-    {
-      "source": "infra/wab/package.json",
-      "selector": "brace-expansion",
-      "value": "5.0.12",
-      "exceptionId": "brace-expansion-jest-override"
     },
     {
       "source": "infra/wab/package.json",
@@ -337,6 +292,92 @@
         "ws": "8.23.1"
       },
       "exceptionId": "engine-io-client-ws-advisory-override"
+    },
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "glob@>=10.0.0 <14.0.6",
+      "value": "14.0.6",
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "minimatch@>=9.0.0 <11.0.10",
+      "value": "11.0.10",
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "flat-cache@3.2.0>rimraf",
+      "value": "6.1.3",
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "@tailwindcss/typography@0.5.20>postcss-selector-parser",
+      "value": "6.1.5",
+      "exceptionId": "typography-selector-parser-override"
+    },
+    {
+      "source": "infra/message-box-server/package.json",
+      "selector": "glob@>=10.0.0 <14.0.6",
+      "value": "14.0.6",
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/message-box-server/package.json",
+      "selector": "test-exclude@7.0.2",
+      "value": {
+        "minimatch": "11.0.10"
+      },
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/uhrp-server-basic/package.json",
+      "selector": "glob@>=10.0.0 <14.0.6",
+      "value": "14.0.6",
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/uhrp-server-basic/package.json",
+      "selector": "test-exclude@7.0.2",
+      "value": {
+        "minimatch": "11.0.10"
+      },
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/uhrp-server-cloud-bucket/package.json",
+      "selector": "glob@>=10.0.0 <14.0.6",
+      "value": "14.0.6",
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/uhrp-server-cloud-bucket/package.json",
+      "selector": "test-exclude@7.0.2",
+      "value": {
+        "minimatch": "11.0.10"
+      },
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/wab/package.json",
+      "selector": "glob@>=10.0.0 <14.0.6",
+      "value": "14.0.6",
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/wab/package.json",
+      "selector": "test-exclude@7.0.2",
+      "value": {
+        "minimatch": "11.0.10"
+      },
+      "exceptionId": "tooling-glob-api-override"
+    },
+    {
+      "source": "infra/webrtpay-relay/package.json",
+      "selector": "glob@>=10.0.0 <14.0.6",
+      "value": "14.0.6",
+      "exceptionId": "tooling-glob-api-override"
     }
   ],
   "scheduledVerification": {

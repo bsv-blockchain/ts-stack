@@ -26,7 +26,7 @@
     {
       "id": "docs-site-bundled-materials",
       "path": "governance/docs-site-bundled-materials.json",
-      "sha256": "f3797c28e5c262850c665500d5fccb226620e2b923419bb632a1e10062d60239"
+      "sha256": "aa42cc7837e6d0078dec88117285e7078f5d7ce6e159fc84dd8402dbcac1bc50"
     },
     {
       "id": "license-continuity",
@@ -1009,6 +1009,12 @@
       "path": "infra/wallet-infra",
       "materials": "all",
       "reason": "container distribution notice bundle"
+    },
+    {
+      "path": "packages/application/epic",
+      "packageName": "@bsv/epic",
+      "materials": [],
+      "reason": "First-party BRC-265 implementation and adapted Apache-2.0 BSV Association vectors. The package API guide retains the BRCs attribution, source revision and license."
     },
     {
       "path": "packages/application/output-knowledge",

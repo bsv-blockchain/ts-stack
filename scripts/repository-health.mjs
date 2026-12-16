@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { pendingInitialEntries } from './release-changes.mjs'
+
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -503,11 +505,12 @@ function validateUmdConsumerProfile(profiles, manifestPath, prefix) {
   return []
 }
 
-function validateMobileConsumerProfile(profiles, mobileScript, prefix) {
+function validateMobileConsumerProfile(profiles, mobileScript, packageName, prefix) {
   if (!profiles.has('react-native-metro')) return []
   if (
     typeof mobileScript === 'string' &&
-    /check-wallet-toolbox-platform\.mjs mobile/.test(mobileScript)
+    (/check-wallet-toolbox-platform\.mjs mobile/.test(mobileScript) ||
+      (packageName === '@bsv/epic' && mobileScript === 'node scripts/test-mobile.mjs'))
   ) {
     return []
   }
@@ -536,7 +539,7 @@ function validateConsumerProfileContracts(project, actual, prefix) {
     ...validateCliConsumerProfile(profiles, packScript, actual.manifest, prefix),
     ...validateBrowserConsumerProfiles(profiles, scripts['test:browser'], prefix),
     ...validateUmdConsumerProfile(profiles, actual.manifestPath, prefix),
-    ...validateMobileConsumerProfile(profiles, scripts['test:mobile'], prefix),
+    ...validateMobileConsumerProfile(profiles, scripts['test:mobile'], project.name, prefix),
     ...validateWasmWorkerConsumerProfile(profiles, scripts['test:consumers'], prefix)
   ]
 }
@@ -828,7 +831,7 @@ function validateBaselineWorkspace(baselines, registry, discovered) {
   return errors
 }
 
-function validateBaselineVersions(baselines, discovered) {
+function validateBaselineVersions(baselines, discovered, pending) {
   const errors = []
   const discoveredPublic = discovered.filter(project => project.manifest.private !== true)
   const versions = baselines?.publicPackageVersions
@@ -842,7 +845,7 @@ function validateBaselineVersions(baselines, discovered) {
     if (!SEMVER_PATTERN.test(version ?? '')) {
       errors.push(`${project.path} has invalid public package version ${JSON.stringify(version)}`)
     }
-    if (versions[name] !== version) {
+    if (versions[name] !== version && !pending.has(name)) {
       errors.push(
         `baselines.json version for ${name} is ${JSON.stringify(versions[name])}; ` +
           `package.json is ${JSON.stringify(version)}`
@@ -908,11 +911,11 @@ function validateBaselineAlertSet(alertSet) {
   return errors
 }
 
-export function validateBaselines(baselines, registry, discovered) {
+export function validateBaselines(baselines, registry, discovered, pending = new Map()) {
   const errors = [
     ...validateBaselineMetadata(baselines),
     ...validateBaselineWorkspace(baselines, registry, discovered),
-    ...validateBaselineVersions(baselines, discovered)
+    ...validateBaselineVersions(baselines, discovered, pending)
   ]
   for (const alertSet of baselineAlertSets(baselines)) {
     errors.push(...validateBaselineAlertSet(alertSet))
@@ -1360,7 +1363,7 @@ export function evaluateRepositoryHealth({
   const errors = [
     ...validateProjectRegistry(registry, discovered),
     ...validateExceptionRegistry(exceptions, today, registry.ownerDefinitions),
-    ...validateBaselines(baselines, registry, discovered),
+    ...validateBaselines(baselines, registry, discovered, pendingInitialEntries(root)),
     ...validatePackageAuthorIdentity(packageManifests)
   ]
 

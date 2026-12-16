@@ -21,6 +21,7 @@ import {
   validateBuildRuntime,
   validateRelativeArtifactPath,
   validateStagedLockfile,
+  versionedCandidates,
   waitForPublishedArtifact
 } from './package-release-artifacts.mjs'
 import { REPOSITORY_ROOT } from './repository-health.mjs'
@@ -28,6 +29,16 @@ import { REPOSITORY_ROOT } from './repository-health.mjs'
 const RELEASE_WORKFLOW = path.join(REPOSITORY_ROOT, '.github/workflows/release.yaml')
 const POLICY_PATH = path.join(REPOSITORY_ROOT, 'governance/npm-package-supply-chain.json')
 const PROJECTS_PATH = path.join(REPOSITORY_ROOT, 'governance/repository-health/projects.json')
+
+test('only verification can stage an initial package before the version PR', () => {
+  const ready = { name: '@bsv/existing' }
+  const pending = { name: '@bsv/new' }
+  const candidates = [ready, pending]
+  const initial = new Set([pending.name])
+  assert.deepEqual(versionedCandidates(candidates, false, initial), [ready])
+  assert.throws(() => versionedCandidates(candidates, true, initial), /@bsv\/new.*Version packages/)
+  assert.deepEqual(versionedCandidates(candidates, true, new Set()), candidates)
+})
 
 test('the workspace build uses the governed npm artifact runtime', () => {
   const policy = JSON.parse(fs.readFileSync(POLICY_PATH, 'utf8'))
