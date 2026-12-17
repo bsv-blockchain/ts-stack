@@ -1,3 +1,4 @@
+import { archiveProfileMetadata } from './SnapshotJournalArchiveProfile'
 import { captureSnapshotJournalFieldNotifications } from './SnapshotJournalFieldReferences'
 import type { SnapshotJournalFieldReader, SnapshotJournalHashedFieldPage } from './SnapshotJournalFieldTypes'
 import {
@@ -567,6 +568,9 @@ export function retainSnapshotJournalCapture(
     if (storage === undefined || captured === undefined || !view.isOpen) return invalid()
     const owned = captured,
       archiveSource = createKnexSnapshotArchiveSource(storage, view, captured.header)
+    // Only bounded archive producers own this index. Local SQL reconciliation
+    // continues to stream independently of the remote packet budget.
+    const metadataPage = archive === undefined ? undefined : archiveProfileMetadata(owned.verifyLive)
     let reading = false
     let identityWriter = false
     const readDeltaPage = async (
@@ -623,7 +627,8 @@ export function retainSnapshotJournalCapture(
                   limit: request.maximumRows
                 },
                 request.maximumBytes,
-                indexes
+                indexes,
+                metadataPage
               )
           const frame = encodeSnapshotJournalDeltaFrame(page, { stream: request.stream, tableId: request.tableId })
           const frameDigest = createHash('sha256').update(frame).digest('hex')
@@ -731,7 +736,7 @@ export function retainSnapshotJournalCapture(
               fieldBytes: 0,
               complete: true
             }
-          return await readSnapshotJournalFieldPage(trx, interval, maximumBytes, indexes)
+          return await readSnapshotJournalFieldPage(trx, interval, maximumBytes, indexes, metadataPage)
         }),
       readExtent: async (request, metadata, field, offset, length, descriptor) => {
         const selected = { ...metadata },
@@ -777,7 +782,7 @@ export function retainSnapshotJournalCapture(
                 fieldBytes: 0,
                 complete: true
               }
-            : await readSnapshotJournalFieldPage(trx, interval, maximumBytes, indexes)
+            : await readSnapshotJournalFieldPage(trx, interval, maximumBytes, indexes, metadataPage)
         if (actual.changes.length !== expected.changes.length) return invalid()
         const checked: SnapshotJournalHashedFieldPage = {
           ...actual,

@@ -69,6 +69,7 @@ function existingPaths(config: ProjectConfig, caps: Capability[]): Set<string> {
     paths.add(rel(client, 'src/main.tsx'))
     paths.add(rel(client, 'src/App.tsx'))
     if (glued) paths.add(rel(client, `${config.bsvDir}/Home.tsx`))
+    if (glued) paths.add(rel(client, 'vite.config.ts'))
   }
   if (server != null) {
     paths.add(rel(server, 'src/index.ts'))
@@ -330,6 +331,17 @@ describe('wallet-connect relay text follows the layout', () => {
     expect(section).toContain('The server publishes its own identity key at `GET /api/identity`')
     expect(section).toContain('the phone pairs over `/ws`')
     expect(section).toContain('SERVER_ORIGIN=http://<your LAN IP>:<your server port>')
+  })
+
+  test('a physical phone pairs through an HTTPS tunnel; LAN HTTP is described as rarely working', () => {
+    const section = render('monorepo')
+    const tunnel = section.indexOf('use an HTTPS tunnel')
+    expect(tunnel).toBeGreaterThan(-1)
+    expect(tunnel).toBeLessThan(section.indexOf('<your LAN IP>'))
+    expect(section).toContain('which most released wallet builds currently do not')
+    expect(section).toContain('cloudflared tunnel --url http://localhost:3000')
+    expect(section).toContain('Connections → Scan QR Code')
+    expect(section).not.toContain('enable local-network HTTP (e.g. a developer setting)')
   })
 
   test('monorepo: the client side of the relay is still described', () => {

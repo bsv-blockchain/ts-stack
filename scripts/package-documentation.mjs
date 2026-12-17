@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { pendingInitialEntries } from './release-changes.mjs'
+
 import { existsSync } from 'node:fs'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
@@ -124,6 +126,8 @@ export async function loadPackageDocumentation(root = ROOT) {
     readJson(root, 'governance/repository-health/projects.json'),
     readJson(root, 'governance/package-release-notes.json')
   ])
+  const pending = pendingInitialEntries(root)
+  releaseNotes.entries.push(...pending.values())
   const publicProjects = inventory.projects
     .filter(project => project.release === 'npm-oidc')
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -163,7 +167,7 @@ export async function loadPackageDocumentation(root = ROOT) {
       bin: manifest.bin
     })
   }
-  return { errors, lastReviewed: releaseNotes.lastReviewed, packages }
+  return { errors, lastReviewed: releaseNotes.lastReviewed, packages, pending }
 }
 
 const docsLink = path => `../${path.slice('docs/'.length)}`
@@ -273,7 +277,9 @@ async function run() {
   if (model.errors.length > 0) throw new Error(model.errors.join('\n'))
   const { format, resolveConfig } = await import('prettier')
   const prettierConfig = (await resolveConfig(OUTPUT)) ?? {}
-  const content = await format(renderPackageDocumentation(model), {
+  // Validate the entire workspace above. The ledger follows versioned records.
+  const packages = model.packages.filter(pkg => !model.pending.has(pkg.name))
+  const content = await format(renderPackageDocumentation({ ...model, packages }), {
     ...prettierConfig,
     filepath: OUTPUT
   })

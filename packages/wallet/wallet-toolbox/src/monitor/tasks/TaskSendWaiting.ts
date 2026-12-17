@@ -1,5 +1,7 @@
 import { MAXIMUM_SEND_WITH_TRANSACTIONS } from '@bsv/sdk/wallet/validationHelpers'
 import { SendWithResult } from '@bsv/sdk'
+import { NoActiveRequestProfile } from '../../storage/StorageReqWrite'
+import { allowScheduledGroup } from './scheduledBroadcast'
 import { Monitor } from '../Monitor'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 import { attemptToPostReqsToNetwork } from '../../storage/methods/attemptToPostReqsToNetwork'
@@ -8,8 +10,15 @@ import { ProvenTxReqStatus } from '../../sdk/types'
 import { verifyTruthy } from '../../utility/utilityHelpers'
 import { TableProvenTxReq } from '../../storage/schema/tables/TableProvenTxReq'
 import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxReq'
-import { MAX_MONITOR_INTERVAL_MSECS, MAX_MONITOR_PAGE_SIZE, requireMonitorInteger } from '../monitorValidation'
+import {
+  MAX_MONITOR_INTERVAL_MSECS,
+  MAX_MONITOR_OFFSET,
+  MAX_MONITOR_PAGE_SIZE,
+  requireMonitorInteger
+} from '../monitorValidation'
 import { WERR_INVALID_PARAMETER } from '../../sdk/WERR_errors'
+
+class DeferredBroadcast extends Error {}
 
 const MAX_ATOMIC_BROADCAST_TXIDS = MAXIMUM_SEND_WITH_TRANSACTIONS
 
@@ -22,6 +31,8 @@ interface ExpandedWaitingRequests {
 export class TaskSendWaiting extends WalletMonitorTask {
   static readonly taskName = 'SendWaiting'
 
+  private readonly offsets = { both: 0, unsent: 0 }
+  private deferred = false
   lastSendingRunMsecsSinceEpoch: number | undefined
   includeSending: boolean = true
   triggerNextMsecs: number
@@ -54,10 +65,9 @@ export class TaskSendWaiting extends WalletMonitorTask {
   trigger(nowMsecsSinceEpoch: number): { run: boolean } {
     this.includeSending =
       !this.lastSendingRunMsecsSinceEpoch || nowMsecsSinceEpoch > this.lastSendingRunMsecsSinceEpoch + this.sendingMsecs
-    if (this.includeSending) this.lastSendingRunMsecsSinceEpoch = nowMsecsSinceEpoch
-    return {
-      run: nowMsecsSinceEpoch > this.lastRunMsecsSinceEpoch + this.triggerNextMsecs
-    }
+    const run = nowMsecsSinceEpoch > this.lastRunMsecsSinceEpoch + this.triggerNextMsecs
+    if (run && this.includeSending) this.lastSendingRunMsecsSinceEpoch = nowMsecsSinceEpoch
+    return { run }
   }
 
   async runTask(): Promise<string> {
@@ -65,13 +75,16 @@ export class TaskSendWaiting extends WalletMonitorTask {
     const nowMsecsSinceEpoch = Date.now()
     const agedLimit = new Date(nowMsecsSinceEpoch - this.agedMsecs)
     const status: ProvenTxReqStatus[] = this.includeSending ? ['unsent', 'sending'] : ['unsent']
+    const mode = this.includeSending ? 'both' : 'unsent'
+    const offset = this.offsets[mode]
     const reqs = await this.storage.findProvenTxReqs({
       partial: {},
       status,
-      paged: { limit: this.chunkLimit, offset: 0 }
+      paged: { limit: this.chunkLimit, offset }
     })
 
     const count = reqs.length
+    this.deferred = false
     if (count > 0) {
       log += `${count} reqs with status ${status.join(' or ')}\n`
       const expanded = await this.expandBatches(reqs, status)
@@ -85,25 +98,26 @@ export class TaskSendWaiting extends WalletMonitorTask {
       const agedReqs = this.filterAgedReqs(filteredReqs, agedLimit)
       log += `  Of those reqs, ${agedReqs.length} where last updated before ${agedLimit.toISOString()}.\n`
       log += await this.processUnsent(agedReqs, 2)
+      this.deferred ||=
+        expanded.oversizedBatches > 0 || expanded.deferredGroups > 0 || agedReqs.length < filteredReqs.length
 
-      if (filteredReqs.length === 0 && expanded.oversizedBatches > 0) {
-        this.triggerNextMsecs = this.triggerMsecs
-      } else if (count >= this.chunkLimit || expanded.deferredGroups > 0) {
-        this.triggerNextMsecs = this.triggerQuickMsecs
-      } else if (agedReqs.length < filteredReqs.length) {
-        const ageAllMsecs = Math.max(
-          ...filteredReqs.map(req => verifyTruthy(req.updated_at).getTime() + this.agedMsecs - nowMsecsSinceEpoch),
-          0
-        )
-        this.triggerNextMsecs = ageAllMsecs
-      } else {
-        this.triggerNextMsecs = this.triggerMsecs
-      }
+      this.triggerNextMsecs = this.nextDelay(expanded, count, agedReqs.length, nowMsecsSinceEpoch)
     } else {
       this.triggerNextMsecs = this.triggerMsecs
     }
 
+    // One page per tick. Revisit the front after the tail, including when
+    // successful groups disappear and shift earlier rows in the queue.
+    const next = offset + count
+    this.offsets[mode] = count === this.chunkLimit && this.deferred && next <= MAX_MONITOR_OFFSET ? next : 0
     return log
+  }
+
+  private nextDelay(expanded: ExpandedWaitingRequests, count: number, agedCount: number, now: number): number {
+    if (expanded.reqs.length === 0 && expanded.oversizedBatches > 0) return this.triggerMsecs
+    if (count >= this.chunkLimit || expanded.deferredGroups > 0) return this.triggerQuickMsecs
+    if (agedCount === expanded.reqs.length) return this.triggerMsecs
+    return Math.max(...expanded.reqs.map(req => verifyTruthy(req.updated_at).getTime() + this.agedMsecs - now), 0)
   }
 
   private async expandBatches(reqs: TableProvenTxReq[], status: ProvenTxReqStatus[]): Promise<ExpandedWaitingRequests> {
@@ -199,11 +213,17 @@ export class TaskSendWaiting extends WalletMonitorTask {
     }
     const txids = reqApis.map(r => r.txid)
     const logs = this.initializeRequestLogs(reqApis)
-    const reqApiIds = new Set(reqApis.map(r => r.provenTxReqId))
+    const selected = new Map(reqApis.map(r => [r.provenTxReqId, r]))
     const groupedReqIds = new Set<number>()
 
     for (const reqApi of reqApis) {
-      await this.processUnsentRequest(reqApi, reqApiIds, groupedReqIds, logs)
+      try {
+        await this.processUnsentRequest(reqApi, selected, groupedReqIds, logs)
+      } catch (error) {
+        if (!(error instanceof DeferredBroadcast)) throw error
+        this.deferred = true
+        logs[reqApi.txid] += ' deferred: ' + error.message
+      }
     }
 
     let log = ''
@@ -224,7 +244,7 @@ export class TaskSendWaiting extends WalletMonitorTask {
 
   private async processUnsentRequest(
     reqApi: TableProvenTxReq,
-    reqApiIds: Set<number>,
+    selected: Map<number, TableProvenTxReq>,
     groupedReqIds: Set<number>,
     logs: Record<string, string>
   ): Promise<void> {
@@ -238,21 +258,18 @@ export class TaskSendWaiting extends WalletMonitorTask {
     }
 
     const req = new EntityProvenTxReq(reqApi)
-    const reqs = await this.expandRequestBatch(req, reqApiIds, groupedReqIds, logs)
-    const writes = await captureMonitorReqWrite(
-      this,
-      reqs.map(req => req.txid)
-    )
-    const post = async (sp: import('../../storage/StorageProvider').StorageProvider) => {
-      if (writes == null) return await attemptToPostReqsToNetwork(sp, reqs)
-      writes.assertProvider(sp)
-      return await attemptToPostReqsToNetwork(sp, reqs, undefined, undefined, writes)
+    const reqs = await this.expandRequestBatch(req, selected, groupedReqIds, logs)
+    // An unsent request still gets its final scheduled cycle. An uncertain
+    // reply at the configured ceiling remains eligible only for proof lookup.
+    if (
+      reqs.some(
+        row =>
+          row.status === 'sending' && row.holdUnconfirmedSubmission(this.monitor.options?.maxRebroadcastAttempts ?? 0)
+      )
+    ) {
+      throw new DeferredBroadcast('unconfirmed submission at retry limit')
     }
-    const result =
-      writes?.preparesOutsideManager === true
-        ? await writes.prepare(post)
-        : await this.storage.runAsStorageProvider(post)
-
+    const result = await this.postGroup(reqs)
     for (const detail of result.details) {
       logs[detail.txid] += ` req.status ${detail.req.status} post.status ${detail.status}`
     }
@@ -267,9 +284,42 @@ export class TaskSendWaiting extends WalletMonitorTask {
     }
   }
 
+  private async postGroup(reqs: EntityProvenTxReq[]) {
+    const writes = await captureMonitorReqWrite(
+      this,
+      reqs.map(req => req.txid)
+    )
+    let handingOff = false
+    const post = async (sp: import('../../storage/StorageProvider').StorageProvider) => {
+      writes?.assertProvider(sp)
+      return await attemptToPostReqsToNetwork(sp, reqs, undefined, undefined, writes, (beef, txids) => {
+        if (!allowScheduledGroup(reqs, beef, txids, this.monitor.options?.allowScheduledBroadcast)) {
+          throw new DeferredBroadcast('incomplete or held broadcast group')
+        }
+        return () => {
+          handingOff = true
+        }
+      })
+    }
+    let result
+    try {
+      result =
+        writes?.preparesOutsideManager === true
+          ? await writes.prepare(post)
+          : await this.storage.runAsStorageProvider(post)
+    } catch (error) {
+      if (!handingOff && error instanceof NoActiveRequestProfile)
+        throw new DeferredBroadcast('no active wallet profile')
+      throw error
+    }
+
+    if (!handingOff && reqs.length > 1) throw new DeferredBroadcast('incomplete or held broadcast group')
+    return result
+  }
+
   private async expandRequestBatch(
     req: EntityProvenTxReq,
-    reqApiIds: Set<number>,
+    selected: Map<number, TableProvenTxReq>,
     groupedReqIds: Set<number>,
     logs: Record<string, string>
   ): Promise<EntityProvenTxReq[]> {
@@ -279,7 +329,7 @@ export class TaskSendWaiting extends WalletMonitorTask {
     // Process the entire batch together for efficient BEEF generation.
     const batchReqApis = await this.storage.findProvenTxReqs({
       partial: { batch: req.batch },
-      status: this.includeSending ? ['unsent', 'sending'] : ['unsent'],
+      status: ['unsent', 'sending', 'unprocessed', 'nosend'],
       paged: { limit: MAX_ATOMIC_BROADCAST_TXIDS + 1, offset: 0 }
     })
     if (batchReqApis.length > MAX_ATOMIC_BROADCAST_TXIDS) {
@@ -288,11 +338,24 @@ export class TaskSendWaiting extends WalletMonitorTask {
         `at most ${MAX_ATOMIC_BROADCAST_TXIDS} requests in one atomic broadcast batch`
       )
     }
-    const reqs: EntityProvenTxReq[] = []
-    for (const batchReq of batchReqApis) {
-      if (reqApiIds.has(batchReq.provenTxReqId)) groupedReqIds.add(batchReq.provenTxReqId)
-      reqs.push(new EntityProvenTxReq(batchReq))
+    const expected = [...selected.values()].filter(row => row.batch === req.batch)
+    for (const row of expected) groupedReqIds.add(row.provenTxReqId)
+    if (
+      expected.length !== batchReqApis.length ||
+      batchReqApis.some(row => {
+        const prior = selected.get(row.provenTxReqId)
+        return (
+          prior == null ||
+          prior.batch !== req.batch ||
+          prior.txid !== row.txid ||
+          prior.status !== row.status ||
+          +prior.updated_at !== +row.updated_at ||
+          (!this.includeSending && row.status === 'sending')
+        )
+      })
+    ) {
+      throw new DeferredBroadcast('mixed or changed atomic batch')
     }
-    return reqs
+    return batchReqApis.map(row => new EntityProvenTxReq(row))
   }
 }

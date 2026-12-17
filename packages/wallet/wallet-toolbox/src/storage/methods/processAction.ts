@@ -1,6 +1,6 @@
-import { promiseFromSync, awaitFromSync, mapAwaitFromSync } from '../../utility/promiseFromSync'
+import { awaitFromSync, mapAwaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite } from '../StorageActiveWrite'
-import { StorageReqWrite } from '../StorageReqWrite'
+import { assertNewMemberCanJoin, resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
 import { repairBeefProofs } from './repairBeefProofs'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import {
@@ -20,14 +20,7 @@ import {
   StorageProcessActionResults
 } from '../../sdk/WalletStorage.interfaces'
 import { stampLog } from '../../utility/stampLog'
-import {
-  randomBytesBase64,
-  verifyId,
-  verifyInteger,
-  verifyOne,
-  verifyOneOrNone,
-  verifyTruthy
-} from '../../utility/utilityHelpers'
+import { verifyId, verifyInteger, verifyOne, verifyOneOrNone, verifyTruthy } from '../../utility/utilityHelpers'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
 import { WERR_INTERNAL, WERR_INVALID_OPERATION, WERR_INVALID_PARAMETER, WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { TableProvenTxReq } from '../schema/tables/TableProvenTxReq'
@@ -128,9 +121,13 @@ async function processActionCore(
       awaitFromSync(() => validateCommitNewTxToStorageArgs(storage, auth, args))
     )
     logger?.log('validated new tx updates to storage')
-    ;({ req } = await traceProcessStep(storage, 'wallet.storage.process_action.commit', parent, () =>
+    if (args.sendWith.length > 0) {
+      await assertSendWithAcceptsNewTx(storage, userId, args.sendWith)
+    }
+    const committed = await traceProcessStep(storage, 'wallet.storage.process_action.commit', parent, () =>
       awaitFromSync(() => commitNewTxToStorage(storage, userId, vargs, write))
-    ))
+    )
+    req = committed.req
     logger?.log('committed new tx updates to storage ')
     if (!req) throw new WERR_INTERNAL()
     const preparedBeef = storage as unknown as Partial<PreparedBeefWriterExtension>
@@ -173,6 +170,26 @@ async function processActionCore(
   logger?.groupEnd()
 
   return r
+}
+
+/**
+ * Refuses a new transaction before it is stored when the later group check
+ * would refuse it. It reads the same classification as the share step and
+ * throws only where that step reaches `resolveSubmissionBatch`: every member
+ * is sent or ready, and this wallet owns each ready member. Every other case
+ * keeps its existing result from the share step.
+ */
+async function assertSendWithAcceptsNewTx(storage: StorageProvider, userId: number, txids: string[]): Promise<void> {
+  const { details } = await getReqDetailsForDelayedShare(storage, txids)
+  if (!details.every(detail => detail.status === 'alreadySent' || detail.status === 'readyToSend')) return
+  const pending: TableProvenTxReq[] = []
+  for (const detail of details) {
+    if (detail.status !== 'readyToSend' || detail.req == null) continue
+    const owned = await storage.findTransactions({ partial: { userId, txid: detail.txid }, noRawTx: true })
+    if (owned.length === 0) return
+    pending.push(detail.req)
+  }
+  assertNewMemberCanJoin(pending)
 }
 
 async function traceProcessStep<T>(
@@ -366,13 +383,13 @@ export async function shareReqsWithWorld(
   writes?.assertRequests(readyToSendReqs)
   const readyToSendReqIds = readyToSendReqs.map(r => r.id)
 
-  const batch = txids.length > 1 ? randomBytesBase64(16) : undefined
   if (isDelayed) {
     // Delayed sends rebuild BEEF when the monitor sends the req. Do not fail a committed
     // transaction here because the current aggregate BEEF is only a scheduling artifact.
     if (readyToSendReqIds.length > 0) {
       if (writes == null) {
         await storage.transaction(async trx => {
+          const batch = await resolveSubmissionBatch(storage, readyToSendReqs, trx)
           await storage.updateProvenTxReq(readyToSendReqIds, { status: 'unsent', batch }, trx)
           await storage.updateTransaction(
             readyToSendReqs.flatMap(req => req.notify.transactionIds ?? []),
@@ -380,17 +397,7 @@ export async function shareReqsWithWorld(
             trx
           )
         })
-      } else
-        for (const req of readyToSendReqs) {
-          await writes.request(req, current => {
-            return promiseFromSync(() => {
-              if (['completed', 'unmined'].includes(current.status)) return
-              current.status = 'unsent'
-              if (batch != null) current.batch = batch
-            })
-          })
-          await writes.status(req, 'sending')
-        }
+      } else await writes.enqueueGroup(readyToSendReqs)
     }
     return { swr, ndr }
   }
@@ -399,18 +406,14 @@ export async function shareReqsWithWorld(
 
   await verifyMergedBeef(storage, r, readyToSendReqs, logger)
 
-  if (batch) {
-    if (writes == null) {
+  // Captured writers assign the group atomically with the submission
+  // marker after proof assembly. Older serialized providers write it here.
+  if (writes == null) {
+    const batch = await resolveSubmissionBatch(storage, readyToSendReqs)
+    if (batch) {
       for (const req of readyToSendReqs) req.batch = batch
       await storage.updateProvenTxReq(readyToSendReqIds, { batch })
-    } else
-      for (const req of readyToSendReqs) {
-        await writes.request(req, current => {
-          return promiseFromSync(() => {
-            current.batch = batch
-          })
-        })
-      }
+    }
   }
 
   const prtn =
@@ -431,6 +434,9 @@ function determineReqTxStatus(params: Pick<StorageProcessActionArgs, 'isNoSend' 
   postStatus: ReqTxStatus | undefined
 } {
   if (params.isNoSend && !params.isSendWith) return { status: { req: 'nosend', tx: 'nosend' }, postStatus: undefined }
+  // A competing writer can claim another member after preflight. Keep the
+  // new member cancellable until the whole group is queued or handed off.
+  if (!params.isNoSend && params.isSendWith) return { status: { req: 'nosend', tx: 'nosend' }, postStatus: undefined }
   if (!params.isNoSend && params.isDelayed) {
     return { status: { req: 'unsent', tx: 'unprocessed' }, postStatus: undefined }
   }
@@ -617,6 +623,7 @@ async function validateCommitNewTxToStorageArgs(
   //                           Pre-Status (to newReq/newTx)     Post-Status (to all sent reqs/txs)
   //                           req         tx                   req                 tx
   // isNoSend                  noSend      noSend
+  // isSendWith                nosend      nosend               promoted together with the group
   // !isNoSend && isDelayed    unsent      unprocessed
   // !isNoSend && !isDelayed   unprocessed unprocessed          sending/unmined     sending/unproven      This is the only case that sends immediately.
   const { status, postStatus } = determineReqTxStatus(params)

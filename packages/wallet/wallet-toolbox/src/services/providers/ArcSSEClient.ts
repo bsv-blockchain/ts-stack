@@ -1,3 +1,4 @@
+import { validateArcCompetitors } from './arcTxDataValidation'
 import { promiseFromSync } from '../../utility/promiseFromSync'
 /**
  * Client for Arcade transaction status updates.
@@ -61,6 +62,7 @@ export interface ArcSSEEvent {
   status?: number
   /** Arcade's validator or network rejection detail. */
   extraInfo?: string
+  competingTxs?: string[]
   blockHash?: string
   blockHeight?: number
   merklePath?: string
@@ -283,6 +285,7 @@ function normalizeStatusEvent(value: unknown, eventId: string | undefined): ArcS
     }
     blockHeight = blockHeightValue as number
   }
+  const competingTxs = validateArcCompetitors(ownDataValue(value, 'competingTxs'), txid)
   const extraInfoValue = optionalPayloadString(value, 'extraInfo', 4096)
   const extraInfo = extraInfoValue == null ? undefined : safeDiagnostic(extraInfoValue, 4096)
   const merklePath = optionalPayloadString(value, 'merklePath', DEFAULT_MAX_EVENT_BYTES)
@@ -292,6 +295,7 @@ function normalizeStatusEvent(value: unknown, eventId: string | undefined): ArcS
     timestamp,
     ...(eventId == null ? {} : { eventId }),
     ...(status == null ? {} : { status }),
+    ...(competingTxs == null ? {} : { competingTxs }),
     ...(extraInfo == null ? {} : { extraInfo }),
     ...(blockHash == null ? {} : { blockHash }),
     ...(blockHeight == null ? {} : { blockHeight }),

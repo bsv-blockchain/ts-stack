@@ -29,7 +29,7 @@ Use the browser-safe default entry point in frontend applications and
 | **MessageBox P2P**            | Send and receive payments and tokens peer-to-peer via MessageBox                    |
 | **Certification**             | Issue and manage BSV certificates with a standalone Certifier                       |
 | **Verifiable Credentials**    | Proposed BRC-203 envelopes preserving original BRC-52 signatures and ciphertext     |
-| **DIDs**                      | Encode and resolve BRC-202 identity-key `did:key` identifiers                       |
+| **DIDs**                      | Encode and resolve `did:key` offline or look up `did:bsv` over HTTPS                |
 | **Overlay Networks**          | Broadcast to and query SHIP/SLAP overlay services                                   |
 | **Server Wallet**             | Run a backend wallet for automated operations and funding flows                     |
 
@@ -70,6 +70,12 @@ in the unpublished 0.6.0 candidate does not change signed bytes or require a
 consumer migration.
 
 Identity-key DIDs resolve deterministically offline. They establish a public-key encoding, not live key control or trust. BRC-203 credential export verifies the original certificate signature and preserves its binary/ciphertext. Its proposed custom mechanism and status extensions are unregistered; generic W3C conformance and deployed interoperability are not claimed. Disclosure authorization, issuer trust, status, and holder authentication remain separate decisions. See the [breaking migration guide](docs/guides/identity-credential-migration.md).
+
+For a [`did:bsv` lookup](docs/guides/did.md#resolve-a-didbsv-identifier), use
+`await wallet.resolveBsvDID(did)`. The resolver sees the identifier. The default
+mainnet service works from servers and browsers. A custom browser resolver must
+allow cross-origin requests. Existing `wallet.resolveDID(did)` calls stay synchronous
+and offline. No migration is required.
 
 The generated server-wallet handler defaults every action closed. Applications
 must provide an authorization callback bound to their authenticated session and

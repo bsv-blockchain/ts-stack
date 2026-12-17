@@ -26,6 +26,11 @@ export interface PromptContext {
    * any, the user is asked whether to raise them. Unset when `--upgrade-bsv-deps` already decided.
    */
   majorUpgrades?: (config: ProjectConfig) => DependencyChange[]
+  /**
+   * New mode: called with the project name as soon as it is known, before the remaining
+   * questions; throws to stop early (e.g. the target folder is not empty).
+   */
+  checkName?: (name: string) => void
 }
 export type ConfigProvider = (ctx: PromptContext) => Promise<ProjectConfig>
 
@@ -67,6 +72,15 @@ export function optionsFor(
   return field.options ?? []
 }
 
+// new mode always adds the defaultSelected capabilities and does not offer them, so say so
+function withIncludedLabel(field: ConfigField, mode: 'new' | 'add'): ConfigField {
+  const included = listCapabilities()
+    .filter(c => c.defaultSelected === true)
+    .map(c => c.id)
+  if (mode !== 'new' || included.length === 0) return field
+  return { ...field, label: `${field.label} (always included: ${included.join(', ')})` }
+}
+
 async function promptField(
   field: ConfigField,
   draft: SeededDraft,
@@ -84,7 +98,7 @@ async function promptField(
   }
   // new mode pre-ticks every offered capability; add mode never pre-ticks onto an existing project
   const initial = mode === 'new' ? options.map(o => o.value) : []
-  const value = (await ask(field, options, initial)) as string[]
+  const value = (await ask(withIncludedLabel(field, mode), options, initial)) as string[]
   draft.capabilities = mergeCapabilityIds(draft.capabilities, value)
 }
 
@@ -105,11 +119,27 @@ export async function runPrompts(
   info: Info = () => {}
 ): Promise<ProjectConfig> {
   const draft = seedDraft(ctx.existing, ctx.flags)
+  // seedDraft defaults the starter; a new project asks for it unless --starter chose one
+  const askStarter = draft.mode === 'new' && ctx.flags.starter === undefined
+  if (askStarter) delete draft.starter
+  const afterField = (field: ConfigField): void => {
+    // the capability floor depends on the starter: a complete example takes none
+    if (field.key === 'starter' && askStarter)
+      draft.capabilities = seedDraft(ctx.existing, {
+        ...ctx.flags,
+        starter: draft.starter
+      }).capabilities
+    if (field.key === 'name' && draft.mode === 'new') ctx.checkName?.(draft.name ?? '')
+  }
   // one prompt at a time, in schema order: later fields' visibility depends on earlier answers
   await configSchema
     .flatMap(section => section.fields)
     .reduce<Promise<void>>(
-      (previous, field) => previous.then(() => promptField(field, draft, ctx.existing, ask)),
+      (previous, field) =>
+        previous.then(async () => {
+          await promptField(field, draft, ctx.existing, ask)
+          afterField(field)
+        }),
       Promise.resolve()
     )
   const config = resolveDraft(draft)
@@ -122,6 +152,8 @@ export async function runPrompts(
 }
 
 export const interactiveConfigPrompt: ConfigProvider = async ctx => {
+  // without a terminal clack cannot read answers and the run would end silently
+  if (process.stdin.isTTY !== true) throw new Error('no terminal: use --yes or --file')
   const p = await import('@clack/prompts') // lazy: keep clack out of the Jest transform
   p.intro('create-bsv-app')
   const ask: Ask = async (field, options, initial) => {

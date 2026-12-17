@@ -552,6 +552,27 @@ export function parseBrowserArguments(arguments_) {
   return result
 }
 
+/** Install the exact local release closure into a clean browser or mobile consumer. */
+export async function installPackedConsumer(packageDirectory, manifest, packDirectory) {
+  const tarballPath = await packPackage(packageDirectory, manifest.name, packDirectory)
+  const workspacePackages = await governedWorkspacePackages(REPOSITORY_ROOT)
+  const manifestsByName = new Map(
+    [...workspacePackages].map(([name, project]) => [name, project.manifest])
+  )
+  const dependencyTarballs = []
+  for await (const name of Readable.from(workspaceRuntimeClosure(manifest, manifestsByName))) {
+    const dependency = workspacePackages.get(name)
+    dependencyTarballs.push(
+      await packPackage(dependency.directory, dependency.manifest.name, packDirectory)
+    )
+  }
+  return await installConsumer([
+    tarballPath,
+    ...dependencyTarballs,
+    ...reactHostDependencies(manifest)
+  ])
+}
+
 export async function checkBrowserPackage(
   packageDirectory,
   { reportBudget = true, budgetFile = 'browser-budget.json' } = {}
@@ -571,23 +592,7 @@ export async function checkBrowserPackage(
   const packDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'browser-package-pack-'))
   let consumerDirectory
   try {
-    const tarballPath = await packPackage(packageDirectory, manifest.name, packDirectory)
-    const workspacePackages = await governedWorkspacePackages(REPOSITORY_ROOT)
-    const manifestsByName = new Map(
-      [...workspacePackages].map(([name, project]) => [name, project.manifest])
-    )
-    const dependencyTarballs = []
-    for await (const name of Readable.from(workspaceRuntimeClosure(manifest, manifestsByName))) {
-      const dependency = workspacePackages.get(name)
-      dependencyTarballs.push(
-        await packPackage(dependency.directory, dependency.manifest.name, packDirectory)
-      )
-    }
-    consumerDirectory = await installConsumer([
-      tarballPath,
-      ...dependencyTarballs,
-      ...reactHostDependencies(manifest)
-    ])
+    consumerDirectory = await installPackedConsumer(packageDirectory, manifest, packDirectory)
     const contracts = [budget, ...(budget.additionalEntries ?? [])]
     const measurements = []
     for await (const contract of Readable.from(contracts)) {

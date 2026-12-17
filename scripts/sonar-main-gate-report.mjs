@@ -36,8 +36,10 @@ export function parseReportTask(text) {
 }
 
 async function readJson(fetchImpl, path) {
-  // The project is public, so these reads need no credential.
-  const response = await fetchImpl(`${SONAR_ORIGIN}${path}`)
+  return responseJson(await fetchImpl(`${SONAR_ORIGIN}${path}`), path)
+}
+
+function responseJson(response, path) {
   if (!response.ok)
     throw new Error(`SonarQube Cloud returned ${response.status} for ${path.split('?')[0]}.`)
   return response.json()
@@ -57,21 +59,53 @@ export function taskOutcome({ queue, current }, taskId) {
   return { analysisId: current.analysisId }
 }
 
-export async function waitForAnalysis(projectKey, taskId, { fetchImpl, now, sleep, timeoutMs }) {
+// A public project may still require authentication for compute-engine
+// queries. A main push records the run attempt so an older analysis of the
+// same commit cannot stand in for this upload.
+async function mainAnalysis(fetchImpl, projectKey, env) {
+  const { GITHUB_SHA: revision, GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt } = env
+  if (!/^[a-f0-9]{40}$/.test(revision) || !/^[1-9]\d*$/.test(run) || !/^[1-9]\d*$/.test(attempt))
+    throw new Error('Expected a full main revision and run attempt for Sonar analysis lookup.')
+  const build = `${run}-${attempt}`
+  const { analyses } = await readJson(
+    fetchImpl,
+    `/api/project_analyses/search?project=${encodeURIComponent(projectKey)}&branch=main`
+  )
+  const match = analyses.find(item => item.revision === revision && item.buildString === build)
+  if (!match) return undefined
+  if (!match.key) throw new Error('The processed Sonar analysis has no analysisId.')
+  return match.key
+}
+
+async function readTask(fetchImpl, projectKey, taskId) {
+  const path = `/api/ce/component?component=${encodeURIComponent(projectKey)}`
+  const response = await fetchImpl(`${SONAR_ORIGIN}${path}`)
+  if (response.status === 401 || response.status === 403) return { pending: false }
+  const state = await responseJson(response, path)
+  return taskOutcome(state, taskId)
+}
+
+export async function waitForAnalysis(
+  projectKey,
+  taskId,
+  { fetchImpl, now, sleep, timeoutMs, env = process.env }
+) {
   const deadline = now() + timeoutMs
-  const poll = async () => {
-    const state = await readJson(
-      fetchImpl,
-      `/api/ce/component?component=${encodeURIComponent(projectKey)}`
-    )
-    const outcome = taskOutcome(state, taskId)
-    if (!outcome.pending) return outcome.analysisId
+  let useHistory = false
+  for (;;) {
+    if (!useHistory) {
+      const task = await readTask(fetchImpl, projectKey, taskId)
+      if (task.analysisId) return task.analysisId
+      useHistory = !task.pending
+    }
+    if (useHistory) {
+      const analysisId = await mainAnalysis(fetchImpl, projectKey, env)
+      if (analysisId) return analysisId
+    }
     if (now() >= deadline)
       throw new Error('SonarQube Cloud did not process the main-branch analysis in time.')
     await sleep(POLL_MS)
-    return poll()
   }
-  return poll()
 }
 
 export function formatGate(projectStatus, dashboardUrl) {
@@ -100,17 +134,17 @@ export async function reportMainGate(options = {}) {
   )
   const analysisId = await waitForAnalysis(projectKey, taskId, {
     fetchImpl,
+    env: options.env,
     now: options.now ?? Date.now,
     sleep: options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   })
-  if (analysisId === undefined)
-    log('A later main-branch analysis replaced this one; the report shows the latest main gate.')
-  const query =
-    analysisId === undefined
-      ? `projectKey=${encodeURIComponent(projectKey)}&branch=main`
-      : `analysisId=${encodeURIComponent(analysisId)}`
-  const { projectStatus } = await readJson(fetchImpl, `/api/qualitygates/project_status?${query}`)
+  const { projectStatus } = await readJson(
+    fetchImpl,
+    `/api/qualitygates/project_status?analysisId=${encodeURIComponent(analysisId)}`
+  )
+  if (!['OK', 'WARN', 'ERROR'].includes(projectStatus?.status))
+    throw new Error('SonarQube Cloud returned no valid quality gate status.')
   appendSummary(formatGate(projectStatus, dashboardUrl))
   if (projectStatus.status === 'OK') {
     log('The main-branch Sonar quality gate passed.')

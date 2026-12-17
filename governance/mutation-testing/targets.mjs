@@ -9614,6 +9614,21 @@ export function buildMutationTargets(repositoryRoot) {
         { esm: true, buildCommand: 'pnpm build', maxTestRunnerReuse: 8 }
       )
     },
+    'epic-overlay-query': {
+      packageDirectory: 'packages/application/epic',
+      manifest: 'packages/application/epic/package.json',
+      propertyTest: 'packages/application/epic/test/property/overlay.property.test.ts',
+      mutate: [
+        sourceLineRange(
+          repositoryRoot,
+          'packages/application/epic',
+          'src/overlay/registration.ts',
+          'export function epicLookupQuestion(',
+          'export function epicSubject('
+        )
+      ],
+      ...vitestTarget('vitest.config.ts')
+    },
     'output-knowledge-journal': {
       packageDirectory: 'packages/application/output-knowledge',
       manifest: 'packages/application/output-knowledge/package.json',

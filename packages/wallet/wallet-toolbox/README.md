@@ -1296,6 +1296,15 @@ and never fall back to testnet discovery.
 
 ### Broadcast rejection and monitor reconciliation
 
+Use the optional synchronous `allowScheduledBroadcast` monitor callback to
+review a whole group after proof repair and before provider handoff. Check
+`requests` for submission history and `rawTxids` for every transaction whose
+bytes would be sent, including parents with proofs. A txid-only reference is
+absent from that list. `unprovenAncestors` identifies additional transactions
+without matching proof entries. Only an explicit `true` permits submission.
+Returning `false` or throwing defers the group and lets unrelated groups
+proceed. Direct sends require their own provider policy.
+
 When Arcade is configured, Wallet Toolbox consumes Arcade's status code and
 validator detail instead of treating every `REJECTED` event alike. Retryable
 parent and locktime conditions stay pending. Terminal validator failures fail
@@ -3100,3 +3109,100 @@ The PR569 archive packet-label downgrade guard returns a rejected Promise and
 requires forward recovery to preserve stored artifacts. The November 11 follow-up
 preserves that contract while removing an unnecessary async wrapper; it requires
 no additional data migration.
+
+## Explicit session consent and Action Label presentation
+
+Hosts can opt into `differentiateActionLabelOperations` and
+`preferAppPermissionGroups`. Both default to `false`, preserving existing
+permission behavior and manifest ordering. Explicit complete app groups may
+contain self and anyone scopes together; an unchecked triggering capability is
+denied instead of immediately re-prompting individually.
+
+`grantPermission({requestID, sessionDurationMs: 1_800_000})` and
+`grantGroupedPermission({requestID, granted, sessionDurationMs: 1_800_000})`
+authorize only the reviewed protocol, basket and certificate scopes in memory.
+The duration must be an integer from 1 millisecond through 30 minutes.
+Session grants require `differentiatePrivilegedOperations: true` (the default);
+spending and privileged keys require separate consent. Level-2 grouped session
+grants require an explicit counterparty. `ephemeral: true` still allows only
+the pending request; omitting a lifetime retains the on-chain token flow.
+Hosts must distinguish these choices and disclose token transaction/service fees.
+
+Display `listSessionPermissions()` in app access settings and call
+`revokeSessionPermissions(originator?)` on revocation, lock or logout.
+Revocation rejects matching pending requests and clears that originator's
+lookup caches; `revokeAllForOriginator` also clears memory-only grants when no
+on-chain token exists. Recreate the manager on profile or network change so
+identity-bound wallet and manifest caches cannot carry across profiles.
+Remembered on-chain grants remain independently valid until revoked. Never use
+the token lookup cache or a module's private cache as session consent.
+
+Action Labels use DPACP internally. With operation differentiation enabled,
+applying and listing a label have separate wallet-internal scopes. Existing
+`[1,"action label <label>"]` records remain broad grants for both operations.
+The display helper `utility/actionLabelPermission` recognizes all three forms;
+its output is presentation metadata, never authorization. Show the exact label,
+operation and originator in requests, grant inventories, details and revocation.
+A history grant can reveal matching transactions from other applications. Keep
+every distinct grant outpoint when grouping records; one counterparty can have
+multiple label grants. Internal `admin label` scopes are not callable key
+protocols and must not be advertised as ordinary app derivation namespaces.
+
+ECPM hosts can forward `moduleDetails` to the prompt while authorizing the
+canonical `[level,"p ecpm <logical protocol>"]` scope. Keep points and key IDs
+in technical details; make clear that a session/remembered grant covers all of
+them in that exact protocol/counterparty scope. Module parsing and cryptographic
+validation still belong to the installed semantic module. Registry descriptions
+and manifest purposes are optional attributed display data, never grant authority.
+
+## Recovery and review
+
+See [host consent](docs/CONSENT.md) for temporary grants, reviewed token changes
+and payment policy, and [storage recovery](docs/STORAGE-RECOVERY.md) for monitor
+admission and interrupted synchronization.
+
+Attach a durable state store before authentication. The built-in overlay
+interactor verifies continuity from that store's checkpoint even when a lookup
+offers just one changed token. A WAB discovery hint retains its historical
+meaning. Set `requirePinnedLineage: true` with a trusted `pinnedOutpoint` for a
+direct continuity check. Implement the same contract on custom interactors.
+
+```ts
+const interactor = new OverlayUMPTokenInteractor(resolver, broadcaster, telemetry, {
+  readPredecessor: txid => history.readRawTransaction(txid),
+  checkBeforeUpdate: true,
+  review: {
+    confirm: quote => ui.confirmCost(quote),
+    beforeSubmit: quote => journal.saveIfCurrent(quote)
+  }
+})
+```
+
+Revision checks, renewal, interrupted update recovery and refresh consult both
+available indexes, even without a device store. A rotation can leave one index
+at the pin. A verified successor from the other index takes precedence. Two
+different successors or an incomplete lookup require reconciliation. A custom
+interactor must enforce the supplied pin even for a single result.
+
+Provide `readPredecessor` when mined renewals can arrive with a Merkle proof
+and no parent transactions. The proof alone cannot show which account was
+renewed. Return the requested raw transaction from the selected chain with
+a bounded timeout. Incomplete ancestry leaves the existing pin in place.
+Each lookup permits at most 32 distinct predecessor reads of
+512 KiB each. The interactor checks the transaction ID, token output and signed
+spend at every step. A missing proof is indeterminate. Keep the existing
+checkpoint and retry. `checkUMPRevision()` returns `current`, `stale` or
+`not-found` without changing the active profile. Require a current revision
+before sensitive work. After an update use `syncUMPToken()` and retain the
+selected profile or ask for a new selection if it was removed.
+
+Review requires exact local signer metadata. It accounts for the new one-satoshi
+token and any recovered token separately from mining and service charges.
+A rejected or incomplete review stops the unsigned action. Resolve a missing
+signing reply through the existing durable checkpoint before starting again.
+
+For transient lookup failures, set `retryTransientLookup: true` on the overlay
+interactor to permit one additional read. This does not repeat verification,
+signing or publication. For a WAB endpoint that explicitly advertises
+`DemoPhone`, choose `DemoPhoneInteractor` on the client. It uses the same E.164
+phone format. The caller chooses the endpoint and method explicitly.
