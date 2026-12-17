@@ -31,6 +31,18 @@ const u = loadGenerated(TX_UTILS_SOURCE) as {
     pageSize?: number
   ) => Promise<Listed>
   explorerTxUrl: (txid: string, network: 'main' | 'test' | 'ttn') => string | undefined
+  addressForNetwork: (address: string, network: 'main' | 'test' | 'ttn') => string
+  walletNetwork: (wallet: unknown, timeoutMs?: number) => Promise<'main' | 'test' | null>
+  networkMismatch: (
+    walletNetwork: 'main' | 'test' | null,
+    network: 'main' | 'test' | 'ttn'
+  ) => string | null
+  requireWalletNetwork: (
+    wallet: unknown,
+    network: 'main' | 'test' | 'ttn',
+    timeoutMs?: number
+  ) => Promise<'main' | 'test' | null>
+  NETWORK_NAMES: Record<'main' | 'test' | 'ttn', string>
 }
 
 const PARSE_ERROR =
@@ -383,4 +395,64 @@ describe('explorerTxUrl', () => {
       expect(u.explorerTxUrl(bad, 'main')).toBeUndefined()
     }
   )
+})
+
+describe('addressForNetwork', () => {
+  const pub = PrivateKey.fromRandom().toPublicKey()
+  test('main keeps the mainnet address; test and ttn give the same key in testnet format', () => {
+    const mainAddress = pub.toAddress()
+    expect(u.addressForNetwork(mainAddress, 'main')).toBe(mainAddress)
+    expect(u.addressForNetwork(mainAddress, 'test')).toBe(pub.toAddress('testnet'))
+    expect(u.addressForNetwork(mainAddress, 'ttn')).toBe(pub.toAddress('testnet'))
+  })
+  test('returns anything that is not a base58check address unchanged', () => {
+    expect(u.addressForNetwork('not an address', 'test')).toBe('not an address')
+  })
+})
+
+describe('wallet network guard', () => {
+  const answering = (network: unknown) => ({ getNetwork: async () => ({ network }) })
+  test('walletNetwork maps mainnet and testnet, and anything else to null', async () => {
+    expect(await u.walletNetwork(answering('mainnet'))).toBe('main')
+    expect(await u.walletNetwork(answering('testnet'))).toBe('test')
+    expect(await u.walletNetwork(answering('regtest'))).toBeNull()
+  })
+  test('walletNetwork is null when getNetwork is missing, throws or never answers', async () => {
+    expect(await u.walletNetwork({})).toBeNull()
+    expect(
+      await u.walletNetwork({
+        getNetwork: async () => {
+          throw new Error('not over relay')
+        }
+      })
+    ).toBeNull()
+    expect(await u.walletNetwork({ getNetwork: () => new Promise(() => {}) }, 10)).toBeNull()
+  })
+  test.each([
+    ['main', 'main', false],
+    ['test', 'test', false],
+    ['test', 'ttn', false],
+    ['main', 'test', true],
+    ['main', 'ttn', true],
+    ['test', 'main', true],
+    [null, 'main', false],
+    [null, 'test', false]
+  ] as const)('wallet %s, app %s: mismatch %s', (wallet, app, mismatch) => {
+    expect(u.networkMismatch(wallet, app) !== null).toBe(mismatch)
+  })
+  test('the mismatch message names both networks and how to fix it', () => {
+    const message = u.networkMismatch('main', 'test') as string
+    expect(message).toContain('mainnet')
+    expect(message).toContain('testnet')
+    expect(message).toContain('VITE_BSV_NETWORK')
+  })
+  test('requireWalletNetwork throws on a mismatch and returns the answer otherwise', async () => {
+    await expect(u.requireWalletNetwork(answering('mainnet'), 'test')).rejects.toThrow('mainnet')
+    await expect(u.requireWalletNetwork(answering('testnet'), 'main')).rejects.toThrow('testnet')
+    expect(await u.requireWalletNetwork(answering('testnet'), 'test')).toBe('test')
+    expect(await u.requireWalletNetwork({}, 'main')).toBeNull()
+  })
+  test('names every network for messages', () => {
+    expect(u.NETWORK_NAMES).toEqual({ main: 'mainnet', test: 'testnet', ttn: 'Teratestnet' })
+  })
 })

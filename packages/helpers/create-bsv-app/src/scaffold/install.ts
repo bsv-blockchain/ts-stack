@@ -14,10 +14,12 @@ function packageManagerFor(dir: string, fallback: PackageManager): PackageManage
   return fallback
 }
 
+/** Installs each app's dependencies; `beforeInstall` runs once, only when an install will run. */
 export function installProject(
   config: ProjectConfig,
   targetDir: string,
-  runCommand: RunCommand
+  runCommand: RunCommand,
+  beforeInstall?: () => void
 ): string[] {
   if (!config.install) return []
   // recorded targets, plus the layout's own ones at their default folders when none are recorded
@@ -35,6 +37,7 @@ export function installProject(
     candidates.push(targetDir)
 
   const dirs = [...new Set(candidates)].filter(dir => existsSync(join(dir, 'package.json')))
+  if (dirs.length > 0) beforeInstall?.()
   for (const dir of dirs) {
     const packageManager = packageManagerFor(dir, config.packageManager)
     runCommand(packageManager, ['install'], { cwd: dir })

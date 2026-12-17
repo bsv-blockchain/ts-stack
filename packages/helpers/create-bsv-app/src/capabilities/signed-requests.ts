@@ -17,7 +17,7 @@ export async function createSignedRequest (
 
 const USE_SIGNED_REQUEST = `// Hook: signedFetch attaches a proof bound to the route + JSON body.
 import { useCallback } from 'react'
-import { useWallet } from './WalletContext.js'
+import { useWallet } from './useWallet.js'
 import { createSignedRequest } from './signedRequest.js'
 import { getServerIdentity, requireIdentityKey } from './serverIdentity.js'
 import { apiFetch } from './apiClient.js'
@@ -41,13 +41,15 @@ export function useSignedRequest (serverIdentityKey?: string) {
 `
 
 const SIGNED_REQUEST_DEMO = `import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useInRouterContext } from 'react-router-dom'
 import { ConnectWallet } from './ConnectWallet.js'
 import { useSignedRequest } from './useSignedRequest.js'
 import { readApiJson } from './apiClient.js'
 
 export function SignedRequestDemo () {
   const { signedFetch, connected } = useSignedRequest()
+  // Link needs a React Router; outside one (an app without routes) the back link is a plain anchor.
+  const inRouter = useInRouterContext()
   const [result, setResult] = useState<unknown>(null)
   const [error, setError] = useState<string | null>(null)
   // --- demo activity log (safe to delete) ---
@@ -67,7 +69,7 @@ export function SignedRequestDemo () {
   }
   return (
     <main className="bsv-page">
-      <Link className="bsv-back" to="/">← Back to home</Link>
+      {inRouter ? <Link className="bsv-back" to="/">← Back to home</Link> : <a className="bsv-back" href="/">← Back to home</a>}
       <h1>Signed Request Demo</h1>
       <p>Authenticate a single API call: sign the request with your wallet, verify it server-side.</p>
       <ConnectWallet />
@@ -155,7 +157,7 @@ export const signedRequests: Capability = {
       `import { consumeNonce } from '${bsvImport(ctx, 'nonceStore.js')}'`
     )
     builder.server.routes.push(
-      "app.post('/api/echo', async (req, res) => { const { proof, body } = req.body; const r = await verifySignedRequest(serverWallet, proof, { action: 'echo', body }, consumeNonce); if (!r.valid) { res.status(401).json({ error: 'invalid proof' }); return }; res.json({ valid: true, identityKey: r.identityKey }) })"
+      "app.post('/api/echo', async (req, res) => { if (req.body == null || typeof req.body !== 'object' || req.body.proof == null) { res.status(400).json({ error: 'expected a JSON body { proof, body }' }); return }; const { proof, body } = req.body; const r = await verifySignedRequest(serverWallet, proof, { action: 'echo', body }, consumeNonce); if (!r.valid) { res.status(401).json({ error: 'invalid proof' }); return }; res.json({ valid: true, identityKey: r.identityKey }) })"
     )
   },
   npmDependencies: () => ({
