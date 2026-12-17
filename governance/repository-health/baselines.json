@@ -342,7 +342,6 @@
     "@bsv/identity-react": "4.0.0",
     "metanet-apps": "2.0.0",
     "@bsv/uhrp-react": "2.0.0",
-    "@bsv/epic": "0.1.0",
-    "@bsv/rabin-permission-module": "0.1.0"
+    "@bsv/epic": "0.1.0"
   }
 }
