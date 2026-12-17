@@ -1,0 +1,31 @@
+{
+  "claim": "LAB_SELF_TEST_ONLY",
+  "source": "RFC 8032 section 7.1 public test 1 seed",
+  "anchor": {
+    "schema": "tpnil-epic-trust@1",
+    "publicKey": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+    "minimumEpoch": 41
+  },
+  "now": 1767225601,
+  "scope": {
+    "product": "TPNIL synthetic fixture",
+    "artifactDigest": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "role": "payer",
+    "profile": "https://brc.dev/epic/v1/bsv-pay",
+    "mode": "direct"
+  },
+  "active": {
+    "envelope": "{\"payload\":\"eyJzY2hlbWEiOiJ0cG5pbC1lcGljLXJlZ2lzdGVyQDEiLCJlcG9jaCI6NDEsIm5vdEJlZm9yZSI6MTc2NzIyNTYwMCwibmV4dFVwZGF0ZSI6MTc2NzMxMjAwMCwiZGVjaXNpb25zIjpbeyJwcm9kdWN0IjoiVFBOSUwgc3ludGhldGljIGZpeHR1cmUiLCJhcnRpZmFjdERpZ2VzdCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyb2xlIjoicGF5ZXIiLCJwcm9maWxlIjoiaHR0cHM6Ly9icmMuZGV2L2VwaWMvdjEvYnN2LXBheSIsIm1vZGVzIjpbImRpcmVjdCJdLCJpc2kiOiJJU0ktN0AwLjEuMCIsImVwb2NoIjo0MSwic3RhdHVzIjoiYWN0aXZlIiwibm90QmVmb3JlIjoxNzY3MjI1NjAwLCJub3RBZnRlciI6MTc2NzM5ODQwMCwibmV4dFVwZGF0ZSI6MTc2NzMxMjAwMCwiZXZpZGVuY2VEaWdlc3QiOiJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyIn1dfQ\",\"signature\":\"EqxWUrtva5_DZD_VQVnrP7d96TbIxVkK9-Cx4KFV4v3lBHDz00NuMiY1hcmasKQbSpcbOStx89OYTOUUoHwvBQ\"}",
+    "checkpoint": {
+      "epoch": 41,
+      "digest": "38e5c65d60d57d71ff8831050208f1e6db7ec73a300856bf484f5ff3ea128a06"
+    }
+  },
+  "withdrawn": {
+    "envelope": "{\"payload\":\"eyJzY2hlbWEiOiJ0cG5pbC1lcGljLXJlZ2lzdGVyQDEiLCJlcG9jaCI6NDIsIm5vdEJlZm9yZSI6MTc2NzIyNTYwMCwibmV4dFVwZGF0ZSI6MTc2NzMxMjAwMCwiZGVjaXNpb25zIjpbeyJwcm9kdWN0IjoiVFBOSUwgc3ludGhldGljIGZpeHR1cmUiLCJhcnRpZmFjdERpZ2VzdCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyb2xlIjoicGF5ZXIiLCJwcm9maWxlIjoiaHR0cHM6Ly9icmMuZGV2L2VwaWMvdjEvYnN2LXBheSIsIm1vZGVzIjpbImRpcmVjdCJdLCJpc2kiOiJJU0ktN0AwLjEuMCIsImVwb2NoIjo0Miwic3RhdHVzIjoid2l0aGRyYXduIiwibm90QmVmb3JlIjoxNzY3MjI1NjAwLCJub3RBZnRlciI6MTc2NzM5ODQwMCwibmV4dFVwZGF0ZSI6MTc2NzMxMjAwMCwiZXZpZGVuY2VEaWdlc3QiOiJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyIn1dfQ\",\"signature\":\"CxIla_3pg8UC7gYzmW7VmLImdFM4tiALBBU-yn21EXQ99AU1d4Ccqh3Bgev79JkHvNpdFNRGMBoiWeA-1m7mBg\"}",
+    "checkpoint": {
+      "epoch": 42,
+      "digest": "88bc317dff362c50b75947e04523be73572737243c306023d8360a655a5e4ec5"
+    }
+  }
+}

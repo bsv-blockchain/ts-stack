@@ -275,7 +275,8 @@ describe('admin-provisioned demo identities', () => {
       expect(response.headers.get('cache-control')).toBe('no-store')
       const issued = (await response.json()) as { code: string }
       expect(await (await fetch(url + '/demo/info')).json()).toMatchObject({
-        supportedAuthMethods: ['DemoPhone']
+        supportedAuthMethods: ['DemoPhone', 'TwilioPhone'],
+        authMethodAliases: { TwilioPhone: 'DemoPhone' }
       })
       const real = await UserService.createUser('cc'.repeat(32))
       await UserService.linkAuthMethod(real.id, 'TwilioPhone', alias)

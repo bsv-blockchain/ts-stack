@@ -69,9 +69,10 @@ export class EcpmPermissionModule implements PermissionsModule {
   readonly #keyDeriver: EcpmKeyDeriver
   readonly #privilegedKeyDeriver: EcpmPermissionModuleOptions['privilegedKeyDeriver']
   readonly #authorize: EcpmPermissionModuleOptions['authorize']
+  readonly #checkAuthorized: EcpmPermissionModuleOptions['checkAuthorized']
   readonly #authorizationTTL: number
   readonly #grants = new Map<string, number>()
-  readonly #pendingGrants = new Map<string, Promise<boolean>>()
+  readonly #pendingGrants = new Map<string | symbol, Promise<boolean>>()
   #authorizationEpoch = 0
 
   constructor(options: EcpmPermissionModuleOptions) {
@@ -84,10 +85,10 @@ export class EcpmPermissionModule implements PermissionsModule {
     if (
       typeof authorizationTTL !== 'number' ||
       !Number.isSafeInteger(authorizationTTL) ||
-      authorizationTTL <= 0 ||
+      authorizationTTL < 0 ||
       authorizationTTL > MAX_AUTHORIZATION_TTL
     ) {
-      throw new RangeError('ECPM: authorizationTTL must be between 1 ms and 24 hours')
+      throw new RangeError('ECPM: authorizationTTL must be between 0 ms and 24 hours')
     }
     const privilegedKeyDeriver = ownedOptions.privilegedKeyDeriver
     if (privilegedKeyDeriver !== undefined && typeof privilegedKeyDeriver !== 'function') {
@@ -97,10 +98,15 @@ export class EcpmPermissionModule implements PermissionsModule {
     if (authorize !== undefined && typeof authorize !== 'function') {
       throw new TypeError('ECPM: authorize must be a function')
     }
+    const checkAuthorized = ownedOptions.checkAuthorized
+    if (checkAuthorized !== undefined && typeof checkAuthorized !== 'function') {
+      throw new TypeError('ECPM: checkAuthorized must be a function')
+    }
     this.#keyDeriver = keyDeriver
     this.#privilegedKeyDeriver =
       privilegedKeyDeriver as EcpmPermissionModuleOptions['privilegedKeyDeriver']
     this.#authorize = authorize as EcpmPermissionModuleOptions['authorize']
+    this.#checkAuthorized = checkAuthorized as EcpmPermissionModuleOptions['checkAuthorized']
     this.#authorizationTTL = authorizationTTL
   }
 
@@ -274,7 +280,8 @@ export class EcpmPermissionModule implements PermissionsModule {
       privileged: parsed.privileged,
       privilegedReason: parsed.privilegedReason,
       operation: parsed.operation,
-      point: parsed.point
+      point: parsed.point,
+      seekPermission: parsed.args.seekPermission
     }
     if (authorization.securityLevel === 0 && !authorization.privileged) return
 
@@ -295,14 +302,29 @@ export class EcpmPermissionModule implements PermissionsModule {
     if (expiry != null && expiry > now) return
     this.#grants.delete(scope)
 
-    if (parsed.args.seekPermission === false) {
+    if (parsed.args.seekPermission === false && this.#authorizationTTL !== 0) {
       throw new Error('ECPM: permission is required and seekPermission is false')
+    }
+    // A no-prompt probe must not call a legacy authorize handler that may
+    // display UI, or join a pending user decision.
+    if (parsed.args.seekPermission === false) {
+      if (this.#checkAuthorized == null) {
+        throw new Error('ECPM: permission is required and seekPermission is false')
+      }
+      if ((await this.#checkAuthorized(authorization)) !== true) {
+        throw new Error('ECPM: user denied permission')
+      }
+      return
     }
     if (this.#authorize == null) {
       throw new Error('ECPM: no authorization handler is configured')
     }
 
-    let pending = this.#pendingGrants.get(scope)
+    // Host-owned TTL=0 consent is per interactive request. A unique key keeps
+    // the bounded pending queue while preventing one payload from borrowing
+    // another payload's in-flight host decision.
+    const pendingKey = this.#authorizationTTL === 0 ? Symbol() : scope
+    let pending = this.#pendingGrants.get(pendingKey)
     if (pending == null) {
       if (this.#pendingGrants.size >= MAX_PENDING_GRANTS) {
         throw new Error('ECPM: authorization queue is full')
@@ -314,13 +336,13 @@ export class EcpmPermissionModule implements PermissionsModule {
         void pending.catch(() => {})
         throw new Error('ECPM: request invalidated by dispose')
       }
-      this.#pendingGrants.set(scope, pending)
+      this.#pendingGrants.set(pendingKey, pending)
     }
     let approved: boolean
     try {
       approved = await pending
     } finally {
-      if (this.#pendingGrants.get(scope) === pending) this.#pendingGrants.delete(scope)
+      if (this.#pendingGrants.get(pendingKey) === pending) this.#pendingGrants.delete(pendingKey)
     }
     if (authorizationEpoch !== this.#authorizationEpoch) {
       throw new Error('ECPM: request invalidated by dispose')
@@ -330,7 +352,7 @@ export class EcpmPermissionModule implements PermissionsModule {
     if (this.#grants.size >= MAX_CACHED_GRANTS) {
       this.#grants.delete(this.#grants.keys().next().value!)
     }
-    this.#grants.set(scope, Date.now() + this.#authorizationTTL)
+    if (this.#authorizationTTL !== 0) this.#grants.set(scope, Date.now() + this.#authorizationTTL)
   }
 
   async #selectKeyDeriver(parsed: ParsedEcpmRequest): Promise<EcpmKeyDeriver> {

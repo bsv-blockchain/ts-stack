@@ -138,3 +138,23 @@ The SDK4 peer alternative starts at `@bsv/sdk ^4.0.1`, which restores numeric
 wallet results and legacy wire compatibility. Existing SDK2/3 alternatives and
 lower bounds remain unchanged. SDK4 users should install the 4.0.1 hotfix; no
 application-wallet wire or data migration is required.
+
+## Delegating consent lifetime to a trusted host
+
+Set `authorizationTTL: 0` when the wallet's permission manager owns session or
+remembered grants. This explicit mode calls `authorize` for each interactive
+operation. For `seekPermission: false`, it calls the separate
+`checkAuthorized` callback, which must only inspect an existing host grant and
+must never prompt or join a pending user decision. Without `checkAuthorized`,
+a no-prompt request fails closed; legacy `authorize` callbacks are never used
+for that path. Revoking host access takes effect on the next call. No private
+module grant cache is used in this mode. The default five-minute cache remains
+unchanged for existing hosts.
+
+Authorize the isolated canonical `[securityLevel,"p ecpm <logicalProtocolID>"]`
+feature scope, including its counterparty and protected-key policy. This scope
+is not the callable operation/point envelope and is not an ordinary derivation
+grant for `<logicalProtocolID>`. Forward the operation, point and key ID only as
+technical presentation details. Session consent covers the reviewed feature's
+points and key IDs; protected keys still follow the host's separate unlock and
+per-request consent policy. Registry metadata does not authorize a request.

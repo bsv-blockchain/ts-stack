@@ -303,3 +303,55 @@ The SDK4 peer alternative starts at `@bsv/sdk ^4.0.1`, which restores numeric
 wallet results and legacy wire compatibility. Existing SDK2/3 alternatives and
 lower bounds remain unchanged. SDK4 users should install the 4.0.1 hotfix; no
 application-wallet wire or data migration is required.
+
+## Optional recovery of an authenticated purchase
+
+Register a read-only lookup after authentication and before pricing. Enable
+`reserveOrder` on the purchase route. Free requests and routes without a
+reservation callback retain their existing behavior.
+
+```ts
+app.use(createAuthMiddleware({ wallet }))
+app.get(
+  '/order-status',
+  createPaymentLookup(key => orders.read(key))
+)
+app.post(
+  '/purchase',
+  createPaymentMiddleware({
+    wallet,
+    replayStore,
+    reserveOrder: key => orders.insertPendingIfAbsent(key)
+  }),
+  fulfillOnce
+)
+```
+
+Use an SDK with `paymentJournal` support. It sends the same opaque
+`x-bsv-payment-order` on the authenticated challenge and the paid request.
+On an enrolled route, missing or malformed order IDs stop the challenge.
+IDs use one to 128 ASCII letters, digits, underscores or hyphens. Verify
+the authenticated customer and order during pricing. Refuse a new challenge
+for an already paid order before the buyer can broadcast another payment.
+
+After checking the nonce, transaction format and price, the middleware
+awaits `reserveOrder({ identityKey, orderId, txid, satoshis })` before
+calling the wallet. Atomically insert a durable pending record keyed by
+customer and order. Return true only for a new reservation. False stops
+processing with 409. An unavailable store stops processing with 503.
+
+A reservation is provisional. The wallet still validates the remittance and
+the separate transaction replay store still enforces one-time acceptance.
+Never grant access or claim a transaction globally from a pending record.
+If a wallet reply, replay claim or fulfillment write is lost, retain the
+pending record. Reconcile by the original transaction ID and verified wallet
+credit before completing the order. Persist a replay-safe result with
+fulfillment before replying. A payment that never reached this service may
+have no server record even after the buyer broadcast it.
+
+The lookup callback receives the same four fields and returns them with
+`state: 'pending'` or `state: 'fulfilled'` and `result`. Return only an
+authorized application result. A mismatch or absent record yields 404,
+pending yields 202, and unavailable storage yields 503. None establishes
+that it is safe to charge again. Lookup has no wallet argument and cannot
+enter the purchase handler.

@@ -18,6 +18,7 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const read = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
 
 const PACKAGE_PATHS = [
+  'packages/application/epic',
   'packages/application/output-knowledge',
   'packages/content/lch',
   'packages/helpers/air-gap',
