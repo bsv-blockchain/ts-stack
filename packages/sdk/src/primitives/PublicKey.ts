@@ -4,6 +4,16 @@ import Curve from './Curve.js'
 import { verify } from './ECDSA.js'
 import BigNumber from './BigNumber.js'
 import { sha256, sha256hmac, hash160 } from './Hash.js'
+import { syncCrypto, syncCryptoPoint } from './SyncCryptoBackend.js'
+import {
+  decodeSec1Point,
+  isScalarInRange,
+  isWellFormedString,
+  multiplyPointNative,
+  toCompressedBytes,
+  toScalarBytes,
+  tweakPublicKeyNative
+} from './SyncCryptoSecp.js'
 import Signature from './Signature.js'
 import { toArray, toBase58Check, toHex } from './utils.js'
 
@@ -114,7 +124,7 @@ export default class PublicKey extends Point {
     if (!this.validate()) {
       throw new Error('Public key not valid for ECDH secret derivation')
     }
-    return this.mulCT(priv)
+    return multiplyPointNative(this, priv) ?? this.mulCT(priv)
   }
 
   /**
@@ -208,6 +218,10 @@ export default class PublicKey extends Point {
     cacheSharedSecret?: (priv: PrivateKey, pub: Point, point: Point) => void,
     retrieveCachedSharedSecret?: (priv: PrivateKey, pub: Point) => Point | undefined
   ): PublicKey {
+    if (typeof cacheSharedSecret !== 'function' && typeof retrieveCachedSharedSecret !== 'function') {
+      const composite = deriveChildFromBackend(this, privateKey, invoiceNumber)
+      if (composite !== undefined) return composite
+    }
     let sharedSecret: Point
     if (typeof retrieveCachedSharedSecret === 'function') {
       const retrieved = retrieveCachedSharedSecret(privateKey, this)
@@ -224,11 +238,14 @@ export default class PublicKey extends Point {
     }
     const invoiceNumberBin = toArray(invoiceNumber, 'utf8')
     const hmac = sha256hmac(sharedSecret.encode(true), invoiceNumberBin)
+    const tweaked = tweakPublicKeyNative(this, hmac)
+    if (tweaked !== undefined) return new PublicKey(tweaked.x, tweaked.y)
     const curve = new Curve()
     const point = curve.g.mul(new BigNumber(hmac))
     const finalPoint = this.add(point)
     return new PublicKey(finalPoint.x, finalPoint.y)
   }
+
 
   /**
    * Takes an array of numbers or a string and returns a new PublicKey instance.
@@ -272,4 +289,31 @@ export default class PublicKey extends Point {
     const s = new Signature(new BigNumber(data.slice(1, 33)), new BigNumber(data.slice(33, 65)))
     return s.RecoverPublicKey(r, msgHash)
   }
+}
+
+function deriveChildFromBackend (
+  own: PublicKey,
+  privateKey: PrivateKey,
+  invoiceNumber: string
+): PublicKey | undefined {
+  const sync = syncCrypto('deriveChildPublicKey')
+  if (sync === undefined) return undefined
+  const point =
+    isScalarInRange(privateKey) && isWellFormedString(invoiceNumber) ? toCompressedBytes(own) : undefined
+  if (point === undefined) {
+    sync.ineligible('key, point or invoice not eligible')
+    return undefined
+  }
+  return sync.call(
+    backend =>
+      backend.deriveChildPublicKey?.(
+        toScalarBytes(privateKey),
+        point,
+        Uint8Array.from(toArray(invoiceNumber, 'utf8'))
+      ),
+    raw => {
+      const { x, y } = decodeSec1Point(syncCryptoPoint('deriveChildPublicKey', raw))
+      return new PublicKey(x, y)
+    }
+  )
 }

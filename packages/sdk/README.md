@@ -426,6 +426,70 @@ an optional finite `memoryLimit` to bound local work before allocation.
 `ScriptResourceLimitError` means the local evaluator did not complete, rather
 than that the script is invalid.
 
+### Native cryptography backends
+
+An application that has a native `libsecp256k1` or hash module can register it
+once at startup. The SDK then uses it for the synchronous primitives, and the
+application needs no patch of `@bsv/sdk`. Registration is optional. With no
+backend, every call runs the TypeScript code that it has always run.
+
+```ts
+import { registerSyncCryptoBackend, syncCryptoBackendFromNodeCrypto } from '@bsv/sdk'
+
+registerSyncCryptoBackend(
+  {
+    name: 'my-native-module',
+    ...syncCryptoBackendFromNodeCrypto(quickCrypto), // hashes, HMAC, PBKDF2, AES-256-GCM
+    signDigest: (privateKey, digest) => native.ecdsaSignDer(privateKey, digest),
+    verifyDigest: (publicKey, digest, der) => native.ecdsaVerify(publicKey, digest, der),
+    publicKeyFromPrivate: privateKey => native.publicKeyUncompressed(privateKey),
+    multiplyPublicKey: (publicKey, scalar) => native.ecdhPointUncompressed(scalar, publicKey)
+  },
+  { onFallback: event => console.warn('sdk crypto fallback', event.operation, event.reason) }
+)
+```
+
+Every method is optional, and takes and returns bytes. A backend supplies only
+the operations it implements. The operations are `signDigest`, `verifyDigest`,
+`publicKeyFromPrivate`, `multiplyPublicKey`, `tweakPrivateKeyAdd`,
+`tweakPublicKeyAdd`, `recoverPublicKey`, the BRC-42 composites
+`deriveChildPrivateKey` and `deriveChildPublicKey`, `sha1`, `sha256`, `sha512`,
+`ripemd160`, `hmacSha256`, `hmacSha512`, `pbkdf2Sha512`, the incremental
+`createHash` and `createHmac`, and `aes256GcmEncrypt` and `aes256GcmDecrypt`.
+A point result may be 33 bytes (compressed) or 65 bytes (uncompressed). The
+uncompressed form is faster.
+
+- **The result is byte-identical.** The SDK never changes a signature, key,
+  digest or ciphertext. `ECDSA.sign` uses the backend only for low-S RFC 6979
+  signing with no `customK`. A call with `customK`, `forceLowS` set to `false`, a
+  key outside `[1, n-1]`, or a point that is not on the curve stays in
+  TypeScript. A digest at or above the curve order is reduced first, as the
+  TypeScript code reduces it.
+- **Failures fall back.** If a backend throws, or returns a malformed value, the
+  SDK uses TypeScript for that call and reports it to `onFallback`. The event
+  holds an operation name and a reason, never a key. A well-formed result is
+  trusted. An incremental hash object (`SHA256` and the others) keeps the
+  implementation that it was created with.
+- **Registration checks the backend.** `registerSyncCryptoBackend` checks the
+  backend against known answers and throws if one fails. Pass
+  `{ selfTest: false }` to skip it.
+- **A backend is trusted code.** It sees private keys and shared secrets, like the
+  SDK. The SDK checks the form of every result. It cannot detect a result that is
+  well formed and wrong. Prove a backend before you ship it:
+
+```ts
+import { runSyncCryptoConformance } from '@bsv/sdk/primitives/SyncCryptoConformance'
+
+const report = runSyncCryptoConformance(myBackend) // runs on Hermes, a device or a simulator
+if (report.failures.length > 0) throw new Error(JSON.stringify(report.failures[0]))
+```
+
+`runWithoutSyncCryptoBackend(() => …)` runs a synchronous function with no backend,
+which gives the TypeScript result for a comparison. The asynchronous
+`registerAsyncCryptoBackend` is separate and unchanged. When both are registered,
+a call site that uses the async backend still tries it first, and its TypeScript
+path then uses the synchronous backend.
+
 ## Features & Deliverables
 
 - **Sound Cryptographic Primitives**: Secure key management, signature computations, and encryption protocols.

@@ -2,6 +2,7 @@ import BigNumber from './BigNumber.js'
 import { AESGCM, AESGCMDecrypt } from './AESGCM.js'
 import Random from './Random.js'
 import { toArray, encode } from './utils.js'
+import { syncCrypto, syncCryptoBytes } from './SyncCryptoBackend.js'
 
 // ---------------------------------------------------------------------------
 // Native AES-GCM fast-path via node:crypto
@@ -112,6 +113,40 @@ function nativeDecrypt(
   }
 }
 
+/** AES-256-GCM through a registered backend. Returns `ciphertext || tag`, or `undefined`. */
+function encryptWithBackend(
+  plaintext: Uint8Array,
+  iv: Uint8Array,
+  key: Uint8Array
+): Uint8Array | undefined {
+  const sync = syncCrypto('aes256GcmEncrypt')
+  if (sync === undefined) return undefined
+  return sync.call(
+    backend => backend.aes256GcmEncrypt?.(key, iv, plaintext),
+    raw => syncCryptoBytes('aes256GcmEncrypt', raw, plaintext.length + 16)
+  )
+}
+
+/**
+ * AES-256-GCM decryption through a registered backend. Returns the plaintext, `null`
+ * for an authentication failure, or `undefined` when the caller must use another path.
+ */
+function decryptWithBackend(
+  msgBytes: Uint8Array,
+  ivLength: number,
+  tagLength: number,
+  key: Uint8Array
+): Uint8Array | null | undefined {
+  const sync = syncCrypto('aes256GcmDecrypt')
+  if (sync === undefined) return undefined
+  const iv = msgBytes.slice(0, ivLength)
+  const sealed = msgBytes.slice(ivLength)
+  return sync.call(
+    backend => backend.aes256GcmDecrypt?.(key, iv, sealed),
+    raw => (raw === null ? null : syncCryptoBytes('aes256GcmDecrypt', raw, sealed.length - tagLength))
+  )
+}
+
 /**
  * `SymmetricKey` is a class that extends the `BigNumber` class and implements symmetric encryption and decryption methods.
  * Symmetric-Key encryption is a form of encryption where the same key is used to encrypt and decrypt the message.
@@ -153,6 +188,15 @@ export default class SymmetricKey extends BigNumber {
     const iv = new Uint8Array(Random(32))
     const msgBytes = new Uint8Array(toArray(msg, enc))
     const keyBytes = new Uint8Array(this.toArray('be', 32))
+
+    // A registered synchronous backend takes precedence over node:crypto.
+    const sealed = encryptWithBackend(msgBytes, iv, keyBytes)
+    if (sealed !== undefined) {
+      const bundle = new Uint8Array(iv.length + sealed.length)
+      bundle.set(iv, 0)
+      bundle.set(sealed, iv.length)
+      return encode(Array.from(bundle), enc)
+    }
 
     // Fast path: native AES-256-GCM via node:crypto.
     // Falls back to pure-TS on any failure.
@@ -206,6 +250,16 @@ export default class SymmetricKey extends BigNumber {
     }
 
     const keyBytes = new Uint8Array(this.toArray('be', 32))
+
+    // A registered synchronous backend takes precedence over node:crypto. A null
+    // result is an authentication failure and is final.
+    const backendResult = decryptWithBackend(msgBytes, ivLength, tagLength, keyBytes)
+    if (backendResult === null) {
+      throw new Error('Decryption failed!')
+    }
+    if (backendResult !== undefined) {
+      return encode(Array.from(backendResult), enc)
+    }
 
     // Fast path: native AES-256-GCM via node:crypto.
     // Falls back to pure-TS on null/undefined return.

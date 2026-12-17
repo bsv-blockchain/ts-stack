@@ -14,7 +14,7 @@ tags: [sdk, crypto, native, mobile, seam, design]
 
 **Date:** 2026-12-17
 **Branch:** `claude/sdk-sync-crypto-seam-fd45cc`
-**Status:** Proposed design, awaiting maintainer approval. No implementation exists yet.
+**Status:** Approved by the maintainer on 2026-12-17. Implemented in the pull request that adds this file.
 
 ## Goal
 
@@ -160,6 +160,7 @@ export interface SyncCryptoBackend {
   ) => Uint8Array // 32, 33, utf8 -> SEC1 point
 
   // hash and symmetric
+  sha1?: (data: Uint8Array) => Uint8Array // -> 20
   sha256?: (data: Uint8Array) => Uint8Array // -> 32
   sha512?: (data: Uint8Array) => Uint8Array // -> 64
   ripemd160?: (data: Uint8Array) => Uint8Array // -> 20
@@ -171,7 +172,7 @@ export interface SyncCryptoBackend {
     iterations: number,
     length: number
   ) => Uint8Array
-  createHash?: (algorithm: 'sha256' | 'sha512') => IncrementalHash // for the SHA256 / SHA512 classes
+  createHash?: (algorithm: 'sha1' | 'sha256' | 'sha512' | 'ripemd160') => IncrementalHash // for the SHA1, SHA256, SHA512 and RIPEMD160 classes
   createHmac?: (algorithm: 'sha256' | 'sha512', key: Uint8Array) => IncrementalHash
   aes256GcmEncrypt?: (key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array) => Uint8Array // -> ciphertext || tag16
   aes256GcmDecrypt?: (key: Uint8Array, iv: Uint8Array, sealed: Uint8Array) => Uint8Array | null // null = authentication failed
@@ -613,21 +614,34 @@ The patch file, `NativeSecp.js` and the `globalThis.__bsvSecpNative`,
 `__bsvNativeCrypto` and `__bsvEngineNative` probes are deleted. The app's CI runs
 `runSyncCryptoConformance` against the module on a simulator.
 
-## Open questions for the maintainer
+## Decisions of the maintainer
 
-1. **Schnorr** (`generateProof`, `verifyProof`): defer it to a later PR (names
-   reserved)? This is the recommendation. Key-linkage proofs are rare and the
-   challenge construction would become part of the backend contract.
-2. **`Transaction.sign` batching and the engine:** accept that `bsv-wallet` loses its
-   batch tiers after PR 1, until a follow-up adds async `signDigestBatch`? Or should
-   PR 1 include `signDigestBatch` on the async seam?
-3. **Self-test at registration:** default on, and throw on failure? This is the
-   recommendation. The cost is a few milliseconds at startup.
-4. **Hash scope:** include `createHash` and `createHmac` (incremental, for the `SHA256`
-   and `SHA512` classes), or one-shot operations only? The classes are not hot in the
-   SDK, but the patch's global probe also accelerated them (UHRP file hashing).
-5. **Versioning:** confirm that the change file (`@bsv/sdk:minor`) replaces the
-   version bump named in the original brief, as `AGENTS.md` requires.
-6. **BotBoard:** `AGENTS.md` asks maintainer agents to open a BotBoard handle. The
-   brief for this session forbids BotBoard commands. This work follows the brief. Say
-   so if a handle is wanted before the PR.
+The maintainer answered the open questions of the first draft on 2026-12-17.
+
+1. **Schnorr:** deferred. The operation names are reserved and not implemented.
+2. **`Transaction.sign` batching and the engine:** accepted. `bsv-wallet` loses its
+   batch tiers until a follow-up adds async `signDigestBatch`.
+3. **Self-test:** on by default. A failing backend makes `registerSyncCryptoBackend` throw.
+4. **Hash scope:** include incremental hashing **everywhere SDK hashing takes place**.
+   The seam covers the one-shot functions (`sha1`, `sha256`, `sha512`, `ripemd160`,
+   `hash256`, `hash160`, `sha256hmac`, `sha512hmac`, `pbkdf2`) and every hash class
+   (`SHA1`, `SHA256`, `SHA512`, `RIPEMD160`, `SHA256HMAC`, `SHA512HMAC`; `SHA1HMAC` is
+   built on `SHA1`). `createHash` accepts `sha1` and `ripemd160` as well.
+5. **Versioning:** the change file replaces the version bump.
+6. **BotBoard:** no handle. This work does not affect other agents.
+
+## Implementation notes
+
+- A backend object needs no `supportsCrypto`: a method is present or absent.
+- An incremental hash object fixes its implementation at construction. A failure while
+  the object is in use (a malformed digest) is reported to the caller and cannot move to
+  JavaScript, because the input is not retained. A failure at construction falls back.
+- The vectors are checked-in TypeScript literals produced once with `@noble/curves` and
+  `node:crypto`, and cross-checked against the SDK. The BRC-42 rows equal the sendover
+  vectors, and a test pins that. No new JSON enters `conformance/vectors`.
+- The in-repo reference backend (`createJavaScriptSyncCryptoBackend`) and the Node adapter
+  (`syncCryptoBackendFromNodeCrypto`) are exported from the conformance subpath and from
+  `primitives` respectively.
+- Private (`#`) methods are avoided in `PublicKey`, `PrivateKey` and `Signature`: their
+  constructors call `super` conditionally, and downleveled private methods break that.
+  The hooks are module-level functions.
