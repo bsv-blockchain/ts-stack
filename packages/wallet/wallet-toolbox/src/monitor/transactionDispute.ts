@@ -223,28 +223,3 @@ export function transactionDisputeFromReq(req: {
  * holds the transaction counts as depth 1.
  */
 export const DEFAULT_DISPUTE_FINAL_DEPTH = 100
-
-/**
- * True when the current rejection of a request holds a final verdict: the
- * wallet recorded that a transaction which spends one of the same inputs is
- * mined deep enough. Reads the dispute record only.
- *
- * The request status is not examined, so the answer also holds while the
- * request is under review (`unfail`). A final verdict from before the request
- * last recovered no longer applies, and a request with no record is not final.
- */
-export function hasFinalDispute(req: { txid: string; history?: unknown }): boolean {
-  const notes = currentNotes(parseNotes(req.history))
-  const record = latestNote(notes, candidate => candidate.what === TRANSACTION_DISPUTE_NOTE)
-  return record != null && disputeFromRecord(req.txid, record)?.final === true
-}
-
-/**
- * True for a dispute that a final verdict can end: an open dispute over an
- * input. A transaction that failed because of an ancestor, and one that the
- * network rejected for another reason, has no competing transaction.
- */
-export function isOpenInputDispute(dispute: TransactionDispute | undefined): dispute is TransactionDispute {
-  if (dispute == null || dispute.final === true) return false
-  return dispute.reason === 'doubleSpend' || dispute.reason === 'missingInputs'
-}

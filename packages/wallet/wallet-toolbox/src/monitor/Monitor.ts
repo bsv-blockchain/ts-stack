@@ -135,7 +135,7 @@ export interface MonitorOptions {
    *
    * After a restart, `Wallet.listTransactionDisputes` returns the same data from storage.
    *
-   * A dispute is not final, and no callback withdraws it. The monitor reviews a
+   * A dispute without `final` is open, and no callback withdraws it. The monitor reviews a
    * double spend: while it does, the transaction is not in
    * `Wallet.listTransactionDisputes`. If the review finds a valid proof, the
    * monitor restores the transaction and `onTransactionProven` fires for its

@@ -3,7 +3,7 @@ import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxR
 import { WalletError } from '../../sdk/WalletError'
 import { TableProvenTxReq } from '../../storage/schema/tables'
 import { Monitor } from '../Monitor'
-import { hasFinalDispute } from '../transactionDispute'
+import { hasFinalDispute } from '../disputeFinality'
 import {
   MAX_MONITOR_INTERVAL_MSECS,
   MAX_MONITOR_OFFSET,

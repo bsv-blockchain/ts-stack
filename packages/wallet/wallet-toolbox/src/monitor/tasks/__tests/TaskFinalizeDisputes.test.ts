@@ -130,17 +130,19 @@ describe('TaskFinalizeDisputes', () => {
     expect(fake.provider.transaction).not.toHaveBeenCalled()
   })
 
-  test('starts at the first request when the recorded checkpoint is not valid', async () => {
-    const fake = fakeMonitor([row(1, false), row(2, false)])
-    const task = new TaskFinalizeDisputes(fake.monitor, 0, 1, 1)
-    for (const details of ['not json', '{"resumeOffset":-1}', '{"resumeOffset":"1"}', undefined]) {
+  test.each(['not json', '{"resumeOffset":-1}', '{"resumeOffset":"1"}', undefined])(
+    'starts at the first request when the recorded checkpoint is %s',
+    async details => {
+      const fake = fakeMonitor([row(1, false), row(2, false)])
       fake.events.push({ details })
-      await task.runTask()
+
+      await new TaskFinalizeDisputes(fake.monitor, 0, 1, 1).runTask()
+
       expect(fake.findProvenTxReqs).toHaveBeenLastCalledWith(
         expect.objectContaining({ paged: { limit: 1, offset: 0 } })
       )
     }
-  })
+  )
 
   test('defers a request whose storage profile is no longer the primary, and reports nothing', async () => {
     const fake = fakeMonitor([row(1, true)])

@@ -4,10 +4,12 @@ import { Monitor } from '../../src/monitor/Monitor'
 import { TaskFinalizeDisputes } from '../../src/monitor/tasks/TaskFinalizeDisputes'
 import { TaskReviewDoubleSpends } from '../../src/monitor/tasks/TaskReviewDoubleSpends'
 import { TaskUnFail } from '../../src/monitor/tasks/TaskUnFail'
-import { hasFinalDispute, transactionDisputeFromReq } from '../../src/monitor/transactionDispute'
+import { hasFinalDispute } from '../../src/monitor/disputeFinality'
+import { transactionDisputeFromReq } from '../../src/monitor/transactionDispute'
 import { TRANSACTION_DISPUTE_NOTE } from '../../src/utility/transactionDisputeRecord'
 import { blockHash } from '../../src/services/chaintracker/chaintracks/util/blockHeaderUtilities'
 import { TransactionDispute } from '../../src/sdk/types'
+import { StorageReqWrite } from '../../src/storage/StorageReqWrite'
 import type { TableProvenTxReq, TableUser } from '../../src/storage/schema/tables'
 
 setLogging(false)
@@ -133,13 +135,21 @@ interface SeedOptions {
   inputBEEF?: boolean
   /** Distinguishes the transactions of two disputes in one wallet. */
   tag?: number
+  /** Give T a first input from another source, R. W still spends only S:0. */
+  twoInputs?: boolean
+}
+
+/** The other source of a dispute seeded with `twoInputs`. */
+function otherSource(tag = 0x51): Transaction {
+  return makeTx([{ txid: 'ac'.repeat(32), vout: tag }], [[2000, 0x55]])
 }
 
 async function seedDispute(ctx: Ctx, user: TableUser, options: SeedOptions = {}): Promise<Seeded> {
   const tag = options.tag ?? 0x51
   const status = options.status ?? 'doubleSpend'
   const S = makeTx([{ txid: 'ab'.repeat(32), vout: tag }], [[1000, tag]])
-  const T = makeTx([{ txid: S.id('hex'), vout: 0 }], [[900, tag]])
+  const first = options.twoInputs === true ? [{ txid: otherSource(tag).id('hex'), vout: 0 }] : []
+  const T = makeTx([...first, { txid: S.id('hex'), vout: 0 }], [[900, tag]])
   const W = makeTx([{ txid: S.id('hex'), vout: 0 }], [[800, tag]])
   const txid = T.id('hex')
   const { tx } = await _tu.insertTestTransaction(ctx.activeStorage, user, false, {
@@ -225,8 +235,11 @@ describe('the final verdict of a transaction dispute', () => {
       expect(hasFinalDispute(await readReq(ctx, seeded))).toBe(false)
 
       chain.tip = 1099
+      const fencedWrite = jest.spyOn(StorageReqWrite.prototype, 'request')
       const log = JSON.parse(await task.runTask())
       expect(log.finals).toEqual([seeded.txid])
+      // Each mode takes its own write path.
+      expect(fencedWrite).toHaveBeenCalledTimes(fenced ? 1 : 0)
 
       const req = await readReq(ctx, seeded)
       // The verdict records that the transaction lost. It does not change the status.
@@ -288,6 +301,44 @@ describe('the final verdict of a transaction dispute', () => {
       expect(transactionDisputeFromReq(await readReq(ctx, seeded))).toEqual(toldFor(told, seeded.txid)[0])
     }
   )
+
+  test('examines each stored competitor, also one late in a long list', async () => {
+    await setup(true)
+    const unmined = Array.from({ length: 20 }, (_, index) => (index + 1).toString(16).padStart(64, '0'))
+    const seeded = await seedDispute(ctx, user)
+    await ctx.activeStorage.updateProvenTxReq(seeded.reqId, {
+      history: (await readReq(ctx, seeded)).history.replace(seeded.winner, [...unmined, seeded.winner].join(','))
+    })
+    const chain = newChain(2000, [seeded.S, seeded.T, seeded.W])
+    chain.mined.set(seeded.winner, 1500)
+    useChain(ctx, chain)
+
+    await new TaskFinalizeDisputes(ctx.monitor).runTask()
+
+    expect(toldFor(told, seeded.txid)).toEqual([expect.objectContaining({ final: true, winnerTxid: seeded.winner })])
+  })
+
+  test('an input with a long script history does not hide the winner at another input', async () => {
+    await setup(true)
+    const seeded = await seedDispute(ctx, user, { competingTxs: [], twoInputs: true })
+    const R = otherSource()
+    // Twelve mined transactions pay to the script of R:0. None spends an input of T.
+    const others = Array.from({ length: 12 }, (_, index) =>
+      makeTx([{ txid: 'ef'.repeat(32), vout: index }], [[5, 0x55]])
+    )
+    const chain = newChain(2000, [seeded.S, R, seeded.T, seeded.W, ...others])
+    chain.mined.set(seeded.winner, 1500)
+    chain.history.set(
+      R.outputs[0].lockingScript.toHex(),
+      others.map((tx, index) => ({ txid: tx.id('hex'), height: 1000 + index }))
+    )
+    chain.history.set(seeded.S.outputs[0].lockingScript.toHex(), [{ txid: seeded.winner, height: 1500 }])
+    useChain(ctx, chain)
+
+    await new TaskFinalizeDisputes(ctx.monitor).runTask()
+
+    expect(toldFor(told, seeded.txid)).toEqual([expect.objectContaining({ final: true, winnerTxid: seeded.winner })])
+  })
 
   test.each(WRITE_MODES)(
     'an invalid request with missing inputs and no stored competitor gets the verdict (%s)',

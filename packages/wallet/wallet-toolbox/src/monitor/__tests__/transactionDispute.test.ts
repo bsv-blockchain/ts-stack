@@ -2,13 +2,12 @@ import { Monitor } from '../Monitor'
 import { terminalNoteWhen } from '../../utility/terminalReqNotes'
 import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxReq'
 import { TransactionDispute } from '../../sdk/types'
+import { hasFinalDispute, isOpenInputDispute } from '../disputeFinality'
 import {
   LOCAL_PARENT_FAILED,
   competingTxidsFromRejection,
   normalizeCompetingTxids,
   DEFAULT_DISPUTE_FINAL_DEPTH,
-  hasFinalDispute,
-  isOpenInputDispute,
   transactionDisputeFromReq
 } from '../transactionDispute'
 import {

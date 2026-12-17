@@ -5,7 +5,6 @@ import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { addDisputeRecord, finalDispute } from '../../utility/transactionDisputeRecord'
 import { WalletError } from '../../sdk/WalletError'
 import { WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
-import { TransactionDispute } from '../../sdk/types'
 import { authenticateMerklePathResult } from '../../services/validateMerklePathResult'
 import { StorageReqWrite } from '../../storage/StorageReqWrite'
 import { failedReqSnapshot, FailedReqSnapshot } from '../../storage/methods/reconcileFailedTransactionInputs'
@@ -19,10 +18,14 @@ import {
   optionalMonitorInteger,
   requireMonitorInteger
 } from '../monitorValidation'
-import { isOpenInputDispute, transactionDisputeFromReq } from '../transactionDispute'
+import { isOpenInputDispute } from '../disputeFinality'
+import { transactionDisputeFromReq } from '../transactionDispute'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 
-/** The most stored competing transactions, and the most discovered ones, that one run examines for one request. */
+/**
+ * The most discovered transactions that one run examines for one request.
+ * A run examines each stored competing transaction; the record holds at most 24.
+ */
 const CANDIDATE_LIMIT = 8
 /** The most inputs of one request for which one run reads the script history. */
 const INPUT_LIMIT = 8
@@ -290,12 +293,12 @@ export class TaskFinalizeDisputes extends WalletMonitorTask {
     const context: DisputeContext = { txid, outpoints: new Set(tx.inputs.map(outpointOf)), tipHeight }
 
     // A stored competitor is often not mined yet, so ask for its proof first.
-    const stored = dispute.competingTxs.filter(candidate => candidate !== txid).slice(0, CANDIDATE_LIMIT)
+    const stored = dispute.competingTxs.filter(candidate => candidate !== txid)
     const listed = await firstInSeries(stored, async candidate => await this.deepSpender(candidate, context, true))
     if (listed != null) return listed
 
     // The stored list can be empty, and a third transaction can win.
-    const discovered = await this.discoverCandidates(row, tx, context, dispute)
+    const discovered = await this.discoverCandidates(row, tx, context, stored)
     return await firstInSeries(discovered, async candidate => await this.deepSpender(candidate, context, false))
   }
 
@@ -349,21 +352,24 @@ export class TaskFinalizeDisputes extends WalletMonitorTask {
   /**
    * Transactions that can spend an input of the disputed transaction: those
    * in the script history of the source output of each input, in a block deep
-   * enough, that the stored list did not name.
+   * enough, that this run did not examine yet.
    */
   private async discoverCandidates(
     row: TableProvenTxReq,
     tx: Transaction,
     context: DisputeContext,
-    dispute: TransactionDispute
+    examined: string[]
   ): Promise<string[]> {
     const beef = parseBeef(row.inputBEEF)
     const perInput = await inSeries(
       tx.inputs.slice(0, INPUT_LIMIT),
       async input => await this.inputCandidates(input, beef, context)
     )
-    const known = new Set([context.txid, ...dispute.competingTxs])
-    return [...new Set(perInput.flat())].filter(candidate => !known.has(candidate)).slice(0, CANDIDATE_LIMIT)
+    // Take the candidates of the inputs in turn, so that an input with a long history does not use the whole limit.
+    const longest = Math.max(0, ...perInput.map(candidates => candidates.length))
+    const inTurn = Array.from({ length: longest }, (_, index) => perInput.flatMap(list => list.slice(index, index + 1)))
+    const known = new Set([context.txid, ...examined])
+    return [...new Set(inTurn.flat())].filter(candidate => !known.has(candidate)).slice(0, CANDIDATE_LIMIT)
   }
 
   private async inputCandidates(
