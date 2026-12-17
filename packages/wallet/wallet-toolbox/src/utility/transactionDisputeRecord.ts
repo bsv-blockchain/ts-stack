@@ -195,8 +195,35 @@ export function addDisputeRecord(
     ...(dispute.statusCode == null ? {} : { statusCode: dispute.statusCode }),
     ...(dispute.competingTxs.length > 0 ? { competingTxs: dispute.competingTxs.join(',') } : {}),
     ...(dispute.detail == null ? {} : { detail: dispute.detail.slice(0, 512) }),
-    ...(dispute.ancestorTxid == null ? {} : { ancestorTxid: dispute.ancestorTxid })
+    ...(dispute.ancestorTxid == null ? {} : { ancestorTxid: dispute.ancestorTxid }),
+    ...finalFields(dispute.final, dispute.winnerTxid)
   })
+}
+
+/** The fields of a final verdict. A verdict is final only with the txid of the transaction that won. */
+function finalFields(final: unknown, winnerTxid: unknown): { final?: true; winnerTxid?: string } {
+  return final === true && isTxidHex(winnerTxid) ? { final: true, winnerTxid } : {}
+}
+
+/**
+ * The final form of an open dispute over an input: `winnerTxid` spends one of
+ * the same inputs and is mined deep enough. The wallet proved that another
+ * transaction spent an input, so the reason is `doubleSpend`, also for a
+ * dispute that began as `missingInputs`. `winnerTxid` is the first of
+ * `competingTxs`.
+ */
+export function finalDispute(dispute: TransactionDispute, winnerTxid: string): TransactionDispute {
+  const winner = winnerTxid.toLowerCase()
+  // The time of the open record is not the time of the final verdict.
+  const open = { ...dispute }
+  delete open.when
+  return {
+    ...open,
+    reason: 'doubleSpend',
+    competingTxs: normalizeCompetingTxids([winner, ...dispute.competingTxs]),
+    final: true,
+    winnerTxid: winner
+  }
 }
 
 /**
@@ -219,6 +246,7 @@ export function disputeFromRecord(txid: string, record: ReqHistoryNote): Transac
     competingTxs: normalizeCompetingTxids(noteText(record.competingTxs)?.split(',')),
     ...(detail == null ? {} : { detail }),
     ...(isTxidHex(record.ancestorTxid) ? { ancestorTxid: record.ancestorTxid } : {}),
-    ...(when == null ? {} : { when })
+    ...(when == null ? {} : { when }),
+    ...finalFields(record.final, record.winnerTxid)
   }
 }

@@ -6,12 +6,16 @@ import {
   LOCAL_PARENT_FAILED,
   competingTxidsFromRejection,
   normalizeCompetingTxids,
+  DEFAULT_DISPUTE_FINAL_DEPTH,
+  hasFinalDispute,
+  isOpenInputDispute,
   transactionDisputeFromReq
 } from '../transactionDispute'
 import {
   addDisputeRecord,
   broadcastRejectionDispute,
   evidenceOf,
+  finalDispute,
   rejectionDispute,
   TRANSACTION_DISPUTE_NOTE
 } from '../../utility/transactionDisputeRecord'
@@ -863,5 +867,139 @@ describe('broadcastRejectionDispute', () => {
       competingTxs: [],
       detail: 'script failed'
     })
+  })
+})
+
+describe('the final verdict in the dispute record', () => {
+  const OPEN: TransactionDispute = {
+    txid: TXID,
+    reason: 'missingInputs',
+    source: 'reconcile',
+    statusCode: 466,
+    competingTxs: [PARENT],
+    detail: 'missing inputs',
+    when: '2026-12-10T10:05:00.002Z'
+  }
+  const RECORD = {
+    what: TRANSACTION_DISPUTE_NOTE,
+    when: '2026-12-11T10:00:00.000Z',
+    disputed: true,
+    reason: 'doubleSpend',
+    source: 'arcSSE',
+    competingTxs: WINNER
+  }
+
+  test('the default depth is 100 blocks', () => {
+    expect(DEFAULT_DISPUTE_FINAL_DEPTH).toBe(100)
+  })
+
+  test('finalDispute names the winner first and records a proven double spend', () => {
+    expect(finalDispute(OPEN, WINNER.toUpperCase())).toEqual({
+      txid: TXID,
+      reason: 'doubleSpend',
+      source: 'reconcile',
+      statusCode: 466,
+      competingTxs: [WINNER, PARENT],
+      detail: 'missing inputs',
+      final: true,
+      winnerTxid: WINNER
+    })
+    // A winner that the list already names is not named twice.
+    expect(finalDispute({ ...OPEN, competingTxs: [PARENT, WINNER] }, WINNER).competingTxs).toEqual([WINNER, PARENT])
+    // The winner is never cut from a full list.
+    const full = Array.from({ length: 24 }, (_, index) => index.toString(16).padStart(64, '0'))
+    const cut = finalDispute({ ...OPEN, competingTxs: full }, WINNER).competingTxs
+    expect(cut).toHaveLength(24)
+    expect(cut[0]).toBe(WINNER)
+  })
+
+  test('is written by the record and returned by the reader', () => {
+    const entity = new EntityProvenTxReq({
+      ...({} as any),
+      txid: TXID,
+      status: 'doubleSpend',
+      history: '{}',
+      notify: '{}',
+      rawTx: [1]
+    })
+    addDisputeRecord(entity, OPEN)
+    addDisputeRecord(entity, finalDispute(OPEN, WINNER))
+
+    const stored = { txid: TXID, status: 'doubleSpend', history: JSON.stringify(entity.history) }
+    const read = transactionDisputeFromReq(stored)
+    expect(read).toEqual({ ...finalDispute(OPEN, WINNER), when: expect.any(String) })
+    expect(read!.when! > entity.history.notes![0].when!).toBe(true)
+    expect(hasFinalDispute(stored)).toBe(true)
+  })
+
+  test('a record without the fields reads as not final', () => {
+    const read = transactionDisputeFromReq(req('doubleSpend', [RECORD]))
+    expect(read).not.toHaveProperty('final')
+    expect(read).not.toHaveProperty('winnerTxid')
+    expect(hasFinalDispute(req('doubleSpend', [RECORD]))).toBe(false)
+  })
+
+  test.each([
+    ['no winner', { final: true }],
+    ['a winner that is not a txid', { final: true, winnerTxid: 'zz' }],
+    ['a winner in upper case', { final: true, winnerTxid: WINNER.toUpperCase() }],
+    ['a final value that is not true', { final: 'true', winnerTxid: WINNER }],
+    ['a winner and no final value', { winnerTxid: WINNER }]
+  ])('a record with %s is not final', (_name, fields) => {
+    const stored = req('doubleSpend', [{ ...RECORD, ...fields }])
+    const read = transactionDisputeFromReq(stored)
+    expect(read).toMatchObject({ reason: 'doubleSpend', competingTxs: [WINNER] })
+    expect(read).not.toHaveProperty('final')
+    expect(read).not.toHaveProperty('winnerTxid')
+    expect(hasFinalDispute(stored)).toBe(false)
+  })
+
+  const FINAL = { ...RECORD, final: true, winnerTxid: WINNER }
+
+  test('hasFinalDispute holds for each request status, also during the review', () => {
+    for (const status of ['doubleSpend', 'invalid', 'unfail']) {
+      expect(hasFinalDispute(req(status, [FINAL]))).toBe(true)
+    }
+    // The review that found no proof returned the request to invalid.
+    const reviewed = [
+      FINAL,
+      { when: '2026-12-12T10:00:00.000Z', what: 'status', status_was: 'doubleSpend', status_now: 'unfail' },
+      { when: '2026-12-12T11:00:00.000Z', what: 'status', status_was: 'unfail', status_now: 'invalid' }
+    ]
+    expect(hasFinalDispute(req('invalid', reviewed))).toBe(true)
+    expect(transactionDisputeFromReq(req('invalid', reviewed))).toMatchObject({ final: true, winnerTxid: WINNER })
+  })
+
+  test('a final verdict from before the request recovered no longer applies', () => {
+    const recovered = [
+      FINAL,
+      { when: '2026-12-12T10:00:00.000Z', what: 'status', status_was: 'unfail', status_now: 'unmined' }
+    ]
+    expect(hasFinalDispute(req('unmined', recovered))).toBe(false)
+    // A later rejection of the same request is a new, open dispute.
+    const again = [...recovered, { ...RECORD, when: '2026-12-13T10:00:00.000Z' }]
+    expect(hasFinalDispute(req('doubleSpend', again))).toBe(false)
+    expect(transactionDisputeFromReq(req('doubleSpend', again))).not.toHaveProperty('final')
+  })
+
+  test('hasFinalDispute is false for a request with no record and never throws', () => {
+    expect(hasFinalDispute({ txid: TXID })).toBe(false)
+    expect(hasFinalDispute({ txid: TXID, history: 'not json' })).toBe(false)
+    expect(
+      hasFinalDispute({ txid: TXID, history: { notes: [{ final: true, winnerTxid: WINNER, what: 'other' }] } })
+    ).toBe(false)
+    expect(hasFinalDispute(req('invalid', [{ what: TRANSACTION_DISPUTE_NOTE, disputed: false, final: true }]))).toBe(
+      false
+    )
+  })
+
+  test('only an open dispute over an input can get a final verdict', () => {
+    const open = (reason: TransactionDispute['reason']): TransactionDispute => ({ ...OPEN, reason })
+    expect(isOpenInputDispute(open('doubleSpend'))).toBe(true)
+    expect(isOpenInputDispute(open('missingInputs'))).toBe(true)
+    expect(isOpenInputDispute(open('invalid'))).toBe(false)
+    expect(isOpenInputDispute(open('ancestorFailed'))).toBe(false)
+    expect(isOpenInputDispute(finalDispute(OPEN, WINNER))).toBe(false)
+    expect(isOpenInputDispute(undefined)).toBe(false)
   })
 })

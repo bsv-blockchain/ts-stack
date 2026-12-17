@@ -3,6 +3,7 @@ import { WalletError } from '../../sdk/WalletError'
 import { StorageReqWrite } from '../../storage/StorageReqWrite'
 import { WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { Monitor } from '../Monitor'
+import { hasFinalDispute } from '../transactionDispute'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 import { TableProvenTxReq } from '../../storage/schema/tables'
 import { EntityProvenTxReq } from '../../storage/schema/entities'
@@ -130,7 +131,8 @@ export class TaskUnFail extends WalletMonitorTask {
         throw new WERR_NOT_ACTIVE('Unfail observation lost its captured primary profiles')
       // The review did not disprove the rejection. The transaction left the
       // wallet's dispute list while it was under review, so report it again.
-      if (rejected != null) this.monitor.reportDisputedReq(rejected)
+      // A final verdict was reported once and is not reported again.
+      if (rejected != null && !hasFinalDispute(rejected)) this.monitor.reportDisputedReq(rejected)
       return { log }
     }
     this.authenticatedRequests.add(req)

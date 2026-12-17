@@ -1672,6 +1672,13 @@ export class Wallet implements WalletInterface, ProtoWallet {
    * A rejection by the broadcast call gives what the broadcast service
    * returned at that time.
    *
+   * A dispute with `final: true` is one that the wallet declared final: the
+   * transaction in `winnerTxid` spends one of the same inputs and is mined at
+   * least `MonitorOptions.disputeFinalDepth` blocks deep (100 by default). A
+   * dispute without `final` is open. A final dispute stays in the list. That
+   * depth is practical finality, not proof: a valid proof of the wallet's
+   * transaction still restores it, and the dispute then leaves the list.
+   *
    * The pages are offsets into a list that can change between two calls. If an
    * action fails in that time, the next page repeats one action. If a failed
    * action leaves the list, for example because the monitor restores it, the
