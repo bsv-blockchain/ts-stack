@@ -10,10 +10,13 @@ export default defineConfig({
   platform: 'neutral',
   target: 'es2022',
   fixedExtension: true,
+  // Chunk file names carry no content hash, so a patch against a chunk keeps its
+  // file path when that chunk changes.
+  hash: false,
   dts: true,
   sourcemap: true,
-  // Match the browser artifact's conservative compaction: retain public
-  // function/class names, properties, debugger statements, licenses and maps.
+  // Keep legal and annotation comments, debugger statements and source maps.
+  // Local names are not mangled and code is not compressed (see `minify`).
   outputOptions(options, _format, { cjsDts }) {
     if (cjsDts) return options
     return {
@@ -30,11 +33,12 @@ export default defineConfig({
       }
     }
   },
-  minify: {
-    compress: { keepNames: { function: true, class: true }, dropDebugger: false },
-    mangle: { keepNames: true, reserved: ['exports', 'module'] },
-    codegen: { removeWhitespace: false, legalComments: 'inline' }
-  },
+  // The artifact stays readable and keeps its local names. Metro minifies the
+  // application bundle, so library-side minification gives a React Native
+  // consumer little. A downstream patch (patch-package, pnpm patch) can then
+  // keep its context from one release to the next when the code near the patch
+  // does not change. Mangled names changed on almost every build.
+  minify: false,
   plugins: [
     {
       name: 'external-sdk-category-imports',

@@ -153,9 +153,12 @@ The held #569 branch uses provisional artifact allowances based on the complete 
 
 ## Readiness artifact optimization
 
-The readiness build compacts internal code while retaining function/class names,
-properties, debugger statements, licenses and complete source maps. Internal
-JSON, IndexedDB and wallet modules have separate private chunks; the package's
+The readiness build does not minify the library output. It keeps local names,
+function and class names, properties, debugger statements, licenses and complete
+source maps, so a downstream patch keeps its context when the code near it does
+not change. Metro minifies the application bundle. Internal
+JSON, IndexedDB and wallet modules have separate private chunks with fixed file
+names (no content hash), so a patch against a chunk keeps its file path; the package's
 public entry points and conditional exports stay the same. The build includes
 only the used Noble Argon2id fallback and its dependencies, with the same pinned
 implementation and algorithm parameters. SDK imports select only used categories
