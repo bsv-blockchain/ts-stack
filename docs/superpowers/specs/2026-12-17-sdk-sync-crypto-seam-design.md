@@ -258,30 +258,32 @@ registration self-test and the conformance checker (section 4).
 The SDK decides eligibility before the call. It does not rely on the backend to
 throw. The patch relies on the throw for `ECDSA.sign`, and that is not enough.
 
-| Operation               | Route to the backend only when                                                                                                                                        | Otherwise                                                |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `signDigest`            | `forceLowS === true`, `customK === undefined`, key is non-negative and in `[1, n-1]`, digest bit length `<= 256`. The digest is passed **reduced mod n** (see below). | JS. `customK` and `forceLowS=false` always stay on JS.   |
-| `verifyDigest`          | digest bit length `<= 256` and non-negative, `r` and `s` in `[1, n-1]`, public key has both coordinates and they are non-negative                                     | JS (it returns `false` or throws as today)               |
-| `publicKeyFromPrivate`  | scalar non-negative and in `[1, n-1]`. The existing fingerprint cache in `toPublicKey` stays in front of the backend.                                                 | JS (`mulCT` semantics for 0, negative, `>= n`)           |
-| `multiplyPublicKey`     | the existing `validate()` of the point has passed, scalar in `[1, n-1]`                                                                                               | JS                                                       |
-| `tweak*Add`, composites | tweak `< n` (non-composite). Composites cannot pre-check the HMAC, so the backend MUST throw.                                                                         | JS                                                       |
-| `recoverPublicKey`      | recovery id is 0 or 1, `r` and `s` in `[1, n-1]`, digest non-negative and `< 2^256`                                                                                   | JS. Ids 2 and 3 have mod-p cases the SDK resolves in JS. |
-| hash, HMAC, PBKDF2      | none beyond the type of the input                                                                                                                                     | JS                                                       |
-| AES-GCM                 | key is 32 bytes                                                                                                                                                       | JS                                                       |
+| Operation              | Route to the backend only when                                                                                                                                                                                                                                                                                  | Otherwise                                                |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `signDigest`           | `forceLowS === true`, `customK === undefined`, key is non-negative and in `[1, n-1]`, digest non-negative with bit length `<= 256`. The digest is passed **reduced mod n** (see below).                                                                                                                         | JS. `customK` and `forceLowS=false` always stay on JS.   |
+| `verifyDigest`         | digest bit length `<= 256` and non-negative, `r` and `s` in `[1, n-1]`, public key has both coordinates and they are non-negative                                                                                                                                                                               | JS (it returns `false` or throws as today)               |
+| `publicKeyFromPrivate` | scalar non-negative and in `[1, n-1]`. The existing fingerprint cache in `toPublicKey` stays in front of the backend.                                                                                                                                                                                           | JS (`mulCT` semantics for 0, negative, `>= n`)           |
+| `multiplyPublicKey`    | the existing `validate()` of the point has passed, scalar in `[1, n-1]`                                                                                                                                                                                                                                         | JS                                                       |
+| `tweakPrivateKeyAdd`   | key non-negative and in `[1, n-1]`, tweak `< n`                                                                                                                                                                                                                                                                 | JS                                                       |
+| `tweakPublicKeyAdd`    | the point has passed `validate()`, tweak `< n`                                                                                                                                                                                                                                                                  | JS                                                       |
+| composites             | private key in `[1, n-1]`, counterparty point passed `validate()`, and the invoice string is well formed UTF-16 (no lone surrogate), so a string-based native entry point sees the same bytes as the SDK. The SDK cannot pre-check the HMAC, so the backend MUST throw when it is `>= n` or the result is zero. | JS                                                       |
+| `recoverPublicKey`     | recovery id is 0 or 1, `r` and `s` in `[1, n-1]`, digest non-negative and `< 2^256`                                                                                                                                                                                                                             | JS. Ids 2 and 3 have mod-p cases the SDK resolves in JS. |
+| hash, HMAC, PBKDF2     | none beyond the type of the input                                                                                                                                                                                                                                                                               | JS                                                       |
+| AES-GCM                | key is 32 bytes                                                                                                                                                                                                                                                                                                 | JS                                                       |
 
 ### The digest `>= n` case
 
 `ECDSA.sign` calls `truncateToN`. For a digest `>= n` it subtracts `n` **before** it
-builds the RFC 6979 nonce input. `libsecp256k1` (to our knowledge, not yet verified
-against a vector) feeds the 32-byte message into its nonce function as it is,
-without that reduction. For a digest `>= n` the two signatures would then both be
-valid but have different bytes. A caller can reach this case:
+builds the RFC 6979 nonce input. A backend that uses the 32 input bytes as they are
+could then build a different nonce for the same digest. Both signatures would be
+valid, but their bytes would differ. A caller can reach this case:
 `ProtoWallet.createSignature` signs a caller-supplied `hashToDirectlySign`.
 
 The SDK therefore reduces the digest (one conditional subtraction of `n`) before
-it calls `signDigest`. The backend then sees the same 32 bytes that the JS nonce
-uses. The conformance suite has vectors for `n`, `n+1` and `2^256-1`. The
-reduction is cheap and safe whichever way a given library behaves.
+it calls `signDigest`. After the reduction the digest is below `n`, so every
+RFC 6979 implementation builds the same nonce input as the JS code. This does not
+depend on how any one library treats an unreduced digest. The conformance suite
+has vectors for `n`, `n+1` and `2^256-1`.
 
 ### `deriveChild` and the cache callbacks
 
@@ -334,9 +336,13 @@ an async backend registered by mistake: its methods return a `Promise`.
 ### 4.2 Conformance checker
 
 `packages/sdk/src/primitives/SyncCryptoConformance.ts`, reachable as
-`@bsv/sdk/primitives/SyncCryptoConformance` through the existing wildcard subpath
-export. It is **not** re-exported from `primitives/index.ts`, so it does not add
-bytes to the main browser bundle.
+`@bsv/sdk/primitives/SyncCryptoConformance`. The `exports` map of
+`packages/sdk/package.json` already has a `./primitives/*` wildcard (ESM, CJS and
+types). `@bsv/verifast` imports `@bsv/sdk/primitives/AsyncCryptoBackend` through
+the same entry, so no new `exports` entry is needed. PR 1 adds a `pack:check`
+assertion that the packed package resolves the new path. The module is **not**
+re-exported from `primitives/index.ts`, so it does not add bytes to the main
+browser bundle.
 
 ```ts
 export function runSyncCryptoConformance(
@@ -351,11 +357,32 @@ export function runSyncCryptoConformance(
 It uses no test framework, no `node:` API and no JSON import. `bsv-wallet` calls it
 on Hermes, on a device or simulator, against the real Nitro module. It has two phases.
 
-1. **Known answers.** Fixed vectors, checked against the backend directly. They come
-   from `conformance/vectors/sdk/crypto/*.json` (ECDSA, HMAC, SHA-256, RIPEMD-160,
-   AES), `conformance/vectors/sdk/keys/*.json`, the BRC-42 vector files in
-   `primitives/__tests/BRC42.*.vectors.ts`, and `DRBG.vectors.ts`. The known answers do not
-   depend on the SDK's JS code, so a JS bug cannot hide a backend bug.
+1. **Known answers.** Fixed vectors, checked against the backend directly. They do not
+   depend on the SDK's JS code, so a JS bug cannot hide a backend bug. Sources, checked
+   in this session:
+   - **Hash, HMAC, RIPEMD-160, AES-GCM:** exact expected values in
+     `conformance/vectors/sdk/crypto/{sha256,hmac,ripemd160,aes}.json`.
+   - **BRC-42 (private and public child):** five exact vectors each in
+     `primitives/__tests/BRC42.private.vectors.ts` and `BRC42.public.vectors.ts`
+     (from the `sendover` project).
+   - **Public key:** `keys/public-key.json` (for example private key 1 gives the
+     generator point).
+   - **Signing:** the shared JSON has only **three** exact DER vectors
+     (`crypto/signature.json`: `sig-der-001`, `-007`, `-010`). `crypto/ecdsa.json`
+     asserts verification and DER length, not signature bytes. `DRBG.vectors.ts` is
+     HMAC-DRBG and the P-256 case, not secp256k1 signatures. PR 1 therefore adds a
+     small table of exact RFC 6979 low-S secp256k1 vectors (published vectors from
+     other implementations, for example the Bitcoin Core and Trezor test sets, plus
+     edge keys and digests). Each value is produced once with an independent
+     implementation and recorded with its provenance in the file header.
+   - **Embedding.** The vectors are checked-in TypeScript literals in
+     `SyncCryptoConformanceVectors.ts`. They are **not** generated and the module does
+     not import the JSON, so it runs on Hermes. A repository test asserts that every
+     literal that comes from `conformance/vectors` equals its JSON entry, so the copy
+     cannot drift. No new file is generated, so the generated-files rule does not apply.
+   - **Parity class.** The new signing vectors stay in the TypeScript module. They do not
+     go into `conformance/vectors`. Go and Python runners run every `required` vector
+     there, and section 8 keeps them out of this PR.
 2. **Differential.** A seeded generator (HMAC-DRBG, so the run is repeatable) makes
    random and edge inputs. For each input the checker calls the backend directly and
    compares with the JS reference computed under `runWithoutSyncCryptoBackend`.
@@ -498,7 +525,15 @@ problem first. It is a separate step.
 ## 9. Compatibility, release and documentation
 
 - **Additive.** With no registered backend every code path is the current one. A
-  registered backend changes timing, not bytes. No existing export changes.
+  registered backend changes timing, not bytes. No existing export changes. This
+  follows the [compatibility contract](../../about/compatibility.md): new
+  capabilities are additive, an unsupported operation has a compatible fallback,
+  and accepted inputs, defaults, results, errors and encodings stay the same. The
+  seam touches no wire or BRC-100 boundary, so the legacy-client interoperability
+  evidence in that document does not apply. The evidence for this change is the
+  byte-equality suite in sections 4 and 10, run on the unchanged default path and with
+  a registered backend. Because `@bsv/sdk` is Tier 0 and the change is in cryptography,
+  the PR description records the trust-boundary review in section 6.
 - **Release.** `AGENTS.md`, `changes/README.md` and CI forbid a feature PR from
   editing a public package `version`. The brief for this work asked for a version
   bump; the repository rule wins. PR 1 adds one change file:
@@ -554,15 +589,25 @@ registerSyncCryptoBackend(
   {
     name: 'bsv-secp-native',
     ...syncCryptoBackendFromNodeCrypto(quickCrypto), // hash, HMAC, PBKDF2, AES-GCM
-    signDigest: (k, d) => secp.ecdsaSignDer(k, d), // thin wrappers over the Nitro module
-    verifyDigest: (p, d, s) => secp.ecdsaVerifyNormalized(p, d, s),
-    publicKeyFromPrivate: k => secp.pubkeyCreateUncompressed(k),
-    multiplyPublicKey: (p, s) => secp.ecdhSharedPointUncompressed(s, p)
-    // …tweaks, composites, recover
+    // Thin wrappers over the Nitro module. Its methods take and return ArrayBuffer,
+    // so each wrapper converts at the edge. Method names are those of the patch.
+    signDigest: (k, d) => new Uint8Array(secp.ecdsaSign(buf(d), buf(k))),
+    verifyDigest: (p, d, s) => secp.ecdsaVerify(buf(d), buf(s), buf(p)), // the module normalizes s
+    publicKeyFromPrivate: k => new Uint8Array(secp.pubkeyCreateUncompressed(buf(k))),
+    multiplyPublicKey: (p, s) => new Uint8Array(secp.ecdhSharedPointUncompressed(buf(s), buf(p))),
+    tweakPrivateKeyAdd: (k, t) => new Uint8Array(secp.privkeyTweakAdd(buf(k), buf(t)))
+    // tweakPublicKeyAdd -> pubkeyTweakAddUncompressed, recoverPublicKey -> ecdsaRecoverUncompressed
+    // (takes a 65-byte compact signature, so the wrapper builds [31 + id, r, s])
   },
   { onFallback: e => __DEV__ && console.warn('[sdk-crypto]', e.operation, e.reason, e.detail) }
 )
 ```
+
+The composites map to `brc42DeriveChild` and `brc42DeriveChildPubUncompressed`. Those
+native methods take the invoice as a **string**. The seam passes UTF-8 bytes. The
+wrapper decodes them, which is exact because the SDK sends a composite only for a
+well-formed invoice string (see the guards table). A bytes entry point in the module
+would remove the decode.
 
 The patch file, `NativeSecp.js` and the `globalThis.__bsvSecpNative`,
 `__bsvNativeCrypto` and `__bsvEngineNative` probes are deleted. The app's CI runs
