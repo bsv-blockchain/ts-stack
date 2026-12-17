@@ -49,6 +49,7 @@
     "docs:dev": "pnpm --filter docs-site dev",
     "docs:build": "pnpm docs:facts:check && pnpm --filter docs-site build",
     "docs:preview": "pnpm --filter docs-site preview",
+    "sim:utxo-inventory": "UTXO_INVENTORY_PROFILE=full pnpm --filter @bsv/wallet-toolbox exec jest --runInBand --watchman=false --forceExit --testPathIgnorePatterns=man.test.ts --runTestsByPath simulations/utxo-inventory/utxo-inventory.sim.test.ts",
     "ops:docs": "node scripts/service-operations.mjs",
     "ops:check": "node scripts/service-operations.mjs --check"
   },
