@@ -25,6 +25,7 @@ describe('@bsv/wallet-toolbox-mobile export parity', () => {
     expect(typeof mobile.maybeDecryptMetadata).toBe('function')
     expect(typeof mobile.sdk.specOpBasketPrefixOutputs).toBe('string')
     expect(mobile.sdk.specOpBasketPrefixOutputs).toBe(client.sdk.specOpBasketPrefixOutputs)
+    expect(typeof mobile.utils.deserializeBaseBlockHeader).toBe('function')
   })
 
   it('exports every toolbox type the module imports', () => {
