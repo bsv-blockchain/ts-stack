@@ -1,5 +1,5 @@
 // src/engine.ts
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { FileSpec, Capability, CapabilityContext, Role } from './types.js'
 import type { ProjectConfig, Layout } from './config/model.js'
@@ -141,6 +141,8 @@ export function planPlacement(config: ProjectConfig, capabilities: Capability[])
 export interface WriteResult {
   written: string[]
   skipped: string[]
+  /** Paths in `written` that replaced an existing file (force only). */
+  overwritten: string[]
 }
 
 export function writeFiles(
@@ -150,10 +152,12 @@ export function writeFiles(
 ): WriteResult {
   const written: string[] = []
   const skipped: string[] = []
+  const overwritten: string[] = []
   for (const spec of specs) {
     const abs = join(targetDir, spec.path)
     mkdirSync(dirname(abs), { recursive: true })
     if (opts.force === true) {
+      if (existsSync(abs)) overwritten.push(spec.path)
       writeUtf8FileAtomic(abs, spec.content)
     } else if (!writeUtf8FileExclusive(abs, spec.content)) {
       skipped.push(spec.path)
@@ -161,5 +165,5 @@ export function writeFiles(
     }
     written.push(spec.path)
   }
-  return { written, skipped }
+  return { written, skipped, overwritten }
 }
