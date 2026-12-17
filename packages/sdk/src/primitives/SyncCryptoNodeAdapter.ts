@@ -57,14 +57,23 @@ export function syncCryptoBackendFromNodeCrypto(nodeCrypto: NodeCryptoLike): Syn
   const { createHash, createHmac, pbkdf2Sync, createCipheriv, createDecipheriv } = nodeCrypto
 
   if (typeof createHash === 'function') {
-    const oneShot =
-      (algorithm: SyncHashAlgorithm) =>
-      (data: Uint8Array): Uint8Array =>
-        bytes(createHash(algorithm).update(data).digest())
-    backend.sha1 = oneShot('sha1')
-    backend.sha256 = oneShot('sha256')
-    backend.sha512 = oneShot('sha512')
-    backend.ripemd160 = oneShot('ripemd160')
+    // A module may lack an algorithm (OpenSSL 3 often lacks RIPEMD-160). Offer the
+    // one-shot operation only for an algorithm that works. `createHash` throws for
+    // the others, and the SDK then uses JavaScript for them.
+    const works = (algorithm: SyncHashAlgorithm): boolean => {
+      try {
+        createHash(algorithm).update(new Uint8Array(0)).digest()
+        return true
+      } catch {
+        return false
+      }
+    }
+    for (const algorithm of ['sha1', 'sha256', 'sha512', 'ripemd160'] as const) {
+      if (works(algorithm)) {
+        backend[algorithm] = (data: Uint8Array): Uint8Array =>
+          bytes(createHash(algorithm).update(data).digest())
+      }
+    }
     backend.createHash = algorithm => incremental(createHash(algorithm))
   }
   if (typeof createHmac === 'function') {

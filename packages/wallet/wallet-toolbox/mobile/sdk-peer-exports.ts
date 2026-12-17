@@ -16,7 +16,6 @@ export {
   PrivateKey,
   PublicKey,
   Random,
-  SYNC_CRYPTO_OPERATIONS,
   Schnorr,
   Secp256r1,
   Signature,
@@ -31,8 +30,7 @@ export {
   syncCryptoBackendFromNodeCrypto,
   unregisterAsyncCryptoBackend,
   unregisterSyncCryptoBackend,
-  validateAsyncCryptoBytes,
-  withSyncCryptoBackend
+  validateAsyncCryptoBytes
 } from '@bsv/sdk/primitives'
 export {
   LockingScript,

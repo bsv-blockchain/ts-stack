@@ -17,49 +17,13 @@ import {
   sha512hmac
 } from '../Hash'
 import SymmetricKey from '../SymmetricKey'
-import {
-  registerSyncCryptoBackend,
-  runWithoutSyncCryptoBackend,
-  unregisterSyncCryptoBackend,
-  type SyncCryptoBackend,
-  type SyncCryptoFallbackEvent
-} from '../SyncCryptoBackend'
-import { createJavaScriptSyncCryptoBackend } from '../SyncCryptoReference'
+import { runWithoutSyncCryptoBackend } from '../SyncCryptoBackend'
+import { installSpy, removeSpy, type Spy } from './syncCryptoTestUtils'
 
-const SECP = [
-  'signDigest', 'verifyDigest', 'publicKeyFromPrivate', 'multiplyPublicKey', 'tweakPrivateKeyAdd',
-  'tweakPublicKeyAdd', 'recoverPublicKey', 'deriveChildPrivateKey', 'deriveChildPublicKey'
-]
+const install = (override: Record<string, unknown> = {}, drop: string[] = []): Spy =>
+  installSpy('hash', override, drop)
 
-let active: SyncCryptoBackend | undefined
-afterEach(() => {
-  if (active !== undefined) unregisterSyncCryptoBackend(active)
-  active = undefined
-})
-
-interface Spy {
-  calls: string[]
-  events: SyncCryptoFallbackEvent[]
-}
-
-function install (override: Record<string, unknown> = {}, drop: string[] = []): Spy {
-  const base = createJavaScriptSyncCryptoBackend() as Record<string, unknown>
-  const calls: string[] = []
-  const events: SyncCryptoFallbackEvent[] = []
-  const backend: Record<string, unknown> = {}
-  for (const [name, fn] of Object.entries(base)) {
-    if (typeof fn !== 'function' || SECP.includes(name)) continue
-    backend[name] = (...a: unknown[]) => {
-      calls.push(name)
-      return (fn as (...x: unknown[]) => unknown)(...a)
-    }
-  }
-  Object.assign(backend, override)
-  for (const name of drop) delete backend[name]
-  active = backend as SyncCryptoBackend
-  registerSyncCryptoBackend(active, { selfTest: false, onFallback: e => events.push(e) })
-  return { calls, events }
-}
+afterEach(removeSpy)
 
 const js = runWithoutSyncCryptoBackend
 const data = Array.from({ length: 150 }, (_, i) => (i * 7 + 3) & 0xff)
@@ -103,7 +67,7 @@ describe('synchronous backend: one-shot hashes', () => {
     let spy = install({ sha256: () => { throw new Error('x') } })
     expect(sha256(data)).toEqual(expected)
     expect(spy.events).toMatchObject([{ operation: 'sha256', reason: 'threw' }])
-    unregisterSyncCryptoBackend(active as SyncCryptoBackend)
+    removeSpy()
     spy = install({ sha256: () => new Uint8Array(31) })
     expect(sha256(data)).toEqual(expected)
     expect(spy.events).toMatchObject([{ operation: 'sha256', reason: 'invalid-output' }])
@@ -167,7 +131,7 @@ describe('synchronous backend: incremental hashes', () => {
     expect(late.digest()).toEqual(expected)
     expect(spy.calls).toEqual(['createHash'])
     const registered = new SHA256()
-    unregisterSyncCryptoBackend(active as SyncCryptoBackend)
+    removeSpy()
     registered.update(data)
     expect(registered.digest()).toEqual(expected)
   })
@@ -177,10 +141,23 @@ describe('synchronous backend: incremental hashes', () => {
     let spy = install({ createHash: () => { throw new Error('x') } }, ['sha256'])
     expect(new SHA256().update(data).digest()).toEqual(expected)
     expect(spy.events[0].reason).toBe('threw')
-    unregisterSyncCryptoBackend(active as SyncCryptoBackend)
+    removeSpy()
     spy = install({ createHash: () => ({}) }, ['sha256'])
     expect(new SHA256().update(data).digest()).toEqual(expected)
     expect(spy.events[0].reason).toBe('invalid-output')
+  })
+
+  it('finishes a one-shot call in JavaScript when the incremental object fails', () => {
+    const expected = js(() => sha256(data))
+    const expectedHmac = js(() => sha256hmac(key, data))
+    const failing = { update: () => { throw new Error('native failure') }, digest: () => new Uint8Array(32) }
+    const others = js(() => [sha1(data), ripemd160(data), hash160(data), sha512hmac(key, data)])
+    install({ createHash: () => failing, createHmac: () => failing }, [
+      'sha1', 'sha256', 'ripemd160', 'hmacSha256', 'hmacSha512'
+    ])
+    expect(sha256(data)).toEqual(expected)
+    expect(sha256hmac(key, data)).toEqual(expectedHmac)
+    expect([sha1(data), ripemd160(data), hash160(data), sha512hmac(key, data)]).toEqual(others)
   })
 
   it('reports a malformed digest from a live incremental object to the caller', () => {
@@ -222,7 +199,7 @@ describe('synchronous backend: AES-256-GCM', () => {
     let spy = install({ aes256GcmDecrypt: () => { throw new Error('x') } })
     expect(key256.decrypt(sealed)).toEqual(data)
     expect(spy.events[0].reason).toBe('threw')
-    unregisterSyncCryptoBackend(active as SyncCryptoBackend)
+    removeSpy()
     spy = install({ aes256GcmEncrypt: () => new Uint8Array(2) })
     const again = key256.encrypt(data) as number[]
     expect(js(() => key256.decrypt(again))).toEqual(data)

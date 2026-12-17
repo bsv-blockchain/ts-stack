@@ -22,6 +22,9 @@ export interface IncrementalHash {
  *
  * The SDK checks inputs before it calls a method, so an unusual input (an
  * out-of-range key, a custom nonce, a high-S request) never reaches the backend.
+ * A digest that a backend receives is always below the curve order `n`: the SDK
+ * subtracts `n` from a larger one first, as `ECDSA.sign` always has, so every
+ * RFC 6979 implementation builds the same nonce.
  * A backend that throws, or that returns a malformed value, is ignored for that
  * call and the SDK uses JavaScript. A well-formed result is authoritative.
  *
@@ -77,7 +80,12 @@ export interface SyncCryptoBackend {
     iterations: number,
     length: number
   ) => Uint8Array
-  /** Incremental hash for the `SHA1`, `SHA256`, `SHA512` and `RIPEMD160` classes. */
+  /**
+   * Incremental hash for the `SHA1`, `SHA256`, `SHA512` and `RIPEMD160` classes. It may
+   * throw for an algorithm it does not support, and the SDK then uses JavaScript for
+   * that algorithm. The object must report a failure by throwing: once created it
+   * cannot move to JavaScript.
+   */
   createHash?: (algorithm: SyncHashAlgorithm) => IncrementalHash
   /** Incremental HMAC for the `SHA256HMAC` and `SHA512HMAC` classes. */
   createHmac?: (algorithm: 'sha256' | 'sha512', key: Uint8Array) => IncrementalHash

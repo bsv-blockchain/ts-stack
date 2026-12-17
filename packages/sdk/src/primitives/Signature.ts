@@ -3,7 +3,13 @@ import PublicKey from './PublicKey.js'
 import { verify } from './ECDSA.js'
 import { sha256 } from './Hash.js'
 import { syncCrypto, syncCryptoPoint } from './SyncCryptoBackend.js'
-import { decodeSec1Point, fitsInDigest, isScalarInRange, toScalarBytes } from './SyncCryptoSecp.js'
+import {
+  decodeSec1Point,
+  fitsInDigest,
+  isScalarInRange,
+  reduceDigest,
+  toScalarBytes
+} from './SyncCryptoSecp.js'
 import { toArray, toHex, toBase64 } from './utils.js'
 import Point from './Point.js'
 import Curve from './Curve.js'
@@ -401,7 +407,7 @@ function recoverWithBackend (
       const compact = new Uint8Array(64)
       compact.set(toScalarBytes(signature.r), 0)
       compact.set(toScalarBytes(signature.s), 32)
-      return backend.recoverPublicKey?.(toScalarBytes(e), compact, recovery)
+      return backend.recoverPublicKey?.(toScalarBytes(reduceDigest(e)), compact, recovery)
     },
     raw => {
       const { x, y } = decodeSec1Point(syncCryptoPoint('recoverPublicKey', raw))

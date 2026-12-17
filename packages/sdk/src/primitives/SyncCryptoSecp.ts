@@ -52,10 +52,13 @@ export function toCompressedBytes(point: Point, onCurveChecked = false): Uint8Ar
 /** Decodes a SEC1 point returned by a backend. */
 export function decodeSec1Point(bytes: Uint8Array): { x: BigNumber; y: BigNumber } {
   if (bytes.length === 65) {
-    return {
-      x: new BigNumber(Array.from(bytes.subarray(1, 33))),
-      y: new BigNumber(Array.from(bytes.subarray(33, 65)))
+    const x = new BigNumber(Array.from(bytes.subarray(1, 33)))
+    const y = new BigNumber(Array.from(bytes.subarray(33, 65)))
+    // A compressed point is checked by `Point.fromDER`. Check this one the same way.
+    if (!new Point(x.clone(), y.clone()).validate()) {
+      throw new SyncCryptoInvalidOutput('a backend returned a point that is not on the curve')
     }
+    return { x, y }
   }
   const point = Point.fromDER(Array.from(bytes))
   if (point.x == null || point.y == null) {

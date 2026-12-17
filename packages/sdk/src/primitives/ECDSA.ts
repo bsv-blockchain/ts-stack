@@ -185,7 +185,11 @@ function verifyWithBackend (msg: BigNumber, sig: Signature, key: Point): boolean
   }
   return sync.call(
     backend =>
-      backend.verifyDigest?.(compressed, toScalarBytes(msg), Uint8Array.from(sig.toDER() as number[])),
+      backend.verifyDigest?.(
+        compressed,
+        toScalarBytes(reduceDigest(msg)),
+        Uint8Array.from(sig.toDER() as number[])
+      ),
     raw => {
       if (typeof raw !== 'boolean') {
         throw new SyncCryptoInvalidOutput('verifyDigest returned a non-boolean result')

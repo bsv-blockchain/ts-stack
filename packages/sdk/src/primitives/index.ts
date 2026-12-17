@@ -17,11 +17,9 @@ export { default as Schnorr } from './Schnorr.js'
 export { default as Secp256r1 } from './Secp256r1.js'
 export * from './AsyncCryptoBackend.js'
 export {
-  SYNC_CRYPTO_OPERATIONS,
   registerSyncCryptoBackend,
   runWithoutSyncCryptoBackend,
   unregisterSyncCryptoBackend,
-  withSyncCryptoBackend,
   type IncrementalHash,
   type SyncCryptoBackend,
   type SyncCryptoFallbackEvent,

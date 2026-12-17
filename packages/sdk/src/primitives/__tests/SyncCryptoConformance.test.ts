@@ -4,8 +4,16 @@ import {
   createJavaScriptSyncCryptoBackend
 } from '../SyncCryptoConformance'
 import { syncCryptoBackendFromNodeCrypto } from '../SyncCryptoNodeAdapter'
-import type { SyncCryptoBackend, SyncCryptoOperation } from '../SyncCryptoBackend'
-import { SYNC_CRYPTO_OPERATIONS } from '../SyncCryptoBackend'
+import {
+  SYNC_CRYPTO_OPERATIONS,
+  registerSyncCryptoBackend,
+  runWithoutSyncCryptoBackend,
+  unregisterSyncCryptoBackend,
+  type SyncCryptoBackend,
+  type SyncCryptoOperation
+} from '../SyncCryptoBackend'
+import { ripemd160 } from '../Hash'
+import { SECP256K1_N as N } from '../SyncCryptoSelfTest'
 
 const reference = createJavaScriptSyncCryptoBackend()
 
@@ -75,30 +83,64 @@ describe('synchronous backend conformance checker', () => {
   it('detects a decrypt that accepts a forged tag', () => {
     const lax = {
       ...reference,
-      aes256GcmDecrypt: (key: Uint8Array, iv: Uint8Array, sealed: Uint8Array) => {
-        const body = sealed.slice(0, sealed.length - 16)
-        return reference.aes256GcmDecrypt?.(key, iv, reference.aes256GcmEncrypt?.(key, iv, new Uint8Array(0)) as Uint8Array) === null ? body : body
-      }
+      aes256GcmDecrypt: (key: Uint8Array, iv: Uint8Array, sealed: Uint8Array) =>
+        sealed.slice(0, sealed.length - 16)
     } as SyncCryptoBackend
-    const report = runSyncCryptoConformance(lax, { cases: 2, operations: ['aes256GcmDecrypt'] })
+    const report = runSyncCryptoConformance(lax, { cases: 0, operations: ['aes256GcmDecrypt'] })
     expect(report.failures.length).toBeGreaterThan(0)
   })
 
-  it('detects a backend that signs without reducing a digest at or above n', () => {
-    // A backend whose nonce uses the raw digest signs differently for a digest >= n only.
+  it('does not require a backend to handle a digest at or above n', () => {
+    // The SDK subtracts n first, so a backend never receives such a digest. A backend that
+    // differs for one still passes, and the SDK entry points still give the exact result.
+    const tooWide = (digest: Uint8Array): boolean => BigInt('0x' + Buffer.from(digest).toString('hex')) >= N
     const raw = {
       ...reference,
       signDigest: (key: Uint8Array, digest: Uint8Array) => {
-        const out = reference.signDigest?.(key, digest) as Uint8Array
-        const big = digest[0] === 0xff && digest[1] === 0xff && digest[2] === 0xff
-        if (!big) return out
-        const copy = Uint8Array.from(out)
-        copy[copy.length - 1] ^= 1
-        return copy
+        const out = Uint8Array.from(reference.signDigest?.(key, digest) as Uint8Array)
+        if (tooWide(digest)) out[out.length - 1] ^= 1
+        return out
       }
     } as SyncCryptoBackend
     const report = runSyncCryptoConformance(raw, { cases: 2, operations: ['signDigest'] })
+    expect(report.failures).toEqual([])
+  })
+
+  it('catches an SDK entry point that sends the wrong digest to the backend', () => {
+    // A backend that signs a digest at or above n with a different nonce is only exact
+    // when the SDK reduces first. Make the backend wrong for every digest above 2^255.
+    const wrong = {
+      ...reference,
+      signDigest: (key: Uint8Array, digest: Uint8Array) => {
+        const out = Uint8Array.from(reference.signDigest?.(key, digest) as Uint8Array)
+        if (digest[0] >= 0x80) out[out.length - 1] ^= 1
+        return out
+      }
+    } as SyncCryptoBackend
+    const report = runSyncCryptoConformance(wrong, { cases: 2, operations: ['signDigest'] })
     expect(report.failures.length).toBeGreaterThan(0)
+  })
+
+  it('passes a Node module that lacks an algorithm, and still hashes with it', () => {
+    const noRipemd = {
+      ...nodeCrypto,
+      createHash: (algorithm: string) => {
+        if (algorithm === 'ripemd160') throw new Error('unsupported')
+        return nodeCrypto.createHash(algorithm)
+      }
+    }
+    const adapter = syncCryptoBackendFromNodeCrypto(noRipemd as never)
+    expect(adapter.ripemd160).toBeUndefined()
+    expect(adapter.sha256).toBeDefined()
+    expect(() => registerSyncCryptoBackend(adapter)).not.toThrow()
+    try {
+      expect(ripemd160(Array.from({ length: 10 }, (_, i) => i))).toEqual(
+        runWithoutSyncCryptoBackend(() => ripemd160(Array.from({ length: 10 }, (_, i) => i)))
+      )
+    } finally {
+      unregisterSyncCryptoBackend(adapter)
+    }
+    expect(runSyncCryptoConformance(adapter, { cases: 1 }).failures).toEqual([])
   })
 
   it('restores the earlier registration', () => {

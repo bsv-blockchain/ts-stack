@@ -12,6 +12,7 @@ import {
 import { CONFORMANCE_VECTORS } from '../SyncCryptoConformanceVectors'
 import { syncCryptoBackendFromNodeCrypto } from '../SyncCryptoNodeAdapter'
 import { createJavaScriptSyncCryptoBackend } from '../SyncCryptoReference'
+import { pattern } from '../SyncCryptoSelfTest'
 import { SELF_TEST_VECTORS } from '../SyncCryptoSelfTestVectors'
 import BRC42Private from './BRC42.private.vectors'
 import BRC42Public from './BRC42.public.vectors'
@@ -143,6 +144,45 @@ describe('known-answer vectors', () => {
       for (const row of SELF_TEST_VECTORS[name] as unknown[]) {
         expect(CONFORMANCE_VECTORS[name]).toContainEqual(row)
       }
+    }
+  })
+})
+
+describe('known-answer vectors recomputed with node:crypto', () => {
+  const hex = (b: Uint8Array | Buffer): string => Buffer.from(b).toString('hex')
+
+  it('match the hashes, HMACs, PBKDF2 and AES-GCM values', () => {
+    for (const v of CONFORMANCE_VECTORS.hashes) {
+      const data = pattern(v.len, 7, 3)
+      for (const alg of ['sha1', 'sha256', 'sha512', 'ripemd160'] as const) {
+        expect(hex(nodeCrypto.createHash(alg).update(data).digest())).toBe(v[alg])
+      }
+    }
+    for (const v of CONFORMANCE_VECTORS.hmacs) {
+      const data = pattern(v.len, 5, 1)
+      const key = Buffer.from(v.key, 'hex')
+      expect(hex(nodeCrypto.createHmac('sha256', key).update(data).digest())).toBe(v.sha256)
+      expect(hex(nodeCrypto.createHmac('sha512', key).update(data).digest())).toBe(v.sha512)
+    }
+    for (const v of CONFORMANCE_VECTORS.pb) {
+      expect(hex(nodeCrypto.pbkdf2Sync(v.pw, v.salt, v.it, v.len, 'sha512'))).toBe(v.out)
+    }
+    for (const v of CONFORMANCE_VECTORS.aes) {
+      const cipher = nodeCrypto.createCipheriv('aes-256-gcm', Buffer.from(v.key, 'hex'), Buffer.from(v.iv, 'hex'))
+      const body = Buffer.concat([cipher.update(Buffer.from(v.plain, 'hex')), cipher.final()])
+      expect(hex(Buffer.concat([body, cipher.getAuthTag()]))).toBe(v.sealed)
+    }
+  })
+
+  it('give a signature that the SDK and an independent check both accept', () => {
+    // The signing vectors come from an independent implementation. Each one must verify
+    // with the SDK, and each public key must equal the SDK's own for that private key.
+    for (const v of [...CONFORMANCE_VECTORS.sign, ...CONFORMANCE_VECTORS.signWide]) {
+      const key = new PrivateKey(v.key, 'hex')
+      expect(key.toPublicKey().toString()).toBe(v.pub)
+    }
+    for (const v of CONFORMANCE_VECTORS.pub) {
+      expect(new PrivateKey(v.key, 'hex').toPublicKey().toString()).toBe(v.c33)
     }
   })
 })

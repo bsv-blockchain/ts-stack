@@ -23,7 +23,7 @@ describe('packaged synchronous crypto seam', () => {
       ${load};
       const primitives = await load('@bsv/sdk/primitives');
       const root = await load('@bsv/sdk');
-      for (const name of ['registerSyncCryptoBackend', 'unregisterSyncCryptoBackend', 'runWithoutSyncCryptoBackend', 'withSyncCryptoBackend', 'syncCryptoBackendFromNodeCrypto', 'SYNC_CRYPTO_OPERATIONS']) {
+      for (const name of ['registerSyncCryptoBackend', 'unregisterSyncCryptoBackend', 'runWithoutSyncCryptoBackend', 'syncCryptoBackendFromNodeCrypto']) {
         assert.equal(typeof primitives[name] === 'undefined', false, name);
         assert.equal(root[name], primitives[name], name);
       }

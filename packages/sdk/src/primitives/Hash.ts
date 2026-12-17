@@ -466,7 +466,21 @@ function wrapIncremental(
   }
 }
 
+// A one-shot call whose backend object failed finishes in JavaScript. The classes that
+// it uses for that must not ask the backend for another object.
+let backendHashSuspended = 0
+
+function withoutBackendHash<T>(run: () => T): T {
+  backendHashSuspended++
+  try {
+    return run()
+  } finally {
+    backendHashSuspended--
+  }
+}
+
 function createBackendHash(algorithm: SyncHashAlgorithm): any {
+  if (backendHashSuspended > 0) return undefined
   const sync = syncCrypto('createHash')
   if (sync === undefined) return undefined
   return sync.call(
@@ -476,6 +490,7 @@ function createBackendHash(algorithm: SyncHashAlgorithm): any {
 }
 
 function createBackendHmac(algorithm: 'sha256' | 'sha512', keyBytes: Uint8Array): any {
+  if (backendHashSuspended > 0) return undefined
   const sync = syncCrypto('createHmac')
   if (sync === undefined) return undefined
   return sync.call(
@@ -517,8 +532,14 @@ function digestWithNodeHash(
   if (fromBackend !== undefined) return fromBackend
   const hash = createNodeHash(algorithm)
   if (hash == null) return undefined
-  hash.update(toHashBytes(msg, enc))
-  return hash.digest()
+  // A one-shot call can still use JavaScript when an incremental object fails.
+  // A hash class cannot: it does not keep its input.
+  try {
+    hash.update(toHashBytes(msg, enc))
+    return hash.digest()
+  } catch {
+    return undefined
+  }
 }
 
 function digestWithNodeHmac(
@@ -531,8 +552,12 @@ function digestWithNodeHmac(
   if (fromBackend !== undefined) return fromBackend
   const hmac = createNodeHmac(algorithm, toHashKeyBytes(key))
   if (hmac == null) return undefined
-  hmac.update(toHashBytes(msg, enc))
-  return hmac.digest()
+  try {
+    hmac.update(toHashBytes(msg, enc))
+    return hmac.digest()
+  } catch {
+    return undefined
+  }
 }
 
 function join32(msg, start, end, endian): number[] {
@@ -1215,7 +1240,7 @@ function ripemd160Bytes(msg: HashInput, enc?: 'hex' | 'utf8'): Uint8Array | unde
 export const ripemd160 = (msg: number[] | string, enc?: 'hex' | 'utf8'): number[] => {
   const native = ripemd160Bytes(msg, enc)
   if (native != null) return Array.from(native)
-  return new RIPEMD160().update(msg, enc).digest()
+  return withoutBackendHash(() => new RIPEMD160().update(msg, enc).digest())
 }
 
 /**
@@ -1232,7 +1257,7 @@ export const ripemd160 = (msg: number[] | string, enc?: 'hex' | 'utf8'): number[
 export const sha1 = (msg: number[] | string, enc?: 'hex' | 'utf8'): number[] => {
   const native = syncHash('sha1', msg, enc)
   if (native != null) return Array.from(native)
-  return new SHA1().update(msg, enc).digest()
+  return withoutBackendHash(() => new SHA1().update(msg, enc).digest())
 }
 
 /**
@@ -1298,7 +1323,7 @@ export const hash160 = (msg: HashInput, enc?: 'hex' | 'utf8'): number[] => {
   const first = sha256Bytes(msg, enc)
   const native = ripemd160Bytes(first)
   if (native != null) return Array.from(native)
-  return new RIPEMD160().update(first).digest()
+  return withoutBackendHash(() => new RIPEMD160().update(first).digest())
 }
 
 /**
@@ -1316,7 +1341,7 @@ export const hash160 = (msg: HashInput, enc?: 'hex' | 'utf8'): number[] => {
 export const sha256hmac = (key: HashInput, msg: HashInput, enc?: 'hex'): number[] => {
   const native = digestWithNodeHmac('sha256', key, msg, enc)
   if (native != null) return Array.from(native)
-  return new SHA256HMAC(key).update(msg, enc).digest()
+  return withoutBackendHash(() => new SHA256HMAC(key).update(msg, enc).digest())
 }
 
 /**
@@ -1334,7 +1359,7 @@ export const sha256hmac = (key: HashInput, msg: HashInput, enc?: 'hex'): number[
 export const sha512hmac = (key: HashInput, msg: HashInput, enc?: 'hex'): number[] => {
   const native = digestWithNodeHmac('sha512', key, msg, enc)
   if (native != null) return Array.from(native)
-  return new SHA512HMAC(key).update(msg, enc).digest()
+  return withoutBackendHash(() => new SHA512HMAC(key).update(msg, enc).digest())
 }
 
 // BEGIN fast-pbkdf2 helpers

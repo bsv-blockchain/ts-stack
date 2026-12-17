@@ -9,6 +9,8 @@
 export interface SyncCryptoVectorSet {
   /** Deterministic low-S DER signature of a 32-byte digest. */
   sign: Array<{ key: string; digest: string; der: string; pub: string }>
+  /** The same for a digest at or above n. The SDK reduces such a digest before it calls a backend, so only the SDK entry points are checked with these. */
+  signWide: Array<{ key: string; digest: string; der: string; pub: string }>
   pub: Array<{ key: string; c33: string; u65: string }>
   /** `scalar * point`. */
   ecdh: Array<{ scalar: string; point: string; c33: string; u65: string }>
@@ -49,11 +51,12 @@ export const SELF_TEST_VECTORS: SyncCryptoVectorSet = {
     },
     {
       key: 'fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140',
-      digest: 'fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142',
-      der: '3045022100eaa03e6c5cc815dd7cee2e11460df51a04bfd9b3169aa63f735c95dcf623c95d0220192bf170e5284efefdb0d8ce148759a48ada553bd929d3deda5451decfa5c70e',
+      digest: 'fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140',
+      der: '30440220775b77bfac3c9bb88544cf7ba7da61a4e6123c820a7af482b207e82214e5a4de022057fcc4e78cba69e8728e72df755bb2d9b70c7546461d7fa17754a63a150d1245',
       pub: '0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
     }
   ],
+  signWide: [],
   pub: [
     {
       key: '0000000000000000000000000000000000000000000000000000000000000001',

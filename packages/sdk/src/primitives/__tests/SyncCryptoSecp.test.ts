@@ -4,14 +4,8 @@ import { sign, verify } from '../ECDSA'
 import PrivateKey from '../PrivateKey'
 import PublicKey from '../PublicKey'
 import Signature from '../Signature'
-import {
-  registerSyncCryptoBackend,
-  runWithoutSyncCryptoBackend,
-  unregisterSyncCryptoBackend,
-  type SyncCryptoBackend,
-  type SyncCryptoFallbackEvent
-} from '../SyncCryptoBackend'
-import { createJavaScriptSyncCryptoBackend } from '../SyncCryptoReference'
+import { runWithoutSyncCryptoBackend, type SyncCryptoBackend } from '../SyncCryptoBackend'
+import { installSpy, removeSpy, type Spy } from './syncCryptoTestUtils'
 import {
   decodeSec1Point,
   isWellFormedString,
@@ -24,49 +18,10 @@ import BRC42Public from './BRC42.public.vectors'
 
 const n = new Curve().n
 
-interface Spy {
-  backend: SyncCryptoBackend
-  calls: string[]
-  args: Record<string, unknown[][]>
-  events: SyncCryptoFallbackEvent[]
-}
+const install = (override: Partial<SyncCryptoBackend> = {}, drop: string[] = []): Spy =>
+  installSpy('secp', override as Record<string, unknown>, drop)
 
-function install (override: Partial<SyncCryptoBackend> = {}, keep: string[] = []): Spy {
-  const base = createJavaScriptSyncCryptoBackend() as Record<string, unknown>
-  const calls: string[] = []
-  const args: Record<string, unknown[][]> = {}
-  const events: SyncCryptoFallbackEvent[] = []
-  const backend: Record<string, unknown> = { name: 'spy' }
-  for (const [name, fn] of Object.entries(base)) {
-    if (typeof fn !== 'function' || NON_SECP.has(name)) continue
-    backend[name] = (...a: unknown[]) => {
-      calls.push(name)
-      ;(args[name] ??= []).push(a)
-      return (fn as (...x: unknown[]) => unknown)(...a)
-    }
-  }
-  Object.assign(backend, override)
-  for (const name of keep) delete backend[name]
-  registerSyncCryptoBackend(backend as SyncCryptoBackend, {
-    selfTest: false,
-    onFallback: event => events.push(event)
-  })
-  active = backend as SyncCryptoBackend
-  return { backend: active, calls, args, events }
-}
-
-let active: SyncCryptoBackend | undefined
-
-// These tests watch the secp256k1 operations only. Hash and AES have their own tests.
-const NON_SECP = new Set([
-  'sha1', 'sha256', 'sha512', 'ripemd160', 'hmacSha256', 'hmacSha512', 'pbkdf2Sha512',
-  'createHash', 'createHmac', 'aes256GcmEncrypt', 'aes256GcmDecrypt'
-])
-
-afterEach(() => {
-  if (active !== undefined) unregisterSyncCryptoBackend(active)
-  active = undefined
-})
+afterEach(removeSpy)
 
 const js = runWithoutSyncCryptoBackend
 const key = new PrivateKey('1e5edd45de6d22deebef4596b80444ffcc29143839c1dce18db470e25b4be7b5', 'hex')
@@ -131,7 +86,7 @@ describe('synchronous backend: ECDSA signing', () => {
       expect(sign(digest, key, true).toDER()).toEqual(expected)
       const sent = spy.args.signDigest[0][1] as Uint8Array
       expect(new BigNumber(Array.from(sent)).cmp(n)).toBeLessThan(0)
-      unregisterSyncCryptoBackend(active as SyncCryptoBackend)
+      removeSpy()
     }
   })
 
@@ -205,10 +160,25 @@ describe('synchronous backend: ECDSA verification', () => {
     let spy = install({ verifyDigest: () => { throw new Error('x') } })
     expect(verify(msg, sig, publicKey)).toBe(true)
     expect(spy.events[0].reason).toBe('threw')
-    unregisterSyncCryptoBackend(active as SyncCryptoBackend)
+    removeSpy()
     spy = install({ verifyDigest: () => 1 as unknown as boolean })
     expect(verify(msg, sig, publicKey)).toBe(true)
     expect(spy.events[0].reason).toBe('invalid-output')
+  })
+})
+
+describe('synchronous backend: digests above n', () => {
+  it('reduces the digest for verify and recover as it does for sign', () => {
+    const wide = n.addn(5)
+    const sig = js(() => sign(wide, key, true))
+    const publicKey = js(() => key.toPublicKey())
+    const spy = install()
+    expect(verify(wide, sig, publicKey)).toBe(true)
+    sig.RecoverPublicKey(0, wide)
+    for (const op of ['verifyDigest', 'recoverPublicKey']) {
+      const sent = spy.args[op][0][op === 'verifyDigest' ? 1 : 0] as Uint8Array
+      expect(new BigNumber(Array.from(sent)).cmp(n)).toBeLessThan(0)
+    }
   })
 })
 
@@ -229,6 +199,13 @@ describe('synchronous backend: keys and ECDH', () => {
         Uint8Array.from(js(() => new PrivateKey(Array.from(k)).toPublicKey().encode(true)) as number[])
     })
     expect(new PrivateKey(key.toArray()).toPublicKey().toString()).toEqual(expected)
+  })
+
+  it('rejects an uncompressed point that is not on the curve', () => {
+    const expected = js(() => key.toPublicKey().toString())
+    const spy = install({ publicKeyFromPrivate: () => Uint8Array.from([4, ...new Array(31).fill(0), 1, ...new Array(31).fill(0), 2]) })
+    expect(new PrivateKey(key.toArray()).toPublicKey().toString()).toEqual(expected)
+    expect(spy.events).toMatchObject([{ operation: 'publicKeyFromPrivate', reason: 'invalid-output' }])
   })
 
   it('does not send an out-of-range private key for the public key', () => {
