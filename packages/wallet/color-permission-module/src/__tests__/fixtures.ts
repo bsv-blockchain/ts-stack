@@ -127,6 +127,11 @@ export class FakeWallet {
     return { header }
   }
 
+  /** The chain tip height `getHeight` answers. */
+  height = 0
+
+  getHeight: WalletInterface['getHeight'] = async () => ({ height: this.height })
+
   createSignature: WalletInterface['createSignature'] = async args =>
     await this.proto.createSignature(args)
   verifySignature: WalletInterface['verifySignature'] = async args =>
@@ -611,13 +616,19 @@ export function headerWithRoot(merkleRoot: string): string {
 /**
  * `tx` as a mined transaction arrives (BRC-95): its subject and merkle path only, each input
  * naming its source txid. With `wallet`, that wallet holds the header that confirms the path.
+ * With `coinbase`, the path puts the txid first in its block, where a coinbase is.
  */
-export function mined(tx: Transaction, wallet?: FakeWallet): Transaction {
+export function mined(
+  tx: Transaction,
+  wallet?: FakeWallet,
+  { coinbase = false }: { coinbase?: boolean } = {}
+): Transaction {
   const txid = tx.id('hex')
+  const sibling = '11'.repeat(32)
   tx.merklePath = new MerklePath(MINED_HEIGHT, [
     [
-      { offset: 0, hash: '11'.repeat(32) },
-      { offset: 1, hash: txid, txid: true }
+      { offset: 0, hash: coinbase ? txid : sibling, ...(coinbase ? { txid: true } : {}) },
+      { offset: 1, hash: coinbase ? sibling : txid, ...(coinbase ? {} : { txid: true }) }
     ]
   ])
   wallet?.headers.set(MINED_HEIGHT, headerWithRoot(tx.merklePath.computeRoot(txid)))

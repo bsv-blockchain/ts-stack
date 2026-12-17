@@ -229,6 +229,36 @@ describe('ColorPermissionModule', () => {
       )
     })
 
+    it('accepts a mined receipt with a satoshi output beside its token output', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      tx.addOutput({ lockingScript: new LockingScript([{ op: OP.OP_TRUE }]), satoshis: 1 })
+      const received = mined(tx, wallet)
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).resolves.toEqual(
+        expect.objectContaining({ args: expect.anything() })
+      )
+    })
+
+    it('accepts a receipt in the coinbase position once it is 100 blocks deep', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx, wallet, { coinbase: true })
+      wallet.height = MINED_HEIGHT + 100
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).resolves.toEqual(
+        expect.objectContaining({ args: expect.anything() })
+      )
+    })
+
+    it('refuses a receipt in the coinbase position under 100 blocks deep', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx, wallet, { coinbase: true })
+      wallet.height = MINED_HEIGHT + 99
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        `BRC-207: the received transaction's merkle path is not confirmed by the block header at height ${MINED_HEIGHT}`
+      )
+    })
+
     it('still checks the unlocking scripts of an unmined receipt', async () => {
       const { tx, customInstructions } = await swapWithSatsInput(
         new LockingScript([{ op: OP.OP_FALSE }])
