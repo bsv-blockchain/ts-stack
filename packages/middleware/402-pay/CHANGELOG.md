@@ -30,6 +30,12 @@
   opt-in and redacted, and return an unchallenged HTTP 503 after ambiguous
   wallet or replay-store failures so a client is not induced to spend twice.
 
+## [0.3.7] - 2026-12-17
+
+- The test toolchains use patched Vitest 4.1.12 or 5.1.2 with matching coverage packages. This changes development dependencies only.
+
+  Migration: No application changes are required. Contributors should reinstall the frozen workspace dependencies before running the test suites.
+
 ## [0.1.0] - 2026-04-04
 
 ### Added

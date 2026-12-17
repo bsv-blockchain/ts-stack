@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+- The test toolchains use patched Vitest 4.1.12 or 5.1.2 with matching coverage packages. This changes development dependencies only.
+
+  Migration: No application changes are required. Contributors should reinstall the frozen workspace dependencies before running the test suites.
+
 ## [0.2.0] - 2026-11-04
 
 ### Added

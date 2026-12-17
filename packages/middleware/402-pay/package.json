@@ -1,6 +1,6 @@
 {
   "name": "@bsv/402-pay",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "sideEffects": false,
   "engines": {
     "node": ">=22"
