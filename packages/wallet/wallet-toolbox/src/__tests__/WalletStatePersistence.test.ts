@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import {
   MerklePath,
   PrivateKey,
@@ -12,9 +13,11 @@ import {
 import {
   CWIStyleWalletManager,
   OverlayUMPTokenInteractor,
+  UMPContinuityOptions,
   UMPToken,
   UMPTokenInteractor
 } from '../CWIStyleWalletManager'
+import { setExactActionSpend } from '../utility/exactActionSpend'
 import { WalletAuthenticationManager } from '../WalletAuthenticationManager'
 import {
   PendingUMPUpdate,
@@ -64,7 +67,7 @@ async function fixture(options?: {
     if (rejectBuild) throw new Error('provider unavailable')
     return {
       getPublicKey: async () => ({ publicKey: new PrivateKey(key).toPublicKey().toString() })
-    } as WalletInterface
+    } as unknown as WalletInterface
   })
   const publish = jest.fn<UMPTokenInteractor['buildAndSend']>(async (_wallet, _admin, token, _old, checkpoint) => {
     await checkpoint?.onStarting?.()
@@ -83,7 +86,7 @@ async function fixture(options?: {
     findByRecoveryKeyHash: async () => visible,
     buildAndSend: publish
   }
-  const args = ['admin.invalid', builder, interactor, async () => true, async () => ''] as const
+  const args = ['admin.invalid', builder, interactor, async () => true as const, async () => ''] as const
   const manager =
     options?.wab == null ? new CWIStyleWalletManager(...args) : new WalletAuthenticationManager(...args, options.wab)
   const state = manager as unknown as FixtureManager
@@ -97,12 +100,12 @@ async function fixture(options?: {
   let failSave = false
   const events: string[] = []
   const persistence: WalletStatePersistence = {
-    saveSnapshot: jest.fn(async snapshot => {
+    saveSnapshot: jest.fn<WalletStatePersistence['saveSnapshot']>(async snapshot => {
       events.push('snapshot')
       if (failSave) throw new Error('disk full')
       saved = snapshot
     }),
-    savePendingUpdate: jest.fn(async value => {
+    savePendingUpdate: jest.fn<WalletStatePersistence['savePendingUpdate']>(async value => {
       events.push(value?.stage ?? 'clear')
       pending = value == null ? null : (JSON.parse(JSON.stringify(value)) as PendingUMPUpdate)
     })
@@ -180,6 +183,25 @@ describe('awaited wallet state continuity', () => {
     expect(f.pending).toBeNull()
     expect(f.republish).not.toHaveBeenCalled()
   })
+  test('recovery after restart finds the published update on the other index without replaying it', async () => {
+    const f = await fixture()
+    f.failSave(true)
+    await expect(f.manager.addProfile('Work')).rejects.toBeInstanceOf(WalletStateTransitionError)
+    const pending = f.pending!
+    const next = f.state.currentUMPToken
+    const reopened = await fixture()
+    await reopened.manager.loadSnapshot(pending.previousSnapshot)
+    reopened.manager.loadPendingUMPUpdate(pending)
+    const previous = reopened.state.currentUMPToken
+    reopened.interactor.findByPresentationKeyHash = async () => previous
+    reopened.interactor.findByRecoveryKeyHash = async () => next
+    await reopened.manager.recoverPendingUMPUpdate()
+    expect(reopened.state.currentUMPToken.currentOutpoint).toBe(nextOutpoint)
+    expect(reopened.manager.listProfiles().map(profile => profile.name)).toEqual(['default', 'Work'])
+    expect(reopened.republish).not.toHaveBeenCalled()
+    expect(reopened.publish).not.toHaveBeenCalled()
+  })
+
   test('lost response is recovered from its original signed checkpoint without another action', async () => {
     const f = await fixture()
     f.publish.mockImplementationOnce(async (_wallet, _admin, _token, _old, checkpoint) => {
@@ -199,11 +221,12 @@ describe('awaited wallet state continuity', () => {
   })
   test('recovery repairs a refused receipt write before releasing the original transaction', async () => {
     const f = await fixture()
-    const savePending = f.persistence.savePendingUpdate as jest.Mock
+    const savePending = jest.mocked(f.persistence.savePendingUpdate)
     f.publish.mockImplementationOnce(async (_wallet, _admin, _token, _old, checkpoint) => {
       await checkpoint!.onStarting?.()
       savePending.mockRejectedValueOnce(new Error('receipt write refused'))
       await checkpoint!.onCompleted([1], nextOutpoint)
+      return nextOutpoint
     })
 
     await expect(f.manager.addProfile('Work')).rejects.toMatchObject({ stage: 'signed' })
@@ -247,7 +270,7 @@ describe('awaited wallet state continuity', () => {
     resumed.manager.loadPendingUMPUpdate(pending)
     const receipt = { transaction: [1], outpoint: nextOutpoint }
     resumed.interactor.recoverCheckpoint = jest.fn(async () => receipt)
-    ;(resumed.persistence.savePendingUpdate as jest.Mock).mockRejectedValueOnce(new Error('receipt write unavailable'))
+    jest.mocked(resumed.persistence.savePendingUpdate).mockRejectedValueOnce(new Error('receipt write unavailable'))
     await expect(resumed.manager.recoverPendingUMPUpdate()).rejects.toMatchObject({ stage: 'submitting' })
     expect(resumed.republish).not.toHaveBeenCalled()
 
@@ -265,7 +288,7 @@ describe('awaited wallet state continuity', () => {
   })
   test('failure to save the initial intent cannot start a financial update', async () => {
     const f = await fixture()
-    ;(f.persistence.savePendingUpdate as jest.Mock).mockRejectedValueOnce(new Error('disk full'))
+    jest.mocked(f.persistence.savePendingUpdate).mockRejectedValueOnce(new Error('disk full'))
     await expect(f.manager.addProfile('Work')).rejects.toThrow('disk full')
     expect(f.publish).not.toHaveBeenCalled()
     await f.manager.addProfile('Work')
@@ -275,7 +298,7 @@ describe('awaited wallet state continuity', () => {
     const f = await fixture()
     const id = await f.manager.addProfile('Work')
     const gate = deferred<void>()
-    ;(f.persistence.saveSnapshot as jest.Mock).mockImplementationOnce(async () => {
+    jest.mocked(f.persistence.saveSnapshot).mockImplementationOnce(async () => {
       await gate.promise
     })
     const first = f.manager.switchProfile(id)
@@ -301,7 +324,7 @@ describe('awaited wallet state continuity', () => {
       await release.promise
       return {
         getPublicKey: async () => ({ publicKey: new PrivateKey(key).toPublicKey().toString() })
-      } as WalletInterface
+      } as unknown as WalletInterface
     })
 
     const switching = f.manager.switchProfile(id)
@@ -310,7 +333,7 @@ describe('awaited wallet state continuity', () => {
     release.resolve()
     await Promise.all([switching, restoring])
 
-    const writes = (f.persistence.saveSnapshot as jest.Mock).mock.calls
+    const writes = jest.mocked(f.persistence.saveSnapshot).mock.calls
     const previous = await fixture()
     await previous.manager.loadSnapshot(writes.at(-2)![0] as number[])
     expect(previous.manager.listProfiles().find(profile => profile.active)?.id).toEqual(id)
@@ -359,6 +382,73 @@ describe('awaited wallet state continuity', () => {
     expect(f.manager.authenticated).toBe(false)
     await expect(f.manager.getPublicKey({ identityKey: true }, 'app.invalid')).rejects.toThrow()
   })
+  test('checks revision without switching the selected profile or authorizing an update', async () => {
+    const f = await fixture()
+    const current = f.state.currentUMPToken
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('not-found')
+    f.visible(current)
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('current')
+    f.visible({ ...current, currentOutpoint: nextOutpoint })
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('stale')
+    expect(f.state.currentUMPToken).toBe(current)
+    expect(f.publish).not.toHaveBeenCalled()
+    expect(f.persistence.saveSnapshot).not.toHaveBeenCalled()
+  })
+
+  test.each(['presentation', 'recovery'])('a stale %s index cannot hide a rotated revision', async stale => {
+    const f = await fixture()
+    const previous = f.state.currentUMPToken
+    const next = { ...previous, currentOutpoint: nextOutpoint }
+    if (stale === 'presentation') next.presentationHash = Array(32).fill(2)
+    else next.recoveryHash = Array(32).fill(2)
+    const presentation = jest.fn(async () => (stale === 'presentation' ? previous : next))
+    const recovery = jest.fn(async () => (stale === 'recovery' ? previous : next))
+    Object.assign(f.interactor, { findByPresentationKeyHash: presentation, findByRecoveryKeyHash: recovery })
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('stale')
+    expect(f.state.currentUMPToken).toBe(previous)
+    await expect(f.manager.syncUMPToken()).resolves.toBe(true)
+    expect(f.state.currentUMPToken.currentOutpoint).toBe(nextOutpoint)
+    const options = { pinnedOutpoint: firstOutpoint, requirePinnedLineage: true }
+    expect(presentation).toHaveBeenCalledWith(previous.presentationHash, options)
+    expect(recovery).toHaveBeenCalledWith(previous.recoveryHash, options)
+    expect(f.publish).not.toHaveBeenCalled()
+  })
+
+  test('the only available match is still required to prove continuity with the device pin', async () => {
+    const f = await fixture()
+    const previous = f.state.currentUMPToken
+    const recovery = jest.fn(async () => ({ ...previous, currentOutpoint: nextOutpoint }))
+    f.interactor.findByRecoveryKeyHash = recovery
+    await expect(f.manager.checkUMPRevision()).resolves.toBe('stale')
+    expect(recovery).toHaveBeenCalledWith(previous.recoveryHash, {
+      pinnedOutpoint: firstOutpoint,
+      requirePinnedLineage: true
+    })
+    f.interactor.findByRecoveryKeyHash = async () => ({ ...previous, currentOutpoint: undefined })
+    await expect(f.manager.syncUMPToken()).rejects.toMatchObject({ reason: 'lookup-incomplete' })
+    expect(f.state.currentUMPToken).toBe(previous)
+    expect(f.persistence.saveSnapshot).not.toHaveBeenCalled()
+  })
+
+  test('disagreeing successors or an unavailable second index leave the checkpoint untouched', async () => {
+    const f = await fixture()
+    const previous = f.state.currentUMPToken
+    f.interactor.findByPresentationKeyHash = async () => ({ ...previous, currentOutpoint: nextOutpoint })
+    f.interactor.findByRecoveryKeyHash = async () => ({ ...previous, currentOutpoint: '03'.repeat(32) + '.0' })
+    await expect(f.manager.checkUMPRevision()).rejects.toMatchObject({ reason: 'token-ambiguous' })
+    await expect(f.manager.syncUMPToken()).rejects.toMatchObject({ reason: 'token-ambiguous' })
+    f.interactor.findByPresentationKeyHash = async () => previous
+    f.interactor.findByRecoveryKeyHash = async () => {
+      throw new Error('missing history')
+    }
+    await expect(f.manager.checkUMPRevision()).rejects.toThrow('missing history')
+    await expect(f.manager.syncUMPToken()).rejects.toThrow('missing history')
+    expect(f.manager.getUMPTokenSyncStatus()).toBe('unknown')
+    expect(f.state.currentUMPToken).toBe(previous)
+    expect(f.persistence.saveSnapshot).not.toHaveBeenCalled()
+    expect(f.publish).not.toHaveBeenCalled()
+  })
+
   test('refresh rebuilds the same selected profile and refuses silent fallback after deletion', async () => {
     const f = await fixture()
     const id = await f.manager.addProfile('Work')
@@ -375,16 +465,20 @@ describe('awaited wallet state continuity', () => {
     await expect(f.manager.syncUMPToken()).rejects.toThrow('Choose a profile explicitly')
     expect(f.manager.listProfiles().find(profile => profile.active)?.id).toEqual(id)
   })
-  test('legacy refresh keeps its single lookup and the current wallet instance', async () => {
+  test('refresh without a store reconciles both indexes while retaining the current wallet instance', async () => {
     const f = await fixture({ attachPersistence: false })
     const next = { ...f.state.currentUMPToken, currentOutpoint: nextOutpoint }
     const lookup = jest.fn(async () => next)
     f.interactor.findByPresentationKeyHash = lookup
+    const recovery = jest.fn(async () => f.state.currentUMPToken)
+    f.interactor.findByRecoveryKeyHash = recovery
     f.interactor.verifyToken = jest.fn(async () => {
       throw new Error('unexpected extra lookup')
     })
     await expect(f.manager.syncUMPToken()).resolves.toBe(true)
-    expect(lookup).toHaveBeenCalledWith(next.presentationHash)
+    const options = { pinnedOutpoint: firstOutpoint, requirePinnedLineage: true }
+    expect(lookup).toHaveBeenCalledWith(next.presentationHash, options)
+    expect(recovery).toHaveBeenCalledWith(next.recoveryHash, options)
     expect(f.interactor.verifyToken).not.toHaveBeenCalled()
     expect(f.builder).toHaveBeenCalledTimes(1)
     expect(f.state.currentUMPToken.currentOutpoint).toBe(nextOutpoint)
@@ -414,8 +508,8 @@ describe('awaited wallet state continuity', () => {
     const f = await fixture()
     const entered = deferred<void>(),
       gate = deferred<void>()
-    const save = (f.persistence.savePendingUpdate as jest.Mock).getMockImplementation()!
-    ;(f.persistence.savePendingUpdate as jest.Mock).mockImplementation(async pending => {
+    const save = jest.mocked(f.persistence.savePendingUpdate).getMockImplementation()!
+    jest.mocked(f.persistence.savePendingUpdate).mockImplementation(async pending => {
       await save(pending)
       if (pending?.stage === 'submitting') {
         entered.resolve()
@@ -539,7 +633,7 @@ describe('awaited wallet state continuity', () => {
     expect(omitted.pending?.stage).toBe('submitting')
     expect(omitted.manager.listProfiles().map(profile => profile.name)).toEqual(['default'])
     const unsupported = await fixture()
-    delete unsupported.interactor.checkpointVersion
+    Reflect.deleteProperty(unsupported.interactor, 'checkpointVersion')
     await expect(unsupported.manager.addProfile('Work')).rejects.toThrow('cannot retain recoverable')
     expect(unsupported.publish).not.toHaveBeenCalled()
   })
@@ -622,11 +716,11 @@ describe('awaited wallet state continuity', () => {
 })
 
 describe('original signed UMP checkpoint binding', () => {
-  async function signedFixture() {
+  async function signedFixture(continuity?: UMPContinuityOptions) {
     const wallet = new ProtoWallet(new PrivateKey(42))
     const sourceToken = Object.fromEntries(fields.map(field => [field, Array(32).fill(1)])) as unknown as UMPToken
     const nextToken = { ...sourceToken, passwordSalt: Array(32).fill(2) }
-    const subject = new OverlayUMPTokenInteractor({} as never, {} as never)
+    const subject = new OverlayUMPTokenInteractor({} as never, {} as never, undefined, continuity)
     const tokenFields = (subject as unknown as { tokenFields(token: UMPToken): number[][] }).tokenFields.bind(subject)
     const script = async (value: UMPToken) =>
       new PushDrop(wallet).lock(tokenFields(value), [2, 'admin user management token'], '1', 'self', true, true)
@@ -710,6 +804,58 @@ describe('original signed UMP checkpoint binding', () => {
     expect(f.broadcast).toHaveBeenCalledTimes(1)
     expect(completed).toHaveBeenCalledTimes(1)
   })
+  test.each(['decline', 'stale', 'rotated', 'lost reply', 'approve'])(
+    'binds a renewal to the quote and current revision: %s',
+    async mode => {
+      const confirm = jest.fn(async () => mode !== 'decline')
+      const beforeSubmit = jest.fn(async () => true)
+      const f = await signedFixture({ review: { confirm, beforeSubmit }, checkBeforeUpdate: true })
+      const partial = Transaction.fromAtomicBEEF(f.transaction.toAtomicBEEF())
+      partial.inputs[0].unlockingScript = new UnlockingScript([])
+      const createAction = jest.fn<WalletInterface['createAction']>(async () => {
+        const result = { signableTransaction: { reference: 'dGVzdA==', tx: partial.toAtomicBEEF() } }
+        setExactActionSpend(result, 0)
+        return result
+      })
+      const signAction = jest.fn<WalletInterface['signAction']>(async () => {
+        if (mode === 'lost reply') throw new Error('lost reply')
+        return { txid: f.transaction.id('hex'), tx: f.transaction.toAtomicBEEF() }
+      })
+      const abortAction = jest.fn(async () => ({ aborted: true }))
+      const wallet = Object.assign(f.wallet, { createAction, signAction, abortAction }) as unknown as WalletInterface
+      Object.assign(f.subject, {
+        findByOutpoint: async () => ({ beef: partial.inputs[0].sourceTransaction!.toBEEF(), outputIndex: 0 }),
+        findByPresentationKeyHash: async () =>
+          mode === 'stale' ? { ...f.nextToken, currentOutpoint: f.outpoint } : f.sourceToken,
+        findByRecoveryKeyHash: async () =>
+          mode === 'rotated' ? { ...f.nextToken, currentOutpoint: f.outpoint } : f.sourceToken
+      })
+      const signatures = jest.spyOn(f.wallet, 'createSignature')
+      const action = f.subject.buildAndSend(wallet, 'admin.invalid', f.nextToken, f.sourceToken)
+      if (mode === 'approve') await expect(action).resolves.toBe(f.outpoint)
+      else
+        await expect(action).rejects.toThrow(
+          mode === 'stale' || mode === 'rotated' ? 'Refresh' : mode === 'decline' ? 'declined' : 'lost reply'
+        )
+      expect(confirm).toHaveBeenCalledWith({
+        reference: 'dGVzdA==',
+        requestedOutputs: 1,
+        recoveredInputs: 1,
+        networkFee: 0,
+        storageFee: 0,
+        total: 0
+      })
+      const signed = mode === 'approve' || mode === 'lost reply'
+      expect(beforeSubmit).toHaveBeenCalledTimes(signed ? 1 : 0)
+      // The new token itself is signed before quoting. A declined operation
+      // must not additionally sign the spend of the old token.
+      expect(signatures).toHaveBeenCalledTimes(mode === 'decline' ? 1 : 2)
+      expect(signAction).toHaveBeenCalledTimes(signed ? 1 : 0)
+      expect(abortAction).toHaveBeenCalledTimes(signed ? 0 : 1)
+      expect(f.broadcast).toHaveBeenCalledTimes(mode === 'approve' ? 1 : 0)
+    }
+  )
+
   test('holds both wallet and overlay publication until the signed receipt is durable', async () => {
     const f = await signedFixture()
     const events: string[] = []
@@ -729,11 +875,15 @@ describe('original signed UMP checkpoint binding', () => {
       events.push(args.options?.noSend === true ? 'sign only' : 'sign and broadcast')
       return { txid, tx: f.transaction.toAtomicBEEF() }
     })
-    const wallet = Object.assign(f.wallet, { createAction, signAction, abortAction: jest.fn() }) as WalletInterface
+    const wallet = Object.assign(f.wallet, {
+      createAction,
+      signAction,
+      abortAction: jest.fn()
+    }) as unknown as WalletInterface
     Object.assign(f.subject, {
       findByOutpoint: async () => ({ beef: partial.inputs[0].sourceTransaction!.toBEEF(), outputIndex: 0 })
     })
-    const onCompleted = jest.fn(async () => {
+    const onCompleted = jest.fn(async (): Promise<void> => {
       throw new Error('disk full')
     })
     const onStarting = jest.fn(async () => {

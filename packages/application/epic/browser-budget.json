@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "profile": "browser",
+  "package": "@bsv/epic",
+  "entry": ".",
+  "requiredExports": ["encodeCode", "decodeCode", "registrationScript", "readRegistration"],
+  "prohibitedExports": [
+    "EpicWalletClient",
+    "SqliteAttemptStore",
+    "EpicCheckout",
+    "EpicSwapService"
+  ],
+  "maximumBytes": {
+    "vite": {
+      "raw": 92000,
+      "gzip": 27000,
+      "brotli": 24000
+    },
+    "esbuild": {
+      "raw": 88000,
+      "gzip": 30000,
+      "brotli": 26000
+    }
+  },
+  "additionalEntries": [
+    {
+      "entry": "./wallet",
+      "requiredExports": ["EpicWalletClient", "buildProtectedPayment"],
+      "prohibitedExports": ["SqliteAttemptStore", "SQLiteEpicArchive"],
+      "maximumBytes": {
+        "vite": {
+          "raw": 1952000,
+          "gzip": 492000,
+          "brotli": 386000
+        },
+        "esbuild": {
+          "raw": 1552000,
+          "gzip": 458000,
+          "brotli": 369000
+        }
+      }
+    },
+    {
+      "entry": "./overlay",
+      "requiredExports": ["EpicKnowledgeResolver", "EpicTopicManager"],
+      "prohibitedExports": ["SqliteAttemptStore", "SQLiteEpicArchive"],
+      "maximumBytes": {
+        "vite": {
+          "raw": 820000,
+          "gzip": 220000,
+          "brotli": 180000
+        },
+        "esbuild": {
+          "raw": 647000,
+          "gzip": 207000,
+          "brotli": 174000
+        }
+      }
+    },
+    {
+      "entry": "./protocol",
+      "requiredExports": ["EpicEndpointClient"],
+      "prohibitedExports": ["SqliteAttemptStore", "SQLiteEpicArchive"],
+      "maximumBytes": {
+        "vite": {
+          "raw": 692000,
+          "gzip": 185000,
+          "brotli": 152000
+        },
+        "esbuild": {
+          "raw": 535000,
+          "gzip": 170000,
+          "brotli": 142000
+        }
+      }
+    },
+    {
+      "entry": "./advanced",
+      "requiredExports": ["validateAdvancedRegistration"],
+      "prohibitedExports": ["SqliteAttemptStore", "SQLiteEpicArchive"],
+      "maximumBytes": {
+        "vite": {
+          "raw": 558000,
+          "gzip": 155000,
+          "brotli": 127000
+        },
+        "esbuild": {
+          "raw": 1260000,
+          "gzip": 374000,
+          "brotli": 304000
+        }
+      }
+    }
+  ]
+}

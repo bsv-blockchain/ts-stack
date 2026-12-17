@@ -15,6 +15,7 @@ import {
   loadChanges,
   nextVersion,
   parseChange,
+  pendingInitialEntries,
   planRelease,
   releaseNoteFor,
   setPageVersion
@@ -22,6 +23,8 @@ import {
 import { validateReleaseNote } from './pr-release-note.mjs'
 
 const PROJECTS_PATH = 'governance/repository-health/projects.json'
+const NOTES_PATH = 'governance/package-release-notes.json'
+const BASELINES_PATH = 'governance/repository-health/baselines.json'
 
 const MIGRATION = 'No consumer migration is required for this change.'
 const roots = []
@@ -42,7 +45,7 @@ const readJson = (root, path) => JSON.parse(readFileSync(join(root, path), 'utf8
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'release-changes-'))
   roots.push(root)
-  write(root, 'governance/repository-health/projects.json', {
+  write(root, PROJECTS_PATH, {
     projects: [
       { name: '@bsv/a', path: 'packages/a', release: 'npm-oidc' },
       { name: '@bsv/b', path: 'packages/b', release: 'npm-oidc' },
@@ -72,7 +75,7 @@ function fixture() {
     summary: `Existing summary text for ${name}.`,
     migration: `Existing migration text for ${name}.`
   })
-  write(root, 'governance/package-release-notes.json', {
+  write(root, NOTES_PATH, {
     schemaVersion: 1,
     lastReviewed: '2026-01-01',
     owner: 'maintainers',
@@ -83,7 +86,7 @@ function fixture() {
       entry('@bsv/new', null, 'initial')
     ]
   })
-  write(root, 'governance/repository-health/baselines.json', {
+  write(root, BASELINES_PATH, {
     schemaVersion: 1,
     publicPackageVersions: {
       '@bsv/a': '1.2.3',
@@ -97,6 +100,25 @@ function fixture() {
 
 const change = (root, name, release, summary = 'A consumer-visible change that matters.') =>
   write(root, `changes/${name}`, formatChange({ release, summary, migration: MIGRATION }))
+
+function addPublicPackage(root, overrides = {}) {
+  const projects = readJson(root, PROJECTS_PATH)
+  projects.projects.push({ name: '@bsv/first', path: 'packages/first', release: 'npm-oidc' })
+  write(root, PROJECTS_PATH, projects)
+  write(root, 'packages/first/package.json', { name: '@bsv/first', version: '0.3.1', ...overrides })
+}
+
+function dropReleaseNote(root, name) {
+  const notes = readJson(root, NOTES_PATH)
+  notes.entries = notes.entries.filter(entry => entry.name !== name)
+  write(root, NOTES_PATH, notes)
+}
+
+function dropBaseline(root, name) {
+  const baselines = readJson(root, BASELINES_PATH)
+  delete baselines.publicPackageVersions[name]
+  write(root, BASELINES_PATH, baselines)
+}
 
 describe('nextVersion', () => {
   test('bumps a published package from its published version', () => {
@@ -259,9 +281,7 @@ describe('release plan', () => {
     assert.equal(readJson(root, 'packages/b/client/package.json').version, '2.1.0')
     assert.equal(readJson(root, 'packages/new/package.json').version, '0.1.0')
 
-    const notes = new Map(
-      readJson(root, 'governance/package-release-notes.json').entries.map(e => [e.name, e])
-    )
+    const notes = new Map(readJson(root, NOTES_PATH).entries.map(e => [e.name, e]))
     assert.equal(notes.get('@bsv/a').releaseType, 'minor')
     assert.equal(notes.get('@bsv/a').summary, 'Adds the first feature to a.')
     assert.equal(notes.get('@bsv/b').releaseType, 'minor')
@@ -271,13 +291,8 @@ describe('release plan', () => {
     )
     assert.equal(notes.get('@bsv/b-client').releaseType, 'minor')
     assert.equal(notes.get('@bsv/new').releaseType, 'initial')
-    assert.equal(readJson(root, 'governance/package-release-notes.json').lastReviewed, '2026-11-04')
-    assert.equal(
-      readJson(root, 'governance/repository-health/baselines.json').publicPackageVersions[
-        '@bsv/b-client'
-      ],
-      '2.1.0'
-    )
+    assert.equal(readJson(root, NOTES_PATH).lastReviewed, '2026-11-04')
+    assert.equal(readJson(root, BASELINES_PATH).publicPackageVersions['@bsv/b-client'], '2.1.0')
 
     assert.match(
       readFileSync(join(root, 'packages/a/CHANGELOG.md'), 'utf8'),
@@ -303,6 +318,122 @@ describe('release plan', () => {
   })
 })
 
+describe('first releases', () => {
+  test('plans from the manifest and records both ledgers exactly once during versioning', () => {
+    const root = fixture()
+    addPublicPackage(root)
+    const summary = 'Introduces the first public version of this package.'
+    change(root, '20261104-first.md', { '@bsv/first': 'initial' }, summary)
+    const beforeNotes = readJson(root, NOTES_PATH)
+    const beforeBaselines = readJson(root, BASELINES_PATH)
+    const provisional = pendingInitialEntries(root)
+    assert.equal(provisional.size, 1)
+    const { plan, changes, errors } = planRelease(root)
+    assert.deepEqual(errors, [])
+    assert.equal(plan.length, 1)
+    assert.equal(plan[0].version, '0.3.1')
+    const note = releaseNoteFor(plan, changes)
+    assert.deepEqual(note.packages, { '@bsv/first': 'initial' })
+    assert.deepEqual(validateReleaseNote(note, readJson(root, PROJECTS_PATH).projects), [])
+    assert.deepEqual(readJson(root, NOTES_PATH), beforeNotes)
+    assert.deepEqual(readJson(root, BASELINES_PATH), beforeBaselines)
+
+    const result = applyRelease(root, { date: '2026-11-04' })
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.changed, true)
+    assert.equal(readJson(root, 'packages/first/package.json').version, '0.3.1')
+    const notes = readJson(root, NOTES_PATH)
+    const baselines = readJson(root, BASELINES_PATH)
+    assert.deepEqual(
+      notes.entries.find(entry => entry.name === '@bsv/first'),
+      provisional.get('@bsv/first')
+    )
+    assert.deepEqual(
+      notes.entries.filter(entry => entry.name === '@bsv/first'),
+      [
+        {
+          name: '@bsv/first',
+          publishedVersion: null,
+          releaseType: 'initial',
+          summary,
+          migration: MIGRATION
+        }
+      ]
+    )
+    assert.deepEqual(baselines.publicPackageVersions, {
+      ...beforeBaselines.publicPackageVersions,
+      '@bsv/first': '0.3.1'
+    })
+    assert.deepEqual(readdirSync(join(root, 'changes')), [])
+    assert.equal(pendingInitialEntries(root).size, 0)
+    assert.equal(applyRelease(root, { date: '2026-11-05' }).changed, false)
+    assert.deepEqual(readJson(root, NOTES_PATH), notes)
+    assert.deepEqual(readJson(root, BASELINES_PATH), baselines)
+  })
+
+  test('requires an initial declaration even when the new package has no pending changes', () => {
+    const root = fixture()
+    addPublicPackage(root)
+    assert.match(planRelease(root).errors.join('\n'), /@bsv\/first/)
+    change(root, '20261104-first.md', { '@bsv/first': 'minor' })
+    assert.match(planRelease(root).errors.join('\n'), /@bsv\/first/)
+  })
+
+  test('rejects duplicate initial fragments without consuming changes or updating other packages', () => {
+    const root = fixture()
+    addPublicPackage(root)
+    change(root, '20261104-a.md', { '@bsv/a': 'patch' })
+    change(root, '20261104-first.md', { '@bsv/first': 'initial' })
+    change(root, '20261104-repeat.md', { '@bsv/first': 'initial' })
+    assert.throws(() => pendingInitialEntries(root), /@bsv\/first/)
+    assert.match(applyRelease(root).errors.join('\n'), /@bsv\/first/)
+    assert.equal(readJson(root, 'packages/a/package.json').version, '1.2.3')
+    assert.equal(readdirSync(join(root, 'changes')).length, 3)
+  })
+
+  test('requires a matching public manifest with an exact version', () => {
+    for (const overrides of [
+      { name: '@bsv/other' },
+      { private: true },
+      { version: '^0.3.1' },
+      { version: '0.03.1' },
+      { version: '9007199254740992.0.0' }
+    ]) {
+      const root = fixture()
+      addPublicPackage(root, overrides)
+      change(root, '20261104-first.md', { '@bsv/first': 'initial' })
+      assert.match(planRelease(root).errors.join('\n'), /@bsv\/first/)
+    }
+  })
+
+  test('requires a nested package to start at its release group version', () => {
+    const root = fixture()
+    dropReleaseNote(root, '@bsv/b-client')
+    dropBaseline(root, '@bsv/b-client')
+    change(root, '20261104-first.md', { '@bsv/b-client': 'initial' })
+    assert.deepEqual(planRelease(root).errors, [])
+    write(root, 'packages/b/client/package.json', { name: '@bsv/b-client', version: '0.1.0' })
+    assert.match(planRelease(root).errors.join('\n'), /@bsv\/b-client/)
+  })
+
+  test('rejects initial for an already published package or an existing candidate', () => {
+    for (const name of ['@bsv/a', '@bsv/new']) {
+      const root = fixture()
+      change(root, '20261104-repeat.md', { [name]: 'initial' })
+      assert.ok(planRelease(root).errors.some(error => error.includes(name)))
+    }
+  })
+
+  test('rejects initial when either ledger already contains the package', () => {
+    for (const remove of [dropReleaseNote, dropBaseline]) {
+      const root = fixture()
+      remove(root, '@bsv/new')
+      change(root, '20261104-repeat.md', { '@bsv/new': 'initial' })
+      assert.match(planRelease(root).errors.join('\n'), /@bsv\/new/)
+    }
+  })
+})
+
 describe('checkDiff', () => {
   const gitIn = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
   const repo = () => {
@@ -324,6 +455,43 @@ describe('checkDiff', () => {
     const { errors } = checkDiff(root, 'HEAD~1', 'HEAD')
     assert.equal(errors.length, 1)
     assert.match(errors[0], /packages\/a\/package\.json changes version 1\.2\.3 -> 1\.2\.4/)
+  })
+
+  test('rejects an initial declaration for a base package even after both rows are removed', () => {
+    const root = repo()
+    dropReleaseNote(root, '@bsv/a')
+    dropBaseline(root, '@bsv/a')
+    change(root, '20261104-repeat.md', { '@bsv/a': 'initial' })
+    commit(root)
+    assert.deepEqual(planRelease(root).errors, [])
+    assert.match(checkDiff(root, 'HEAD~1', 'HEAD').errors.join('\n'), /@bsv\/a/)
+  })
+
+  test('rejects a directly registered package even if its shared rows were supplied', () => {
+    const root = repo()
+    addPublicPackage(root)
+    change(root, '20261104-first.md', { '@bsv/first': 'initial' })
+    assert.deepEqual(applyRelease(root).errors, [])
+    commit(root)
+    assert.match(checkDiff(root, 'HEAD~1', 'HEAD').errors.join('\n'), /@bsv\/first.*initial/)
+  })
+
+  test('allows a new package, a later independent fragment and the combined version PR', () => {
+    const root = repo()
+    addPublicPackage(root)
+    change(root, '20261104-first.md', { '@bsv/first': 'initial' })
+    commit(root)
+    assert.deepEqual(checkDiff(root, 'HEAD~1', 'HEAD').errors, [])
+    change(root, '20261104-a.md', { '@bsv/a': 'minor' })
+    commit(root)
+    assert.deepEqual(checkDiff(root, 'HEAD~1', 'HEAD').errors, [])
+    assert.deepEqual(applyRelease(root, { date: '2026-11-04' }).errors, [])
+    commit(root)
+    const result = checkDiff(root, 'HEAD~1', 'HEAD')
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.appliesChanges, true)
+    assert.equal(readJson(root, 'packages/a/package.json').version, '1.3.0')
+    assert.equal(readJson(root, BASELINES_PATH).publicPackageVersions['@bsv/first'], '0.3.1')
   })
 
   test('accepts a change file and the version pull request that applies it', () => {

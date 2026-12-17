@@ -537,8 +537,9 @@ The non-expiring mode persists zero in the existing expiry column; an older WAB
 binary treats it as expired, so rollback fails closed without a schema change.
 
 Clients can select `DemoPhone` explicitly, or configure the WAB base URL as
-`https://your-wab.example/demo`. The latter advertises only `DemoPhone` so existing
-clients that select the first advertised method work without a new binary.
+`https://your-wab.example/demo`. Discovery on this base URL advertises `DemoPhone` first
+and lists `TwilioPhone` as a wire alias in `authMethodAliases`. Both names resolve to
+the same demo method on this route. Root discovery and SMS authentication remain unchanged.
 Use the alias on the phone screen, the administrator-provided code on the OTP
 screen, and a separate wallet password. No SMS is sent for this method.
 For compatibility with older mobile phone interactors, requests to the explicit

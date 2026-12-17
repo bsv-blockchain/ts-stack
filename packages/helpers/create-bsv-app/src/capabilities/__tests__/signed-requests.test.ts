@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals'
 import { signedRequests } from '../signed-requests'
 import { newBuilder } from '../../scaffold/base-app'
+import { renderPage, walk } from '../../__tests__/helpers/render-page'
 
 const ctx = {
   name: 'demo',
@@ -71,6 +72,24 @@ describe('signed-requests (variant)', () => {
     expect(page?.content).toContain('demo activity log (safe to delete)')
     expect(page?.content).toContain('Signing a request proof')
   })
+  test('outside a React Router the back link is a plain anchor, not a Link that would throw', () => {
+    const page = (signedRequests.files(ctx).client ?? []).find(
+      f => f.path === 'SignedRequestDemo.tsx'
+    )
+    const modules = {
+      './ConnectWallet.js': { ConnectWallet: 'ConnectWallet' },
+      './useSignedRequest.js': {
+        useSignedRequest: () => ({ signedFetch: null, connected: false })
+      },
+      './apiClient.js': {}
+    }
+    const render = (inRouter: boolean) =>
+      walk(renderPage(page?.content ?? '', 'SignedRequestDemo', modules, inRouter))
+    const outside = render(false)
+    expect(outside.map(e => e.type)).not.toContain('Link')
+    expect(outside.some(e => e.type === 'a' && e.props.href === '/')).toBe(true)
+    expect(render(true).map(e => e.type)).toContain('Link')
+  })
   test('agentsSection has the How it works / Future integrations structure', () => {
     const md = signedRequests.agentsSection(ctx)
     expect(md).toContain('### How it works')
@@ -85,5 +104,58 @@ describe('signed-requests (variant)', () => {
     expect(frontendOnly).toContain('`verifyAuthProof` from `auth.ts`')
     for (const layout of ['monorepo', 'backend-only'] as const)
       expect(signedRequests.agentsSection({ ...ctx, layout })).not.toContain(line)
+  })
+})
+
+describe('/api/echo route', () => {
+  // Runs the generated route line against a recording app and response.
+  function echo(body: unknown, verify: () => Promise<unknown> = async () => ({ valid: true })) {
+    const b = newBuilder()
+    signedRequests.baseEdits?.({ builder: b, ctx })
+    const handlers: Array<(req: unknown, res: unknown) => Promise<void>> = []
+    const app = {
+      post: (_path: string, h: (req: unknown, res: unknown) => Promise<void>) => handlers.push(h)
+    }
+    new Function(
+      'app',
+      'verifySignedRequest',
+      'serverWallet',
+      'consumeNonce',
+      b.server.routes.join('\n')
+    )(app, verify, {}, () => true)
+    const sent: { status: number; json?: unknown } = { status: 200 }
+    const res = {
+      status(code: number) {
+        sent.status = code
+        return res
+      },
+      json(value: unknown) {
+        sent.json = value
+        return res
+      }
+    }
+    return { run: async () => await handlers[0]({ body }, res), sent }
+  }
+  test.each([[undefined], [null], ['text'], [{}], [{ body: 1 }]])(
+    'answers 400 JSON for a request without a proof (%j), without verifying',
+    async body => {
+      let verified = false
+      const r = echo(body, async () => {
+        verified = true
+        return { valid: true }
+      })
+      await r.run()
+      expect(r.sent.status).toBe(400)
+      expect(r.sent.json).toEqual({ error: expect.any(String) })
+      expect(verified).toBe(false)
+    }
+  )
+  test('a request with a proof is verified as before', async () => {
+    const r = echo({ proof: { p: 1 }, body: { hello: 'world' } }, async () => ({
+      valid: true,
+      identityKey: 'k'
+    }))
+    await r.run()
+    expect(r.sent).toEqual({ status: 200, json: { valid: true, identityKey: 'k' } })
   })
 })

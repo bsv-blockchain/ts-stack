@@ -4,6 +4,7 @@ import { StorageKnex } from '../StorageKnex'
 import { AuthFetch } from '@bsv/sdk'
 import { StorageAdminStats } from '../index.client'
 import { Format } from '../../utility/Format'
+import { remoteStorageUrl } from '../../utility/remoteStorageUrl'
 
 describe('storage adminStats tests', () => {
   jest.setTimeout(99999999)
@@ -45,8 +46,7 @@ describe('storage adminStats tests', () => {
 
   test('1 adminStats StorageServer via RPC', async () => {
     const authFetch = new AuthFetch(setup.wallet)
-    const endpointUrl =
-      setup.chain === 'main' ? 'https://storage.babbage.systems' : 'https://staging-storage.babbage.systems'
+    const endpointUrl = remoteStorageUrl(setup.chain, 'endpointUrl')
 
     const id = nextId++
     const body = {

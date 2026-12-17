@@ -4,9 +4,9 @@ title: '@bsv/wallet-toolbox'
 kind: package
 domain: wallet
 npm: '@bsv/wallet-toolbox'
-version: '2.19.0'
-last_updated: '2026-11-21'
-last_verified: '2026-11-21'
+version: '2.19.1'
+last_updated: '2026-12-14'
+last_verified: '2026-12-14'
 review_cadence_days: 30
 status: stable
 tags: ['wallet', 'brc100']
@@ -502,6 +502,19 @@ this hook to implement point multiplication under `p ecpm` while keeping
 [@bsv/sigma-permission-module](./sigma-permission-module.md) uses it to
 return statement points and zero-knowledge proofs under `p sigma` through
 `encrypt`.
+
+## Opt-in permission sessions
+
+`WalletPermissionsManager` can grant bounded, memory-only protocol, basket and
+certificate permissions for at most 30 minutes. `listSessionPermissions()`
+shows active grants; `revokeSessionPermissions(originator?)` clears them on app
+revocation, lock or logout. Recreate the manager on profile or network change.
+Session grants require the default privileged-operation differentiation and
+never cover spending or protected-key requests. Existing on-chain grants and
+BRC-100 wire behavior retain their defaults. Hosts can also opt into separate
+Action Label apply/list grants; legacy broad label tokens still cover both.
+See the [package README](https://github.com/bsv-blockchain/ts-stack/tree/main/packages/wallet/wallet-toolbox#explicit-session-consent-and-action-label-presentation)
+for group selection, consent and migration details.
 
 ## Action Flow
 
