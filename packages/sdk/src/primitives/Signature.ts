@@ -385,7 +385,7 @@ export default class Signature {
   }
 }
 
-function recoverWithBackend (
+function recoverWithBackend(
   signature: Signature,
   recovery: number,
   e: BigNumber

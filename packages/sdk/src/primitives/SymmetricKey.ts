@@ -143,7 +143,8 @@ function decryptWithBackend(
   const sealed = msgBytes.slice(ivLength)
   return sync.call(
     backend => backend.aes256GcmDecrypt?.(key, iv, sealed),
-    raw => (raw === null ? null : syncCryptoBytes('aes256GcmDecrypt', raw, sealed.length - tagLength))
+    raw =>
+      raw === null ? null : syncCryptoBytes('aes256GcmDecrypt', raw, sealed.length - tagLength)
   )
 }
 

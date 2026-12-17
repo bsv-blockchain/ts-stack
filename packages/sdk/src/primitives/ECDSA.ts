@@ -132,7 +132,7 @@ function signatureFromK(
  * without low-S, a key or digest outside the range the backend contract covers,
  * or a backend failure.
  */
-function signWithBackend (
+function signWithBackend(
   msg: BigNumber,
   key: BigNumber,
   forceLowS: boolean,
@@ -158,7 +158,8 @@ function signWithBackend (
     backend => backend.signDigest?.(toScalarBytes(key), toScalarBytes(reduceDigest(msg))),
     raw => {
       const der = syncCryptoBytes('signDigest', raw)
-      if (der.length > 72) throw new SyncCryptoInvalidOutput('signDigest returned an oversized signature')
+      if (der.length > 72)
+        throw new SyncCryptoInvalidOutput('signDigest returned an oversized signature')
       const signature = Signature.fromDER(Array.from(der))
       if (!isLowSRange(signature.r, signature.s)) {
         throw new SyncCryptoInvalidOutput('signDigest returned an out-of-range or high-S signature')
@@ -172,7 +173,7 @@ function signWithBackend (
  * Verifies through an optional synchronous backend. Returns `undefined` when the
  * JavaScript implementation must run.
  */
-function verifyWithBackend (msg: BigNumber, sig: Signature, key: Point): boolean | undefined {
+function verifyWithBackend(msg: BigNumber, sig: Signature, key: Point): boolean | undefined {
   const sync = syncCrypto('verifyDigest')
   if (sync === undefined) return undefined
   const compressed =

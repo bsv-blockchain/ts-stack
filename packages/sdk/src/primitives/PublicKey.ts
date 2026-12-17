@@ -218,7 +218,10 @@ export default class PublicKey extends Point {
     cacheSharedSecret?: (priv: PrivateKey, pub: Point, point: Point) => void,
     retrieveCachedSharedSecret?: (priv: PrivateKey, pub: Point) => Point | undefined
   ): PublicKey {
-    if (typeof cacheSharedSecret !== 'function' && typeof retrieveCachedSharedSecret !== 'function') {
+    if (
+      typeof cacheSharedSecret !== 'function' &&
+      typeof retrieveCachedSharedSecret !== 'function'
+    ) {
       const composite = deriveChildFromBackend(this, privateKey, invoiceNumber)
       if (composite !== undefined) return composite
     }
@@ -245,7 +248,6 @@ export default class PublicKey extends Point {
     const finalPoint = this.add(point)
     return new PublicKey(finalPoint.x, finalPoint.y)
   }
-
 
   /**
    * Takes an array of numbers or a string and returns a new PublicKey instance.
@@ -291,7 +293,7 @@ export default class PublicKey extends Point {
   }
 }
 
-function deriveChildFromBackend (
+function deriveChildFromBackend(
   own: PublicKey,
   privateKey: PrivateKey,
   invoiceNumber: string
@@ -299,7 +301,9 @@ function deriveChildFromBackend (
   const sync = syncCrypto('deriveChildPublicKey')
   if (sync === undefined) return undefined
   const point =
-    isScalarInRange(privateKey) && isWellFormedString(invoiceNumber) ? toCompressedBytes(own) : undefined
+    isScalarInRange(privateKey) && isWellFormedString(invoiceNumber)
+      ? toCompressedBytes(own)
+      : undefined
   if (point === undefined) {
     sync.ineligible('key, point or invoice not eligible')
     return undefined

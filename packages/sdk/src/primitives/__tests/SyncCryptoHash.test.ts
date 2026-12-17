@@ -64,7 +64,11 @@ describe('synchronous backend: one-shot hashes', () => {
 
   it('uses JavaScript when the backend throws or returns a wrong length', () => {
     const expected = js(() => sha256(data))
-    let spy = install({ sha256: () => { throw new Error('x') } })
+    let spy = install({
+      sha256: () => {
+        throw new Error('x')
+      }
+    })
     expect(sha256(data)).toEqual(expected)
     expect(spy.events).toMatchObject([{ operation: 'sha256', reason: 'threw' }])
     removeSpy()
@@ -80,7 +84,13 @@ describe('synchronous backend: one-shot hashes', () => {
 })
 
 describe('synchronous backend: incremental hashes', () => {
-  const classes: Array<[string, () => { update: (m: number[]) => unknown, digest: () => number[], digestHex: () => string }, string]> = [
+  const classes: Array<
+    [
+      string,
+      () => { update: (m: number[]) => unknown; digest: () => number[]; digestHex: () => string },
+      string
+    ]
+  > = [
     ['SHA1', () => new SHA1(), 'createHash'],
     ['SHA256', () => new SHA256(), 'createHash'],
     ['SHA512', () => new SHA512(), 'createHash'],
@@ -138,7 +148,14 @@ describe('synchronous backend: incremental hashes', () => {
 
   it('falls back at construction when createHash throws or returns a bad object', () => {
     const expected = js(() => new SHA256().update(data).digest())
-    let spy = install({ createHash: () => { throw new Error('x') } }, ['sha256'])
+    let spy = install(
+      {
+        createHash: () => {
+          throw new Error('x')
+        }
+      },
+      ['sha256']
+    )
     expect(new SHA256().update(data).digest()).toEqual(expected)
     expect(spy.events[0].reason).toBe('threw')
     removeSpy()
@@ -150,10 +167,19 @@ describe('synchronous backend: incremental hashes', () => {
   it('finishes a one-shot call in JavaScript when the incremental object fails', () => {
     const expected = js(() => sha256(data))
     const expectedHmac = js(() => sha256hmac(key, data))
-    const failing = { update: () => { throw new Error('native failure') }, digest: () => new Uint8Array(32) }
+    const failing = {
+      update: () => {
+        throw new Error('native failure')
+      },
+      digest: () => new Uint8Array(32)
+    }
     const others = js(() => [sha1(data), ripemd160(data), hash160(data), sha512hmac(key, data)])
     install({ createHash: () => failing, createHmac: () => failing }, [
-      'sha1', 'sha256', 'ripemd160', 'hmacSha256', 'hmacSha512'
+      'sha1',
+      'sha256',
+      'ripemd160',
+      'hmacSha256',
+      'hmacSha512'
     ])
     expect(sha256(data)).toEqual(expected)
     expect(sha256hmac(key, data)).toEqual(expectedHmac)
@@ -161,7 +187,9 @@ describe('synchronous backend: incremental hashes', () => {
   })
 
   it('reports a malformed digest from a live incremental object to the caller', () => {
-    install({ createHash: () => ({ update: () => {}, digest: () => new Uint8Array(3) }) }, ['sha256'])
+    install({ createHash: () => ({ update: () => {}, digest: () => new Uint8Array(3) }) }, [
+      'sha256'
+    ])
     const hash = new SHA256()
     hash.update(data)
     expect(() => hash.digest()).toThrow('createHash returned 3 bytes; expected 32')
@@ -196,7 +224,11 @@ describe('synchronous backend: AES-256-GCM', () => {
 
   it('uses JavaScript when the backend throws or returns a wrong length', () => {
     const sealed = js(() => key256.encrypt(data) as number[])
-    let spy = install({ aes256GcmDecrypt: () => { throw new Error('x') } })
+    let spy = install({
+      aes256GcmDecrypt: () => {
+        throw new Error('x')
+      }
+    })
     expect(key256.decrypt(sealed)).toEqual(data)
     expect(spy.events[0].reason).toBe('threw')
     removeSpy()

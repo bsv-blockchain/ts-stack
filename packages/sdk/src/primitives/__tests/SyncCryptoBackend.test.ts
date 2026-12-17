@@ -17,7 +17,8 @@ import { SELF_TEST_VECTORS } from '../SyncCryptoSelfTestVectors'
 import BRC42Private from './BRC42.private.vectors'
 import BRC42Public from './BRC42.public.vectors'
 
-const registry = (): unknown => (globalThis as { __bsvSdkSyncCryptoBackendV1?: unknown }).__bsvSdkSyncCryptoBackendV1
+const registry = (): unknown =>
+  (globalThis as { __bsvSdkSyncCryptoBackendV1?: unknown }).__bsvSdkSyncCryptoBackendV1
 
 let installed: SyncCryptoBackend | undefined
 afterEach(() => {
@@ -30,7 +31,11 @@ describe('synchronous crypto registry', () => {
     expect(registry()).toBeUndefined()
     expect(new Set(SYNC_CRYPTO_OPERATIONS).size).toBe(SYNC_CRYPTO_OPERATIONS.length)
     const reference = createJavaScriptSyncCryptoBackend()
-    expect(Object.keys(reference).filter(k => k !== 'name').sort()).toEqual([...SYNC_CRYPTO_OPERATIONS].sort())
+    expect(
+      Object.keys(reference)
+        .filter(k => k !== 'name')
+        .sort()
+    ).toEqual([...SYNC_CRYPTO_OPERATIONS].sort())
   })
 
   it('registers a correct backend, replaces it, and unregisters by identity', () => {
@@ -53,13 +58,21 @@ describe('synchronous crypto registry', () => {
   })
 
   it('refuses a backend that fails a known answer, and registers nothing', () => {
-    const bad = { ...createJavaScriptSyncCryptoBackend(), name: 'broken-build', sha256: () => new Uint8Array(32) }
-    expect(() => registerSyncCryptoBackend(bad)).toThrow(/"broken-build" failed its self-test: sha256/)
+    const bad = {
+      ...createJavaScriptSyncCryptoBackend(),
+      name: 'broken-build',
+      sha256: () => new Uint8Array(32)
+    }
+    expect(() => registerSyncCryptoBackend(bad)).toThrow(
+      /"broken-build" failed its self-test: sha256/
+    )
     expect(registry()).toBeUndefined()
   })
 
   it('refuses an async backend that was registered by mistake', () => {
-    const asyncStyle = { signDigest: async () => new Uint8Array(70) } as unknown as SyncCryptoBackend
+    const asyncStyle = {
+      signDigest: async () => new Uint8Array(70)
+    } as unknown as SyncCryptoBackend
     expect(() => registerSyncCryptoBackend(asyncStyle)).toThrow(/signDigest/)
     expect(registry()).toBeUndefined()
   })
@@ -72,8 +85,18 @@ describe('synchronous crypto registry', () => {
   })
 
   it('never lets a throwing diagnostic hook change a result', () => {
-    const backend = { ...createJavaScriptSyncCryptoBackend(), sha256: () => { throw new Error('x') } }
-    registerSyncCryptoBackend(backend, { selfTest: false, onFallback: () => { throw new Error('hook') } })
+    const backend = {
+      ...createJavaScriptSyncCryptoBackend(),
+      sha256: () => {
+        throw new Error('x')
+      }
+    }
+    registerSyncCryptoBackend(backend, {
+      selfTest: false,
+      onFallback: () => {
+        throw new Error('hook')
+      }
+    })
     installed = backend
     expect(sha256('abc')).toEqual(runWithoutSyncCryptoBackend(() => sha256('abc')))
   })
@@ -83,10 +106,12 @@ describe('synchronous crypto registry', () => {
     registerSyncCryptoBackend(backend)
     installed = backend
     const before = registry()
-    expect(() => runWithoutSyncCryptoBackend(() => {
-      expect(registry()).toBeUndefined()
-      throw new Error('inside')
-    })).toThrow('inside')
+    expect(() =>
+      runWithoutSyncCryptoBackend(() => {
+        expect(registry()).toBeUndefined()
+        throw new Error('inside')
+      })
+    ).toThrow('inside')
     expect(registry()).toBe(before)
   })
 
@@ -98,7 +123,11 @@ describe('synchronous crypto registry', () => {
     const before = registry()
     withSyncCryptoBackend(inner, { selfTest: true }, () => expect(registry()).not.toBe(before))
     expect(registry()).toBe(before)
-    expect(() => withSyncCryptoBackend(inner, {}, () => { throw new Error('x') })).toThrow('x')
+    expect(() =>
+      withSyncCryptoBackend(inner, {}, () => {
+        throw new Error('x')
+      })
+    ).toThrow('x')
     expect(registry()).toBe(before)
   })
 
@@ -106,7 +135,8 @@ describe('synchronous crypto registry', () => {
     const backend = createJavaScriptSyncCryptoBackend()
     registerSyncCryptoBackend(backend)
     installed = backend
-    const record = (globalThis as { __bsvSdkSyncCryptoBackendV1?: { backend: unknown } }).__bsvSdkSyncCryptoBackendV1
+    const record = (globalThis as { __bsvSdkSyncCryptoBackendV1?: { backend: unknown } })
+      .__bsvSdkSyncCryptoBackendV1
     expect(record?.backend).toBe(backend)
   })
 
@@ -115,7 +145,9 @@ describe('synchronous crypto registry', () => {
     registerSyncCryptoBackend(backend)
     installed = backend
     const key = new PrivateKey(12345)
-    expect(key.sign('hello').toDER()).toEqual(runWithoutSyncCryptoBackend(() => key.sign('hello').toDER()))
+    expect(key.sign('hello').toDER()).toEqual(
+      runWithoutSyncCryptoBackend(() => key.sign('hello').toDER())
+    )
   })
 })
 
@@ -168,7 +200,11 @@ describe('known-answer vectors recomputed with node:crypto', () => {
       expect(hex(nodeCrypto.pbkdf2Sync(v.pw, v.salt, v.it, v.len, 'sha512'))).toBe(v.out)
     }
     for (const v of CONFORMANCE_VECTORS.aes) {
-      const cipher = nodeCrypto.createCipheriv('aes-256-gcm', Buffer.from(v.key, 'hex'), Buffer.from(v.iv, 'hex'))
+      const cipher = nodeCrypto.createCipheriv(
+        'aes-256-gcm',
+        Buffer.from(v.key, 'hex'),
+        Buffer.from(v.iv, 'hex')
+      )
       const body = Buffer.concat([cipher.update(Buffer.from(v.plain, 'hex')), cipher.final()])
       expect(hex(Buffer.concat([body, cipher.getAuthTag()]))).toBe(v.sealed)
     }

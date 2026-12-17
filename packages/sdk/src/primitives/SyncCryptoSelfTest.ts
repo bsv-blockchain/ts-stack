@@ -261,7 +261,11 @@ function checkDerivation(c: VectorChecker, vectors: SyncCryptoVectorSet): void {
         `brcPub[${i}]`,
         v.out,
         () =>
-          backend.deriveChildPublicKey?.(hexToBytes(v.key), hexToBytes(v.point), utf8Bytes(v.invoice)),
+          backend.deriveChildPublicKey?.(
+            hexToBytes(v.key),
+            hexToBytes(v.point),
+            utf8Bytes(v.invoice)
+          ),
         asPoint(v.out)
       )
     )
@@ -306,11 +310,22 @@ function checkHashes(c: VectorChecker, vectors: SyncCryptoVectorSet): void {
     for (const algorithm of algorithms) {
       const oneShot = backend[algorithm]
       if (oneShot !== undefined && c.has(algorithm)) {
-        c.check(algorithm, `${algorithm}[${v.len}]`, v[algorithm], () => oneShot.call(backend, data), asHex)
+        c.check(
+          algorithm,
+          `${algorithm}[${v.len}]`,
+          v[algorithm],
+          () => oneShot.call(backend, data),
+          asHex
+        )
       }
       if (c.has('createHash')) {
-        checkIncremental(c, 'createHash', `createHash(${algorithm})[${v.len}]`, v[algorithm], data, () =>
-          backend.createHash?.(algorithm)
+        checkIncremental(
+          c,
+          'createHash',
+          `createHash(${algorithm})[${v.len}]`,
+          v[algorithm],
+          data,
+          () => backend.createHash?.(algorithm)
         )
       }
     }
@@ -325,16 +340,33 @@ function checkHmacs(c: VectorChecker, vectors: SyncCryptoVectorSet): void {
     const where = `[${v.key.length / 2},${v.len}]`
     const oneShot256 = backend.hmacSha256
     if (oneShot256 !== undefined && c.has('hmacSha256')) {
-      c.check('hmacSha256', `hmacSha256${where}`, v.sha256, () => oneShot256.call(backend, key, data), asHex)
+      c.check(
+        'hmacSha256',
+        `hmacSha256${where}`,
+        v.sha256,
+        () => oneShot256.call(backend, key, data),
+        asHex
+      )
     }
     const oneShot512 = backend.hmacSha512
     if (oneShot512 !== undefined && c.has('hmacSha512')) {
-      c.check('hmacSha512', `hmacSha512${where}`, v.sha512, () => oneShot512.call(backend, key, data), asHex)
+      c.check(
+        'hmacSha512',
+        `hmacSha512${where}`,
+        v.sha512,
+        () => oneShot512.call(backend, key, data),
+        asHex
+      )
     }
     if (!c.has('createHmac')) continue
     for (const algorithm of ['sha256', 'sha512'] as const) {
-      checkIncremental(c, 'createHmac', `createHmac(${algorithm})${where}`, v[algorithm], data, () =>
-        backend.createHmac?.(algorithm, key)
+      checkIncremental(
+        c,
+        'createHmac',
+        `createHmac(${algorithm})${where}`,
+        v[algorithm],
+        data,
+        () => backend.createHmac?.(algorithm, key)
       )
     }
   }
@@ -367,7 +399,13 @@ function checkAes(c: VectorChecker, vectors: SyncCryptoVectorSet): void {
     }
     if (!c.has('aes256GcmDecrypt')) return
     const sealed = hexToBytes(v.sealed)
-    c.check('aes256GcmDecrypt', `aes[${i}] decrypt`, v.plain, () => backend.aes256GcmDecrypt?.(key, iv, sealed), asHex)
+    c.check(
+      'aes256GcmDecrypt',
+      `aes[${i}] decrypt`,
+      v.plain,
+      () => backend.aes256GcmDecrypt?.(key, iv, sealed),
+      asHex
+    )
     const tampered = Uint8Array.from(sealed)
     tampered[tampered.length - 1] ^= 1
     c.check(

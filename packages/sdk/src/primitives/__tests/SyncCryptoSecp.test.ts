@@ -24,7 +24,10 @@ const install = (override: Partial<SyncCryptoBackend> = {}, drop: string[] = [])
 afterEach(removeSpy)
 
 const js = runWithoutSyncCryptoBackend
-const key = new PrivateKey('1e5edd45de6d22deebef4596b80444ffcc29143839c1dce18db470e25b4be7b5', 'hex')
+const key = new PrivateKey(
+  '1e5edd45de6d22deebef4596b80444ffcc29143839c1dce18db470e25b4be7b5',
+  'hex'
+)
 const other = new PrivateKey(Array.from({ length: 32 }, (_, i) => i + 1)).toPublicKey()
 
 describe('synchronous backend: ECDSA signing', () => {
@@ -92,7 +95,11 @@ describe('synchronous backend: ECDSA signing', () => {
 
   it('uses JavaScript when the backend throws', () => {
     const expected = js(() => key.sign('boom').toDER())
-    const spy = install({ signDigest: () => { throw new Error('native failure') } })
+    const spy = install({
+      signDigest: () => {
+        throw new Error('native failure')
+      }
+    })
     expect(key.sign('boom').toDER()).toEqual(expected)
     expect(spy.events).toMatchObject([{ operation: 'signDigest', reason: 'threw' }])
   })
@@ -111,7 +118,9 @@ describe('synchronous backend: ECDSA signing', () => {
   it('rejects a high-S signature from the backend', () => {
     const expected = js(() => key.sign('high').toDER())
     const high = (digest: Uint8Array, k: Uint8Array): Uint8Array => {
-      const good = js(() => sign(new BigNumber(Array.from(digest)), new BigNumber(Array.from(k)), true))
+      const good = js(() =>
+        sign(new BigNumber(Array.from(digest)), new BigNumber(Array.from(k)), true)
+      )
       return Uint8Array.from(new Signature(good.r, n.sub(good.s)).toDER() as number[])
     }
     const spy = install({ signDigest: (k, d) => high(d, k) })
@@ -148,7 +157,9 @@ describe('synchronous backend: ECDSA verification', () => {
     expect(verify(msg, new Signature(new BigNumber(0), new BigNumber(1)), publicKey)).toBe(false)
     expect(verify(msg, new Signature(n.clone(), new BigNumber(1)), publicKey)).toBe(false)
     const offCurve = new PublicKey(new BigNumber(1), new BigNumber(2))
-    const expected = js(() => verify(msg, new Signature(new BigNumber(5), new BigNumber(6)), offCurve))
+    const expected = js(() =>
+      verify(msg, new Signature(new BigNumber(5), new BigNumber(6)), offCurve)
+    )
     expect(verify(msg, new Signature(new BigNumber(5), new BigNumber(6)), offCurve)).toBe(expected)
     expect(spy.calls).toEqual([])
   })
@@ -157,7 +168,11 @@ describe('synchronous backend: ECDSA verification', () => {
     const msg = new BigNumber(Array.from({ length: 32 }, (_, i) => 255 - i))
     const sig = js(() => sign(msg, key, true))
     const publicKey = js(() => key.toPublicKey())
-    let spy = install({ verifyDigest: () => { throw new Error('x') } })
+    let spy = install({
+      verifyDigest: () => {
+        throw new Error('x')
+      }
+    })
     expect(verify(msg, sig, publicKey)).toBe(true)
     expect(spy.events[0].reason).toBe('threw')
     removeSpy()
@@ -196,16 +211,28 @@ describe('synchronous backend: keys and ECDH', () => {
     const expected = js(() => key.toPublicKey().toString())
     install({
       publicKeyFromPrivate: k =>
-        Uint8Array.from(js(() => new PrivateKey(Array.from(k)).toPublicKey().encode(true)) as number[])
+        Uint8Array.from(
+          js(() => new PrivateKey(Array.from(k)).toPublicKey().encode(true)) as number[]
+        )
     })
     expect(new PrivateKey(key.toArray()).toPublicKey().toString()).toEqual(expected)
   })
 
   it('rejects an uncompressed point that is not on the curve', () => {
     const expected = js(() => key.toPublicKey().toString())
-    const spy = install({ publicKeyFromPrivate: () => Uint8Array.from([4, ...new Array(31).fill(0), 1, ...new Array(31).fill(0), 2]) })
+    const spy = install({
+      publicKeyFromPrivate: () => {
+        const point = new Uint8Array(65)
+        point[0] = 4
+        point[32] = 1
+        point[64] = 2
+        return point
+      }
+    })
     expect(new PrivateKey(key.toArray()).toPublicKey().toString()).toEqual(expected)
-    expect(spy.events).toMatchObject([{ operation: 'publicKeyFromPrivate', reason: 'invalid-output' }])
+    expect(spy.events).toMatchObject([
+      { operation: 'publicKeyFromPrivate', reason: 'invalid-output' }
+    ])
   })
 
   it('does not send an out-of-range private key for the public key', () => {
@@ -269,8 +296,14 @@ describe('synchronous backend: BRC-42', () => {
         .deriveChild(
           pub,
           v.invoiceNumber,
-          (a, b, point) => { order.push('cache'); cache.set('p', point) },
-          () => { order.push('retrieve'); return cache.get('p') as never }
+          (a, b, point) => {
+            order.push('cache')
+            cache.set('p', point)
+          },
+          () => {
+            order.push('retrieve')
+            return cache.get('p') as never
+          }
         )
         .toHex()
     expect(run()).toEqual(v.privateKey)
@@ -288,7 +321,12 @@ describe('synchronous backend: BRC-42', () => {
     const priv = new PrivateKey(v.senderPrivateKey, 'hex')
     const pub = PublicKey.fromString(v.recipientPublicKey)
     const spy = install()
-    const child = pub.deriveChild(priv, v.invoiceNumber, () => {}, () => undefined)
+    const child = pub.deriveChild(
+      priv,
+      v.invoiceNumber,
+      () => {},
+      () => undefined
+    )
     expect(child.toString()).toEqual(v.publicKey)
     expect(spy.calls).toEqual(['multiplyPublicKey', 'tweakPublicKeyAdd'])
   })
@@ -306,7 +344,11 @@ describe('synchronous backend: BRC-42', () => {
 
   it('uses JavaScript when the composite throws', () => {
     const v = BRC42Private[1]
-    const spy = install({ deriveChildPrivateKey: () => { throw new Error('hmac >= n') } })
+    const spy = install({
+      deriveChildPrivateKey: () => {
+        throw new Error('hmac >= n')
+      }
+    })
     const child = new PrivateKey(v.recipientPrivateKey, 'hex').deriveChild(
       PublicKey.fromString(v.senderPublicKey),
       v.invoiceNumber
@@ -337,9 +379,17 @@ describe('synchronous backend: signature recovery', () => {
     const spy = install()
     for (const id of [2, 3]) {
       let expected: string
-      try { expected = js(() => sig.RecoverPublicKey(id, digest).toString()) } catch (e) { expected = String(e) }
+      try {
+        expected = js(() => sig.RecoverPublicKey(id, digest).toString())
+      } catch (e) {
+        expected = String(e)
+      }
       let actual: string
-      try { actual = sig.RecoverPublicKey(id, digest).toString() } catch (e) { actual = String(e) }
+      try {
+        actual = sig.RecoverPublicKey(id, digest).toString()
+      } catch (e) {
+        actual = String(e)
+      }
       expect(actual).toEqual(expected)
     }
     expect(spy.calls).toEqual([])
@@ -364,7 +414,9 @@ describe('synchronous backend: guards of the shared helpers', () => {
   it('rejects a tweaked private key that is zero or out of range', () => {
     const spy = install({ tweakPrivateKeyAdd: () => new Uint8Array(32) })
     expect(tweakPrivateKeyNative(new BigNumber(5), tweak(new BigNumber(1)))).toBeUndefined()
-    expect(spy.events).toMatchObject([{ operation: 'tweakPrivateKeyAdd', reason: 'invalid-output' }])
+    expect(spy.events).toMatchObject([
+      { operation: 'tweakPrivateKeyAdd', reason: 'invalid-output' }
+    ])
   })
 
   it('rejects a point at infinity from a compressed result', () => {

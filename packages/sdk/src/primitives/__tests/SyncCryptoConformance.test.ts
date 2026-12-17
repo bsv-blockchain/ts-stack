@@ -38,11 +38,18 @@ describe('synchronous backend conformance checker', () => {
   })
 
   const mutations: Array<[string, (out: unknown) => unknown]> = [
-    ['one flipped byte', out => {
-      if (out instanceof Uint8Array) { const c = Uint8Array.from(out); c[c.length - 1] ^= 1; return c }
-      if (typeof out === 'boolean') return !out
-      return out
-    }]
+    [
+      'one flipped byte',
+      out => {
+        if (out instanceof Uint8Array) {
+          const c = Uint8Array.from(out)
+          c[c.length - 1] ^= 1
+          return c
+        }
+        if (typeof out === 'boolean') return !out
+        return out
+      }
+    ]
   ]
 
   // For each operation: a backend that returns one wrong value must be caught.
@@ -54,25 +61,45 @@ describe('synchronous backend conformance checker', () => {
     const wrong = { ...reference } as Record<string, unknown>
     const real = (reference as Record<string, (...a: unknown[]) => unknown>)[operation]
     wrong[operation] = (...args: unknown[]) => mutations[0][1](real(...args))
-    const report = runSyncCryptoConformance(wrong as SyncCryptoBackend, { cases: 0, operations: [operation] })
+    const report = runSyncCryptoConformance(wrong as SyncCryptoBackend, {
+      cases: 0,
+      operations: [operation]
+    })
     expect(report.failures.length).toBeGreaterThan(0)
   })
 
   it.each(operations)('detects a throwing %s', operation => {
     const broken = { ...reference } as Record<string, unknown>
-    broken[operation] = () => { throw new Error('native failure') }
-    const report = runSyncCryptoConformance(broken as SyncCryptoBackend, { cases: 0, operations: [operation] })
+    broken[operation] = () => {
+      throw new Error('native failure')
+    }
+    const report = runSyncCryptoConformance(broken as SyncCryptoBackend, {
+      cases: 0,
+      operations: [operation]
+    })
     expect(report.failures.length).toBeGreaterThan(0)
   })
 
   it('detects a wrong incremental hash and a wrong incremental HMAC', () => {
     for (const operation of ['createHash', 'createHmac'] as const) {
-      const real = (reference as Record<string, (...a: unknown[]) => { update: (d: Uint8Array) => void, digest: () => Uint8Array }>)[operation]
+      const real = (
+        reference as Record<
+          string,
+          (...a: unknown[]) => { update: (d: Uint8Array) => void; digest: () => Uint8Array }
+        >
+      )[operation]
       const wrong = {
         ...reference,
         [operation]: (...args: unknown[]) => {
           const inner = real(...args)
-          return { update: (d: Uint8Array) => inner.update(d), digest: () => { const o = Uint8Array.from(inner.digest()); o[0] ^= 1; return o } }
+          return {
+            update: (d: Uint8Array) => inner.update(d),
+            digest: () => {
+              const o = Uint8Array.from(inner.digest())
+              o[0] ^= 1
+              return o
+            }
+          }
         }
       } as SyncCryptoBackend
       const report = runSyncCryptoConformance(wrong, { cases: 0, operations: [operation] })
@@ -93,7 +120,8 @@ describe('synchronous backend conformance checker', () => {
   it('does not require a backend to handle a digest at or above n', () => {
     // The SDK subtracts n first, so a backend never receives such a digest. A backend that
     // differs for one still passes, and the SDK entry points still give the exact result.
-    const tooWide = (digest: Uint8Array): boolean => BigInt('0x' + Buffer.from(digest).toString('hex')) >= N
+    const tooWide = (digest: Uint8Array): boolean =>
+      BigInt('0x' + Buffer.from(digest).toString('hex')) >= N
     const raw = {
       ...reference,
       signDigest: (key: Uint8Array, digest: Uint8Array) => {

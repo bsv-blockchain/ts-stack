@@ -11,14 +11,16 @@ describe('packaged synchronous crypto seam', () => {
       timeout: 60_000
     })
 
-  test.each(['esm', 'cjs'] as const)('%s resolves the public names and the conformance subpath', mode => {
-    const load =
-      mode === 'esm'
-        ? 'const load = async name => await import(name)'
-        : `import { createRequire } from 'node:module';
+  test.each(['esm', 'cjs'] as const)(
+    '%s resolves the public names and the conformance subpath',
+    mode => {
+      const load =
+        mode === 'esm'
+          ? 'const load = async name => await import(name)'
+          : `import { createRequire } from 'node:module';
            const require = createRequire(import.meta.url);
            const load = async name => require(name)`
-    const script = `
+      const script = `
       import assert from 'node:assert/strict';
       ${load};
       const primitives = await load('@bsv/sdk/primitives');
@@ -32,8 +34,9 @@ describe('packaged synchronous crypto seam', () => {
       const report = conformance.runSyncCryptoConformance(conformance.createJavaScriptSyncCryptoBackend(), { cases: 1, operations: ['sha256', 'signDigest'] });
       assert.deepEqual(report.failures, []);
     `
-    expect(run(script)).toBe('')
-  })
+      expect(run(script)).toBe('')
+    }
+  )
 
   test('the ESM and CommonJS copies of the SDK share one registration', () => {
     const script = `

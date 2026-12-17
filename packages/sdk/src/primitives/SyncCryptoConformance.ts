@@ -327,16 +327,18 @@ function diffPoints(run: Run, inputs: Inputs): void {
   }
   if (!run.wanted('multiplyPublicKey')) return
   const scalars = [1n, 2n, N - 1n, ...keys.slice(EDGE_KEYS)]
-  keys.slice(0, EDGE_KEYS + Math.min(run.cases, 5)).forEach((k, i) =>
-    scalars.forEach((s, j) =>
-      run.differential(
-        'multiplyPublicKey',
-        `point[${i}] scalar[${j}]`,
-        [run.publicOf(k), kb(s)],
-        true
+  keys
+    .slice(0, EDGE_KEYS + Math.min(run.cases, 5))
+    .forEach((k, i) =>
+      scalars.forEach((s, j) =>
+        run.differential(
+          'multiplyPublicKey',
+          `point[${i}] scalar[${j}]`,
+          [run.publicOf(k), kb(s)],
+          true
+        )
       )
     )
-  )
 }
 
 function diffTweaks(run: Run, inputs: Inputs): void {
@@ -585,7 +587,12 @@ function entryWideVectors(run: Run): void {
         bytesToHex(Uint8Array.from(sign(digest, key, true).toDER() as number[]))
       )
     )
-    run.record('signDigest', `signWide[${i}] through ECDSA.sign`, v.der, show(signed.threw ? 'throws' : signed.value))
+    run.record(
+      'signDigest',
+      `signWide[${i}] through ECDSA.sign`,
+      v.der,
+      show(signed.threw ? 'throws' : signed.value)
+    )
   })
 }
 
@@ -617,10 +624,7 @@ function entryHashes(run: Run): void {
     digestOf([() => new SHA1(), () => new SHA256(), () => new SHA512(), () => new RIPEMD160()])
   )
   run.entry('createHmac', 'HMAC classes', () =>
-    digestOf([
-      () => new SHA256HMAC(sample.slice(0, 9)),
-      () => new SHA512HMAC(sample.slice(0, 200))
-    ])
+    digestOf([() => new SHA256HMAC(sample.slice(0, 9)), () => new SHA512HMAC(sample.slice(0, 200))])
   )
 }
 
