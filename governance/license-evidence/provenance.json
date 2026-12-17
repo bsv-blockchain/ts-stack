@@ -86,6 +86,64 @@
       "basis": "The artifact identifies the exact Runar commit and pull request. The pinned source and license blobs establish the MIT grant and notice, while the stored decompressed length and digest make future payload substitution detectable."
     },
     {
+      "id": "runar-post-quantum-wallet-artifact",
+      "conclusion": "cleared",
+      "license": "MIT",
+      "notice": "Copyright (c) 2025 Rúnar Contributors",
+      "upstreamRepository": "https://github.com/icellan/runar",
+      "exactSourceCommit": "dbcc4269f8e0895c4738cf86948b05b7d62a2010",
+      "sourcePath": "examples/ts/post-quantum-wallet/PostQuantumWallet.runar.ts",
+      "sourceGitBlobSha1": "154c548ada1c474621803639650596c1166c64d7",
+      "sourceSha256": "71f2c203d84a6476c28951dcd527ebd9a223e1881dd1cf9f7889101ace6f92fd",
+      "licenseGitBlobSha1": "2669e7fb6037fcbb57d065312d0fb57a14af64fb",
+      "licenseSha256": "d476b8293f1cf84c2f6c5333a28c80a19907efeb7372e69f4cabf16f2094debd",
+      "incorporation": {
+        "currentPath": "packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts",
+        "decodedByteLength": 19596,
+        "decodedSha256": "505acef2e6a5ce04552c0f9e666f11185149288dec85f1c24ac151333197621d",
+        "relationship": "Runar-compiled locking script (runar-compiler 1.0.0-rc.1) with constructor slots left as OP_0, base64-encoded without semantic source modification"
+      },
+      "basis": "The artifact names the exact Runar commit, which is on the upstream main branch. The pinned source and license blobs establish the MIT grant and notice, and the stored decoded length and digest make future payload substitution detectable."
+    },
+    {
+      "id": "runar-sphincs-wallet-artifact",
+      "conclusion": "cleared",
+      "license": "MIT",
+      "notice": "Copyright (c) 2025 Rúnar Contributors",
+      "upstreamRepository": "https://github.com/icellan/runar",
+      "exactSourceCommit": "f906b348a244c953f98212ce98e3515813afa278",
+      "sourcePath": "examples/ts/sphincs-wallet/SPHINCSWallet.runar.ts",
+      "sourceGitBlobSha1": "9b3c6c81739aa7a6e96d28474d3f19b4d6073fd9",
+      "sourceSha256": "9550b66650a331a48e56283f0b7725661cf5960c1976f4875e2aedc032e29411",
+      "licenseGitBlobSha1": "2669e7fb6037fcbb57d065312d0fb57a14af64fb",
+      "licenseSha256": "d476b8293f1cf84c2f6c5333a28c80a19907efeb7372e69f4cabf16f2094debd",
+      "incorporation": {
+        "currentPath": "packages/helpers/ts-templates/src/SPHINCSWallet.artifact.ts",
+        "decodedByteLength": 188591,
+        "decodedSha256": "411f878c73e37cfafb82d8846dd6f67642130448dcf727a2810493d2eacf6ba8",
+        "relationship": "Runar-compiled locking script (runar-compiler 1.0.0-rc.1) with constructor slots left as OP_0, base64-encoded without semantic source modification"
+      },
+      "basis": "The artifact names the exact Runar commit, which is on the upstream main branch. The pinned source and license blobs establish the MIT grant and notice, and the stored decoded length and digest make future payload substitution detectable."
+    },
+    {
+      "id": "runar-slh-dsa-reference",
+      "conclusion": "cleared",
+      "license": "MIT",
+      "notice": "Copyright (c) 2025 Rúnar Contributors",
+      "upstreamRepository": "https://github.com/icellan/runar",
+      "exactSourceCommit": "f906b348a244c953f98212ce98e3515813afa278",
+      "sourcePath": "packages/runar-testing/src/crypto/slh-dsa.ts",
+      "sourceGitBlobSha1": "682b22be7bfb632b31bb7bc02663a1a8a06a3ed0",
+      "sourceSha256": "5505ea1e812ebc0f7c741c8c6b996c2349282036a97ae2c14678cedfc9a6fb2a",
+      "licenseGitBlobSha1": "2669e7fb6037fcbb57d065312d0fb57a14af64fb",
+      "licenseSha256": "d476b8293f1cf84c2f6c5333a28c80a19907efeb7372e69f4cabf16f2094debd",
+      "incorporation": {
+        "currentPath": "packages/helpers/ts-templates/src/SlhDsa.ts",
+        "relationship": "TypeScript source port: SHA-256 and HMAC-SHA-256 from @bsv/sdk in place of node:crypto, a required key seed, only the SLH-DSA-SHA2-128s parameter set, and one debug helper removed"
+      },
+      "basis": "The file header names the exact Runar commit, which is on the upstream main branch. The pinned source and license blobs establish the MIT grant and notice."
+    },
+    {
       "id": "legacy-chaintracks-server",
       "conclusion": "cleared",
       "license": "MIT",

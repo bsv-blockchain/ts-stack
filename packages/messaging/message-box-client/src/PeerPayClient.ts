@@ -28,6 +28,19 @@ import type {
 import { validateBase64String } from '@bsv/sdk/wallet/validationHelpers'
 import { MessageBoxClient } from './MessageBoxClient.js'
 import {
+  PeerPayRecovery,
+  validatePeerPayId,
+  type PeerPayNetwork,
+  type PeerPayIntent,
+  type PreparedPeerPayment,
+  type PeerPayJournal,
+  type PeerPayCreditReader,
+  type PeerPayAcceptance,
+  type PeerPayReceipt,
+  type PeerPayReceiptJournal,
+  type PeerPayOriginalReader
+} from './PeerPayRecovery.js'
+import {
   DEFAULT_PAYMENT_REQUEST_MAX_AMOUNT,
   DEFAULT_PAYMENT_REQUEST_MIN_AMOUNT,
   type IncomingPaymentRequest,
@@ -65,6 +78,72 @@ const MAX_PAYMENT_TRANSACTION_BYTES = 64 * 1024 * 1024
 const MAX_MESSAGE_ID_BYTES = 1_024
 const MAX_PAYMENT_REQUEST_TEXT_BYTES = 1_024
 const MAX_PAYMENT_REQUEST_DESCRIPTION_BYTES = 2_000
+
+/** Finite local diagnostics. A failed submission can have an unknown financial outcome. */
+export class PeerPaySettlementError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly stage?: string,
+    readonly walletCode?: string
+  ) {
+    super(message)
+    this.name = 'PeerPaySettlementError'
+  }
+}
+
+/** The original unsigned proposal could not be confirmed cancelled. Never send its reference to a peer. */
+export class PeerPayCleanupRequiredError extends PeerPaySettlementError {
+  readonly #reference: string
+
+  constructor(reference: string) {
+    super(
+      'Reconcile the unsigned payment in the original wallet.',
+      'peerpay.cleanup_required',
+      'wallet-abort'
+    )
+    this.name = 'PeerPayCleanupRequiredError'
+    this.#reference = reference
+  }
+
+  /** For protected local storage only. Omitted from the message, stack and serialized error. */
+  get reference(): string {
+    return this.#reference
+  }
+}
+
+function settlementFailure(
+  module: Brc29RemittanceModule,
+  original: unknown
+): PeerPaySettlementError {
+  const termination = dataRecord(original)
+  const code = termination?.code
+  const known =
+    typeof code === 'string' &&
+    [
+      'brc29.invalid_option',
+      'brc29.public_key_missing',
+      'brc29.output_index_mismatch',
+      'brc29.transaction_too_large',
+      'brc29.build_failed',
+      'brc29.internalize_failed'
+    ].includes(code)
+  const diagnostic = known ? module.getDiagnostic?.(original as object) : undefined
+  const message =
+    code === 'brc29.public_key_missing'
+      ? 'Failed to derive recipient’s public key'
+      : boundedPaymentRequestText(
+          termination?.message,
+          'settlement termination message',
+          MAX_PAYMENT_REQUEST_DESCRIPTION_BYTES
+        )
+  return new PeerPaySettlementError(
+    message,
+    known ? code : 'brc29.terminated',
+    diagnostic?.stage,
+    diagnostic?.walletCode
+  )
+}
 
 type PlainRecord = Record<string, unknown>
 
@@ -420,6 +499,8 @@ interface PaymentRequestClassification {
  * Configuration options for initializing PeerPayClient.
  */
 export interface PeerPayClientConfig {
+  /** For recoverable payments, distinguish test chains that BRC-100 exposes as testnet. */
+  currentNetwork?: () => Promise<PeerPayNetwork>
   messageBoxHost?: string
   messageBox?: string
   walletClient: WalletInterface
@@ -472,6 +553,7 @@ export interface IncomingPayment {
  * PeerPayClient enables peer-to-peer Bitcoin payments using MessageBox.
  */
 export class PeerPayClient extends MessageBoxClient {
+  private readonly chainReader?: () => Promise<PeerPayNetwork>
   private readonly peerPayWalletClient: WalletInterface
   private _authFetchInstance?: AuthFetch
   private readonly messageBox: string
@@ -489,6 +571,7 @@ export class PeerPayClient extends MessageBoxClient {
     // 🔹 Pass enableLogging to MessageBoxClient
     super({ host: messageBoxHost, walletClient, enableLogging, originator })
 
+    this.chainReader = config.currentNetwork
     this.messageBox = config.messageBox ?? STANDARD_PAYMENT_MESSAGEBOX
     this.peerPayWalletClient = walletClient
     this.originator = originator
@@ -582,21 +665,27 @@ export class PeerPayClient extends MessageBoxClient {
    * @throws {Error} If the recipient's public key cannot be derived.
    */
   async createPaymentToken(payment: PaymentParams): Promise<PaymentToken> {
-    const normalizedPayment = normalizePaymentParams(payment)
+    return await this.buildPaymentToken(normalizePaymentParams(payment))
+  }
 
+  private async buildPaymentToken(
+    normalizedPayment: PaymentParams,
+    intentId?: string,
+    wallet: WalletInterface = this.peerPayWalletClient
+  ): Promise<PaymentToken> {
     const settlement = dataRecord(
       await this.settlementModule.buildSettlement(
         {
-          threadId: 'peerpay',
+          threadId: intentId ?? 'peerpay',
           option: {
             amountSatoshis: normalizedPayment.amount,
             payee: normalizedPayment.recipient,
-            labels: ['peerpay'],
+            labels: intentId === undefined ? ['peerpay'] : ['peerpay', intentId],
             description: 'PeerPay payment'
           }
         },
         {
-          wallet: this.peerPayWalletClient,
+          wallet,
           originator: this.originator,
           now: () => Date.now(),
           logger: Logger
@@ -605,17 +694,7 @@ export class PeerPayClient extends MessageBoxClient {
     )
 
     if (settlement?.action === 'terminate') {
-      const termination = dataRecord(settlement.termination)
-      if (termination?.code === 'brc29.public_key_missing') {
-        throw new Error('Failed to derive recipient’s public key')
-      }
-      throw new Error(
-        boundedPaymentRequestText(
-          termination?.message,
-          'settlement termination message',
-          MAX_PAYMENT_REQUEST_DESCRIPTION_BYTES
-        )
-      )
+      throw settlementFailure(this.settlementModule, settlement.termination)
     }
     if (settlement?.action !== 'settle') {
       throw new Error('Payment settlement module did not produce a settlement')
@@ -627,13 +706,224 @@ export class PeerPayClient extends MessageBoxClient {
     const normalizedArtifact = normalizePaymentToken({
       customInstructions: artifact?.customInstructions,
       transaction: artifact?.transaction,
-      amount: artifact?.amountSatoshis
+      amount: artifact?.amountSatoshis,
+      outputIndex: artifact?.outputIndex
     })
     return {
       customInstructions: normalizedArtifact.customInstructions,
       transaction: normalizedArtifact.transaction as AtomicBEEF,
-      amount: normalizedArtifact.amount
+      amount: normalizedArtifact.amount,
+      ...(normalizedArtifact.outputIndex === 0
+        ? {}
+        : { outputIndex: normalizedArtifact.outputIndex })
     }
+  }
+
+  private recoveryIntent(input: PeerPayIntent): {
+    intent: PeerPayIntent
+    recovery: PeerPayRecovery
+  } {
+    const raw = dataRecord(input)
+    if (
+      this.messageBox.trim() !== this.messageBox ||
+      this.messageBox === '' ||
+      new TextEncoder().encode(this.messageBox).length > 128 ||
+      hasControlCharacters(this.messageBox)
+    ) {
+      throw new TypeError('Invalid PeerPay inbox')
+    }
+    const { amount, recipient } = normalizePaymentParams(raw)
+    const sender = canonicalIdentityKey(raw?.sender)
+    const id = raw?.id as string
+    validatePeerPayId(id)
+    const recovery = new PeerPayRecovery(
+      this.peerPayWalletClient,
+      this.originator,
+      raw?.network as PeerPayNetwork,
+      raw?.host as string,
+      this.chainReader
+    )
+    const intent = Object.freeze({
+      amount,
+      recipient,
+      sender,
+      id,
+      network: recovery.network,
+      host: recovery.host
+    })
+    return { intent, recovery }
+  }
+
+  /**
+   * Reserve an ID durably before the sole funding operation. A rejected or interrupted
+   * preparation leaves the reservation in place for reconciliation by its wallet label.
+   */
+  async prepareRecoverablePayment(
+    input: PeerPayIntent,
+    journal: PeerPayJournal
+  ): Promise<PreparedPeerPayment> {
+    const { intent, recovery } = this.recoveryIntent(input)
+    if (
+      typeof journal?.save !== 'function' ||
+      typeof journal.checkpoint !== 'function' ||
+      typeof journal.load !== 'function' ||
+      typeof journal.loadCheckpoint !== 'function'
+    ) {
+      throw new TypeError('A durable PeerPay journal is required')
+    }
+    await recovery.identity(intent.sender)
+    if ((await journal.reserve(intent)) !== true)
+      throw new Error('PeerPay intent already reserved. Reconcile the original payment.')
+    await recovery.identity(intent.sender)
+    const funding = recovery.fundingWallet(intent, this.messageBox, journal)
+    let token: PaymentToken
+    try {
+      token = normalizePaymentToken(await this.buildPaymentToken(intent, intent.id, funding.wallet))
+    } catch (error) {
+      const reference = funding.unsignedReference()
+      if (reference !== undefined) throw new PeerPayCleanupRequiredError(reference)
+      throw error
+    }
+    const payment = await recovery.original(intent, token, this.messageBox)
+    await journal.save(payment)
+    return payment
+  }
+
+  /** Reattach a signed original after a lost reply. Never signs, sends or replaces a transaction. */
+  async recoverOriginalPayment(
+    input: PeerPayIntent,
+    journal: PeerPayJournal,
+    readOriginal: PeerPayOriginalReader
+  ): Promise<PreparedPeerPayment> {
+    const { intent, recovery } = this.recoveryIntent(input)
+    await recovery.identity(intent.sender)
+    if ((await journal.load(intent.id)) !== undefined)
+      throw new Error('PeerPay original already retained')
+    const checkpoint = await journal.loadCheckpoint(intent.id)
+    if (
+      checkpoint?.messageBox !== this.messageBox ||
+      Object.entries(intent).some(
+        ([key, value]) => checkpoint[key as keyof PeerPayIntent] !== value
+      )
+    ) {
+      throw new Error('Missing or mismatched PeerPay checkpoint')
+    }
+    const token = await recovery.recover({ ...checkpoint }, readOriginal)
+    const payment = await recovery.original(intent, normalizePaymentToken(token), this.messageBox)
+    await recovery.identity(intent.sender)
+    await journal.save(payment)
+    return payment
+  }
+
+  private async retainedPayment(input: PeerPayIntent, journal: PeerPayJournal) {
+    const { intent, recovery } = this.recoveryIntent(input)
+    await recovery.identity(intent.sender)
+    const retained = dataRecord(await journal.load(intent.id))
+    if (
+      retained?.messageBox !== this.messageBox ||
+      Object.entries(intent).some(([key, value]) => retained[key] !== value)
+    ) {
+      throw new Error('Missing or mismatched PeerPay journal entry')
+    }
+    const payment = await recovery.original(
+      intent,
+      normalizePaymentToken(retained.token),
+      this.messageBox
+    )
+    if (
+      payment.txid !== retained.txid ||
+      payment.outputIndex !== retained.outputIndex ||
+      payment.tokenHash !== retained.tokenHash
+    ) {
+      throw new Error('Retained PeerPay payment changed')
+    }
+    return { payment, recovery }
+  }
+
+  /** Relay the original only. A relay acknowledgement does not establish recipient credit or mining. */
+  async deliverRecoverablePayment(input: PeerPayIntent, journal: PeerPayJournal): Promise<void> {
+    const { payment, recovery } = await this.retainedPayment(input, journal)
+    await recovery.send(payment)
+  }
+
+  /** Verify the recipient's signed credit statement against the original, independently of mining. */
+  async verifyPaymentReceipt(input: PeerPayIntent, journal: PeerPayJournal): Promise<boolean> {
+    return (await this.readVerifiedPaymentReceipt(input, journal)) !== undefined
+  }
+
+  /** Read and verify the recipient's signature from the sender's authenticated receipt inbox. */
+  async readVerifiedPaymentReceipt(
+    input: PeerPayIntent,
+    journal: PeerPayJournal
+  ): Promise<PeerPayReceipt | undefined> {
+    const { payment, recovery } = await this.retainedPayment(input, journal)
+    return await recovery.readReceipt(payment)
+  }
+
+  /**
+   * Accept a v1 payment from one authenticated inbox. Confirm durable ownership using
+   * a fresh output read before issuing a receipt and acknowledging the payment.
+   */
+  async acceptPaymentWithReceipt(
+    intentId: string,
+    network: PeerPayNetwork,
+    host: string,
+    readCredits: PeerPayCreditReader,
+    receipts?: PeerPayReceiptJournal
+  ): Promise<PeerPayAcceptance> {
+    validatePeerPayId(intentId)
+    const recovery = new PeerPayRecovery(
+      this.peerPayWalletClient,
+      this.originator,
+      network,
+      host,
+      this.chainReader
+    )
+    return await this.withPaymentMutation(intentId, async () => {
+      const recipient = await recovery.identity()
+      const rows = await recovery.transport.listMessagesLite({
+        messageBox: this.messageBox,
+        host: recovery.host,
+        messageId: intentId,
+        limit: 2,
+        pageSize: 2,
+        maxPages: 1
+      })
+      const incoming = rows.length === 1 ? paymentFromMessage(rows[0]) : null
+      if (incoming?.messageId !== intentId || rows[0].payment !== undefined) {
+        throw new Error('Expected one original PeerPay message without additional payments')
+      }
+      const intent = {
+        id: intentId,
+        network,
+        host: recovery.host,
+        recipient,
+        sender: incoming.sender,
+        amount: incoming.token.amount
+      }
+      const { txid, outputIndex } = await recovery.original(
+        intent,
+        incoming.token,
+        this.messageBox,
+        true
+      )
+      const credit = {
+        network,
+        recipient,
+        sender: incoming.sender,
+        amount: incoming.token.amount,
+        txid,
+        outputIndex
+      }
+      return await recovery.accept(
+        intentId,
+        credit,
+        readCredits,
+        async () => await this.internalizePayment(incoming),
+        this.messageBox,
+        receipts
+      )
+    })
   }
 
   /**
@@ -844,14 +1134,7 @@ export class PeerPayClient extends MessageBoxClient {
     )
 
     if (acceptResult?.action === 'terminate') {
-      const termination = dataRecord(acceptResult.termination)
-      throw new Error(
-        boundedPaymentRequestText(
-          termination?.message,
-          'settlement termination message',
-          MAX_PAYMENT_REQUEST_DESCRIPTION_BYTES
-        )
-      )
+      throw settlementFailure(this.settlementModule, acceptResult.termination)
     }
     if (acceptResult?.action !== 'accept') {
       throw new Error('Payment settlement module did not accept the payment')

@@ -1,3 +1,4 @@
+import { isSignedPending } from '../../storage/methods/pendingSubmission'
 import { awaitFromSync } from '../../utility/promiseFromSync'
 import type { StorageActiveWrite } from '../../storage/StorageActiveWrite'
 import { WalletError } from '../../sdk/WalletError'
@@ -54,7 +55,7 @@ export class TaskFailAbandoned extends WalletMonitorTask {
                 status: ['unprocessed', 'unsigned'],
                 paged: { limit, offset }
               })
-              const txs = txsAll.filter(t => t.updated_at && t.updated_at < abandoned)
+              const txs = txsAll.filter(t => t.updated_at && t.updated_at < abandoned && !isSignedPending(t))
               for (const tx of txs) {
                 await sp.updateTransactionStatus('failed', tx.transactionId)
                 log += `updated tx ${tx.transactionId} status to 'failed'\n`
@@ -73,7 +74,7 @@ export class TaskFailAbandoned extends WalletMonitorTask {
               })
               let changed = 0
               for (const tx of rows) {
-                if (tx.updated_at == null || tx.updated_at >= abandoned) continue
+                if (tx.updated_at == null || tx.updated_at >= abandoned || isSignedPending(tx)) continue
                 try {
                   if (!captures.has(tx.userId)) {
                     const user = verifyOne(await provider.findUsers({ partial: { userId: tx.userId } }))
@@ -98,6 +99,7 @@ export class TaskFailAbandoned extends WalletMonitorTask {
                           )[0]
                           if (
                             currentTx == null ||
+                            isSignedPending(currentTx) ||
                             !['unprocessed', 'unsigned'].includes(currentTx.status) ||
                             currentTx.updated_at == null ||
                             currentTx.updated_at >= abandoned

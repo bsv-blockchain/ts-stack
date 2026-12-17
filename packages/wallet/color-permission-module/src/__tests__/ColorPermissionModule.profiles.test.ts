@@ -198,19 +198,20 @@ describe('profile registry construction', () => {
     ])
   })
 
-  it('advertises the same capabilities with or without profiles', () => {
-    expect(createModule(new FakeWallet(), new FakeProvider()).capabilities).toEqual({
-      'brc207-color': '4'
+  it('advertises the same flags and capabilities with or without profiles', () => {
+    const plain = createModule(new FakeWallet(), new FakeProvider())
+    const profiled = new ColorPermissionModule({
+      wallet,
+      provider,
+      requestTokenAccess,
+      store,
+      profiles: { [ex.id]: ex }
     })
-    expect(
-      new ColorPermissionModule({
-        wallet,
-        provider,
-        requestTokenAccess,
-        store,
-        profiles: { [ex.id]: ex }
-      }).capabilities
-    ).toEqual({ 'brc207-color': '4' })
+    for (const module of [plain, profiled]) {
+      // BRC-263 flag 0, and its deprecated BRC-205 form that a host can empty to suppress it.
+      expect(module.flags).toEqual([0])
+      expect(module.capabilities).toEqual({ 'brc207-color': '4' })
+    }
   })
 
   it('exampleProfile checks its params and ext entry', () => {

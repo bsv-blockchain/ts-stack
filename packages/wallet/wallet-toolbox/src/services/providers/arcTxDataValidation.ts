@@ -26,10 +26,22 @@ function denseArcArray(value: unknown): unknown[] {
     invalidArcData()
   }
   const expectedKeys = new Set(['length', ...Array.from({ length: value.length }, (_, index) => String(index))])
-  if (Object.keys(descriptors).some(key => !expectedKeys.has(key)) || Object.keys(descriptors).length !== expectedKeys.size) {
+  if (
+    Object.keys(descriptors).some(key => !expectedKeys.has(key)) ||
+    Object.keys(descriptors).length !== expectedKeys.size
+  ) {
     invalidArcData()
   }
   return value
+}
+
+export function validateArcCompetitors(value: unknown, txid?: string): string[] | null {
+  if (value == null) return null
+  const ids = denseArcArray(value).map((candidate, index) =>
+    normalizeTxid(candidate, `ARC transaction data competingTxs[${index}]`)
+  )
+  if (new Set(ids).size !== ids.length || (txid !== undefined && ids.includes(txid.toLowerCase()))) invalidArcData()
+  return ids
 }
 
 /** Validate and snapshot an untrusted ARC-compatible `GET /tx/{txid}` response. */
@@ -73,14 +85,7 @@ export function validateArcTxData(value: unknown, expectedTxid: string, response
   const merklePath = boundedArcText(read('merklePath'), MAX_ARC_MERKLE_PATH_HEX_LENGTH)
   if (merklePath !== '' && (merklePath.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(merklePath))) invalidArcData()
 
-  const competingValue = read('competingTxs')
-  const competingTxs =
-    competingValue == null
-      ? null
-      : denseArcArray(competingValue).map((candidate, index) =>
-          normalizeTxid(candidate, `ARC transaction data competingTxs[${index}]`)
-        )
-  if (competingTxs != null && new Set(competingTxs).size !== competingTxs.length) invalidArcData()
+  const competingTxs = validateArcCompetitors(read('competingTxs'), txid)
 
   return {
     status: statusValue as number,

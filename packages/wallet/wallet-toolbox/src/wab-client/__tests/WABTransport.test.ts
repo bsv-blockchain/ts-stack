@@ -4,7 +4,7 @@ import { WABAccountContinuityError, WalletAuthenticationManager } from '../../Wa
 import { WABClient } from '../WABClient'
 import { WABClientError } from '../WABTransport'
 import { DevConsoleInteractor } from '../auth-method-interactors/DevConsoleInteractor'
-import { TwilioPhoneInteractor } from '../auth-method-interactors/TwilioPhoneInteractor'
+import { DemoPhoneInteractor, TwilioPhoneInteractor } from '../auth-method-interactors/TwilioPhoneInteractor'
 
 function jsonResponse(value: unknown, status: number = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(value), {
@@ -63,6 +63,24 @@ describe('WAB transport hardening', () => {
       expect(fetchClient).toHaveBeenCalledWith('https://wab.example/auth/start', expect.any(Object))
     }
   )
+
+  it('selects the advertised demo method explicitly and keeps the phone payload contract', async () => {
+    const fetchClient = jest.fn<ReturnType<typeof globalThis.fetch>, Parameters<typeof globalThis.fetch>>(async () =>
+      jsonResponse({ success: true })
+    )
+    const client = new WABClient('https://wab.example/demo', { fetch: fetchClient })
+    const demo = new DemoPhoneInteractor()
+    await expect(client.startAuthMethod(demo, 'a'.repeat(64), { phoneNumber: 'invalid' })).rejects.toThrow(
+      'canonical E.164'
+    )
+    expect(fetchClient).not.toHaveBeenCalled()
+    await client.startAuthMethod(demo, 'a'.repeat(64), { phoneNumber: '+15555550123' })
+    expect(JSON.parse(String(fetchClient.mock.calls[0][1]?.body))).toMatchObject({
+      methodType: 'DemoPhone',
+      payload: { phoneNumber: '+15555550123' }
+    })
+    expect(new TwilioPhoneInteractor().methodType).toBe('TwilioPhone')
+  })
 
   it('requires canonical E.164 phone identity before sending authentication', async () => {
     const fetchClient = jest.fn<ReturnType<typeof globalThis.fetch>, Parameters<typeof globalThis.fetch>>(async () =>

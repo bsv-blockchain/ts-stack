@@ -12,6 +12,7 @@ import type { SnapshotJournalHashedFieldPage, SnapshotJournalHashedFieldDelta } 
 import { parseSnapshotJournalArchivePosition, type SnapshotJournalArchivePosition } from './SnapshotJournalReceiptData'
 import {
   parseSnapshotJournalFieldArchiveBinding,
+  snapshotJournalArchiveRows,
   snapshotJournalArchiveStreams,
   type SnapshotJournalFieldArchiveManifest
 } from './SnapshotJournalArchiveBinding'
@@ -106,7 +107,7 @@ export async function captureSnapshotJournalFieldArchiveSource(
             low,
             ...(incremental ? {} : { bootstrap: true as const }),
             after,
-            maximumRows: 8,
+            maximumRows: snapshotJournalArchiveRows,
             maximumBytes: 262144
           },
           page = await reader.readPage(request),

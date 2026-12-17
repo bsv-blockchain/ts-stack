@@ -233,6 +233,20 @@ The original reader/start parsers retain their closed version-one/two contracts.
 Physical source closure still precedes ready, cancellation keeps exact tuple
 matching, and collected journal offers cannot be re-created by reader admission.
 
+A shared database can contain many more proofs and transaction requests than
+one wallet needs. During a cold journal capture, Wallet Storage uses the
+profile's references to select relevant physical records in the same pinned
+view. A proof referenced by two profiles belongs in both archives. A proof
+referenced by neither consumes no archive pages for those profiles.
+
+When checking a provider upgrade, capture a new profile alongside a populated
+one. Read both the journal and its field archive. Verify that the destination
+gets the same records after a restart, then remove the last reference to a
+shared proof in one profile and sync again. The other profile must retain its
+proof. Check capture time, transfer time and committed progress independently.
+An archive that reaches its own page, byte or time limit must still fail
+without advancing the destination checkpoint.
+
 All thirteen scope streams and both physical global streams are captured from
 the same genuine retained source. Small identity callbacks coalesce into one packet, bounded to128identities and
 one MiB; a large notification set still flushes separate bounded prefixes. The
@@ -786,7 +800,6 @@ remains scoped to its own window. Separate recovery advertisements preserve old
 peer negotiation. Persisted references contain comparison DATA, never SQL source
 or writer authority. These paths do not grant primary selection. Remote primary
 handoff, stale-writer fencing and full-system qualification remain required.
-
 
 Upload financial writers also retain the server-private request owner. Each
 actual transaction locks the same durable row used by cancellation, verifies its
