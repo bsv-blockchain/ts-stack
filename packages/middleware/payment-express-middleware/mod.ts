@@ -1,4 +1,10 @@
-export { InMemoryPaymentReplayStore, createPaymentMiddleware } from './src/index.js'
+export {
+  InMemoryPaymentReplayStore,
+  createPaymentMiddleware,
+  createPaymentLookup,
+  type PaymentLookupKey,
+  type PaymentLookupResult
+} from './src/index.js'
 export type {
   BSVPayment,
   PaymentLogger,

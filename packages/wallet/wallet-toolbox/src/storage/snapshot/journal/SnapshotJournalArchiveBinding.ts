@@ -164,6 +164,8 @@ export function parseSnapshotJournalArchiveBinding(input: unknown): SnapshotJour
   }
 }
 
+export const snapshotJournalArchiveRows = 8
+
 /** Distinct ordered streams; never reinterpret fifteen streams as thirteen
  * complete BRC-38 tables or count identity prefixes as copied wallet rows. */
 export const snapshotJournalArchiveStreams = Object.freeze([

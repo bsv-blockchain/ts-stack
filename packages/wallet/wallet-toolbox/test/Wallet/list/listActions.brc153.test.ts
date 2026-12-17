@@ -1,9 +1,6 @@
 import { ListActionsArgs } from '@bsv/sdk'
 import { _tu, TestWalletProviderNoSetup } from '../../utils/TestUtilsWalletStorage'
-import {
-  makeBrc153ReferenceLabel,
-  parseBrc153ReferenceLabel
-} from '../../../src/utility/brc153ReferenceLabels'
+import { makeBrc153ReferenceLabel, parseBrc153ReferenceLabel } from '../../../src/utility/brc153ReferenceLabels'
 import path from 'node:path'
 import 'fake-indexeddb/auto'
 
@@ -76,6 +73,36 @@ describe('listActions BRC-153 reference label tests', () => {
       expect(action).toBeDefined()
       expect(action.labels).toBeUndefined()
       void tx
+    }
+  })
+
+  test('2_reference label selects that one transaction', async () => {
+    for (const ctx of ctxs) {
+      const storage = ctx.activeStorage
+      const user = { userId: ctx.userId } as any
+      const runLabel = `brc153-select-${Date.now()}-${Math.random().toString(16).slice(2)}`
+      const txLabel = await _tu.insertTestTxLabel(storage, user, { label: runLabel })
+      const { tx } = await _tu.insertTestTransaction(storage, user, false, {
+        userId: ctx.userId,
+        description: 'brc153 selected',
+        satoshis: -7
+      })
+      const { tx: other } = await _tu.insertTestTransaction(storage, user, false, {
+        userId: ctx.userId,
+        description: 'brc153 other',
+        satoshis: -9
+      })
+      await _tu.insertTestTxLabelMap(storage, tx, txLabel)
+      await _tu.insertTestTxLabelMap(storage, other, txLabel)
+
+      const selected = await ctx.wallet.listActions({
+        labels: [runLabel, makeBrc153ReferenceLabel(tx.reference)],
+        labelQueryMode: 'all'
+      })
+      expect(selected.totalActions).toBe(1)
+      expect(selected.actions).toHaveLength(1)
+      expect(selected.actions[0].satoshis).toBe(-7)
+      expect(selected.actions[0].labels).toBeUndefined()
     }
   })
 })

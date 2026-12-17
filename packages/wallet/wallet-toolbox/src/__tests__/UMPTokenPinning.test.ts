@@ -133,6 +133,7 @@ describe('WAB-administered UMP pin fallback', () => {
       }),
       expect.anything(),
       'admin.example',
+      undefined,
       undefined
     )
     expect(broadcast).toHaveBeenCalledWith(completed)
@@ -248,19 +249,116 @@ describe('Pinned UMP token update continuity', () => {
     return writer.toArray()
   }
 
-  function lookup(transactions: Transaction[], includeHistory = false) {
+  function lookup(
+    transactions: Transaction[],
+    includeHistory = false,
+    readPredecessor?: (id: string) => Promise<number[] | undefined>
+  ) {
     const detailed = resolution()
     const outputs = transactions.map(tx => ({
       beef: includeHistory ? retainedHistory(tx) : tx.toBEEF(true),
       outputIndex: 0
     }))
     const answer = { ...detailed, answer: { ...detailed.answer, outputs } }
-    return new OverlayUMPTokenInteractor({ queryDetailed: jest.fn(async () => answer) } as any, {} as any)
+    return new OverlayUMPTokenInteractor({ queryDetailed: jest.fn(async () => answer) } as any, {} as any, undefined, {
+      readPredecessor
+    })
   }
 
   function outpoint(tx: Transaction): `${string}.${number}` {
     return `${tx.id('hex')}.0`
   }
+
+  it('retries only one indeterminate read and keeps a partial empty response indeterminate', async () => {
+    const partial = resolution()
+    Object.assign(partial.progress, { successfulHosts: 1, emptyHosts: 1, failedHosts: 1 })
+    const queryDetailed = jest.fn(async () => partial).mockRejectedValueOnce(new Error('unavailable'))
+    const subject = new OverlayUMPTokenInteractor({ queryDetailed } as never, {} as never, undefined, {
+      retryTransientLookup: true
+    })
+    const options = { pinnedOutpoint: outpoint(await record(1)), requirePinnedLineage: true }
+    await expect(subject.findByPresentationKeyHash(presentationHash, options)).rejects.toMatchObject({
+      reason: 'lookup-incomplete'
+    })
+    expect(queryDetailed).toHaveBeenCalledTimes(2)
+    Object.assign(partial.progress, { successfulHosts: 2, emptyHosts: 2, failedHosts: 0 })
+    await expect(subject.findByPresentationKeyHash(presentationHash, options)).resolves.toBeUndefined()
+    expect(queryDetailed).toHaveBeenCalledTimes(3)
+  })
+
+  it('distinguishes a discovery hint from a trusted device checkpoint for a singleton', async () => {
+    const pin = await record(1)
+    const unrelated = await record(2)
+    const options = { pinnedOutpoint: outpoint(pin) }
+    await expect(lookup([unrelated]).findByPresentationKeyHash(presentationHash, options)).resolves.toMatchObject({
+      currentOutpoint: outpoint(unrelated)
+    })
+    await expect(
+      lookup([unrelated]).findByPresentationKeyHash(presentationHash, { ...options, requirePinnedLineage: true })
+    ).rejects.toMatchObject({ reason: 'lookup-incomplete' })
+    await expect(
+      lookup([pin]).findByPresentationKeyHash(presentationHash, { ...options, requirePinnedLineage: true })
+    ).resolves.toMatchObject({ currentOutpoint: outpoint(pin) })
+  })
+
+  it('recovers confirmed multi-hop ancestry only with authentic predecessor bytes', async () => {
+    const pin = await record(1)
+    const previous = await record(2, pin)
+    const current = await record(3, previous)
+    current.merklePath = new MerklePath(102, [[{ offset: 0, hash: current.id('hex'), txid: true }]])
+    const options = { pinnedOutpoint: outpoint(pin), requirePinnedLineage: true }
+    const read = jest.fn(async (id: string) => (id === previous.id('hex') ? previous.toBinary() : pin.toBinary()))
+    const result = await lookup([current], false, read).findByPresentationKeyHash(presentationHash, options)
+    expect(result?.currentOutpoint).toBe(outpoint(current))
+    expect(read.mock.calls).toEqual([[previous.id('hex')], [pin.id('hex')]])
+    for (const invalid of [undefined, pin.toBinary(), Array(512 * 1024 + 1).fill(0)]) {
+      await expect(
+        lookup([current], false, async () => invalid).findByPresentationKeyHash(presentationHash, options)
+      ).rejects.toMatchObject({ reason: 'lookup-incomplete' })
+    }
+  })
+
+  it('accepts a proven ancestor alongside a pinned revision or its descendant', async () => {
+    const first = await record(1)
+    const older = await record(2, first)
+    const pin = await record(3, older)
+    const updated = await record(4, pin)
+    const options = { pinnedOutpoint: outpoint(pin), requirePinnedLineage: true }
+    await expect(lookup([older, pin]).findByPresentationKeyHash(presentationHash, options)).resolves.toMatchObject({
+      currentOutpoint: outpoint(pin)
+    })
+    for (const copies of [
+      [older, pin, updated],
+      [older, updated]
+    ]) {
+      await expect(lookup(copies).findByPresentationKeyHash(presentationHash, options)).resolves.toMatchObject({
+        currentOutpoint: outpoint(updated)
+      })
+    }
+    await expect(lookup([older]).findByPresentationKeyHash(presentationHash, options)).rejects.toMatchObject({
+      reason: 'lookup-incomplete'
+    })
+  })
+
+  it('does not roll back to a visible pin on incomplete history or pick a fork', async () => {
+    const pin = await record(1)
+    const previous = await record(2, pin)
+    const current = await record(3, previous)
+    const fork = await record(4, pin)
+    current.merklePath = new MerklePath(102, [[{ offset: 0, hash: current.id('hex'), txid: true }]])
+    const options = { pinnedOutpoint: outpoint(pin), requirePinnedLineage: true }
+    await expect(lookup([pin, current]).findByPresentationKeyHash(presentationHash, options)).rejects.toMatchObject({
+      reason: 'lookup-incomplete'
+    })
+    const read = jest.fn(async () => previous.toBinary())
+    await expect(
+      lookup([pin, current], false, read).findByPresentationKeyHash(presentationHash, options)
+    ).resolves.toMatchObject({ currentOutpoint: outpoint(current) })
+    expect(read.mock.calls).toHaveLength(1)
+    await expect(
+      lookup([pin, current, fork], false, read).findByPresentationKeyHash(presentationHash, options)
+    ).rejects.toMatchObject({ reason: 'token-ambiguous' })
+  })
 
   it('keeps a current pin over an unrelated historical continuation', async () => {
     const obsolete = await record(1)

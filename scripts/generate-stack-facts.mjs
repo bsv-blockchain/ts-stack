@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { pendingInitialEntries } from './release-changes.mjs'
+
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,18 +50,23 @@ const [rootManifest, inventory, containerPolicy, policy, meta, parity, baseline]
     readJson('governance/repository-health/baselines.json')
   ])
 
+// Keep this release snapshot stable until Version packages consumes the
+// initial fragment. Repository health separately checks the full inventory.
+const pending = pendingInitialEntries(ROOT)
 const projects = await Promise.all(
-  inventory.projects.map(async project => {
-    const manifest = await readJson(
-      project.path === '.' ? 'package.json' : `${project.path}/package.json`
-    )
-    return {
-      ...project,
-      version: manifest.version,
-      engines: manifest.engines ?? {},
-      scripts: manifest.scripts ?? {}
-    }
-  })
+  inventory.projects
+    .filter(project => !pending.has(project.name))
+    .map(async project => {
+      const manifest = await readJson(
+        project.path === '.' ? 'package.json' : `${project.path}/package.json`
+      )
+      return {
+        ...project,
+        version: manifest.version,
+        engines: manifest.engines ?? {},
+        scripts: manifest.scripts ?? {}
+      }
+    })
 )
 const publicPackages = projects
   .filter(project => project.release === 'npm-oidc')
@@ -90,7 +97,7 @@ const coverageProjects = projects.filter(
   project => typeof project.scripts['test:coverage'] === 'string'
 )
 
-if (publicPackages.length !== baseline.workspace.publicPackages) {
+if (publicPackages.length + pending.size !== baseline.workspace.publicPackages) {
   throw new Error('Public-package inventory and repository-health baseline disagree')
 }
 if (
@@ -205,7 +212,7 @@ ${table(
   ['Metric', 'Count'],
   [
     ['Governed projects', projects.length],
-    ['Package-area projects', baseline.workspace.packageAreaProjects],
+    ['Package-area projects', baseline.workspace.packageAreaProjects - pending.size],
     ['Public npm packages', publicPackages.length],
     ['Private package-area projects', baseline.workspace.privatePackageAreaProjects],
     [

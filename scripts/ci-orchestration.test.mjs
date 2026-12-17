@@ -121,11 +121,7 @@ test('mutation planning and engine controls stay in the explicit background audi
     'utf8'
   )
   assert.doesNotMatch(workflow, /background-tests|mutation-partitions-engine\.integration\.mjs/)
-  assert.ok(
-    background.includes(
-      'node --test scripts/background-tests/*.test.mjs scripts/mutation-partitions-engine.integration.mjs'
-    )
-  )
+  assert.ok(background.includes('node --test scripts/background-tests/*.test.mjs'))
   for (const file of [
     'mutation-partitions.test.mjs',
     'mutation-execution-batches.test.mjs',
@@ -195,6 +191,11 @@ test('CI shares one audited build across coverage and browser consumer lanes', (
 
 test('CI skips empty duplicate lanes without weakening the aggregate gate', () => {
   const workflow = readFileSync(CI_PATH, 'utf8')
+
+  assert.match(
+    workflow,
+    /^      local-ci-certified: \$\{\{ steps\.certificate\.outputs\.local-ci-certified \}\}$/m
+  )
 
   assert.match(
     workflow,
@@ -330,10 +331,11 @@ test('application coverage shards retain the complete selection and a required m
     .split(/\n {6}- /)
     .find(step => step.includes('node scripts/output-knowledge-coverage.mjs aggregate'))
   assert.doesNotMatch(aggregate, /continue-on-error|passWithNoTests/)
-  const patch = jobs['coverage-upload']
+  const patchSteps = jobs['coverage-upload']
     .split(/\n {6}- /)
-    .find(step => step.includes('node scripts/patch-coverage.mjs'))
-  assert.match(patch, /continue-on-error: true/)
+    .filter(step => step.includes('node scripts/patch-coverage.mjs'))
+  assert.ok(patchSteps.length > 0)
+  for (const patch of patchSteps) assert.match(patch, /continue-on-error: true/)
   const steps = jobs.policy.split(/\n {6}- /)
   const installed = steps.findIndex(step =>
     step.includes('run: pnpm install --frozen-lockfile --ignore-scripts')

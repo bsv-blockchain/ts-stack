@@ -350,7 +350,9 @@ in one new change file (`pnpm change`, see [`changes/README.md`](./changes/READM
 Do not edit a public package `version`, `governance/package-release-notes.json`,
 a package `CHANGELOG.md`, the publicPackageVersions in
 `governance/repository-health/baselines.json`, or the generated package ledgers
-in a feature pull request. Many pull requests merge each day; these shared
+in a feature pull request. New packages declare an exact version in the new manifest
+and one `initial` change file. Version packages creates their shared entries.
+Many pull requests merge each day; these shared
 files are written only by the generated `chore: version packages` pull request,
 so feature pull requests never conflict with each other. CI rejects a direct
 public version change.
