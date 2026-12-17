@@ -510,6 +510,19 @@ Timing compares successive candidates, not a controlled comparison against upstr
 `main`. Byte verification was sampled, not database-wide. See
 [test methods and limits](#sync-performance-and-recovery) for details.
 
+### Knex list query performance
+
+Knex storage batches `listActions` page associations and proven transaction reads
+for `listOutputs`, keeping database round trips bounded as pages grow. The
+outpoint index migration adds `outputs (txid, vout, userId)`; a partially
+applied index creation can be retried. SQLite index creation and rollback rebind the snapshot source and journal
+atomically, so live journal captures must be drained before either operation. Existing callers need no API or data migration. On large hosted PostgreSQL databases, schedule the index build
+because writes to `outputs` pause while Knex creates it.
+
+Per-action outputs are returned in output-id order and inputs in output-id
+order. Earlier PostgreSQL results depended on physical row order, which could
+change after an update. Labels and tags keep their existing insertion order.
+
 ### SQLite migration recovery
 
 SQLite migration handling introduced in 2.13.2 runs transactional migration DDL
