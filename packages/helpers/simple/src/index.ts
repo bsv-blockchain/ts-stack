@@ -67,5 +67,10 @@ export {
 } from './core/errors'
 
 export type { DidDocument, DidResolutionResult } from '@bsv/did'
+export type {
+  BsvDidNetwork,
+  BsvDidResolutionOptions,
+  BsvDidResolutionResult
+} from './modules/bsv-did'
 export type { BRC52Envelope, BRC52VerificationResult } from '@bsv/did/brc52'
 export type { IssuedCredential } from './modules/credentials'

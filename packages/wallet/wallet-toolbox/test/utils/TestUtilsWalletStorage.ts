@@ -61,6 +61,7 @@ import { TableSyncState } from '../../src/storage/schema/tables/TableSyncState'
 import { TableMonitorEvent } from '../../src/storage/schema/tables/TableMonitorEvent'
 import { TableCommission } from '../../src/storage/schema/tables/TableCommission'
 import { asArray } from '../../src/utility/utilityHelpers.noBuffer'
+import { remoteStorageUrl } from '../../src/utility/remoteStorageUrl'
 import { ScriptTemplateBRC29 } from '../../src/utility/ScriptTemplateBRC29'
 import type { ActionBatchMode } from '../../src/signer/actionBatch/ActionBatchWorkspace'
 
@@ -427,8 +428,7 @@ export abstract class TestUtilsWalletStorage {
       telemetry: args.telemetry,
       scriptVerifier: args.scriptVerifier
     })
-    args.endpointUrl ||=
-      args.chain === 'main' ? 'https://storage.babbage.systems' : 'https://staging-storage.babbage.systems'
+    args.endpointUrl = remoteStorageUrl(args.chain, 'endpointUrl', args.endpointUrl)
 
     const client = new StorageClient(wo.wallet, args.endpointUrl, { telemetry: args.telemetry })
     await wo.storage.addWalletStorageProvider(client)
@@ -2878,9 +2878,7 @@ function resolveTestWalletConfig(args: Chain | CreateTestWalletArgs): ResolvedTe
 
 function createTestWalletClient(setup: TestWalletNoSetup, config: ResolvedTestWalletConfig): WalletStorageProvider {
   if (!config.useMySQLConnectionForClient) {
-    const endpointUrl =
-      config.chain === 'main' ? 'https://storage.babbage.systems' : 'https://staging-storage.babbage.systems'
-    return new StorageClient(setup.wallet, endpointUrl)
+    return new StorageClient(setup.wallet, remoteStorageUrl(config.chain, 'endpointUrl'))
   }
 
   const env = _tu.getEnv(config.chain)

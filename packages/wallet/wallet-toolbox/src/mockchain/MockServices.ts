@@ -121,19 +121,28 @@ export class MockServices implements WalletServices {
     await this.spendInputs(tx, txid)
   }
 
-  /** Rebuild the recursive source graph carried by BEEF before script verification. */
-  private hydrateInputSourcesFromBeef(tx: BsvTransaction, beef: Beef, visited = new Set<string>()): void {
-    const txid = tx.id('hex')
-    if (visited.has(txid)) return
-    visited.add(txid)
+  /**
+   * Rebuild the recursive source graph carried by BEEF before script verification.
+   * Inputs that spend outputs of the same transaction share one source object,
+   * so each source is hydrated once and every input sees its ancestors.
+   */
+  private hydrateInputSourcesFromBeef(
+    tx: BsvTransaction,
+    beef: Beef,
+    hydrated = new Map<string, BsvTransaction>()
+  ): void {
+    hydrated.set(tx.id('hex'), tx)
     for (const input of tx.inputs) {
       const sourceTxid = inputSourceTxid(input)
       if (sourceTxid == null || input.sourceTransaction != null) continue
-      const sourceRaw = beef.findTxid(sourceTxid)?.rawTx
-      if (sourceRaw == null) continue
-      const source = BsvTransaction.fromBinary(sourceRaw)
+      let source = hydrated.get(sourceTxid)
+      if (source == null) {
+        const sourceRaw = beef.findTxid(sourceTxid)?.rawTx
+        if (sourceRaw == null) continue
+        source = BsvTransaction.fromBinary(sourceRaw)
+        this.hydrateInputSourcesFromBeef(source, beef, hydrated)
+      }
       input.sourceTransaction = source
-      this.hydrateInputSourcesFromBeef(source, beef, visited)
     }
   }
 
@@ -181,11 +190,13 @@ export class MockServices implements WalletServices {
     return BsvTransaction.fromBinary(rawTransactionBytes(sourceTxRow.rawTx))
   }
 
-  private async populateMerklePaths(tx: BsvTransaction): Promise<void> {
+  /** Sources can be shared between inputs (see hydrateInputSourcesFromBeef), so each is visited once. */
+  private async populateMerklePaths(tx: BsvTransaction, visited = new Set<BsvTransaction>()): Promise<void> {
     for (const input of tx.inputs) {
       const sourceTransaction = input.sourceTransaction
-      if (sourceTransaction == null) continue
-      await this.populateMerklePaths(sourceTransaction)
+      if (sourceTransaction == null || visited.has(sourceTransaction)) continue
+      visited.add(sourceTransaction)
+      await this.populateMerklePaths(sourceTransaction, visited)
       if (sourceTransaction.merklePath != null) continue
       const stxid = sourceTransaction.id('hex')
       const stx = await this.storage.getTransaction(stxid)

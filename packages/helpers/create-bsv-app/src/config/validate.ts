@@ -94,7 +94,10 @@ export function requestedCapabilityIds(raw: Record<string, unknown>): string[] {
   const capabilities: string[] = []
   for (const c of capsRaw) {
     if (typeof c !== 'string') throw new ConfigError('capabilities must be strings')
-    if (getCapability(c) === undefined) throw new ConfigError(`unknown capability: ${c}`)
+    if (getCapability(c) === undefined) {
+      const valid = listCapabilities().map(capability => capability.id)
+      throw new ConfigError(`unknown capability: ${c} (valid: ${valid.join(', ')})`)
+    }
     if (!capabilities.includes(c)) capabilities.push(c)
   }
   return capabilities
@@ -159,6 +162,26 @@ export function resolveMode(raw: Record<string, unknown>, overrideMode?: Mode): 
 
 export function resolveDir(raw: Record<string, unknown>): string {
   return typeof raw.dir === 'string' && raw.dir.length > 0 ? raw.dir : '.'
+}
+
+const CONFIG_KEYS = new Set([
+  'mode',
+  'name',
+  'dir',
+  'starter',
+  'stack',
+  'targets',
+  'bsvDir',
+  'capabilities',
+  'glue',
+  'install',
+  'packageManager',
+  'network'
+])
+
+/** Top-level keys of a config object that `resolveConfig` does not read. */
+export function unknownConfigKeys(raw: Record<string, unknown>): string[] {
+  return Object.keys(raw).filter(key => !CONFIG_KEYS.has(key))
 }
 
 export function resolveConfig(input: unknown, opts: { overrideMode?: Mode } = {}): ProjectConfig {

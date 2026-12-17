@@ -38,6 +38,9 @@ const EXCLUDED_SOURCE_PATTERNS = [
   // Benchmark orchestration and type-only declarations have no executable
   // statements for Jest/Istanbul to instrument.
   /packages\/sdk\/scripts\/run-benchmarks\.js$/,
+  // These EPIC scripts launch test consumers. They are exercised by their
+  // hosted test lanes and never enter the package or execute in a deployment.
+  /packages\/application\/epic\/scripts\/test-(?:browser|mobile)\.mjs$/,
   // The LCH vector regenerator is release tooling that executes the compiled
   // package against a separately reviewed BRC fixture. Package coverage is
   // deliberately collected from `src/**/*.ts`; this script is instead

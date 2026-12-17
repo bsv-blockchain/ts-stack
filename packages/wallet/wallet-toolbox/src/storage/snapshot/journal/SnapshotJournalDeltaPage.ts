@@ -85,6 +85,13 @@ export async function snapshotJournalPhysicalMember(
   if (records.length > 1) return invalid()
   const record = records[0]
   if (record === undefined) return false
+  return snapshotJournalPhysicalReference(record, row.present)
+}
+
+export function snapshotJournalPhysicalReference(
+  record: { refs: unknown; present: unknown },
+  present: boolean
+): boolean {
   if (
     typeof record.refs !== 'number' &&
     (typeof record.refs !== 'string' || !/^(?:0|[1-9]\d{0,15})$/.test(record.refs))
@@ -94,7 +101,7 @@ export async function snapshotJournalPhysicalMember(
   if (!Number.isSafeInteger(refs) || refs < 0 || ![0, 1, false, true].includes(record.present as number | boolean))
     return invalid()
   if (refs === 0) return false
-  if ((record.present === 1 || record.present === true) !== row.present) return invalid()
+  if ((record.present === 1 || record.present === true) !== present) return invalid()
   return true
 }
 
@@ -180,7 +187,8 @@ export async function readSnapshotJournalDeltaPage(
   k: Knex,
   input: SnapshotJournalInterval,
   maxBytes = 262144,
-  inputIndexes?: SnapshotJournalSourceIndexes
+  inputIndexes?: SnapshotJournalSourceIndexes,
+  metadataPage = readSnapshotJournalMetadataPage
 ): Promise<SnapshotJournalDeltaPage> {
   const mysql = driver(k)
   const indexes = snapshotJournalSourceIndexes(k, inputIndexes)
@@ -190,7 +198,7 @@ export async function readSnapshotJournalDeltaPage(
   snapshotJournalMetadataQuery(k, interval)
   const source = sources[interval.tableId]
   if (source === undefined) return invalid()
-  const metadata = await readSnapshotJournalMetadataPage(k, interval)
+  const metadata = await metadataPage(k, interval)
   const changes: SnapshotJournalDelta[] = []
   let fields: string[] | undefined,
     mode: Awaited<ReturnType<typeof materialization>> | undefined,
@@ -268,7 +276,8 @@ export async function readSnapshotJournalFieldPage(
   k: Knex,
   input: SnapshotJournalInterval,
   maximumMetadataBytes = 262144,
-  inputIndexes?: SnapshotJournalSourceIndexes
+  inputIndexes?: SnapshotJournalSourceIndexes,
+  metadataPage = readSnapshotJournalMetadataPage
 ): Promise<SnapshotJournalFieldPage> {
   const mysql = driver(k),
     indexes = snapshotJournalSourceIndexes(k, inputIndexes)
@@ -278,7 +287,7 @@ export async function readSnapshotJournalFieldPage(
   snapshotJournalMetadataQuery(k, interval)
   const source = sources[interval.tableId]
   if (source === undefined) invalid()
-  const metadata = await readSnapshotJournalMetadataPage(k, interval),
+  const metadata = await metadataPage(k, interval),
     changes: SnapshotJournalFieldDelta[] = []
   let names: string[] | undefined,
     mode: Awaited<ReturnType<typeof materialization>> | undefined,
