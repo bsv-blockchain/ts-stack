@@ -141,3 +141,64 @@ test('rejects a signed envelope whose uploader field was edited', async () => {
     'signature is invalid'
   )
 })
+
+describe('CHIRP committed-root locations', () => {
+  const root = StorageUtils.getURLForHash(hash)
+  const chirpRoot = {
+    objectIdentifier: root,
+    uploaderIdentityKey,
+    hostedFileLocation: `https://files.example/chirp/v1/${root}/objects/${root}`,
+    hash,
+    expiryTime,
+    fileSize,
+    contentType: 'application/vnd.bsv.chirp-node'
+  }
+
+  test('accepts the committed-object location of a root named by its own hash', async () => {
+    const signed = createAdvertisementMetadata(chirpRoot)
+    expect(signed.metadata.hostedFileLocation).toBe(chirpRoot.hostedFileLocation)
+
+    const identity = await serverWallet.getPublicKey({ identityKey: true })
+    const script = await new PushDrop(serverWallet).lock(
+      [
+        Utils.toArray(identity.publicKey, 'hex'),
+        hash,
+        Utils.toArray(chirpRoot.hostedFileLocation, 'utf8'),
+        new Utils.Writer().writeVarIntNum(expiryTime).toArray(),
+        new Utils.Writer().writeVarIntNum(fileSize).toArray()
+      ],
+      [2, 'uhrp advertisement'],
+      '1',
+      'anyone',
+      true
+    )
+    await expect(verifyAdvertisementMetadata(signed.customInstructions, script)).resolves.toEqual(
+      signed.metadata
+    )
+  })
+
+  test('rejects a CHIRP location for another object, another root or a loose URL', () => {
+    const invalid = 'hosted file location is invalid'
+    // A whole-file object identifier may not claim the CHIRP route.
+    expect(() =>
+      createAdvertisementMetadata({
+        ...chirpRoot,
+        objectIdentifier,
+        hostedFileLocation: `https://files.example/chirp/v1/${objectIdentifier}/objects/${objectIdentifier}`
+      })
+    ).toThrow(invalid)
+    // The object must be the root itself, not another node under it.
+    const other = StorageUtils.getURLForHash(Array.from({ length: 32 }, (_, index) => index))
+    for (const hostedFileLocation of [
+      `https://files.example/chirp/v1/${root}/objects/${other}`,
+      `https://files.example/chirp/v1/${other}/objects/${root}`,
+      `https://files.example/chirp/v1/${root}/objects/${root}/`,
+      `https://files.example/chirp/v1/${root}/objects/${root}?x=1`,
+      `http://files.example/chirp/v1/${root}/objects/${root}`
+    ]) {
+      expect(() => createAdvertisementMetadata({ ...chirpRoot, hostedFileLocation })).toThrow(
+        invalid
+      )
+    }
+  })
+})
