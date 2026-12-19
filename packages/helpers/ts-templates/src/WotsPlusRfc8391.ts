@@ -1,6 +1,6 @@
-import { hash160, hash256, sha256 } from '@bsv/sdk/primitives/Hash'
+import { hash256, sha256 } from '@bsv/sdk/primitives/Hash'
 import type PrivateKey from '@bsv/sdk/primitives/PrivateKey'
-import { fromBase58Check, toBase58Check, toHex } from '@bsv/sdk/primitives/utils'
+import { fromBase58Check, toBase58Check } from '@bsv/sdk/primitives/utils'
 import { UnlockingScript } from '@bsv/sdk/script'
 import type { LockingScript } from '@bsv/sdk/script'
 import type Script from '@bsv/sdk/script/Script'
@@ -31,6 +31,8 @@ import {
 } from './hybrid-ecdsa-lock.js'
 import type { PrecompiledTwoSlotLock } from './hybrid-ecdsa-lock.js'
 import { boundPreimage, resolveBoundSource } from './signing-context.js'
+import { hybridWotsUnlocker } from './one-time-unlocker.js'
+import type { OneTimeUnlocker } from './one-time-unlocker.js'
 import {
   WOTS_PLUS_HASH_LENGTH,
   WOTS_PLUS_PUBLIC_KEY_LENGTH,
@@ -324,107 +326,15 @@ export class WotsPlusRfc8391 implements ScriptTemplate {
    * Persist the WOTS+ message before you broadcast; this guard lasts only for
    * the life of the unlocker.
    */
-  unlock(params: WotsPlusRfc8391UnlockParams): {
-    sign: (tx: Transaction, inputIndex: number) => Promise<UnlockingScript>
-    estimateLength: () => Promise<number>
-  } {
-    const wotsPublicKey = toBytes(
-      params.wotsPublicKey,
-      'WOTS+ public key',
-      WOTS_PLUS_PUBLIC_KEY_LENGTH
-    )
-    if ('ecdsaPrivateKey' in params) {
-      const privateKey = params.ecdsaPrivateKey
-      const ecdsaPublicKey = privateKey.toPublicKey().encode(true) as number[]
-      // PrivateKey.sign applies SHA-256 once more, so SHA-256(preimage) in
-      // gives the HASH256(preimage) digest that OP_CHECKSIG uses.
-      return this.unlockWith(
-        params,
-        wotsPublicKey,
-        ecdsaPublicKey,
-        async preimage => privateKey.sign(sha256(preimage)).toDER() as number[]
-      )
-    }
-    const signDigest = params.signEcdsaDigest
-    return this.unlockWith(
-      params,
-      wotsPublicKey,
-      compressedPublicKey(params.ecdsaPublicKey),
-      async preimage => await signDigest(Uint8Array.from(hash256(preimage)))
-    )
-  }
-
-  private unlockWith(
-    params: WotsPlusRfc8391UnlockBase,
-    wotsPublicKey: number[],
-    ecdsaPublicKey: number[],
-    signPreimage: (preimage: number[]) => Promise<WotsPlusRfc8391Bytes>
-  ): {
-    sign: (tx: Transaction, inputIndex: number) => Promise<UnlockingScript>
-    estimateLength: () => Promise<number>
-  } {
-    let boundDigest: string | undefined
-    let result: Promise<UnlockingScript> | undefined
-    let wotsInvoked = false
-
-    const build = async (digest: number[], preimage: number[]): Promise<UnlockingScript> => {
-      const der = toBytes(await signPreimage(preimage), 'ECDSA signature')
-      const ecdsaSignature = canonicalChecksigSignature(der, digest, ecdsaPublicKey)
-      // From here on the one-time key is possibly used, so the binding stays.
-      wotsInvoked = true
-      const wotsSignature = await params.signWots(
-        Uint8Array.from(WotsPlusRfc8391.wotsMessage(ecdsaSignature))
-      )
-      return WotsPlusRfc8391.unlockingScript({
-        ecdsaSignature,
-        ecdsaPublicKey,
-        wotsSignature,
-        wotsPublicKey
-      })
-    }
-
-    return {
-      sign: async (tx: Transaction, inputIndex: number) => {
-        const source = resolveBoundSource(
-          tx,
-          inputIndex,
-          params.sourceSatoshis,
-          params.lockingScript
-        )
-        const { ecdsaPublicKeyHash, wotsPublicKeyHash } = WotsPlusRfc8391.decode(
-          source.lockingScript
-        )
-        if (!equalBytes(hash160(ecdsaPublicKey), ecdsaPublicKeyHash)) {
-          throw new Error('ECDSA public key does not match the locking script commitment')
-        }
-        if (!equalBytes(sha256(wotsPublicKey), wotsPublicKeyHash)) {
-          throw new Error('WOTS+ public key does not match the locking script commitment')
-        }
-        const preimage = boundPreimage(tx, inputIndex, source, SIGHASH_ALL_FORKID)
-        const digest = hash256(preimage)
-        const digestHex = toHex(digest)
-        if (boundDigest !== undefined && boundDigest !== digestHex) {
-          throw new Error(
-            'This WOTS+ key is already bound to a different transaction; a second signature would break one-time security'
-          )
-        }
-        if (result === undefined) {
-          boundDigest = digestHex
-          const attempt = build(digest, preimage)
-          result = attempt
-          // A failure before the WOTS+ signer ran leaves the key unused, so
-          // the unlocker may try again, also for a different transaction.
-          attempt.catch(() => {
-            if (!wotsInvoked && result === attempt) {
-              boundDigest = undefined
-              result = undefined
-            }
-          })
-        }
-        return await result
-      },
-      estimateLength: async () => MAX_UNLOCKING_SCRIPT_LENGTH
-    }
+  unlock(params: WotsPlusRfc8391UnlockParams): OneTimeUnlocker {
+    return hybridWotsUnlocker(params, {
+      wotsPublicKeyLength: WOTS_PLUS_PUBLIC_KEY_LENGTH,
+      maxUnlockingScriptLength: MAX_UNLOCKING_SCRIPT_LENGTH,
+      decode: lockingScript => WotsPlusRfc8391.decode(lockingScript),
+      wotsPublicKeyHash: key => WotsPlusRfc8391.wotsPublicKeyHash(key),
+      wotsMessage: message => WotsPlusRfc8391.wotsMessage(message),
+      unlockingScript: parts => WotsPlusRfc8391.unlockingScript(parts)
+    })
   }
 }
 
