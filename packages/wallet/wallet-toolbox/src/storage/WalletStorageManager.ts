@@ -109,6 +109,7 @@ import {
   WERR_INTERNAL,
   WERR_INVALID_OPERATION,
   WERR_INVALID_PARAMETER,
+  WERR_NETWORK_CHAIN,
   WERR_NOT_ACTIVE,
   WERR_NOT_IMPLEMENTED,
   WERR_UNAUTHORIZED
@@ -262,6 +263,10 @@ export class WalletStorageManager implements sdk.WalletStorage {
    * Configured services if any. If valid, shared with stores (which may ignore it).
    */
   _services?: sdk.WalletServices
+  /**
+   * Chain of the wallet using this manager, set by the `Wallet` constructor. Every managed store must report it.
+   */
+  _walletChain?: sdk.Chain
   private availability?: Promise<TableSettings>
   private generation = 0
   private readonly accessQueue = new StorageAccessQueue()
@@ -343,11 +348,33 @@ export class WalletStorageManager implements sdk.WalletStorage {
     store.isAvailable = true
   }
 
+  /**
+   * Binds this manager to the chain of the wallet using it. Stores already read are checked now,
+   * later stores when their settings are read.
+   *
+   * @throws {WERR_NETWORK_CHAIN} When a managed store reports another chain.
+   */
+  setWalletChain(chain: sdk.Chain): void {
+    this._walletChain = chain
+    for (const store of this._stores) if (store.settings != null) this.assertWalletChain(store.settings)
+  }
+
+  private assertWalletChain(settings: TableSettings): void {
+    const chain = this._walletChain
+    if (chain === undefined || settings.chain === chain) return
+    throw new WERR_NETWORK_CHAIN(
+      `Storage '${settings.storageName}' is on chain '${settings.chain}' but this wallet is on chain '${chain}'. ` +
+        `Use storage on chain '${chain}'.`
+    )
+  }
+
   private async preflightManagedNetworks(peer?: TableSettings): Promise<void> {
+    if (peer != null) this.assertWalletChain(peer)
     let reference = peer
     // The first available store establishes the network for each later store.
     await runInSeries(this._stores, async store => {
       store.settings ??= await store.storage.makeAvailable()
+      this.assertWalletChain(store.settings)
       if (reference != null) assertSyncNetwork(reference, store.settings)
       reference ??= store.settings
     })

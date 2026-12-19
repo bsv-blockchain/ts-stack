@@ -1,3 +1,4 @@
+import { terminalNoteWhen } from '../../../utility/terminalReqNotes'
 import { awaitVoidFromSync } from '../../../utility/promiseFromSync'
 import { ProvenTxReqStatus, ProvenTxReqTerminalStatus, ReqHistoryNote } from '../../../sdk/types'
 import { TrxToken } from '../../../sdk/WalletStorage.interfaces'
@@ -384,7 +385,15 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
 
   set status(v: ProvenTxReqStatus) {
     if (v !== this.api.status) {
-      this.addHistoryNote({ what: 'status', status_was: this.api.status, status_now: v })
+      // Date the note strictly later than every note the request already has.
+      // The dispute reader orders a recovery against earlier rejection notes
+      // by time, and the notes of one request can come from different clocks.
+      this.addHistoryNote({
+        when: terminalNoteWhen(this.history.notes),
+        what: 'status',
+        status_was: this.api.status,
+        status_now: v
+      })
       this.api.status = v
     }
     if (EntityProvenTxReq.wasBroadcastStatuses.includes(v)) this.wasBroadcast = true

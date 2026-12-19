@@ -1,6 +1,7 @@
 import { MerklePath, Script, Transaction } from '@bsv/sdk'
 import { _tu } from '../../../../test/utils/TestUtilsWalletStorage'
 import { TaskUnFail } from '../TaskUnFail'
+import { transactionDisputeFromReq } from '../../transactionDispute'
 import { blockHash } from '../../../services/chaintracker/chaintracks/util/blockHeaderUtilities'
 
 function proofHeader(merkleRoot: string, height = 1) {
@@ -52,18 +53,22 @@ describe('TaskUnFail', () => {
       await task.runTask()
       await task.runTask()
 
-      const savedReq = (await ctx.activeStorage.findProvenTxReqs({
-        partial: { provenTxReqId: req.provenTxReqId }
-      }))[0]
+      const savedReq = (
+        await ctx.activeStorage.findProvenTxReqs({
+          partial: { provenTxReqId: req.provenTxReqId }
+        })
+      )[0]
       expect(savedReq.status).toBe('unmined')
       expect(savedReq.attempts).toBe(0)
       expect(savedReq.history).toContain('"status_was":"unfail","status_now":"unmined"')
       expect(getMerklePath).toHaveBeenCalledTimes(1)
       expect(validateRoot).toHaveBeenCalledWith(txid, 1)
 
-      const savedTx = (await ctx.activeStorage.findTransactions({
-        partial: { transactionId: tx.transactionId }
-      }))[0]
+      const savedTx = (
+        await ctx.activeStorage.findTransactions({
+          partial: { transactionId: tx.transactionId }
+        })
+      )[0]
       expect(savedTx.status).toBe('unproven')
     } finally {
       await ctx.storage.destroy()
@@ -103,17 +108,89 @@ describe('TaskUnFail', () => {
 
       await new TaskUnFail(ctx.monitor).runTask()
 
-      const savedReq = (await ctx.activeStorage.findProvenTxReqs({
-        partial: { provenTxReqId: req.provenTxReqId }
-      }))[0]
+      const savedReq = (
+        await ctx.activeStorage.findProvenTxReqs({
+          partial: { provenTxReqId: req.provenTxReqId }
+        })
+      )[0]
       expect(savedReq.status).toBe('invalid')
       expect(savedReq.history).toContain('unfailProofRejected')
-      const savedTx = (await ctx.activeStorage.findTransactions({
-        partial: { transactionId: tx.transactionId }
-      }))[0]
+      const savedTx = (
+        await ctx.activeStorage.findTransactions({
+          partial: { transactionId: tx.transactionId }
+        })
+      )[0]
       expect(savedTx.status).toBe('failed')
       expect(validateRoot).toHaveBeenCalledWith(txid, 1)
     } finally {
+      await ctx.storage.destroy()
+    }
+  })
+
+  test.each([
+    ['fenced writes', true],
+    ['one storage transaction', false]
+  ])('reports the rejection again when the review does not disprove it (%s)', async (name, fenced) => {
+    const ctx = await _tu.createSQLiteTestSetup1Wallet({ databaseName: `taskUnFailReport${fenced ? 'F' : 'T'}` })
+    try {
+      if (!fenced) jest.spyOn(ctx.activeStorage, 'supportsPrimaryWriteFences').mockResolvedValue(false)
+      const user = await _tu.insertTestUser(ctx.activeStorage)
+      const rejectedTx = new Transaction()
+      rejectedTx.addInput({
+        sourceTXID: 'ef'.repeat(32),
+        sourceOutputIndex: 0,
+        sequence: 0xffffffff,
+        unlockingScript: Script.fromASM('OP_1')
+      })
+      rejectedTx.addOutput({ lockingScript: Script.fromASM('OP_1'), satoshis: 1 })
+      const txid = rejectedTx.id('hex')
+      const winner = '99'.repeat(32)
+      const { tx } = await _tu.insertTestTransaction(ctx.activeStorage, user, false, {
+        txid,
+        status: 'failed',
+        rawTx: rejectedTx.toBinary()
+      })
+      const req = await _tu.insertTestProvenTxReq(ctx.activeStorage, txid)
+      // The monitor recorded a double spend, then moved the request to review.
+      const history = {
+        notes: [
+          { when: '2026-12-01T10:00:00.000Z', what: 'status', status_was: 'unmined', status_now: 'doubleSpend' },
+          {
+            when: '2026-12-01T10:00:00.001Z',
+            what: 'arcSSETerminalRejection',
+            statusCode: 466,
+            inputConflict: true,
+            competingTxs: winner
+          },
+          { when: '2026-12-02T10:00:00.000Z', what: 'status', status_was: 'doubleSpend', status_now: 'unfail' }
+        ]
+      }
+      await ctx.activeStorage.updateProvenTxReq(req.provenTxReqId, {
+        status: 'unfail',
+        rawTx: rejectedTx.toBinary(),
+        history: JSON.stringify(history),
+        notify: JSON.stringify({ transactionIds: [tx.transactionId] })
+      })
+      jest.spyOn(ctx.monitor.services, 'getMerklePath').mockResolvedValue({ name: 'none' })
+      const told = jest.spyOn(ctx.monitor, 'callOnTransactionDisputed').mockImplementation(() => {})
+
+      await new TaskUnFail(ctx.monitor).runTask()
+
+      const savedReq = (await ctx.activeStorage.findProvenTxReqs({ partial: { provenTxReqId: req.provenTxReqId } }))[0]
+      expect(savedReq.status).toBe('invalid')
+      expect(told).toHaveBeenCalledTimes(1)
+      expect(told).toHaveBeenCalledWith({
+        txid,
+        reason: 'doubleSpend',
+        source: 'arcSSE',
+        statusCode: 466,
+        competingTxs: [winner],
+        when: '2026-12-01T10:00:00.001Z'
+      })
+      expect(transactionDisputeFromReq(savedReq)).toEqual(told.mock.calls[0][0])
+      expect(name).toBeTruthy()
+    } finally {
+      jest.restoreAllMocks()
       await ctx.storage.destroy()
     }
   })
@@ -131,7 +208,9 @@ describe('TaskUnFail', () => {
       attempts: 0,
       notified: false
     }))
-    const findProvenTxReqs = jest.fn(async ({ paged }: any) => remaining.slice(paged.offset, paged.offset + paged.limit))
+    const findProvenTxReqs = jest.fn(async ({ paged }: any) =>
+      remaining.slice(paged.offset, paged.offset + paged.limit)
+    )
     const storage = {
       isStorageProvider: () => true,
       findProvenTxReqs,
@@ -143,6 +222,7 @@ describe('TaskUnFail', () => {
     const task = new TaskUnFail({
       storage,
       services: { getMerklePath },
+      reportDisputedReq: jest.fn(),
       chaintracks: { isValidRootForHeight: async () => false }
     } as any)
 

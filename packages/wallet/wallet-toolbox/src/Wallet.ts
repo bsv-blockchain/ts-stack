@@ -1,4 +1,6 @@
 import { registerUMPActionReceiptReader, umpUpdateActionLabel } from './utility/umpActionReceipt'
+import { transactionDisputeFromReq } from './monitor/transactionDispute'
+import type { TransactionDispute } from './sdk/types'
 import { verifyUnlockScripts } from './signer/methods/verifyUnlockScripts'
 import { validateInternalizeActionArgs } from './utility/validateInternalizeActionArgs'
 import { promiseFromSync } from './utility/promiseFromSync'
@@ -153,6 +155,7 @@ import {
   WERR_REVIEW_ACTIONS
 } from './sdk/WERR_errors'
 import type { AdminValidCreateActionArgs } from './utility/adminOriginator'
+import { canonicalOriginator } from './utility/normalizeOriginator'
 import { numericTotalOutputs } from './utility/numericTotalOutputs'
 import { AuthId, StorageCreateActionResult, StorageInternalizeActionResult } from './sdk/WalletStorage.interfaces'
 import { WalletError } from './sdk/WalletError'
@@ -418,6 +421,8 @@ export class Wallet implements WalletInterface, ProtoWallet {
         `authenticated as the same identityKey (${args.storage._authId.identityKey}) as the keyDeriver (${args.keyDeriver.identityKey}).`
       )
     }
+
+    args.storage.setWalletChain(args.chain)
 
     this.telemetry = new Telemetry(args.telemetry)
     this.settingsManager = args.settingsManager || new WalletSettingsManager(this)
@@ -691,6 +696,9 @@ export class Wallet implements WalletInterface, ProtoWallet {
     args: ListActionsArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<ListActionsResult> {
+    // Same raw-originator check as signAction and abortAction. A URL with a
+    // scheme, path, or query is rejected here; hostname comparison is only
+    // for the admin flag below.
     validateOriginator(originator)
     const { vargs } = this.validateAuthAndArgs(args, validateListActionsArgs)
     const storageArgs = this.actionBatch.hasWorkspace ? { ...vargs, limit: 10000, offset: 0 } : vargs
@@ -711,8 +719,8 @@ export class Wallet implements WalletInterface, ProtoWallet {
   }
 
   /**
-   * The host's own originator (the domain its WalletPermissionsManager uses as
-   * adminOriginator), if the host set one. Undefined by default.
+   * The host's own originator, normalized to the same lowercase hostname
+   * WalletPermissionsManager uses. Undefined until the host sets one.
    */
   get adminOriginator(): string | undefined {
     return this.adminOriginatorValue
@@ -720,8 +728,26 @@ export class Wallet implements WalletInterface, ProtoWallet {
 
   /**
    * Names the host's own originator. Trusted host code calls this once, where
-   * it builds the wallet; it cannot be changed afterwards. For calls from this
-   * originator only:
+   * it builds the wallet; it cannot be changed afterwards. Scheme, port and
+   * letter case are ignored: the stored value is the lowercase hostname, the
+   * same normalization WalletPermissionsManager uses. A value that does not
+   * normalize to a canonical hostname is rejected.
+   *
+   * This setter is the only Wallet method that accepts a URL. Every other
+   * method validates the raw originator as a BRC-100 hostname with an optional
+   * port, then uses that hostname for the admin comparison. A scheme, path,
+   * or query is rejected by createAction, listActions, signAction, and
+   * abortAction alike.
+   *
+   * Admin privilege is only as trustworthy as the originator argument later
+   * passed into Wallet. Wallet does not authenticate that string. A host that
+   * exposes Wallet directly, without WalletPermissionsManager, must choose the
+   * originator itself and must not forward an application-controlled value.
+   * WalletPermissionsManager normalizes the caller and passes only its own
+   * result; skipping that manager leaves both the value and its trustworthiness
+   * entirely to the host.
+   *
+   * For calls from this originator only:
    * - listActions returns output customInstructions (redacted for every other
    *   originator, as before);
    * - createAction tells storage the action is the admin's
@@ -729,20 +755,25 @@ export class Wallet implements WalletInterface, ProtoWallet {
    *   plan minimal and lets a storage validateResolvedActionInput hook allow
    *   inputs that other originators may not spend.
    * The flag is derived from the originator argument, never from action fields.
+   * Comparison fails closed: a missing, empty, or different hostname is not admin.
    */
   setAdminOriginator(originator: OriginatorDomainNameStringUnder250Bytes): void {
-    validateOriginator(originator)
-    if (typeof originator !== 'string' || originator === '') {
+    const normalized = canonicalOriginator(originator)
+    validateOriginator(normalized)
+    if (normalized == null) {
       throw new WERR_INVALID_PARAMETER('originator', 'a non-empty originator domain')
     }
     if (this.adminOriginatorValue !== undefined) {
       throw new WERR_INVALID_OPERATION('The admin originator is already set')
     }
-    this.adminOriginatorValue = originator
+    this.adminOriginatorValue = normalized
   }
 
   private isAdminOriginator(originator?: OriginatorDomainNameStringUnder250Bytes): boolean {
-    return this.adminOriginatorValue !== undefined && originator === this.adminOriginatorValue
+    const admin = this.adminOriginatorValue
+    if (admin == null || admin === '') return false
+    const normalized = canonicalOriginator(originator)
+    return normalized != null && normalized === admin
   }
 
   get storageParty(): string {
@@ -1236,6 +1267,8 @@ export class Wallet implements WalletInterface, ProtoWallet {
   ): Promise<CreateActionResult> {
     const logger = this.logMakeLogger('createAction', args)
     try {
+      // Same raw-originator check as signAction and abortAction. Scheme, path,
+      // and query are rejected. Admin comparison below still uses the hostname.
       validateOriginator(originator)
 
       args.options ??= {}
@@ -1246,6 +1279,10 @@ export class Wallet implements WalletInterface, ProtoWallet {
       logger?.log('validated args')
 
       // Decided from the originator argument only, never from action fields.
+      // Wallet does not authenticate that argument. A host that exposes Wallet
+      // without WalletPermissionsManager must pass a trustworthy originator;
+      // an application-supplied string is not authority. Scheme, port and case
+      // variants of the configured hostname match. Anything else fails closed.
       ;(vargs as AdminValidCreateActionArgs).isAdminOriginator = this.isAdminOriginator(originator)
       vargs.includeAllSourceTransactions = this.includeAllSourceTransactions
       if (this.randomVals != null && this.randomVals.length > 1) {
@@ -1644,6 +1681,127 @@ export class Wallet implements WalletInterface, ProtoWallet {
     const r = await this.storage.listActions(vargs)
     return r
   }
+
+  /**
+   * The transactions of this wallet that the network terminally rejected, with
+   * the reason for each rejection.
+   *
+   * Use it at startup to warn the user of a double spend that the monitor
+   * recorded while the application was not open. The `onTransactionDisputed`
+   * monitor callback delivers the same data when the verdict arrives.
+   *
+   * The method pages over the failed actions of the wallet, from the action
+   * created last to the action created first. The order is the order of
+   * creation, not of rejection: an old action that the network rejected today
+   * is not on the first page. To find every dispute at startup, read each page:
+   * add `limit` to `offset` until `offset` reaches `totalFailedActions`.
+   *
+   * A failed action that the network did not reject gives no dispute, so a
+   * page can hold fewer disputes than `limit`. Examples are an action that the
+   * user aborted and one whose proof never arrived.
+   *
+   * The reason and the competing transaction ids are complete for verdicts that
+   * the monitor recorded from an Arcade status event or from its status poll.
+   * A rejection by the broadcast call gives what the broadcast service
+   * returned at that time.
+   *
+   * The pages are offsets into a list that can change between two calls. If an
+   * action fails in that time, the next page repeats one action. If a failed
+   * action leaves the list, for example because the monitor restores it, the
+   * next page skips one. A dispute is absent while the monitor reviews its
+   * rejection. Read the pages again if `totalFailedActions` changes.
+   *
+   * @param args.limit Number of failed actions to examine: a whole number from 1 to 100. Defaults to 100.
+   *   A value out of that range is an error, so that a caller cannot page with a limit the method did not use.
+   * @param args.offset Number of the most recently created failed actions to skip: a whole number, 0 or more. Defaults to 0.
+   * @throws WERR_INVALID_PARAMETER if `limit` or `offset` is out of range.
+   * @returns the disputes of the examined page, most recently created first, and the total number of failed actions.
+   */
+  async listTransactionDisputes(
+    args: { limit?: number; offset?: number } = {}
+  ): Promise<{ disputes: TransactionDispute[]; totalFailedActions: number }> {
+    const limit = disputePageArg('limit', args.limit, MAX_DISPUTE_PAGE, 1, MAX_DISPUTE_PAGE)
+    const offset = disputePageArg('offset', args.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+    const readFailed = async (page: { limit: number; offset: number }): Promise<ListActionsResult> =>
+      await this.listFailedActions({ labels: [], ...page })
+    // listFailedActions returns the action created first at the start. Count
+    // the actions, then read the page that ends `offset` actions before the end.
+    const counted = (await readFailed({ limit: 1, offset: 0 })).totalActions
+    let page = await newestFailedPage(readFailed, counted, limit, offset)
+    // An action that failed between the two reads moved the page. Read it again once.
+    if (page.total !== counted) page = await newestFailedPage(readFailed, page.total, limit, offset)
+    const totalFailedActions = page.total
+    if (page.txids.length === 0) return { disputes: [], totalFailedActions }
+
+    // A storage answer holds whole request rows, with the raw transaction and
+    // its input proofs, and a remote storage limits the size of one answer.
+    // Read a few requests at a time, one call after the other.
+    const reqs = await readInSeries(
+      chunks(page.txids, DISPUTE_REQ_PAGE),
+      async txids =>
+        await this.storage.findProvenTxReqs({ partial: {}, txids, paged: { limit: txids.length, offset: 0 } })
+    )
+    const byTxid = new Map(reqs.map(req => [req.txid, req]))
+    const disputes: TransactionDispute[] = []
+    for (const txid of page.txids) {
+      const req = byTxid.get(txid)
+      const dispute = req == null ? undefined : transactionDisputeFromReq(req)
+      if (dispute != null) disputes.push(dispute)
+    }
+    return { disputes, totalFailedActions }
+  }
+}
+
+/** The largest page of `listTransactionDisputes`. Below the list limit of every storage profile. */
+const MAX_DISPUTE_PAGE = 100
+/** Requests read in one storage call by `listTransactionDisputes`. */
+const DISPUTE_REQ_PAGE = 10
+
+/** A page argument of `listTransactionDisputes`: a whole number in its range, or an error. */
+function disputePageArg(name: string, value: number | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined) return fallback
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new WERR_INVALID_PARAMETER(name, `a whole number from ${min} to ${max}`)
+  }
+  return value
+}
+
+/**
+ * Read the page of failed actions that ends `offset` actions before the last
+ * of `total`, and return its txids from the action created last to first.
+ */
+async function newestFailedPage(
+  readFailed: (page: { limit: number; offset: number }) => Promise<ListActionsResult>,
+  total: number,
+  limit: number,
+  offset: number
+): Promise<{ total: number; txids: string[] }> {
+  const end = total - offset
+  if (end <= 0) return { total, txids: [] }
+  const start = Math.max(0, end - limit)
+  const failed = await readFailed({ limit: end - start, offset: start })
+  const txids = failed.actions
+    .map(action => action.txid)
+    .filter(txid => typeof txid === 'string' && txid !== '')
+    .reverse()
+  return { total: failed.totalActions, txids }
+}
+
+function chunks<T>(items: T[], size: number): T[][] {
+  const result: T[][] = []
+  for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size))
+  return result
+}
+
+/** Run `read` for each input, one call after the other, and join the results. */
+async function readInSeries<I, O>(inputs: I[], read: (input: I) => Promise<O[]>): Promise<O[]> {
+  const results: O[] = []
+  // A promise chain keeps the calls in series without an `await` in a loop.
+  await inputs.reduce<Promise<void>>(async (previous, input) => {
+    await previous
+    results.push(...(await read(input)))
+  }, Promise.resolve())
+  return results
 }
 
 export interface PendingStorageInput {
