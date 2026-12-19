@@ -48,6 +48,20 @@ blocked while any item marked `required` remains unresolved.
 
 Copyright (c) 2023 BSV Blockchain Association (Bitcoin Association)
 
+## Runar PostQuantumWOTSPlusWallet contract artifact and RFC 8391 WOTS+ reference (dc5ffa383fc0cb20ecdeae6737b887dc5761ad8b)
+
+- License: `MIT`
+- Use in this stack: compiled locking script artifact (base64-encoded), the RFC 8391 WOTS+ code ported to `@bsv/sdk` hashes, and test vectors
+- Upstream: https://github.com/icellan/runar/blob/dc5ffa383fc0cb20ecdeae6737b887dc5761ad8b/examples/ts/post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.ts
+- Received through: https://github.com/bsv-blockchain/script-templates (Apache-2.0) at commit 078a73049402ed43b47c8246adfd7daea5ac9a3d, `templates/wots-plus-rfc8391/`
+- License text: [runar-MIT.txt](./LICENSES/runar-MIT.txt)
+- Incorporated paths:
+  - `packages/helpers/ts-templates/src/WotsPlusRfc8391.artifact.ts`
+  - `packages/helpers/ts-templates/src/Rfc8391WotsPlus.ts`
+  - `packages/helpers/ts-templates/test/vectors/wots-plus-rfc8391/rfc8391/`
+
+Copyright (c) 2025 Rúnar Contributors
+
 ## Runar PostQuantumWallet contract artifact (dbcc4269f8e0895c4738cf86948b05b7d62a2010)
 
 - License: `MIT`

@@ -1,0 +1,64 @@
+{
+  "description": "Locking script = template[0..2) || 0x14 || ecdsaHash || template[3..9) || 0x20 || wotsHash || template[10..). lockingScriptHead is bytes 0..61; bytes 62.. equal template bytes 10..39566.",
+  "cases": [
+    {
+      "name": "all-zero",
+      "ecdsaHash": "0000000000000000000000000000000000000000",
+      "wotsHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "lockingScriptLength": 39619,
+      "lockingScriptHead": "76a914000000000000000000000000000000000000000088787cad78a8200000000000000000000000000000000000000000000000000000000000000000",
+      "lockingScriptSha256": "0ccc59a1de35e08774d95a4d111d41a6b1f9a121f8f4c366f550f9a33d55999f"
+    },
+    {
+      "name": "all-ff",
+      "ecdsaHash": "ffffffffffffffffffffffffffffffffffffffff",
+      "wotsHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "lockingScriptLength": 39619,
+      "lockingScriptHead": "76a914ffffffffffffffffffffffffffffffffffffffff88787cad78a820ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "lockingScriptSha256": "38cfd18a2a6ab6ef0cfce7518821042bd46b213c9fa076b10a5e7a795179b916"
+    },
+    {
+      "name": "counting",
+      "ecdsaHash": "0102030405060708090a0b0c0d0e0f1011121314",
+      "wotsHash": "e0dfdedddcdbdad9d8d7d6d5d4d3d2d1d0cfcecdcccbcac9c8c7c6c5c4c3c2c1",
+      "lockingScriptLength": 39619,
+      "lockingScriptHead": "76a9140102030405060708090a0b0c0d0e0f101112131488787cad78a820e0dfdedddcdbdad9d8d7d6d5d4d3d2d1d0cfcecdcccbcac9c8c7c6c5c4c3c2c1",
+      "lockingScriptSha256": "f0ec21b9ebff34bec77d55534661a54f0f2bcdfb16c710d3311653f6fd4e392a"
+    },
+    {
+      "name": "brc269-example",
+      "ecdsaHash": "c9c1c35bfcc335fba396fddd419ba330035c7584",
+      "wotsHash": "a6e25994ad3f4cf6f4f9ac3dbc2d757f8f7174ab5a8db99d319bfafde9418efd",
+      "lockingScriptLength": 39619,
+      "lockingScriptHead": "76a914c9c1c35bfcc335fba396fddd419ba330035c758488787cad78a820a6e25994ad3f4cf6f4f9ac3dbc2d757f8f7174ab5a8db99d319bfafde9418efd",
+      "lockingScriptSha256": "33e1ffa805d500cd7df84f6f0ef84edc7c846d97aa6d6c6a91407a6ca44e113d"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "ecdsaHash 19 bytes",
+      "ecdsaHash": "00000000000000000000000000000000000000",
+      "wotsHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "ecdsaHash 21 bytes",
+      "ecdsaHash": "000000000000000000000000000000000000000000",
+      "wotsHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "wotsHash 20 bytes (HASH160 width)",
+      "ecdsaHash": "0000000000000000000000000000000000000000",
+      "wotsHash": "0000000000000000000000000000000000000000"
+    },
+    {
+      "name": "wotsHash 31 bytes",
+      "ecdsaHash": "0000000000000000000000000000000000000000",
+      "wotsHash": "00000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "wotsHash 33 bytes",
+      "ecdsaHash": "0000000000000000000000000000000000000000",
+      "wotsHash": "000000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

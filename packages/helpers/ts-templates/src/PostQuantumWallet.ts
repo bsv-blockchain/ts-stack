@@ -133,6 +133,11 @@ const loadTemplateBytes = templateLoader(LOCK)
  * Each output must use its own WOTS+ key, and each key must sign once.
  * `pubSeed` does not separate WOTS+ keys: another public seed with the same
  * secret seed is still that key.
+ *
+ * @deprecated For new outputs use `WotsPlusRfc8391` (subpath
+ * `@bsv/templates/WotsPlusRfc8391.ts`), the canonical `wots-plus-rfc8391`
+ * script template of https://github.com/bsv-blockchain/script-templates. This
+ * class stays for outputs that already use its script.
  */
 export class PostQuantumWallet implements ScriptTemplate {
   static readonly compiledTemplateByteLength = PQ_WALLET_TEMPLATE_BYTE_LENGTH
