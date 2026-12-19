@@ -63,7 +63,7 @@ export interface KeyDeriverApi {
   /**
    * Derives several private keys while sharing each counterparty ECDH result.
    * Implementations that do not provide this additive lane retain the
-   * per-key `derivePrivateKey` contract.
+   * per-key `derivePrivateKey` contract. The result is always `PrivateKey[]`.
    */
   derivePrivateKeys?: (derivations: readonly PrivateKeyDerivation[]) => PrivateKey[]
 
@@ -95,6 +95,13 @@ export interface KeyDeriverApi {
     keyID: string,
     counterparty: Counterparty
   ) => Promise<SymmetricKey>
+
+  /**
+   * Asynchronous batch lane. Synchronous implementations omit it and keep
+   * `derivePrivateKeys` returning `PrivateKey[]`. A native or off-thread
+   * deriver implements this method instead of widening that return type.
+   */
+  derivePrivateKeysAsync?: (derivations: readonly PrivateKeyDerivation[]) => Promise<PrivateKey[]>
 
   /**
    * Reveals the shared secret between the root key and the counterparty.
