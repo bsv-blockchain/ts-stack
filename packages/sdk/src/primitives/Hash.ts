@@ -57,6 +57,8 @@ abstract class BaseHash {
   _delta32: number
   padLength: number
   hmacStrength: number
+  /** An incremental object from a registered backend. It replaces the JavaScript rounds. */
+  protected nativeHash?: any
 
   constructor(blockSize: number, outSize: number, hmacStrength: number, padLength: number) {
     this.blockSize = blockSize
@@ -95,6 +97,10 @@ abstract class BaseHash {
    * sha256.update('Hello World', 'utf8');
    */
   update(msg: number[] | string, enc?: 'hex' | 'utf8'): this {
+    if (this.nativeHash != null) {
+      this.nativeHash.update(toHashBytes(msg, enc))
+      return this
+    }
     // Convert message to array, pad it, and join into 32bit blocks
     msg = toArray(msg, enc)
     if (this.pending == null) {
@@ -135,6 +141,7 @@ abstract class BaseHash {
    * const hash = sha256.digest();
    */
   digest(): number[] {
+    if (this.nativeHash != null) return Array.from(this.nativeHash.digest())
     this.update(this._pad())
     assert(this.pending === null)
 
@@ -152,6 +159,7 @@ abstract class BaseHash {
    * const hash = sha256.digestHex();
    */
   digestHex(): string {
+    if (this.nativeHash != null) return this.nativeHash.digest('hex')
     this.update(this._pad())
     assert(this.pending === null)
 
@@ -745,12 +753,11 @@ function Kh(j): number {
  */
 export class RIPEMD160 extends BaseHash {
   h: number[]
-  readonly #native?: any
 
   constructor() {
     super(512, 160, 192, 64)
     this.endian = 'little'
-    this.#native = createBackendHash('ripemd160')
+    this.nativeHash = createBackendHash('ripemd160')
 
     this.h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
     this.endian = 'little'
@@ -796,22 +803,6 @@ export class RIPEMD160 extends BaseHash {
 
   _digestHex(): string {
     return toHex32(this.h, 'little')
-  }
-
-  override update(msg: number[] | string, enc?: 'hex' | 'utf8'): this {
-    if (this.#native == null) return super.update(msg, enc)
-    this.#native.update(toHashBytes(msg, enc))
-    return this
-  }
-
-  override digest(): number[] {
-    if (this.#native == null) return super.digest()
-    return Array.from(this.#native.digest())
-  }
-
-  override digestHex(): string {
-    if (this.#native == null) return super.digestHex()
-    return this.#native.digest('hex')
   }
 }
 
@@ -883,30 +874,12 @@ export class SHA1 extends BaseHash {
   W: number[]
   k: number[]
 
-  readonly #native?: any
-
   constructor() {
     super(512, 160, 80, 64)
     this.k = [0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6]
     this.h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
     this.W = Array.from({ length: 80 })
-    this.#native = createBackendHash('sha1')
-  }
-
-  override update(msg: number[] | string, enc?: 'hex' | 'utf8'): this {
-    if (this.#native == null) return super.update(msg, enc)
-    this.#native.update(toHashBytes(msg, enc))
-    return this
-  }
-
-  override digest(): number[] {
-    if (this.#native == null) return super.digest()
-    return Array.from(this.#native.digest())
-  }
-
-  override digestHex(): string {
-    if (this.#native == null) return super.digestHex()
-    return this.#native.digest('hex')
+    this.nativeHash = createBackendHash('sha1')
   }
 
   _update(msg: number[], start?: number): void {
