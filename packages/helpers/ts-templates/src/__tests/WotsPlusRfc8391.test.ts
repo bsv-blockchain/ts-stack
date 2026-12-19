@@ -255,7 +255,7 @@ describe('wots-plus-rfc8391 conformance (SPEC section 8)', () => {
       }
       expect({ name: c.name, accepted }).toEqual({ name: c.name, accepted: c.expect === 'accept' })
     }
-    expect(cases.length).toBe(12)
+    expect(cases).toHaveLength(12)
   })
 
   it('reproduces addresses.json (BRC-269, type 0x02)', () => {

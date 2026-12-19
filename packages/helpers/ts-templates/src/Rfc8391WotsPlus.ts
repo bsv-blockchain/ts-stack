@@ -260,7 +260,8 @@ function chain(
 /** RFC 8391 Algorithm 8: the L-tree root over the 67 chain ends. */
 function ltree(ends: number[][], pubSeed: number[], ltreeAddress: number[]): number[] {
   let nodes = ends
-  for (let height = 0; nodes.length > 1; height++) {
+  let height = 0
+  while (nodes.length > 1) {
     const next: number[][] = []
     for (let i = 0; i + 1 < nodes.length; i += 2) {
       const index = i / 2
@@ -273,6 +274,7 @@ function ltree(ends: number[][], pubSeed: number[], ltreeAddress: number[]): num
     }
     if (nodes.length % 2 === 1) next.push(nodes.at(-1)!)
     nodes = next
+    height++
   }
   return nodes[0]!
 }
