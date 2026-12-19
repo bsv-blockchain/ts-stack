@@ -129,15 +129,11 @@ export function tweakPublicKeyNative(
 
 /** True when a string has no lone surrogate, so a UTF-8 round trip keeps every byte. */
 export function isWellFormedString(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(i + 1)
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return false
-      i++
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return false
-    }
+  // Iteration joins a valid surrogate pair into one code point, so a code point that is
+  // still in the surrogate range is a lone surrogate.
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0
+    if (code >= 0xd800 && code <= 0xdfff) return false
   }
   return true
 }

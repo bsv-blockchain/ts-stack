@@ -75,20 +75,14 @@ interface Random {
 
 /** Small repeatable generator for test inputs. It is not a source of secure randomness. */
 function makeRandom(seed: number): Random {
-  let a = 0x9e3779b9
-  let b = 0x243f6a88
-  let c = 0xb7e15162
-  let d = seed >>> 0
+  let state = seed >>> 0
+  // mulberry32: a small generator whose output depends only on the seed.
   const word = (): number => {
-    const t = (((a + b) | 0) + d) | 0
-    d = (d + 1) | 0
-    a = b ^ (b >>> 9)
-    b = (c + (c << 3)) | 0
-    c = (c << 21) | (c >>> 11)
-    c = (c + t) | 0
-    return t >>> 0
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return (t ^ (t >>> 14)) >>> 0
   }
-  for (let i = 0; i < 15; i++) word()
   const bytes = (length: number): Uint8Array => {
     const out = new Uint8Array(length)
     for (let i = 0; i < length; i++) out[i] = word() & 0xff
@@ -116,7 +110,8 @@ function compress(point: Uint8Array): string {
 function show(value: unknown): string {
   if (value instanceof Uint8Array) return bytesToHex(value)
   if (value === null) return 'null'
-  return String(value)
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value as string | number | boolean | bigint)
 }
 
 type Method = (...args: any[]) => any
@@ -383,7 +378,7 @@ function diffDerivation(run: Run, inputs: Inputs): void {
 const HASH_OPERATIONS = ['sha1', 'sha256', 'sha512', 'ripemd160'] as const
 const HASH_LENGTHS = [0, 1, 3, 55, 56, 63, 64, 65, 111, 112, 119, 120, 127, 128, 129, 1000, 1 << 20]
 
-function diffHashes(run: Run): void {
+function diffOneShotHashes(run: Run): void {
   for (const operation of HASH_OPERATIONS) {
     if (!run.wanted(operation)) continue
     for (const length of HASH_LENGTHS) {
@@ -391,6 +386,9 @@ function diffHashes(run: Run): void {
       run.differential(operation, `length ${length}`, [run.random.bytes(length)])
     }
   }
+}
+
+function diffHmacs(run: Run): void {
   for (const operation of ['hmacSha256', 'hmacSha512'] as const) {
     if (!run.wanted(operation)) continue
     for (const keyLength of [0, 1, 32, 63, 64, 65, 128, 129, 200]) {
@@ -402,6 +400,9 @@ function diffHashes(run: Run): void {
       }
     }
   }
+}
+
+function diffPbkdf2(run: Run): void {
   if (!run.wanted('pbkdf2Sha512')) return
   const cases = [
     [0, 0, 1, 1],
@@ -417,6 +418,12 @@ function diffHashes(run: Run): void {
       length
     ])
   }
+}
+
+function diffHashes(run: Run): void {
+  diffOneShotHashes(run)
+  diffHmacs(run)
+  diffPbkdf2(run)
 }
 
 function incrementalDigest(

@@ -53,7 +53,8 @@ export function installSpy(
     if (typeof fn !== 'function' || SECP.has(name) !== (family === 'secp')) continue
     backend[name] = (...a: unknown[]) => {
       calls.push(name)
-      ;(args[name] ??= []).push(a)
+      args[name] ??= []
+      args[name].push(a)
       return (fn as (...x: unknown[]) => unknown)(...a)
     }
   }

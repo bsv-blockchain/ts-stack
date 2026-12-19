@@ -202,7 +202,7 @@ describe('synchronous backend: AES-256-GCM', () => {
   it('encrypts and decrypts through the backend with the existing bundle layout', () => {
     const spy = install()
     const sealed = key256.encrypt(data) as number[]
-    expect(sealed.length).toBe(32 + data.length + 16)
+    expect(sealed).toHaveLength(32 + data.length + 16)
     expect(js(() => key256.decrypt(sealed))).toEqual(data)
     expect(key256.decrypt(sealed)).toEqual(data)
     expect(spy.calls).toEqual(['aes256GcmEncrypt', 'aes256GcmDecrypt'])
