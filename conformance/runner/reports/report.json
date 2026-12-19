@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-09-24T05:41:55.330Z",
-  "totalVectors": 6700,
-  "totalFiles": 77,
+  "timestamp": "2026-12-17T20:04:45.321Z",
+  "totalVectors": 6726,
+  "totalFiles": 79,
   "parseErrors": 0,
   "suites": [
     {
@@ -889,6 +889,41 @@
         },
         {
           "name": "overlay.topicmanagement.18",
+          "pass": true,
+          "error": null
+        }
+      ]
+    },
+    {
+      "name": "payments/brc118",
+      "cases": [
+        {
+          "name": "payments.brc118.json-whitespace-utf8",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "payments.brc118.binary-nul",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "payments.brc118.empty",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "payments.brc118.absent",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "payments.brc118.nested-multipart",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "payments.brc118.quoted-boundary",
           "pass": true,
           "error": null
         }
@@ -27911,6 +27946,81 @@
           "name": "node.tx-invalid.shared.0151",
           "pass": true,
           "error": null
+        },
+        {
+          "name": "script-034",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "script-035",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "script-036",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "script-037",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "script-038",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "script-039",
+          "pass": true,
+          "error": null
+        }
+      ]
+    },
+    {
+      "name": "sdk/transactions/atomic-beef",
+      "cases": [
+        {
+          "name": "dependency-order-subject-last",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "ts-partition-order",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "raw-unproven-ancestor-after-proven-descendant",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "subject-present-not-last",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "unrelated-transaction",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "subject-missing",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "unrelated-pair-parent-named",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "unrelated-pair-child-named",
+          "pass": true,
+          "error": null
         }
       ]
     },
@@ -31346,6 +31456,16 @@
           "name": "wallet.brc100.getversion.5",
           "pass": true,
           "error": null
+        },
+        {
+          "name": "wallet.brc100.getversion.6",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "wallet.brc100.getversion.7",
+          "pass": true,
+          "error": null
         }
       ]
     },
@@ -32289,6 +32409,26 @@
         },
         {
           "name": "wallet.brc100.listoutputs.144",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "wallet.brc100.listoutputs.145",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "wallet.brc100.listoutputs.146",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "wallet.brc100.listoutputs.147",
+          "pass": true,
+          "error": null
+        },
+        {
+          "name": "wallet.brc100.listoutputs.148",
           "pass": true,
           "error": null
         }

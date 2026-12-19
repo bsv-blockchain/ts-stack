@@ -25,7 +25,11 @@ export {
   isAsyncCryptoDigest,
   readyAsyncCryptoBackend,
   registerAsyncCryptoBackend,
+  registerSyncCryptoBackend,
+  runWithoutSyncCryptoBackend,
+  syncCryptoBackendFromNodeCrypto,
   unregisterAsyncCryptoBackend,
+  unregisterSyncCryptoBackend,
   validateAsyncCryptoBytes
 } from '@bsv/sdk/primitives'
 export {
