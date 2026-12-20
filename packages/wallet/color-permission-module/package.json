@@ -56,7 +56,7 @@
   },
   "peerDependencies": {
     "@bsv/sdk": "^4.0.1",
-    "@bsv/wallet-toolbox-client": "^2.15.0"
+    "@bsv/wallet-toolbox-client": "^2.15.0 || ^3.0.0"
   },
   "devDependencies": {
     "@bsv/sdk": "workspace:^",
