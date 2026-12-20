@@ -15,6 +15,15 @@ import Point, {
   modN
 } from './Point.js'
 import DRBG from './DRBG.js'
+import { SyncCryptoInvalidOutput, syncCrypto, syncCryptoBytes } from './SyncCryptoBackend.js'
+import {
+  fitsInDigest,
+  isLowSRange,
+  isScalarInRange,
+  reduceDigest,
+  toCompressedBytes,
+  toScalarBytes
+} from './SyncCryptoSecp.js'
 
 /**
  * Truncates a BigNumber message to the length of the curve order n, in the context of the Elliptic Curve Digital Signature Algorithm (ECDSA).
@@ -118,6 +127,80 @@ function signatureFromK(
 }
 
 /**
+ * Signs through an optional synchronous backend. Returns `undefined` when the
+ * JavaScript implementation must run: no backend, a custom nonce, a request
+ * without low-S, a key or digest outside the range the backend contract covers,
+ * or a backend failure.
+ */
+function signWithBackend(
+  msg: BigNumber,
+  key: BigNumber,
+  forceLowS: boolean,
+  customK?: BigNumber | ((iter: number) => BigNumber)
+): Signature | undefined {
+  const sync = syncCrypto('signDigest')
+  if (sync === undefined) return undefined
+  if (customK !== undefined) {
+    sync.ineligible('customK')
+    return undefined
+  }
+  if (forceLowS !== true) {
+    sync.ineligible('forceLowS')
+    return undefined
+  }
+  if (!isScalarInRange(key) || !fitsInDigest(msg)) {
+    sync.ineligible('key or digest out of range')
+    return undefined
+  }
+  // ECDSA.sign subtracts n from a digest >= n before it builds the RFC 6979 nonce
+  // input. Pass the reduced value so every backend builds the same nonce.
+  return sync.call(
+    backend => backend.signDigest?.(toScalarBytes(key), toScalarBytes(reduceDigest(msg))),
+    raw => {
+      const der = syncCryptoBytes('signDigest', raw)
+      if (der.length > 72)
+        throw new SyncCryptoInvalidOutput('signDigest returned an oversized signature')
+      const signature = Signature.fromDER(Array.from(der))
+      if (!isLowSRange(signature.r, signature.s)) {
+        throw new SyncCryptoInvalidOutput('signDigest returned an out-of-range or high-S signature')
+      }
+      return signature
+    }
+  )
+}
+
+/**
+ * Verifies through an optional synchronous backend. Returns `undefined` when the
+ * JavaScript implementation must run.
+ */
+function verifyWithBackend(msg: BigNumber, sig: Signature, key: Point): boolean | undefined {
+  const sync = syncCrypto('verifyDigest')
+  if (sync === undefined) return undefined
+  const compressed =
+    fitsInDigest(msg) && isScalarInRange(sig.r) && isScalarInRange(sig.s)
+      ? toCompressedBytes(key)
+      : undefined
+  if (compressed === undefined) {
+    sync.ineligible('signature, digest or key out of range')
+    return undefined
+  }
+  return sync.call(
+    backend =>
+      backend.verifyDigest?.(
+        compressed,
+        toScalarBytes(reduceDigest(msg)),
+        Uint8Array.from(sig.toDER() as number[])
+      ),
+    raw => {
+      if (typeof raw !== 'boolean') {
+        throw new SyncCryptoInvalidOutput('verifyDigest returned a non-boolean result')
+      }
+      return raw
+    }
+  )
+}
+
+/**
  * Generates a digital signature for a given message.
  *
  * @function sign
@@ -159,6 +242,9 @@ export const sign = (
       `ECDSA message is too large: expected <= ${nBitLength} bits. Callers must hash messages before signing.`
     )
   }
+
+  const routed = signWithBackend(msg, key, forceLowS, customK)
+  if (routed !== undefined) return routed
 
   msg = truncateToN(msg)
   const msgBig = bnToBigInt(msg)
@@ -220,6 +306,9 @@ export const verify = (msg: BigNumber, sig: Signature, key: Point): boolean => {
   if (key.x == null || key.y == null) {
     throw new Error('Invalid public key: missing coordinates.')
   }
+
+  const routed = verifyWithBackend(msg, sig, key)
+  if (routed !== undefined) return routed
 
   const publicKey = {
     x: bnToBigInt(key.x),
