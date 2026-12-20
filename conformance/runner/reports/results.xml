@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuites name="bsv-conformance" tests="6700" failures="0" errors="0" skipped="0">
+<testsuites name="bsv-conformance" tests="6726" failures="0" errors="0" skipped="0">
   <testsuite name="auth/brc31-handshake" tests="21" failures="0" errors="0" skipped="0">
     <testcase name="auth.brc31-handshake.1" classname="auth/brc31-handshake" time="0"/>
     <testcase name="auth.brc31-handshake.2" classname="auth/brc31-handshake" time="0"/>
@@ -187,6 +187,14 @@
     <testcase name="overlay.topicmanagement.16" classname="overlay/topic-management" time="0"/>
     <testcase name="overlay.topicmanagement.17" classname="overlay/topic-management" time="0"/>
     <testcase name="overlay.topicmanagement.18" classname="overlay/topic-management" time="0"/>
+  </testsuite>
+  <testsuite name="payments/brc118" tests="6" failures="0" errors="0" skipped="0">
+    <testcase name="payments.brc118.json-whitespace-utf8" classname="payments/brc118" time="0"/>
+    <testcase name="payments.brc118.binary-nul" classname="payments/brc118" time="0"/>
+    <testcase name="payments.brc118.empty" classname="payments/brc118" time="0"/>
+    <testcase name="payments.brc118.absent" classname="payments/brc118" time="0"/>
+    <testcase name="payments.brc118.nested-multipart" classname="payments/brc118" time="0"/>
+    <testcase name="payments.brc118.quoted-boundary" classname="payments/brc118" time="0"/>
   </testsuite>
   <testsuite name="payments/brc121" tests="18" failures="0" errors="0" skipped="0">
     <testcase name="payments.brc121.1" classname="payments/brc121" time="0"/>
@@ -501,7 +509,7 @@
     <testcase name="pubkey-mid-key-003" classname="sdk/keys/public-key" time="0"/>
     <testcase name="pubkey-mid-key-004" classname="sdk/keys/public-key" time="0"/>
   </testsuite>
-  <testsuite name="sdk/scripts/evaluation" tests="5116" failures="0" errors="0" skipped="0">
+  <testsuite name="sdk/scripts/evaluation" tests="5122" failures="0" errors="0" skipped="0">
     <testcase name="script-001" classname="sdk/scripts/evaluation" time="0"/>
     <testcase name="script-002" classname="sdk/scripts/evaluation" time="0"/>
     <testcase name="script-003" classname="sdk/scripts/evaluation" time="0"/>
@@ -5618,6 +5626,22 @@
     <testcase name="node.tx-invalid.shared.0142" classname="sdk/scripts/evaluation" time="0"/>
     <testcase name="node.tx-invalid.shared.0149" classname="sdk/scripts/evaluation" time="0"/>
     <testcase name="node.tx-invalid.shared.0151" classname="sdk/scripts/evaluation" time="0"/>
+    <testcase name="script-034" classname="sdk/scripts/evaluation" time="0"/>
+    <testcase name="script-035" classname="sdk/scripts/evaluation" time="0"/>
+    <testcase name="script-036" classname="sdk/scripts/evaluation" time="0"/>
+    <testcase name="script-037" classname="sdk/scripts/evaluation" time="0"/>
+    <testcase name="script-038" classname="sdk/scripts/evaluation" time="0"/>
+    <testcase name="script-039" classname="sdk/scripts/evaluation" time="0"/>
+  </testsuite>
+  <testsuite name="sdk/transactions/atomic-beef" tests="8" failures="0" errors="0" skipped="0">
+    <testcase name="dependency-order-subject-last" classname="sdk/transactions/atomic-beef" time="0"/>
+    <testcase name="ts-partition-order" classname="sdk/transactions/atomic-beef" time="0"/>
+    <testcase name="raw-unproven-ancestor-after-proven-descendant" classname="sdk/transactions/atomic-beef" time="0"/>
+    <testcase name="subject-present-not-last" classname="sdk/transactions/atomic-beef" time="0"/>
+    <testcase name="unrelated-transaction" classname="sdk/transactions/atomic-beef" time="0"/>
+    <testcase name="subject-missing" classname="sdk/transactions/atomic-beef" time="0"/>
+    <testcase name="unrelated-pair-parent-named" classname="sdk/transactions/atomic-beef" time="0"/>
+    <testcase name="unrelated-pair-child-named" classname="sdk/transactions/atomic-beef" time="0"/>
   </testsuite>
   <testsuite name="sdk/transactions/merkle-path" tests="16" failures="0" errors="0" skipped="0">
     <testcase name="mp-parse-001" classname="sdk/transactions/merkle-path" time="0"/>
@@ -6322,12 +6346,14 @@
     <testcase name="wallet.brc100.getpublickey.200" classname="wallet/brc100/getpublickey" time="0"/>
     <testcase name="wallet.brc100.getpublickey.201" classname="wallet/brc100/getpublickey" time="0"/>
   </testsuite>
-  <testsuite name="wallet/brc100/getversion" tests="5" failures="0" errors="0" skipped="0">
+  <testsuite name="wallet/brc100/getversion" tests="7" failures="0" errors="0" skipped="0">
     <testcase name="wallet.brc100.getversion.1" classname="wallet/brc100/getversion" time="0"/>
     <testcase name="wallet.brc100.getversion.2" classname="wallet/brc100/getversion" time="0"/>
     <testcase name="wallet.brc100.getversion.3" classname="wallet/brc100/getversion" time="0"/>
     <testcase name="wallet.brc100.getversion.4" classname="wallet/brc100/getversion" time="0"/>
     <testcase name="wallet.brc100.getversion.5" classname="wallet/brc100/getversion" time="0"/>
+    <testcase name="wallet.brc100.getversion.6" classname="wallet/brc100/getversion" time="0"/>
+    <testcase name="wallet.brc100.getversion.7" classname="wallet/brc100/getversion" time="0"/>
   </testsuite>
   <testsuite name="wallet/brc100/internalizeaction" tests="10" failures="0" errors="0" skipped="0">
     <testcase name="wallet.brc100.internalizeaction.1" classname="wallet/brc100/internalizeaction" time="0"/>
@@ -6377,7 +6403,7 @@
     <testcase name="wallet.brc100.listcertificates.7" classname="wallet/brc100/listcertificates" time="0"/>
     <testcase name="wallet.brc100.listcertificates.8" classname="wallet/brc100/listcertificates" time="0"/>
   </testsuite>
-  <testsuite name="wallet/brc100/listoutputs" tests="144" failures="0" errors="0" skipped="0">
+  <testsuite name="wallet/brc100/listoutputs" tests="148" failures="0" errors="0" skipped="0">
     <testcase name="wallet.brc100.listoutputs.1" classname="wallet/brc100/listoutputs" time="0"/>
     <testcase name="wallet.brc100.listoutputs.2" classname="wallet/brc100/listoutputs" time="0"/>
     <testcase name="wallet.brc100.listoutputs.3" classname="wallet/brc100/listoutputs" time="0"/>
@@ -6522,6 +6548,10 @@
     <testcase name="wallet.brc100.listoutputs.142" classname="wallet/brc100/listoutputs" time="0"/>
     <testcase name="wallet.brc100.listoutputs.143" classname="wallet/brc100/listoutputs" time="0"/>
     <testcase name="wallet.brc100.listoutputs.144" classname="wallet/brc100/listoutputs" time="0"/>
+    <testcase name="wallet.brc100.listoutputs.145" classname="wallet/brc100/listoutputs" time="0"/>
+    <testcase name="wallet.brc100.listoutputs.146" classname="wallet/brc100/listoutputs" time="0"/>
+    <testcase name="wallet.brc100.listoutputs.147" classname="wallet/brc100/listoutputs" time="0"/>
+    <testcase name="wallet.brc100.listoutputs.148" classname="wallet/brc100/listoutputs" time="0"/>
   </testsuite>
   <testsuite name="wallet/brc100/provecertificate" tests="8" failures="0" errors="0" skipped="0">
     <testcase name="wallet.brc100.provecertificate.1" classname="wallet/brc100/provecertificate" time="0"/>
