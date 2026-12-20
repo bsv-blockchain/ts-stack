@@ -80,6 +80,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.2.12] - 2026-12-20
+
+- Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.
+
+  Migration: Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain.
+
 ## [2.2.11] - 2026-12-10
 
 - Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.

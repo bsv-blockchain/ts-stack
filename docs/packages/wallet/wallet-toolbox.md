@@ -4,7 +4,7 @@ title: '@bsv/wallet-toolbox'
 kind: package
 domain: wallet
 npm: '@bsv/wallet-toolbox'
-version: '2.19.1'
+version: '3.0.0'
 last_updated: '2026-12-14'
 last_verified: '2026-12-14'
 review_cadence_days: 30
