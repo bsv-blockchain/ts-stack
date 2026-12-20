@@ -16,3 +16,15 @@ export { default as Polynomial, MAX_SHAMIR_SHARES, PointInFiniteField } from './
 export { default as Schnorr } from './Schnorr.js'
 export { default as Secp256r1 } from './Secp256r1.js'
 export * from './AsyncCryptoBackend.js'
+export {
+  registerSyncCryptoBackend,
+  runWithoutSyncCryptoBackend,
+  unregisterSyncCryptoBackend,
+  type IncrementalHash,
+  type SyncCryptoBackend,
+  type SyncCryptoFallbackEvent,
+  type SyncCryptoOperation,
+  type SyncCryptoRegistrationOptions,
+  type SyncHashAlgorithm
+} from './SyncCryptoBackend.js'
+export { syncCryptoBackendFromNodeCrypto, type NodeCryptoLike } from './SyncCryptoNodeAdapter.js'

@@ -3,6 +3,12 @@
 /* eslint-disable @typescript-eslint/naming-convention */
 import { assertValidHex, normalizeHex } from './hex.js'
 import { utf8Bytes } from './UTF8.js'
+import {
+  syncCrypto,
+  syncCryptoBytes,
+  type IncrementalHash,
+  type SyncHashAlgorithm
+} from './SyncCryptoBackend.js'
 
 const assert = (expression: unknown, message: string = 'Hash assertion failed'): void => {
   if (!(expression as boolean)) {
@@ -51,6 +57,8 @@ abstract class BaseHash {
   _delta32: number
   padLength: number
   hmacStrength: number
+  /** An incremental object from a registered backend. It replaces the JavaScript rounds. */
+  protected nativeHash?: any
 
   constructor(blockSize: number, outSize: number, hmacStrength: number, padLength: number) {
     this.blockSize = blockSize
@@ -89,6 +97,10 @@ abstract class BaseHash {
    * sha256.update('Hello World', 'utf8');
    */
   update(msg: number[] | string, enc?: 'hex' | 'utf8'): this {
+    if (this.nativeHash != null) {
+      this.nativeHash.update(toHashBytes(msg, enc))
+      return this
+    }
     // Convert message to array, pad it, and join into 32bit blocks
     msg = toArray(msg, enc)
     if (this.pending == null) {
@@ -129,6 +141,7 @@ abstract class BaseHash {
    * const hash = sha256.digest();
    */
   digest(): number[] {
+    if (this.nativeHash != null) return Array.from(this.nativeHash.digest())
     this.update(this._pad())
     assert(this.pending === null)
 
@@ -146,6 +159,7 @@ abstract class BaseHash {
    * const hash = sha256.digestHex();
    */
   digestHex(): string {
+    if (this.nativeHash != null) return this.nativeHash.digest('hex')
     this.update(this._pad())
     assert(this.pending === null)
 
@@ -400,7 +414,102 @@ function digestHexNativeOrFallback(native: any, fallback: FallbackHashLike | und
   return ''
 }
 
+const SYNC_HASH_BYTES: Record<SyncHashAlgorithm, number> = {
+  sha1: 20,
+  sha256: 32,
+  sha512: 64,
+  ripemd160: 20
+}
+
+function syncHash(
+  algorithm: SyncHashAlgorithm,
+  msg: HashInput,
+  enc?: 'hex' | 'utf8'
+): Uint8Array | undefined {
+  const sync = syncCrypto(algorithm)
+  if (sync === undefined) return undefined
+  const data = toHashBytes(msg, enc)
+  return sync.call(
+    backend => backend[algorithm]?.(data),
+    raw => syncCryptoBytes(algorithm, raw, SYNC_HASH_BYTES[algorithm])
+  )
+}
+
+function syncHmac(
+  algorithm: 'sha256' | 'sha512',
+  key: HashInput,
+  msg: HashInput,
+  enc?: 'hex' | 'utf8'
+): Uint8Array | undefined {
+  const operation = algorithm === 'sha256' ? 'hmacSha256' : 'hmacSha512'
+  const sync = syncCrypto(operation)
+  if (sync === undefined) return undefined
+  const keyBytes = toHashKeyBytes(key)
+  const data = toHashBytes(msg, enc)
+  return sync.call(
+    backend => backend[operation]?.(keyBytes, data),
+    raw => syncCryptoBytes(operation, raw, SYNC_HASH_BYTES[algorithm])
+  )
+}
+
+// Wraps a backend's incremental object in the small subset of the Node hash API that
+// this file uses. The implementation is chosen at construction, so a failure while
+// the object is in use is reported to the caller; it cannot move to JavaScript.
+function wrapIncremental(
+  incremental: IncrementalHash,
+  operation: 'createHash' | 'createHmac',
+  length: number
+): any {
+  if (typeof incremental?.update !== 'function' || typeof incremental?.digest !== 'function') {
+    throw new TypeError('incremental hash is missing update or digest')
+  }
+  return {
+    update: (data: Uint8Array) => {
+      incremental.update(data)
+    },
+    digest: (enc?: 'hex') => {
+      const out = syncCryptoBytes(operation, incremental.digest(), length)
+      return enc === 'hex' ? bytesToHex(out) : out
+    }
+  }
+}
+
+// A one-shot call whose backend object failed finishes in JavaScript. The classes that
+// it uses for that must not ask the backend for another object.
+let backendHashSuspended = 0
+
+function withoutBackendHash<T>(run: () => T): T {
+  backendHashSuspended++
+  try {
+    return run()
+  } finally {
+    backendHashSuspended--
+  }
+}
+
+function createBackendHash(algorithm: SyncHashAlgorithm): any {
+  if (backendHashSuspended > 0) return undefined
+  const sync = syncCrypto('createHash')
+  if (sync === undefined) return undefined
+  return sync.call(
+    backend => backend.createHash?.(algorithm),
+    raw => wrapIncremental(raw as IncrementalHash, 'createHash', SYNC_HASH_BYTES[algorithm])
+  )
+}
+
+function createBackendHmac(algorithm: 'sha256' | 'sha512', keyBytes: Uint8Array): any {
+  if (backendHashSuspended > 0) return undefined
+  const sync = syncCrypto('createHmac')
+  if (sync === undefined) return undefined
+  return sync.call(
+    backend => backend.createHmac?.(algorithm, keyBytes),
+    raw => wrapIncremental(raw as IncrementalHash, 'createHmac', SYNC_HASH_BYTES[algorithm])
+  )
+}
+
 function createNodeHash(algorithm: string): any {
+  const backendHash = createBackendHash(algorithm as SyncHashAlgorithm)
+  if (backendHash !== undefined) return backendHash
   const createHash = NODE_CRYPTO?.createHash
   if (typeof createHash !== 'function') return undefined
   try {
@@ -411,6 +520,8 @@ function createNodeHash(algorithm: string): any {
 }
 
 function createNodeHmac(algorithm: string, keyBytes: Uint8Array): any {
+  const backendHmac = createBackendHmac(algorithm as 'sha256' | 'sha512', keyBytes)
+  if (backendHmac !== undefined) return backendHmac
   const createHmac = NODE_CRYPTO?.createHmac
   if (typeof createHmac !== 'function') return undefined
   try {
@@ -425,10 +536,18 @@ function digestWithNodeHash(
   msg: HashInput,
   enc?: 'hex' | 'utf8'
 ): Uint8Array | undefined {
+  const fromBackend = syncHash(algorithm as SyncHashAlgorithm, msg, enc)
+  if (fromBackend !== undefined) return fromBackend
   const hash = createNodeHash(algorithm)
   if (hash == null) return undefined
-  hash.update(toHashBytes(msg, enc))
-  return hash.digest()
+  // A one-shot call can still use JavaScript when an incremental object fails.
+  // A hash class cannot: it does not keep its input.
+  try {
+    hash.update(toHashBytes(msg, enc))
+    return hash.digest()
+  } catch {
+    return undefined
+  }
 }
 
 function digestWithNodeHmac(
@@ -437,10 +556,16 @@ function digestWithNodeHmac(
   msg: HashInput,
   enc?: 'hex' | 'utf8'
 ): Uint8Array | undefined {
+  const fromBackend = syncHmac(algorithm as 'sha256' | 'sha512', key, msg, enc)
+  if (fromBackend !== undefined) return fromBackend
   const hmac = createNodeHmac(algorithm, toHashKeyBytes(key))
   if (hmac == null) return undefined
-  hmac.update(toHashBytes(msg, enc))
-  return hmac.digest()
+  try {
+    hmac.update(toHashBytes(msg, enc))
+    return hmac.digest()
+  } catch {
+    return undefined
+  }
 }
 
 function join32(msg, start, end, endian): number[] {
@@ -632,6 +757,7 @@ export class RIPEMD160 extends BaseHash {
   constructor() {
     super(512, 160, 192, 64)
     this.endian = 'little'
+    this.nativeHash = createBackendHash('ripemd160')
 
     this.h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
     this.endian = 'little'
@@ -753,6 +879,7 @@ export class SHA1 extends BaseHash {
     this.k = [0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6]
     this.h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
     this.W = Array.from({ length: 80 })
+    this.nativeHash = createBackendHash('sha1')
   }
 
   _update(msg: number[], start?: number): void {
@@ -1086,7 +1213,7 @@ function ripemd160Bytes(msg: HashInput, enc?: 'hex' | 'utf8'): Uint8Array | unde
 export const ripemd160 = (msg: number[] | string, enc?: 'hex' | 'utf8'): number[] => {
   const native = ripemd160Bytes(msg, enc)
   if (native != null) return Array.from(native)
-  return new RIPEMD160().update(msg, enc).digest()
+  return withoutBackendHash(() => new RIPEMD160().update(msg, enc).digest())
 }
 
 /**
@@ -1101,7 +1228,9 @@ export const ripemd160 = (msg: number[] | string, enc?: 'hex' | 'utf8'): number[
  * const digest = sha1('Hello, world!');
  */
 export const sha1 = (msg: number[] | string, enc?: 'hex' | 'utf8'): number[] => {
-  return new SHA1().update(msg, enc).digest()
+  const native = syncHash('sha1', msg, enc)
+  if (native != null) return Array.from(native)
+  return withoutBackendHash(() => new SHA1().update(msg, enc).digest())
 }
 
 /**
@@ -1167,7 +1296,7 @@ export const hash160 = (msg: HashInput, enc?: 'hex' | 'utf8'): number[] => {
   const first = sha256Bytes(msg, enc)
   const native = ripemd160Bytes(first)
   if (native != null) return Array.from(native)
-  return new RIPEMD160().update(first).digest()
+  return withoutBackendHash(() => new RIPEMD160().update(first).digest())
 }
 
 /**
@@ -1185,7 +1314,7 @@ export const hash160 = (msg: HashInput, enc?: 'hex' | 'utf8'): number[] => {
 export const sha256hmac = (key: HashInput, msg: HashInput, enc?: 'hex'): number[] => {
   const native = digestWithNodeHmac('sha256', key, msg, enc)
   if (native != null) return Array.from(native)
-  return new SHA256HMAC(key).update(msg, enc).digest()
+  return withoutBackendHash(() => new SHA256HMAC(key).update(msg, enc).digest())
 }
 
 /**
@@ -1203,7 +1332,7 @@ export const sha256hmac = (key: HashInput, msg: HashInput, enc?: 'hex'): number[
 export const sha512hmac = (key: HashInput, msg: HashInput, enc?: 'hex'): number[] => {
   const native = digestWithNodeHmac('sha512', key, msg, enc)
   if (native != null) return Array.from(native)
-  return new SHA512HMAC(key).update(msg, enc).digest()
+  return withoutBackendHash(() => new SHA512HMAC(key).update(msg, enc).digest())
 }
 
 // BEGIN fast-pbkdf2 helpers
@@ -2003,6 +2132,16 @@ export function pbkdf2(
 ): number[] {
   if (digest !== 'sha512') {
     throw new Error('Only sha512 is supported in this PBKDF2 implementation')
+  }
+  const sync = syncCrypto('pbkdf2Sha512')
+  if (sync !== undefined) {
+    const password_ = toHashBytes(password)
+    const salt_ = toHashBytes(salt)
+    const derived = sync.call(
+      backend => backend.pbkdf2Sha512?.(password_, salt_, iterations, keylen),
+      raw => syncCryptoBytes('pbkdf2Sha512', raw, keylen)
+    )
+    if (derived !== undefined) return Array.from(derived)
   }
   const pbkdf2Sync = NODE_CRYPTO?.pbkdf2Sync
   if (typeof pbkdf2Sync === 'function') {

@@ -5,6 +5,16 @@ import Point from './Point.js'
 import Curve from './Curve.js'
 import { sign, verify } from './ECDSA.js'
 import { sha256, sha256hmac, sha512hmac } from './Hash.js'
+import { SyncCryptoInvalidOutput, syncCrypto, syncCryptoBytes, syncCryptoPoint } from './SyncCryptoBackend.js'
+import {
+  decodeSec1Point,
+  isScalarInRange,
+  isWellFormedString,
+  multiplyPointNative,
+  toCompressedBytes,
+  toScalarBytes,
+  tweakPrivateKeyNative
+} from './SyncCryptoSecp.js'
 import Random from './Random.js'
 import { fromBase58Check, toArray, toBase58Check, toHex } from './utils.js'
 import Polynomial, { MAX_SHAMIR_SHARES, PointInFiniteField } from './Polynomial.js'
@@ -310,6 +320,7 @@ export default class PrivateKey extends BigNumber {
     return verify(msgHash, sig, this.toPublicKey())
   }
 
+
   /**
    * Converts the private key to its corresponding public key.
    *
@@ -326,7 +337,7 @@ export default class PrivateKey extends BigNumber {
     const fingerprint = scalarFingerprint(this)
     let cached = PUBLIC_KEY_CACHE.get(this)
     if (cached?.fingerprint !== fingerprint) {
-      const p = new Curve().g.mulCT(this)
+      const p = publicPointFromBackend(this) ?? new Curve().g.mulCT(this)
       cached = { fingerprint, x: p.x, y: p.y }
       PUBLIC_KEY_CACHE.set(this, cached)
     }
@@ -421,7 +432,7 @@ export default class PrivateKey extends BigNumber {
     if (!key.validate()) {
       throw new Error('Public key not valid for ECDH secret derivation')
     }
-    return key.mulCT(this)
+    return multiplyPointNative(key, this) ?? key.mulCT(this)
   }
 
   /**
@@ -465,6 +476,10 @@ export default class PrivateKey extends BigNumber {
     cacheSharedSecret?: (priv: PrivateKey, pub: Point, point: Point) => void,
     retrieveCachedSharedSecret?: (priv: PrivateKey, pub: Point) => Point | undefined
   ): PrivateKey {
+    if (typeof cacheSharedSecret !== 'function' && typeof retrieveCachedSharedSecret !== 'function') {
+      const composite = deriveChildFromBackend(this, publicKey, invoiceNumber)
+      if (composite !== undefined) return composite
+    }
     let sharedSecret: Point
     if (typeof retrieveCachedSharedSecret === 'function') {
       const retrieved = retrieveCachedSharedSecret(this, publicKey)
@@ -481,9 +496,12 @@ export default class PrivateKey extends BigNumber {
     }
     const invoiceNumberBin = toArray(invoiceNumber, 'utf8')
     const hmac = sha256hmac(sharedSecret.encode(true), invoiceNumberBin)
+    const tweaked = tweakPrivateKeyNative(this, hmac)
+    if (tweaked !== undefined) return new PrivateKey(tweaked.toArray())
     const curve = new Curve()
     return new PrivateKey(this.add(new BigNumber(hmac)).mod(curve.n).toArray())
   }
+
 
   /**
    * Splits the private key into shares using Shamir's Secret Sharing Scheme.
@@ -644,4 +662,47 @@ export default class PrivateKey extends BigNumber {
 
     return privateKey
   }
+}
+
+function publicPointFromBackend (key: PrivateKey): { x: BigNumber, y: BigNumber } | undefined {
+  const sync = syncCrypto('publicKeyFromPrivate')
+  if (sync === undefined) return undefined
+  if (!isScalarInRange(key)) {
+    sync.ineligible('key out of range')
+    return undefined
+  }
+  return sync.call(
+    backend => backend.publicKeyFromPrivate?.(toScalarBytes(key)),
+    raw => decodeSec1Point(syncCryptoPoint('publicKeyFromPrivate', raw))
+  )
+}
+
+function deriveChildFromBackend (
+  key: PrivateKey,
+  publicKey: PublicKey,
+  invoiceNumber: string
+): PrivateKey | undefined {
+  const sync = syncCrypto('deriveChildPrivateKey')
+  if (sync === undefined) return undefined
+  const counterparty =
+    isScalarInRange(key) && isWellFormedString(invoiceNumber) ? toCompressedBytes(publicKey) : undefined
+  if (counterparty === undefined) {
+    sync.ineligible('key, point or invoice not eligible')
+    return undefined
+  }
+  return sync.call(
+    backend =>
+      backend.deriveChildPrivateKey?.(
+        toScalarBytes(key),
+        counterparty,
+        Uint8Array.from(toArray(invoiceNumber, 'utf8'))
+      ),
+    raw => {
+      const child = new BigNumber(Array.from(syncCryptoBytes('deriveChildPrivateKey', raw, 32)))
+      if (!isScalarInRange(child)) {
+        throw new SyncCryptoInvalidOutput('deriveChildPrivateKey returned an out-of-range key')
+      }
+      return new PrivateKey(child.toArray())
+    }
+  )
 }
