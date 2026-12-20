@@ -20,9 +20,9 @@
     {
       "name": "@bsv/amountinator",
       "publishedVersion": "2.1.11",
-      "releaseType": "none",
-      "summary": "Converts BSV and satoshis without fiat rates, preserves whole satoshis, rounds up genuine fractions, and rejects fiat quotes when the requested rate is unavailable.",
-      "migration": "No consumer migration is required. Wallets can continue using the existing conversion methods and should display an unavailable quote when a requested fiat rate is missing."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/auth",
@@ -62,16 +62,16 @@
     {
       "name": "@bsv/btms-permission-module",
       "publishedVersion": "1.2.5",
-      "releaseType": "none",
-      "summary": "1.2.5: Refreshes packed Apache-2.0 license, notice, patent and incorporated-material attribution files. The package includes the reviewed Apache-2.0 license, patent notice and incorporated-material notices. Requires literal authorization verdicts, bounds authorization state, validates dense signature bytes and safe-integer totals, and binds BTMS signing to an exact canonical BIP143 preimage with no trailing data. Adds an SDK3 peer alternative while preserving the existing SDK2 lower bound; clean packed SDK2.8.11 and SDK3 candidate consumers are documented in the identity/DID/VC migration guide. Adds an SDK4 peer alternative while preserving the existing SDK2 and SDK3 ranges. Requires the repaired SDK4.0.1 hotfix for the SDK4 peer alternative while retaining every existing SDK2/3 alternative and lower bound.",
-      "migration": "No API, wire or data migration is required. Redistributors must retain the included license and notice files. Valid canonical BTMS flows remain compatible. Custom prompts must return literal true, authorization maps may contain at most 1,024 entries, and callers must provide dense signatures, safe exact totals, and canonical preimages; coercive or trailing-byte forms now fail closed. SDK consumers may retain ^2.1.6 or install the proposed SDK3 candidate. The immutable SDK2.8.11 reference has nine pre-existing SDK cold-leaf/UMD import defects; all historical floor versions are not qualified by this matrix. SDK3 removes the obsolete DID token API; use the identity-key DID and optional BRC52 adapters described in docs/guides/identity-did-vc-migration.md. No other public API or wire migration is introduced by the peer alternative. Consumers may keep their current SDK or install @bsv/sdk 4.0.1; no migration is required for this package. SDK4 consumers must use @bsv/sdk >=4.0.1 <5; SDK2/3 consumers retain their existing ranges. No application-wallet wire or data migration is required."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/sigma-permission-module",
       "publishedVersion": "0.1.0",
-      "releaseType": "none",
-      "summary": "First release: the sigma semantic module, specified by the sigma BRC (draft, not yet numbered). Applications obtain a wallet-held statement point and deterministic Schnorr, DLEQ and OR zero-knowledge proofs through BRC-100 encrypt, with no new method or wire message; the proof scalar is derived from the BRC-42 child key and is never the child key itself. The module accepts only encrypt; it refuses every other method the wallet host routes to it, and every basket or label beginning p sigma that reaches it, and authorization precedes derivation. Exports the module, createSigmaModule, the pure verifiers and the point codecs. Requires the repaired SDK4.0.1 hotfix for the SDK4 peer alternative while retaining the SDK2/3 alternatives and lower bound.",
-      "migration": "No consumer migration required; first release. The module is inert until a wallet host registers it under permissionModules: { sigma }; removing that registration rolls it back."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/chirp",
@@ -83,9 +83,9 @@
     {
       "name": "@bsv/color-permission-module",
       "publishedVersion": "0.3.0",
-      "releaseType": "none",
-      "summary": "getVersion now advertises wallet capabilities as BRC-263 flags (vendor-major.minor.patch~flags) instead of BRC-205 attributes. WalletPermissionsManager no longer appends attributes, so the strings it produces from a BRC-263 base stay within the 30 bytes that BRC-100 and the SDK enforce; a legacy or out-of-bound underlying string is returned unchanged. The manager sets only the registered flags 0-3, from a new optional PermissionsModule.flags field and from the registered flags of the underlying string, and always returns the normalised form (no trailing A digits, no ~ without a flag). The built-in BRC-177 noSend module sets flag 3 and ColorPermissionModule sets flag 0 (BRC-207 revision 4). A module without flags advertises the flag of each registered BRC-205 attribute in its capabilities (brc207-color=4, brc207-color-attested=1, brc175-offline=2, brc177-nosend=2), so modules written for earlier releases keep their advertisement. A module with both fields advertises a flag only while its capabilities carry the matching attribute, so a host that empties capabilities suppresses the flag too. The toolbox Wallet now reports bsvwt-1.0.0 in place of wallet-brc100-1.0.0, because a vendor that contains a hyphen cannot carry BRC-263 flags. A new withBrc263Flags function is exported. withBrc205Capabilities remains for compatibility and is deprecated. PermissionsModule.capabilities remains as the legacy form that older modules and hosts use.",
-      "migration": "Applications that read capabilities from getVersion parse the BRC-263 flags after the ~ separator; BRC-207 and BRC-177 already allowed a wallet to omit their BRC-205 attributes, so their absence is not proof of non-support. Permission modules set flags with BRC-263 registry indexes; a module that also keeps capabilities keeps the two consistent. A host that suppresses a module advertisement by replacing capabilities keeps doing so. Code that compares the toolbox version string with wallet-brc100-1.0.0 compares it with bsvwt-1.0.0 or parses it. A WalletPermissionsManager over a wallet whose version string is not in the BRC-263 format (for example a remote WalletClient, wallet-brc100-1.0.0, or a pre-release such as vendor-1.2.3-beta) returns that string unchanged and advertises no capability, including the built-in noSend module; earlier releases appended BRC-205 attributes, which took the string over 30 bytes."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/did",
@@ -97,9 +97,9 @@
     {
       "name": "@bsv/ecpm-permission-module",
       "publishedVersion": "0.3.0",
-      "releaseType": "none",
-      "summary": "Wallet hosts can review exact action costs, journal signing, grant scoped session access and verify account revisions. Storage preserves interrupted submissions and synchronization checkpoints. PeerPay and authenticated HTTP clients can recover original payments with opt-in receipts and order lookup.",
-      "migration": "Existing wire calls remain supported. Hosts and applications can see these stricter results: - A standing spending authorization has no expiry. A grant with a nonzero `expiry` is rejected, for a single or a grouped spending approval. Omit `expiry` or use a one-time payment approval. - A permission `requestID` is an opaque, single-use identifier. Do not parse it or reuse it for a later prompt. - `signAction` through the permissions manager signs only caller inputs that declared an `unlockingScriptLength` in `createAction`. The supplied unlocking script cannot exceed that length. - A device with a saved UMP checkpoint accepts only a verified successor of that revision. Supply `readPredecessor` when the overlay omits the parent transactions of a mined renewal. - Recoverable PeerPay needs a wallet that returns the complete source chain up to each proof for a deferred action. A partial preview is refused before signing. - A new action cannot name a `sendWith` transaction that already waits in another queued broadcast group. If detected before storage, the action stays an unsigned draft. Abort it by reference or let the monitor expire it. If another writer claims the group after this check, the new signed member stays in `nosend` until handoff. Reconcile its status before cancellation. Never issue a replacement while submission is uncertain. Use a compatible SDK for reviewed actions. Configure durable journals and a read-only authenticated order lookup before enabling HTTP recovery. Enable peer receipts only with participating wallets. Reconcile uncertain submissions before authorizing another action. No schema migration is required."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/eqc",
@@ -153,16 +153,16 @@
     {
       "name": "@bsv/overlay-discovery-services",
       "publishedVersion": "2.2.11",
-      "releaseType": "none",
-      "summary": "Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.",
-      "migration": "No application migration is required. Deployments should rebuild from the updated lockfile to receive the patched driver; the public API and storage format are unchanged."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/overlay-express",
       "publishedVersion": "2.9.2",
-      "releaseType": "none",
-      "summary": "Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.",
-      "migration": "No application migration is required. Deployments should rebuild from the updated lockfile to receive the patched driver; the public API and storage format are unchanged."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/overlay-topics",
@@ -223,9 +223,9 @@
     {
       "name": "@bsv/wallet-helper",
       "publishedVersion": "0.2.1",
-      "releaseType": "none",
-      "summary": "Script.fromASM('') returns the empty script, so fromASM(toASM(script)) holds for a script with no chunks. An empty token from a leading, trailing or repeated space throws 'invalid ASM: empty token' instead of inserting an empty push. toASM() writes a zero-length push, including a non-minimal OP_PUSHDATA of length 0, as OP_0. In @bsv/wallet-helper, addOpReturnData writes an empty field as OP_0; the script bytes are unchanged.",
-      "migration": "Valid single-spaced ASM needs no migration. A caller that used a blank ASM token as an empty push must write OP_0, OP_FALSE or 0."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/wallet-relay",
@@ -286,9 +286,9 @@
     {
       "name": "@bsv/brc100-ui-react-components",
       "publishedVersion": "0.3.0",
-      "releaseType": "none",
-      "summary": "Moves the UI libraries and their packaging into TS Stack. UHRP React and the Metanet App Catalog include the SDK 4 work from their original repositories. Amountinator React handles signs and digit grouping in displayed amounts.",
-      "migration": "Keep the existing npm import names, including `metanet-apps`. Consult each library's README for its supported dependencies and browser usage. BRC-100 React UI hosts need SDK 4.1.2 or newer within SDK 4 and wallet-toolbox client 2.18 or newer within major 2. Identity React hosts supply SDK 4, React, MUI and Emotion, and the package uses UHRP React 2. Amountinator React shares React, MUI and Emotion with the host. BTMS permission prompts provide both ESM and CommonJS entry points with matching TypeScript declarations."
+      "releaseType": "patch",
+      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
+      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
     },
     {
       "name": "@bsv/btms-permission-module-ui",
