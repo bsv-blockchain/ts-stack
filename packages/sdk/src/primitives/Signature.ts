@@ -2,6 +2,14 @@ import BigNumber from './BigNumber.js'
 import PublicKey from './PublicKey.js'
 import { verify } from './ECDSA.js'
 import { sha256 } from './Hash.js'
+import { syncCrypto, syncCryptoPoint } from './SyncCryptoBackend.js'
+import {
+  decodeSec1Point,
+  fitsInDigest,
+  isScalarInRange,
+  reduceDigest,
+  toScalarBytes
+} from './SyncCryptoSecp.js'
 import { toArray, toHex, toBase64 } from './utils.js'
 import Point from './Point.js'
 import Curve from './Curve.js'
@@ -304,6 +312,8 @@ export default class Signature {
    * const publicKey = signature.RecoverPublicKey(0, msgHash);
    */
   RecoverPublicKey(recovery: number, e: BigNumber): PublicKey {
+    const routed = recoverWithBackend(this, recovery, e)
+    if (routed !== undefined) return routed
     const r = this.r
     const s = this.s
 
@@ -373,4 +383,35 @@ export default class Signature {
     }
     throw new Error('Unable to find valid recovery factor')
   }
+}
+
+function recoverWithBackend(
+  signature: Signature,
+  recovery: number,
+  e: BigNumber
+): PublicKey | undefined {
+  const sync = syncCrypto('recoverPublicKey')
+  if (sync === undefined) return undefined
+  // Ids 2 and 3 (r + n) have mod-p cases that the JavaScript code resolves itself.
+  if (
+    (recovery !== 0 && recovery !== 1) ||
+    !isScalarInRange(signature.r) ||
+    !isScalarInRange(signature.s) ||
+    !fitsInDigest(e)
+  ) {
+    sync.ineligible('recovery id, signature or digest not eligible')
+    return undefined
+  }
+  return sync.call(
+    backend => {
+      const compact = new Uint8Array(64)
+      compact.set(toScalarBytes(signature.r), 0)
+      compact.set(toScalarBytes(signature.s), 32)
+      return backend.recoverPublicKey?.(toScalarBytes(reduceDigest(e)), compact, recovery)
+    },
+    raw => {
+      const { x, y } = decodeSec1Point(syncCryptoPoint('recoverPublicKey', raw))
+      return new PublicKey(x, y)
+    }
+  )
 }
