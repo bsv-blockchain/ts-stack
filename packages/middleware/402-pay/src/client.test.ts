@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Utils } from '@bsv/sdk'
 import type { WalletInterface } from '@bsv/sdk'
+import { validateOriginator } from '@bsv/sdk/wallet/validationHelpers'
 import { create402Fetch, constructPaymentHeaders } from './client.js'
 import { HEADERS, BRC29_PROTOCOL_ID } from './constants.js'
 
@@ -153,15 +154,64 @@ describe('constructPaymentHeaders', () => {
     vi.restoreAllMocks()
   })
 
-  it('uses the URL origin as the originator for all wallet calls', async () => {
+  it('uses the URL host as the originator for all wallet calls', async () => {
     const wallet = makeWallet()
     await constructPaymentHeaders(wallet, 'https://pay.example.com/item/1', 50, SERVER_KEY)
     for (const call of (wallet.getPublicKey as ReturnType<typeof vi.fn>).mock.calls) {
-      expect(call[1]).toBe('https://pay.example.com')
+      expect(call[1]).toBe('pay.example.com')
     }
     expect((wallet.createAction as ReturnType<typeof vi.fn>).mock.calls[0][1]).toBe(
-      'https://pay.example.com'
+      'pay.example.com'
     )
+  })
+
+  it('passes a caller-supplied originator to every wallet call', async () => {
+    const wallet = makeWallet()
+    await constructPaymentHeaders(
+      wallet,
+      'https://pay.example.com/item/1',
+      50,
+      SERVER_KEY,
+      'agent.example'
+    )
+    for (const call of (wallet.getPublicKey as ReturnType<typeof vi.fn>).mock.calls) {
+      expect(call[1]).toBe('agent.example')
+    }
+    expect((wallet.createAction as ReturnType<typeof vi.fn>).mock.calls[0][1]).toBe('agent.example')
+  })
+
+  it('accepts default and custom originators that pass validateOriginator', async () => {
+    const defaultWallet = makeWallet()
+    await constructPaymentHeaders(defaultWallet, 'http://127.0.0.1:3000/run', 50, SERVER_KEY)
+    const defaultOriginator = (defaultWallet.createAction as ReturnType<typeof vi.fn>).mock
+      .calls[0][1]
+    expect(defaultOriginator).toBe('127.0.0.1:3000')
+    expect(validateOriginator(defaultOriginator)).toBe('127.0.0.1')
+
+    const customWallet = makeWallet()
+    await constructPaymentHeaders(
+      customWallet,
+      'https://pay.example.com/item/1',
+      50,
+      SERVER_KEY,
+      'agent.example:8443'
+    )
+    const customOriginator = (customWallet.createAction as ReturnType<typeof vi.fn>).mock
+      .calls[0][1]
+    expect(customOriginator).toBe('agent.example:8443')
+    expect(validateOriginator(customOriginator)).toBe('agent.example')
+  })
+
+  it('throws a clear error when the default or custom originator is invalid', async () => {
+    const wallet = makeWallet()
+    await expect(
+      constructPaymentHeaders(wallet, 'http://[::1]:3000/run', 50, SERVER_KEY)
+    ).rejects.toThrow('canonical DNS hostname with an optional port')
+    await expect(
+      constructPaymentHeaders(wallet, TEST_URL, 50, SERVER_KEY, 'https://agent.example')
+    ).rejects.toThrow('canonical DNS hostname with an optional port')
+    expect(wallet.getPublicKey).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
   })
 
   it('passes the correct satoshi amount to createAction', async () => {
@@ -359,14 +409,30 @@ describe('create402Fetch', () => {
       )
     })
 
-    it('uses the URL origin as the originator', async () => {
+    it('uses the URL host as the originator', async () => {
       const wallet = makeWallet()
       fetchMock
         .mockResolvedValueOnce(make402Response(100))
         .mockResolvedValueOnce(makeResponse(200, 'paid'))
       const fetch402 = create402Fetch({ wallet })
       await fetch402('https://example.com/articles/foo')
-      expect(wallet.createAction).toHaveBeenCalledWith(expect.anything(), 'https://example.com')
+      expect(wallet.createAction).toHaveBeenCalledWith(expect.anything(), 'example.com')
+    })
+
+    it('uses a caller-supplied originator for payment wallet calls', async () => {
+      const wallet = makeWallet()
+      fetchMock
+        .mockResolvedValueOnce(make402Response(100))
+        .mockResolvedValueOnce(makeResponse(200, 'paid'))
+      const fetch402 = create402Fetch({ wallet, originator: 'agent.example' })
+      await fetch402('https://example.com/articles/foo')
+      expect(wallet.createAction).toHaveBeenCalledWith(expect.anything(), 'agent.example')
+    })
+
+    it('rejects an invalid originator when creating the fetch wrapper', () => {
+      expect(() => create402Fetch({ wallet: makeWallet(), originator: '[::1]' })).toThrow(
+        'canonical DNS hostname with an optional port'
+      )
     })
 
     it('tags the output with 402-payment', async () => {
