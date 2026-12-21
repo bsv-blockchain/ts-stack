@@ -95,6 +95,13 @@ const MAX_SHIP_RESPONSE_BYTES = 1024 * 1024
 const MAX_SHIP_BODY_BYTES = 64 * 1024 * 1024
 const MAX_SHIP_TOPICS = 64
 const MAX_SHIP_INSTRUCTION_INDEXES = 4096
+const SHIP_TXID = /^[0-9a-fA-F]{64}$/
+const SHIP_INSTRUCTION_FIELDS = new Set([
+  'outputsToAdmit',
+  'coinsToRetain',
+  'coinsRemoved',
+  'ancillaryTxids'
+])
 const MAX_SHIP_HOSTS = 32
 const MAX_SHIP_ADVERTISEMENTS = 256
 const MAX_SHIP_ADVERTISEMENT_BEEF_BYTES = 16 * 1024 * 1024
@@ -219,6 +226,8 @@ function snapshotSpecificHostRequirements(
 }
 
 function validateInstructionIndexes(value: unknown, label: string): number[] {
+  // Go overlay servers marshal a nil []uint32 as JSON null rather than [].
+  if (value === null) return []
   if (!Array.isArray(value) || value.length > MAX_SHIP_INSTRUCTION_INDEXES) {
     throw new Error(`SHIP ${label} is invalid.`)
   }
@@ -236,12 +245,36 @@ function validateInstructionIndexes(value: unknown, label: string): number[] {
   return result
 }
 
+function validateAncillaryTxids(value: unknown): void {
+  if (value === null) return
+  if (!Array.isArray(value) || value.length > MAX_SHIP_INSTRUCTION_INDEXES) {
+    throw new Error('SHIP ancillaryTxids is invalid.')
+  }
+  const seen = new Set<string>()
+  for (let position = 0; position < value.length; position++) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, position)
+    const txid = descriptor != null && 'value' in descriptor ? descriptor.value : undefined
+    if (typeof txid !== 'string' || !SHIP_TXID.test(txid)) {
+      throw new Error('SHIP ancillaryTxids is invalid.')
+    }
+    const canonical = txid.toLowerCase()
+    if (seen.has(canonical)) {
+      throw new Error('SHIP ancillaryTxids is invalid.')
+    }
+    seen.add(canonical)
+  }
+}
+
 /**
  * Validates an overlay's STEAK answer for a submission to `topics`, as
  * TopicBroadcaster does with every facilitator answer. It refuses anything but
  * a plain object whose keys are among `topics` and whose instructions hold only
  * bounded, unique output indexes, and returns a validated null-prototype copy.
- * Callers that use a facilitator directly can apply the same check to `send()`.
+ * A JSON `null` index list is treated as empty, matching Go overlay servers
+ * that marshal a nil slice. Optional `ancillaryTxids` is accepted when it is
+ * `null` or a bounded array of unique 64-character hex transaction IDs, and is
+ * omitted from the returned copy. Callers that use a facilitator directly can
+ * apply the same check to `send()`.
  *
  * @param value - The parsed JSON answer from an overlay's submit route.
  * @param topics - The topics the transaction was submitted to.
@@ -258,12 +291,11 @@ export function validateSTEAK(value: unknown, topics: string[]): STEAK {
       throw new Error('SHIP response acknowledged an unexpected topic.')
     }
     const instructionKeys = Object.keys(rawInstructions)
-    if (
-      instructionKeys.some(
-        key => !['outputsToAdmit', 'coinsToRetain', 'coinsRemoved'].includes(key)
-      )
-    ) {
+    if (instructionKeys.some(key => !SHIP_INSTRUCTION_FIELDS.has(key))) {
       throw new Error('SHIP response contains unexpected instruction fields.')
+    }
+    if (rawInstructions.ancillaryTxids !== undefined) {
+      validateAncillaryTxids(rawInstructions.ancillaryTxids)
     }
     result[topic] = {
       outputsToAdmit: validateInstructionIndexes(rawInstructions.outputsToAdmit, 'outputsToAdmit'),

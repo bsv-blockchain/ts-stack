@@ -458,6 +458,65 @@ describe('SHIPCast', () => {
     expect(() => validateSTEAK([], ['tm_foo'])).toThrow('not a valid STEAK object')
   })
 
+  it('accepts Go overlay STEAK shapes with null index lists and ancillaryTxids', () => {
+    const ancillaryTxid = '00'.repeat(32)
+    expect(
+      validateSTEAK({ tm_foo: { outputsToAdmit: null, coinsToRetain: null } }, ['tm_foo'])
+    ).toEqual({ tm_foo: { outputsToAdmit: [], coinsToRetain: [] } })
+    expect(
+      validateSTEAK(
+        { tm_foo: { outputsToAdmit: null, coinsToRetain: [], coinsRemoved: null } },
+        ['tm_foo']
+      )
+    ).toEqual({ tm_foo: { outputsToAdmit: [], coinsToRetain: [], coinsRemoved: [] } })
+    expect(
+      validateSTEAK(
+        {
+          tm_foo: {
+            outputsToAdmit: [0],
+            coinsToRetain: [],
+            ancillaryTxids: [ancillaryTxid]
+          }
+        },
+        ['tm_foo']
+      )
+    ).toEqual({ tm_foo: { outputsToAdmit: [0], coinsToRetain: [] } })
+    expect(
+      validateSTEAK(
+        { tm_foo: { outputsToAdmit: [0], coinsToRetain: [], ancillaryTxids: null } },
+        ['tm_foo']
+      )
+    ).toEqual({ tm_foo: { outputsToAdmit: [0], coinsToRetain: [] } })
+    expect(() =>
+      validateSTEAK(
+        { tm_foo: { outputsToAdmit: [0], coinsToRetain: [], extra: true } },
+        ['tm_foo']
+      )
+    ).toThrow('unexpected instruction fields')
+    expect(() =>
+      validateSTEAK({ tm_foo: { outputsToAdmit: '0', coinsToRetain: [] } }, ['tm_foo'])
+    ).toThrow('outputsToAdmit is invalid')
+  })
+
+  it.each([
+    ['a non-array', '00'.repeat(32)],
+    ['a short txid', ['00'.repeat(31)]],
+    ['a non-hex txid', ['zz'.repeat(32)]],
+    ['a null entry', [null]],
+    ['duplicate txids', ['aa'.repeat(32), 'AA'.repeat(32)]],
+    [
+      'too many txids',
+      Array.from({ length: 4097 }, (_, index) => index.toString(16).padStart(64, '0'))
+    ]
+  ])('rejects invalid ancillaryTxids: %s', (_name, ancillaryTxids) => {
+    expect(() =>
+      validateSTEAK(
+        { tm_foo: { outputsToAdmit: [0], coinsToRetain: [], ancillaryTxids } },
+        ['tm_foo']
+      )
+    ).toThrow('ancillaryTxids is invalid')
+  })
+
   it('aborts a facilitator request at its fixed deadline', async () => {
     jest.useFakeTimers()
     const httpClient = jest.fn(
