@@ -57,9 +57,7 @@ const INVALID_PAYMENT_ORIGINATOR =
 function resolvePaymentOriginator(defaultHost: string, originator?: string): string {
   const candidate = originator ?? defaultHost
   try {
-    if (validateOriginator(candidate) === undefined) {
-      throw new TypeError(INVALID_PAYMENT_ORIGINATOR)
-    }
+    validateOriginator(candidate)
   } catch {
     throw new TypeError(INVALID_PAYMENT_ORIGINATOR)
   }
