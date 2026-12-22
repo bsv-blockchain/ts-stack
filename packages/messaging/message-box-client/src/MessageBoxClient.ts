@@ -1833,7 +1833,7 @@ export class MessageBoxClient {
     outputs: unknown[],
     i: number
   ): { outputIndex: number; normalizedBeef: Uint8Array | number[] } {
-    if (!Object.prototype.hasOwnProperty.call(outputs, i)) throw new Error('Sparse output list')
+    if (!Object.hasOwn(outputs, i)) throw new Error('Sparse output list')
     const output = outputs[i]
     if (output == null || typeof output !== 'object' || Array.isArray(output)) {
       throw new Error('Invalid advertisement output')
