@@ -1,5 +1,7 @@
 'use strict'
 
+const { sources } = require('webpack')
+
 /**
  * Older SDK artifacts included a guarded CommonJS `require("node:https")`
  * fallback for old Node runtimes. Webpack left that unreachable string in UMD
@@ -10,5 +12,11 @@
  * static browser analysis. Those inputs are safe and require no transformation.
  */
 module.exports = function removeNodeHttpsFallback(source) {
-  return source.replace(/require\((['"])node:https\1\)/g, 'undefined')
+  const transformed = source.replace(/require\((['"])node:https\1\)/g, 'undefined')
+  if (!this.sourceMap) return transformed
+
+  // Name the source by its resource. The default loader identifier embeds
+  // the absolute checkout path in the published UMD source map.
+  const mapped = new sources.OriginalSource(transformed, this.resourcePath)
+  this.callback(null, transformed, mapped.map())
 }
