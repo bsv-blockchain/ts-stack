@@ -4,8 +4,8 @@ title: '@bsv/wallet-toolbox-mobile'
 kind: package
 domain: wallet
 version: '3.0.0'
-last_updated: '2026-11-21'
-last_verified: '2026-11-21'
+last_updated: '2026-12-22'
+last_verified: '2026-12-22'
 review_cadence_days: 30
 npm: 'https://www.npmjs.com/package/@bsv/wallet-toolbox-mobile'
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/wallet/wallet-toolbox/mobile'
@@ -14,6 +14,18 @@ tags: [wallet, react-native, mobile, storage, brc-100]
 ---
 
 # @bsv/wallet-toolbox-mobile
+
+## Permission requests and recovery
+
+See the [reviewed grant example](https://github.com/bsv-blockchain/ts-stack/blob/main/packages/wallet/wallet-toolbox/README.md#reviewing-a-saved-permission).
+Store the original reference before submission and reconcile it on interruption.
+Use the prompt ID from the event to cancel an outstanding request on navigation.
+Invalid sync acknowledgements stop a copy. Resume from the destination's durable checkpoint.
+
+A native SQLite provider can extend the public `StorageProvider` and import
+storage types from the `sdk` namespace. Keep one compatible SDK instance.
+Verify provider peer ranges, restore and interrupted synchronization on the
+target runtime before upgrading. The mobile package does not bundle a native driver.
 
 ## nLockTime finality
 
