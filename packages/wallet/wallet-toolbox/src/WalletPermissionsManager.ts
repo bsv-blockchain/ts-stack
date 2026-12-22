@@ -739,6 +739,8 @@ export type ProtocolPermissionUsageType =
   | 'generic'
 
 export interface GrantOptions {
+  /** Local wallet host only. Review one durable token action. Never fall back to a session or split a charge. */
+  review?: PermissionActionReview
   requestID: string
   /** UNIX epoch seconds. A standing spending authorization supports only zero (indefinite). */
   expiry?: number
@@ -771,7 +773,7 @@ function requestedBasketUsage(request?: PermissionRequest): BasketUsage {
 type GrantItem = { request: PermissionRequest; expiry: number; amount?: number }
 type RenewalItem = GrantItem & { oldToken: PermissionToken }
 type IndividualGrant = GrantOptions & { ephemeral?: boolean; amount?: number }
-type GroupGrant = GrantOptions & { granted: Partial<GroupedPermissions>; review?: PermissionActionReview }
+type GroupGrant = GrantOptions & { granted: Partial<GroupedPermissions> }
 type CounterpartyGrant = GrantOptions & { granted: Partial<CounterpartyPermissions> }
 
 /**
@@ -1097,6 +1099,11 @@ export class WalletPermissionsManager implements WalletInterface {
   private readonly uncertainSubmissionErrors = new WeakSet<object>()
   private readonly unfundedPreparations = new WeakSet<object>()
   private readonly applyingGrants = new WeakSet<object>()
+  // Host review callbacks can read the current permission. Do not make those reads await their own decision.
+  private readonly reviewingScopes = new Set<string>()
+  // Legacy grants can overlap each other. Only exclude a simultaneous reviewed write to the same scope.
+  private readonly unreviewedMints = new Map<string, number>()
+  private readonly submittingGrants = new WeakSet<object>()
   private readonly submittingReferences = new Set<string>()
   private readonly signingReferences = new Set<string>()
   private readonly abortingReferences = new Set<string>()
@@ -1639,21 +1646,32 @@ export class WalletPermissionsManager implements WalletInterface {
    */
   public async grantPermission(params: IndividualGrant): Promise<void> {
     const matching = this.pendingGrant(params.requestID)
-    if (params.sessionDurationMs !== undefined || params.unfundedSessionDurationMs !== undefined) {
-      this.validateGrantLifetime(params)
+    if (
+      params.review !== undefined ||
+      params.sessionDurationMs !== undefined ||
+      params.unfundedSessionDurationMs !== undefined
+    ) {
+      // Existing callers can correct an invalid lifetime on the open dialog.
+      if (params.review === undefined) this.validateGrantLifetime(params)
       await this.grantPermissionWithOutcome(params)
       return
     }
     // Preserve the legacy one-time authorization while a token write completes.
     if (!('type' in matching.request)) throw new Error('Expected an individual permission request.')
     const request = matching.request
-    if (request.type === 'spending' && params.expiry !== undefined && params.expiry !== 0) {
+    if (
+      (request.type === 'spending' && params.expiry !== undefined && params.expiry !== 0) ||
+      this.reviewingScopes.has(this.grantScopeKey(request))
+    ) {
+      // Resolve a competing durable grant through the guarded path before releasing the application.
       await this.grantPermissionWithOutcome(params)
       return
     }
     this.settleActiveGrant(params.requestID, matching, 'resolve', true)
     if (!this.isOneTime(request, params))
-      await this.grantPersistentPermission(request, params.expiry || 0, params.amount)
+      await this.withUnreviewedMint([request], () =>
+        this.grantPersistentPermission(request, params.expiry || 0, params.amount)
+      )
   }
 
   private isOneTime(request: PermissionRequest, params: IndividualGrant): boolean {
@@ -1661,6 +1679,26 @@ export class WalletPermissionsManager implements WalletInterface {
       params.ephemeral === true ||
       (request.type === 'spending' && this.config.spendingAuthorizationMode === 'alwaysPrompt')
     )
+  }
+
+  /** Check the exact ID returned to this manager's host. IDs are not portable across wallet sessions. */
+  public isPermissionRequestActive(requestID: string): boolean {
+    return this.activeRequests.has(requestID)
+  }
+
+  /** Reject just this prompt and its waiters. Never reinterpret an in-flight submission as a cancellation. */
+  public cancelPermissionRequest(requestID: string): boolean {
+    const prompt = this.activeRequests.get(requestID)
+    if (!prompt || this.submittingGrants.has(prompt)) return false
+    this.endPrompt(requestID)
+    return true
+  }
+
+  private dismissiblePrompt(requestID: string) {
+    const prompt = this.activeRequests.get(requestID)
+    if (!prompt) throw new Error('Request ID not found.')
+    if (this.submittingGrants.has(prompt)) throw new Error('Permission submission is already in progress.')
+    return prompt
   }
 
   private pendingGrant(requestID: string) {
@@ -1676,7 +1714,16 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private validateGrantLifetime(params: IndividualGrant): void {
-    const { sessionDurationMs, unfundedSessionDurationMs } = params
+    const { sessionDurationMs, unfundedSessionDurationMs, review } = params
+    if (review !== undefined) {
+      if (!review || typeof review.confirm !== 'function' || typeof review.beforeSubmit !== 'function')
+        throw new Error('Invalid permission review.')
+      if (params.ephemeral || sessionDurationMs !== undefined || unfundedSessionDurationMs !== undefined)
+        throw new Error('A reviewed token grant cannot become a session grant.')
+      const expiry = params.expiry ?? 0
+      if (!Number.isSafeInteger(expiry) || expiry < 0 || this.isTokenExpired(expiry))
+        throw new Error('Invalid reviewed permission expiry.')
+    }
     if (sessionDurationMs !== undefined) {
       if (params.ephemeral || params.expiry !== undefined || unfundedSessionDurationMs !== undefined)
         throw new Error('Choose one permission lifetime.')
@@ -1688,6 +1735,35 @@ export class WalletPermissionsManager implements WalletInterface {
     }
   }
 
+  private async reviewIndividualGrant(
+    params: IndividualGrant,
+    item: GrantItem,
+    matching: object
+  ): Promise<PermissionGrantOutcome> {
+    const { request, amount } = item
+    const previous = request.previousToken
+    if (request.renewal && !previous) throw new Error('Missing prior permission token.')
+    if (request.type === 'spending') {
+      if (this.isOneTime(request, params)) throw new Error('Standing spending authorizations are disabled.')
+      if (amount === undefined || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_MONEY_SATOSHIS)
+        throw new Error('Review an explicit monthly spending limit.')
+      // Separate requests can wait for approval at once, but there is one standing limit per site.
+      const current = await this.findSpendingToken(
+        request.originator,
+        this.buildOriginatorLookupValues(previous?.rawOriginator, request.originator)
+      )
+      if (current?.txid !== previous?.txid || current?.outputIndex !== previous?.outputIndex)
+        throw new Error('The spending limit changed. Refresh before making another change.')
+      const spent = await this.queryOriginatorSpend(previous ?? request, request.actionReference)
+      const total = spent + validateSatoshis(request.spending?.satoshis, 'requested payment')
+      if (!Number.isSafeInteger(total) || amount < total)
+        throw new Error('The spending limit cannot cover this payment.')
+    }
+    return previous
+      ? await this.applyGroup(params, [], [{ ...item, oldToken: previous }], matching)
+      : await this.applyGroup(params, [item], [], matching)
+  }
+
   /** Settle the host and the waiting application only after the grant outcome is known. */
   public async grantPermissionWithOutcome(params: IndividualGrant): Promise<PermissionGrantOutcome> {
     const matching = this.pendingGrant(params.requestID)
@@ -1695,6 +1771,7 @@ export class WalletPermissionsManager implements WalletInterface {
     try {
       this.validateGrantLifetime(params)
       if (!('type' in matching.request)) throw new Error('Expected an individual permission request.')
+      params = { ...params }
       const request = matching.request
       if (request.type === 'spending' && params.sessionDurationMs !== undefined)
         throw new Error('Spending requires an explicit spending grant.')
@@ -1702,11 +1779,13 @@ export class WalletPermissionsManager implements WalletInterface {
       if (request.type === 'spending' && !once) this.validateSpendingExpiry(params.expiry)
       const expiry = once ? 0 : (params.expiry ?? 0)
       const items = [{ request, expiry, amount: params.amount }]
-      const outcome = once
-        ? this.grantOutcome('once', items)
-        : await this.applyGrant(params, items, matching, () =>
-            this.grantPersistentPermission(request, expiry, params.amount)
-          )
+      const outcome = params.review
+        ? await this.reviewIndividualGrant(params, items[0], matching)
+        : once
+          ? this.grantOutcome('once', items)
+          : await this.applyGrant(params, items, matching, () =>
+              this.grantPersistentPermission(request, expiry, params.amount)
+            )
       this.settleActiveGrant(params.requestID, matching, 'resolve', true)
       return outcome
     } catch (error) {
@@ -1724,10 +1803,7 @@ export class WalletPermissionsManager implements WalletInterface {
   public denyPermission(requestID: string): Promise<void> {
     return promiseFromSync(() => {
       // 1) Identify the matching requests
-      const matching = this.activeRequests.get(requestID)
-      if (matching == null) {
-        throw new Error('Request ID not found.')
-      }
+      const matching = this.dismissiblePrompt(requestID)
 
       // 2) Reject all matching requests, deleting the entry
       // Denials carry the canonical machine-readable code so applications can
@@ -1822,14 +1898,17 @@ export class WalletPermissionsManager implements WalletInterface {
       }
 
       for (const b of params.granted.basketAccess || []) {
-        toCreate.push({
+        const item: GrantItem = {
           request: { type: 'basket', originator, basket: b.basket, reason: b.description },
           expiry
-        })
+        }
+        const oldToken = params.review && (await this.findBasketToken(originator, b.basket, true, originLookupValues))
+        if (oldToken) toRenew.push({ ...item, oldToken })
+        else toCreate.push(item)
       }
 
       for (const c of params.granted.certificateAccess || []) {
-        toCreate.push({
+        const item: GrantItem = {
           request: {
             type: 'certificate',
             originator,
@@ -1842,7 +1921,27 @@ export class WalletPermissionsManager implements WalletInterface {
             reason: c.description
           },
           expiry
-        })
+        }
+        const oldToken =
+          params.review &&
+          (await this.findCertificateToken(
+            originator,
+            false,
+            c.verifierPublicKey,
+            c.type,
+            c.fields,
+            true,
+            originLookupValues
+          ))
+        // A broader live token can satisfy a lookup but should never be spent to issue a narrower grant.
+        if (
+          oldToken &&
+          !this.isTokenExpired(oldToken.expiry) &&
+          oldToken.certFields?.some(field => !c.fields.includes(field))
+        )
+          throw new Error('A broader certificate permission is already active.')
+        if (oldToken) toRenew.push({ ...item, oldToken })
+        else toCreate.push(item)
       }
 
       const outcome = await this.applyGroup(params, toCreate, toRenew, matching)
@@ -1855,10 +1954,7 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private validateGroupedLifetime(params: GroupGrant): void {
-    if (params.review !== undefined && !params.review) throw new Error('Invalid permission review.')
-    if (params.review && (params.sessionDurationMs !== undefined || params.unfundedSessionDurationMs !== undefined)) {
-      throw new Error('A reviewed token grant cannot become a session grant.')
-    }
+    if (params.review && params.granted.spendingAuthorization) throw new Error('Review spending separately.')
     if (params.granted.spendingAuthorization) this.validateSpendingExpiry(params.expiry)
     if (params.granted.spendingAuthorization && this.config.spendingAuthorizationMode === 'alwaysPrompt') {
       throw new Error('Standing spending authorizations are disabled.')
@@ -1871,28 +1967,82 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private async applyGroup(
-    params: GrantOptions & { review?: PermissionActionReview },
+    params: GrantOptions,
     toCreate: GrantItem[],
     toRenew: RenewalItem[],
     matching: object
   ): Promise<PermissionGrantOutcome> {
     // No fallback after a partial mint, no split charges and no implicit retries.
-    if (params.review || params.unfundedSessionDurationMs !== undefined) {
+    if (params.unfundedSessionDurationMs !== undefined) {
       if (toRenew.length !== 0 || toCreate.length === 0 || toCreate.length > 25)
         throw new Error('Expected one batch of new permissions.')
     }
-    const review = params.review
-    const guarded = review && {
-      ...review,
-      confirm: (cost: Readonly<ActionCost>) => review.confirm(cost),
-      beforeSubmit: async (cost: Readonly<ActionCost>) =>
-        this.activeRequests.get(params.requestID) === matching &&
-        (await review.beforeSubmit(cost)) === true &&
-        this.activeRequests.get(params.requestID) === matching
+    const items = [...toCreate, ...toRenew]
+    if (!params.review)
+      return await this.applyGrant(params, items, matching, () => this.persistPermissionGrant(toCreate, toRenew))
+    const keys = this.reviewScopeKeys(items, toRenew)
+    const active = () => this.activeRequests.get(params.requestID) === matching
+    const current = () => {
+      if (this.isTokenExpired(params.expiry ?? 0)) throw new Error('Reviewed permission expired before submission.')
+      return active()
     }
-    return await this.applyGrant(params, [...toCreate, ...toRenew], matching, () =>
-      this.persistPermissionGrant(toCreate, toRenew, guarded)
+    const review = params.review
+    const confirm = review.confirm.bind(review)
+    const beforeSubmit = review.beforeSubmit.bind(review)
+    const guarded: PermissionActionReview = {
+      label: review.label,
+      confirm: async cost => current() && (await confirm(cost)) === true && current(),
+      beforeSubmit: async cost => {
+        if (!current() || (await beforeSubmit(cost)) !== true || !current()) return false
+        this.submittingGrants.add(matching)
+        return true
+      }
+    }
+    for (const key of keys) this.reviewingScopes.add(key)
+    try {
+      return await this.applyGrant(params, items, matching, async () => {
+        await this.persistReviewedGrant(items, toRenew, guarded)
+        if (!active()) return
+        for (const { request, expiry } of items) this.markRecentGrant(request, expiry)
+      })
+    } finally {
+      for (const key of keys) this.reviewingScopes.delete(key)
+    }
+  }
+
+  private grantScopeKey(request: PermissionRequest): string {
+    return request.type === 'spending' ? `spend:${request.originator}:limit` : this.buildRequestKey(request)
+  }
+
+  private async withUnreviewedMint(requests: PermissionRequest[], persist: () => Promise<void>): Promise<void> {
+    const keys = requests.map(request => this.grantScopeKey(request))
+    if (keys.some(key => this.reviewingScopes.has(key))) throw new Error('Permission review already in progress.')
+    for (const key of keys) this.unreviewedMints.set(key, (this.unreviewedMints.get(key) ?? 0) + 1)
+    try {
+      await persist()
+    } finally {
+      for (const key of keys) {
+        const remaining = this.unreviewedMints.get(key)! - 1
+        if (remaining === 0) this.unreviewedMints.delete(key)
+        else this.unreviewedMints.set(key, remaining)
+      }
+    }
+  }
+
+  private reviewScopeKeys(items: GrantItem[], toRenew: RenewalItem[]): string[] {
+    if (items.length === 0 || items.length > 25 || toRenew.length > 15)
+      throw new Error('Review one batch of up to 25 permissions and 15 existing tokens.')
+    const keys = items.map(({ request }) => this.grantScopeKey(request))
+    if (
+      new Set(keys).size !== keys.length ||
+      keys.some(key => this.reviewingScopes.has(key) || this.unreviewedMints.has(key))
     )
+      throw new Error('Duplicate permission or grant already in progress.')
+    if (
+      items.some(({ request }) => request.type !== 'spending' && this.isRecentlyGranted(this.buildRequestKey(request)))
+    )
+      throw new Error('Permission was already granted. Refresh before making another change.')
+    return keys
   }
 
   private async applyGrant(
@@ -1907,7 +2057,12 @@ export class WalletPermissionsManager implements WalletInterface {
     assertActive()
     if (params.sessionDurationMs !== undefined) return this.keepGrantForSession(items, params.sessionDurationMs)
     try {
-      await persist()
+      if (params.review) await persist()
+      else
+        await this.withUnreviewedMint(
+          items.map(item => item.request),
+          persist
+        )
     } catch (error) {
       if (
         params.unfundedSessionDurationMs === undefined ||
@@ -1959,10 +2114,7 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private denyActiveRequest(requestID: string): void {
-    const matching = this.activeRequests.get(requestID)
-    if (matching == null) {
-      throw new Error('Request ID not found.')
-    }
+    const matching = this.dismissiblePrompt(requestID)
     const err = new Error('The user has denied the request for permission.')
     ;(err as any).code = 'ERR_PERMISSION_DENIED'
     for (const p of matching.pending) {
@@ -1981,26 +2133,29 @@ export class WalletPermissionsManager implements WalletInterface {
     if (this.activeRequests.get(requestID) === matching) this.removePrompt(requestID)
   }
 
-  private async persistPermissionGrant(
-    toCreate: GrantItem[],
-    toRenew: RenewalItem[],
-    review?: PermissionActionReview
+  private async persistReviewedGrant(
+    items: GrantItem[],
+    renewals: RenewalItem[],
+    review: PermissionActionReview
   ): Promise<void> {
-    if (review) {
-      if (toCreate.some(item => item.request.type === 'spending')) throw new Error('Review spending separately.')
-      const built = await this.mapWithConcurrency(toCreate, 8, c => this.buildPermissionOutput(c.request, c.expiry))
-      await this.completePermissionTokenAction(
-        {
-          description: `Grant ${built.length} permissions`,
-          outputs: built.map(b => b.output),
-          options: { acceptDelayedBroadcast: true }
-        },
-        [],
-        review
-      )
-      for (const { request } of toCreate) this.markRecentGrant(request)
-      return
-    }
+    const tokens = renewals.map(({ oldToken }) => oldToken)
+    await this.verifyPermissionInputs(tokens)
+    const built = await this.mapWithConcurrency(items, 8, c =>
+      this.buildPermissionOutput(c.request, c.expiry, c.amount)
+    )
+    await this.completePermissionTokenAction(
+      {
+        description: `Grant ${built.length} permissions`,
+        ...this.renewalInputs(tokens),
+        outputs: built.map(b => b.output),
+        options: { acceptDelayedBroadcast: true, randomizeOutputs: false }
+      },
+      tokens,
+      review
+    )
+  }
+
+  private async persistPermissionGrant(toCreate: GrantItem[], toRenew: RenewalItem[]): Promise<void> {
     const created = await this.createPermissionTokensBestEffort(toCreate, true)
     const renewed = await this.renewPermissionTokensBestEffort(toRenew, true)
     for (const request of [...created, ...renewed]) this.markRecentGrant(request)
@@ -2015,10 +2170,7 @@ export class WalletPermissionsManager implements WalletInterface {
 
   public dismissGroupedPermission(requestID: string): Promise<void> {
     return promiseFromSync(() => {
-      const matching = this.activeRequests.get(requestID)
-      if (matching == null) {
-        throw new Error('Request ID not found.')
-      }
+      const matching = this.dismissiblePrompt(requestID)
       for (const p of matching.pending) {
         p.resolve(true)
       }
@@ -3474,7 +3626,15 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private enqueueAndFireEvent(request: PermissionRequest, key: string): Promise<boolean> {
-    return this.openPrompt(key, request, requestID => this.firePermissionRequestEvent(request, requestID))
+    // A host may retain or edit its view of a prompt. Do not let that change the grant or renewal input.
+    const previous = request.previousToken
+    const pending: PermissionRequest = {
+      ...request,
+      ...this.copySessionRequest(request),
+      previousToken: previous && { ...previous, tx: previous.tx?.slice() },
+      spending: request.spending && { ...request.spending }
+    }
+    return this.openPrompt(key, pending, requestID => this.firePermissionRequestEvent(request, requestID))
   }
 
   /** Fires the appropriate onXXXRequested event based on the request type. */
@@ -4090,6 +4250,13 @@ export class WalletPermissionsManager implements WalletInterface {
    * labeled action, including one another check is authorizing.
    */
   public async querySpentSince(token: PermissionToken, excludeReference?: string): Promise<number> {
+    return await this.queryOriginatorSpend(token, excludeReference)
+  }
+
+  private async queryOriginatorSpend(
+    token: Pick<PermissionToken, 'originator' | 'rawOriginator'>,
+    excludeReference?: string
+  ): Promise<number> {
     const reference = typeof excludeReference === 'string' && excludeReference !== '' ? excludeReference : undefined
     const labelOrigins = this.buildOriginatorLookupValues(token.rawOriginator, token.originator)
     // Originator variants are separate histories. Each query starts only after
@@ -4322,6 +4489,20 @@ export class WalletPermissionsManager implements WalletInterface {
     )
   }
 
+  private renewalInputs(tokens: PermissionToken[]): Pick<CreateActionArgs, 'inputs' | 'inputBEEF'> {
+    if (!tokens.length) return {}
+    const inputBeef = new Beef()
+    for (const token of tokens) inputBeef.mergeBeef(Beef.fromBinaryStrict(token.tx))
+    return {
+      inputBEEF: inputBeef.toBinary(),
+      inputs: tokens.map((token, i) => ({
+        outpoint: `${token.txid}.${token.outputIndex}`,
+        unlockingScriptLength: 73,
+        inputDescription: `Consume old permission token #${i + 1}`
+      }))
+    }
+  }
+
   private async renewPermissionTokensBestEffort(
     items: Array<{ oldToken: PermissionToken; request: PermissionRequest; expiry: number; amount?: number }>,
     strict = false
@@ -4335,20 +4516,11 @@ export class WalletPermissionsManager implements WalletInterface {
           awaitFromSync(() => this.buildPermissionOutput(c.request, c.expiry, c.amount))
         )
 
-        const inputBeef = new Beef()
-        for (const c of chunk) {
-          inputBeef.mergeBeef(Beef.fromBinaryStrict(c.oldToken.tx))
-        }
-
+        const tokens = chunk.map(item => item.oldToken)
         await this.completePermissionTokenAction(
           {
             description: `Renew ${chunk.length} permissions`,
-            inputBEEF: inputBeef.toBinary(),
-            inputs: chunk.map((c, i) => ({
-              outpoint: `${c.oldToken.txid}.${c.oldToken.outputIndex}`,
-              unlockingScriptLength: 73,
-              inputDescription: `Consume old permission token #${i + 1}`
-            })),
+            ...this.renewalInputs(tokens),
             outputs: built.map(b => b.output),
             options: {
               acceptDelayedBroadcast: true,
@@ -4356,7 +4528,7 @@ export class WalletPermissionsManager implements WalletInterface {
               signAndProcess: false
             }
           },
-          chunk.map(item => item.oldToken)
+          tokens
         )
         return built.map(b => b.request)
       },
@@ -4772,6 +4944,8 @@ export class WalletPermissionsManager implements WalletInterface {
   /**
    * Returns true if the originator already holds a valid unexpired protocol permission.
    * This calls `ensureProtocolPermission` with `seekPermission=false`, so it won't prompt.
+   * Like the other has* checks it can wait on an existing mint and returns false on lookup failure.
+   * Hosts should discard stale results after a profile or site change.
    */
   public async hasProtocolPermission(params: {
     originator: string
@@ -7124,11 +7298,12 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   /** Records that a non-spending permission was just granted so we can skip re-prompting briefly. */
-  private markRecentGrant(request: PermissionRequest): void {
+  private markRecentGrant(request: PermissionRequest, expiry = 0): void {
     if (request.type === 'spending') return
     const key = this.buildRequestKey(request)
     if (!key) return
-    this.recentGrants.set(key, Date.now() + WalletPermissionsManager.RECENT_GRANT_COVER_MS)
+    const cover = Date.now() + WalletPermissionsManager.RECENT_GRANT_COVER_MS
+    this.recentGrants.set(key, expiry > 0 ? Math.min(cover, expiry * 1000) : cover)
   }
 
   /** Returns true if we are inside the short "cover window" immediately after granting permission. */
