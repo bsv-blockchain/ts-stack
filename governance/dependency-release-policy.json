@@ -320,7 +320,7 @@
     {
       "source": "pnpm-workspace.yaml",
       "selector": "@tailwindcss/typography@0.5.20>postcss-selector-parser",
-      "value": "6.1.5",
+      "value": "6.1.6",
       "exceptionId": "typography-selector-parser-override"
     },
     {
