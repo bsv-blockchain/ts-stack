@@ -679,3 +679,28 @@ test('a concurrent third-party primary choice on a backup is never overwritten',
   expect(write).not.toHaveBeenCalled()
   expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(foreign)
 })
+
+test('a legacy source that ignores the primary switch cannot promote its backup', async () => {
+  const { first, second, firstKey, secondKey, manager } = await legacyPrimaryPair()
+  jest.spyOn(first, 'setActive').mockResolvedValueOnce(1)
+  const write = jest.spyOn(second, 'setActive')
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+  expect((await first.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+})
+
+test('legacy sync rechecks its source before repairing a stale backup', async () => {
+  const { first, second, firstKey, secondKey, manager } = await legacyPrimaryPair()
+  const copy = second.processSyncChunk.bind(second)
+  const write = jest.spyOn(second, 'setActive')
+  jest.spyOn(second, 'processSyncChunk').mockImplementationOnce(async (...args) => {
+    const result = await copy(...args)
+    const { user } = await first.findOrInsertUser(identityKey)
+    await first.updateUser(user.userId, { activeStorage: firstKey })
+    return result
+  })
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+})
