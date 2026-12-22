@@ -1,7 +1,8 @@
 import { MAXIMUM_SEND_WITH_TRANSACTIONS } from '@bsv/sdk/wallet/validationHelpers'
 import { SendWithResult } from '@bsv/sdk'
-import { NoActiveRequestProfile } from '../../storage/StorageReqWrite'
-import { allowScheduledGroup } from './scheduledBroadcast'
+import { ScheduledProofUnavailable } from '../../storage/methods/repairBeefProofs'
+import { NoActiveRequestProfile, NoCommonScheduledOwner, ScheduledRequestChanged } from '../../storage/StorageReqWrite'
+import { allowScheduledGroup, validScheduledRequests } from './scheduledBroadcast'
 import { Monitor } from '../Monitor'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 import { attemptToPostReqsToNetwork } from '../../storage/methods/attemptToPostReqsToNetwork'
@@ -117,6 +118,11 @@ export class TaskSendWaiting extends WalletMonitorTask {
     if (expanded.reqs.length === 0 && expanded.oversizedBatches > 0) return this.triggerMsecs
     if (count >= this.chunkLimit || expanded.deferredGroups > 0) return this.triggerQuickMsecs
     if (agedCount === expanded.reqs.length) return this.triggerMsecs
+    // A damaged timestamp or a clock ahead of this host must not schedule
+    // the next pass at NaN or postpone unrelated work indefinitely.
+    if (this.monitor.options?.requireProvenAncestors && expanded.reqs.some(req => this.updatedAt(req) > now)) {
+      return this.triggerMsecs
+    }
     return Math.max(...expanded.reqs.map(req => verifyTruthy(req.updated_at).getTime() + this.agedMsecs - now), 0)
   }
 
@@ -167,13 +173,19 @@ export class TaskSendWaiting extends WalletMonitorTask {
     return { reqs: expanded, oversizedBatches, deferredGroups }
   }
 
+  private updatedAt(req: TableProvenTxReq): number {
+    if (!this.monitor.options?.requireProvenAncestors) return verifyTruthy(req.updated_at).getTime()
+    const time = req.updated_at instanceof Date ? req.updated_at.getTime() : Number.NaN
+    return Number.isSafeInteger(time) && time > 0 ? time : Number.POSITIVE_INFINITY
+  }
+
   private filterAgedReqs(reqs: TableProvenTxReq[], agedLimit: Date): TableProvenTxReq[] {
     const agedReqs: TableProvenTxReq[] = []
     const seenBatches = new Set<string>()
 
     for (const req of reqs) {
       if (!req.batch) {
-        if (verifyTruthy(req.updated_at) < agedLimit) agedReqs.push(req)
+        if (this.updatedAt(req) < agedLimit.getTime()) agedReqs.push(req)
         continue
       }
 
@@ -181,7 +193,7 @@ export class TaskSendWaiting extends WalletMonitorTask {
       seenBatches.add(req.batch)
 
       const batchReqs = reqs.filter(candidate => candidate.batch === req.batch)
-      const youngestUpdatedAt = Math.max(...batchReqs.map(batchReq => verifyTruthy(batchReq.updated_at).getTime()))
+      const youngestUpdatedAt = Math.max(...batchReqs.map(batchReq => this.updatedAt(batchReq)))
       if (youngestUpdatedAt < agedLimit.getTime()) {
         agedReqs.push(...batchReqs)
       }
@@ -285,21 +297,32 @@ export class TaskSendWaiting extends WalletMonitorTask {
   }
 
   private async postGroup(reqs: EntityProvenTxReq[]) {
+    const strict = this.monitor.options?.requireProvenAncestors === true
+    if (strict && !validScheduledRequests(reqs)) throw new DeferredBroadcast('invalid scheduled request')
     const writes = await captureMonitorReqWrite(
       this,
       reqs.map(req => req.txid)
     )
+    if (strict && !writes) throw new DeferredBroadcast('no captured wallet owner')
     let handingOff = false
     const post = async (sp: import('../../storage/StorageProvider').StorageProvider) => {
       writes?.assertProvider(sp)
-      return await attemptToPostReqsToNetwork(sp, reqs, undefined, undefined, writes, (beef, txids) => {
-        if (!allowScheduledGroup(reqs, beef, txids, this.monitor.options?.allowScheduledBroadcast)) {
-          throw new DeferredBroadcast('incomplete or held broadcast group')
-        }
-        return () => {
-          handingOff = true
-        }
-      })
+      return await attemptToPostReqsToNetwork(
+        sp,
+        reqs,
+        undefined,
+        undefined,
+        writes,
+        (beef, txids) => {
+          if (!allowScheduledGroup(reqs, beef, txids, this.monitor.options?.allowScheduledBroadcast, strict)) {
+            throw new DeferredBroadcast('incomplete or held broadcast group')
+          }
+          return () => {
+            handingOff = true
+          }
+        },
+        strict
+      )
     }
     let result
     try {
@@ -308,6 +331,12 @@ export class TaskSendWaiting extends WalletMonitorTask {
           ? await writes.prepare(post)
           : await this.storage.runAsStorageProvider(post)
     } catch (error) {
+      if (!handingOff && error instanceof ScheduledProofUnavailable)
+        throw new DeferredBroadcast('parent proof unavailable')
+      if (!handingOff && error instanceof ScheduledRequestChanged)
+        throw new DeferredBroadcast('scheduled request changed')
+      if (!handingOff && error instanceof NoCommonScheduledOwner)
+        throw new DeferredBroadcast('no shared active owner for atomic broadcast')
       if (!handingOff && error instanceof NoActiveRequestProfile)
         throw new DeferredBroadcast('no active wallet profile')
       throw error

@@ -727,7 +727,7 @@ async function retryRejectedReclaim(
   })
   if (sendable == null) return 'deferred'
 
-  await write.post(sendable).catch(() => undefined)
+  await write.post?.(sendable).catch(() => undefined)
   return 'retried'
 }
 
@@ -837,7 +837,7 @@ async function attemptReclaim(
   const reclaim = await activateReclaim(storage, transaction, anchor, expected, write)
   if (reclaim == null) return
   result.reclaimActivated++
-  await write.post(reclaim).catch(() => undefined)
+  await write.post?.(reclaim).catch(() => undefined)
 }
 
 async function processTransaction(
@@ -881,7 +881,8 @@ async function processTransaction(
 interface LifecycleWrite {
   transaction: StorageActiveWrite['transaction']
   assertCurrent: () => Promise<void>
-  post: (req: EntityProvenTxReq) => Promise<void>
+  /** Absent when the monitor routes the durable unsent row through SendWaiting. */
+  post?: (req: EntityProvenTxReq) => Promise<void>
 }
 
 async function captureLifecycleWrite(
@@ -894,7 +895,7 @@ async function captureLifecycleWrite(
     return {
       transaction: (scope, trx) => awaitFromSync(() => storage.transaction(scope, trx)),
       assertCurrent: () => promiseFromSync(() => {}),
-      post: req => awaitVoidFromSync(() => storage.attemptToPostReqsToNetwork([req]))
+      post: context.queueOnly ? undefined : req => awaitVoidFromSync(() => storage.attemptToPostReqsToNetwork([req]))
     }
   let captured = profiles.get(transaction.userId)
   if (captured == null) {
@@ -916,17 +917,20 @@ async function captureLifecycleWrite(
         ? await write.transaction(scope, trx)
         : await context.admission(() => awaitFromSync(() => write.transaction(scope, trx))),
     assertCurrent: () => awaitFromSync(() => write.assertCurrent()),
-    post: async req => {
-      await write.assertCurrent()
-      // Activation may just have inserted this declared, pre-signed reclaim.
-      // Keep the original actor/peer captures; never recapture after I/O.
-      await requests.refreshCommittedActorTransactions(req.txid)
-      await storage.attemptToPostReqsToNetwork([req], undefined, undefined, requests)
-    }
+    post: context.queueOnly
+      ? undefined
+      : async req => {
+          await write.assertCurrent()
+          // Activation may just have inserted this declared, pre-signed reclaim.
+          // Keep the original actor/peer captures; never recapture after I/O.
+          await requests.refreshCommittedActorTransactions(req.txid)
+          await storage.attemptToPostReqsToNetwork([req], undefined, undefined, requests)
+        }
   }
 }
 
 interface LifecycleContext {
+  queueOnly: boolean
   nowSeconds: number
   height?: number
   heightAttempted: boolean
@@ -1002,10 +1006,12 @@ async function processState(
 
 export async function processNoSendExpiryLifecycle(
   storage: StorageProvider,
-  admission?: StorageWriterAdmission
+  admission?: StorageWriterAdmission,
+  queueOnly = false
 ): Promise<NoSendExpiryLifecycleResult> {
   const result = emptyResult()
   const context: LifecycleContext = {
+    queueOnly,
     nowSeconds: Math.floor(Date.now() / 1000),
     heightAttempted: false,
     fenced: typeof storage.supportsPrimaryWriteFences === 'function' && (await storage.supportsPrimaryWriteFences()),

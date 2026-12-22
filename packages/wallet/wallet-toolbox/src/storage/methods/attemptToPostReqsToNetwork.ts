@@ -1,7 +1,7 @@
 import { promiseFromSync, awaitFromSync } from '../../utility/promiseFromSync'
 import { resolveSubmissionBatch, StorageReqWrite } from '../StorageReqWrite'
 import { Beef, Transaction, WalletLoggerInterface } from '@bsv/sdk'
-import { repairBeefProofs } from './repairBeefProofs'
+import { repairBeefProofs, repairScheduledProofs, ScheduledProofUnavailable } from './repairBeefProofs'
 import { StorageProvider } from '../StorageProvider'
 import { EntityProvenTxReq } from '../schema/entities'
 import type * as sdk from '../../sdk'
@@ -25,7 +25,8 @@ export async function attemptToPostReqsToNetwork(
   trx?: sdk.TrxToken,
   logger?: WalletLoggerInterface,
   capturedWrites?: StorageReqWrite,
-  beforeScheduledPost?: (beef: Beef, txids: string[]) => () => void
+  beforeScheduledPost?: (beef: Beef, txids: string[]) => () => void,
+  requireProvenAncestors = false
 ): Promise<PostReqsToNetworkResult> {
   const writes =
     capturedWrites ??
@@ -37,8 +38,13 @@ export async function attemptToPostReqsToNetwork(
       : undefined)
   writes?.assertProvider(storage)
   writes?.assertRequests(reqs)
+  if (requireProvenAncestors && (!beforeScheduledPost || !writes)) {
+    throw new WERR_INTERNAL('Scheduled proof policy requires a captured writer and a group decision')
+  }
   const assertOwners =
-    beforeScheduledPost == null ? () => writes?.assertCurrent() : () => writes?.assertScheduledOwners()
+    beforeScheduledPost == null
+      ? () => writes?.assertCurrent()
+      : () => writes?.assertScheduledOwners(requireProvenAncestors)
   await assertOwners()
   // A direct retry must not post a subset or retire it on a local merge
   // failure. The monitor already expands and checks its own selection.
@@ -46,7 +52,7 @@ export async function attemptToPostReqsToNetwork(
     await resolveSubmissionBatch(storage, reqs, trx)
   }
 
-  const { r, vreqs, txids } = await validateReqsAndMergeBeefs(storage, reqs, trx, writes)
+  const { r, vreqs, txids } = await validateReqsAndMergeBeefs(storage, reqs, trx, writes, requireProvenAncestors)
   logger?.log('validated request and merged beefs')
   // The final BEEF is rebuilt after the foreground sendWith readiness check.
   // A local read failure here must never turn one approval into a partial post.
@@ -61,13 +67,18 @@ export async function attemptToPostReqsToNetwork(
 
   // Rebuilding stored input BEEF may reintroduce an orphaned ancestor even
   // after an earlier foreground check. This is also the monitor's send path.
-  r.beef = await repairBeefProofs(storage, r.beef, trx)
+  r.beef = requireProvenAncestors
+    ? await repairScheduledProofs(storage, r.beef, txids, trx)
+    : await repairBeefProofs(storage, r.beef, trx)
   await assertOwners()
   const onHandoff = beforeScheduledPost?.(r.beef, txids)
   // An ambiguous reply must leave durable evidence of the original handoff.
   // Unpersisted requests have no storage row to reserve or reconcile.
   if (writes != null) {
-    await writes.beginSubmission(vreqs.map(detail => detail.req).filter(req => req.id > 0))
+    await writes.beginSubmission(
+      vreqs.map(detail => detail.req).filter(req => req.id > 0),
+      requireProvenAncestors
+    )
     await assertOwners()
   }
   onHandoff?.()
@@ -96,7 +107,8 @@ async function validateReqsAndMergeBeefs(
   storage: StorageProvider,
   reqs: EntityProvenTxReq[],
   trx?: sdk.TrxToken,
-  writes?: StorageReqWrite
+  writes?: StorageReqWrite,
+  preserveScheduledRequest = false
 ): Promise<{ r: PostReqsToNetworkResult; vreqs: PostReqsToNetworkDetails[]; txids: string[] }> {
   const r: PostReqsToNetworkResult = {
     status: 'success',
@@ -134,6 +146,10 @@ async function validateReqsAndMergeBeefs(
     } catch (error_: unknown) {
       const { code, message } = WalletError.fromUnknown(error_)
       if (code === 'WERR_NOT_ACTIVE') throw error_
+      // Missing ancestry during assembly is not a network attempt. Do not
+      // age the signed request into an invalid state before its parent arrives.
+      if (preserveScheduledRequest)
+        throw new ScheduledProofUnavailable('Unable to assemble the scheduled proof', { cause: error_ })
       await mutateRequest(storage, req, trx, writes, current => {
         current.addHistoryNote({
           when: new Date().toISOString(),
