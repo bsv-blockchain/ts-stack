@@ -35,13 +35,16 @@ export async function listCertificates(
       certifiers: vargs.certifiers,
       types: vargs.types,
       paged,
+      includeFields: true,
       trx
     }
     const certs = await storage.findCertificates(findCertsArgs)
+    // Providers predating includeFields may only return certificate metadata.
     const certsWithFields = await Promise.all(
       certs.map(cert =>
         mapAwaitFromSync(
           () =>
+            cert.fields ??
             storage.findCertificateFields({
               partial: { certificateId: cert.certificateId, userId: auth.userId },
               trx

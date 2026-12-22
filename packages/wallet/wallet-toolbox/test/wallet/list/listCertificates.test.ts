@@ -76,6 +76,36 @@ describe('listCertificates tests', () => {
     }
   })
 
+  test('reads fields once per page, keeps matching totals and keyrings across offsets', async () => {
+    for (const { wallet, activeStorage } of ctxs) {
+      const args = {
+        certifiers: [],
+        types: ['exOl3KM0dIJ04EW5pZgbZmPag6MdJXd3/a1enmUU/BA=']
+      }
+      const fieldReads: string[] = []
+      const observe = ({ sql }: { sql: string }) => {
+        if (/from [`"]certificate_fields[`"]/i.test(sql)) fieldReads.push(sql)
+      }
+      activeStorage.knex.on('query', observe)
+      try {
+        const full = await wallet.listCertificates({ ...args, limit: 2 })
+        expect(full.totalCertificates).toBe(2)
+        expect(full.certificates).toHaveLength(2)
+        expect(fieldReads).toHaveLength(1)
+        const last = await wallet.listCertificates({ ...args, limit: 2, offset: 1 })
+        expect(last.totalCertificates).toBe(2)
+        expect(last.certificates).toEqual(full.certificates.slice(1))
+        expect(await wallet.listCertificates({ ...args, limit: 2, offset: 4 })).toEqual({
+          certificates: [],
+          totalCertificates: 2
+        })
+        expect(fieldReads).toHaveLength(2)
+      } finally {
+        activeStorage.knex.off('query', observe)
+      }
+    }
+  })
+
   test('2 types', async () => {
     for (const { wallet } of ctxs) {
       const tcs: { args: ListCertificatesArgs; count: number }[] = [

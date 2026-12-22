@@ -209,6 +209,25 @@ describe('action batch reservations', () => {
     await ctx.storage.abortActionBatch(begun.batchId)
   })
 
+  test('a full batch can check an external input without reserving another output', async () => {
+    setReservationLimit(ctx, 1)
+    const begun = await ctx.storage.beginActionBatch({ batchId: 'full-external', firstAction: firstAction() })
+    expect(begun.reservedOutputs).toHaveLength(1)
+    const extension = {
+      batchId: begun.batchId,
+      targetSatoshis: 0,
+      requestedOutputs: 0,
+      explicitOutpoints: [{ txid: 'dd'.repeat(32), vout: 0 }],
+      includeSourceTransactions: false
+    }
+    await expect(ctx.storage.extendActionBatch(extension)).resolves.toMatchObject({
+      reservedOutputs: [],
+      explicitOutputs: []
+    })
+    await expect(ctx.storage.extendActionBatch({ ...extension, requestedOutputs: 1 })).rejects.toThrow('maximum')
+    await ctx.storage.abortActionBatch(begun.batchId)
+  })
+
   test('compact begin accepts deferred external proofs and exact script lengths', async () => {
     const action = firstAction()
     action.inputs.push({
