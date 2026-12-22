@@ -159,6 +159,11 @@ the monitor subscribes to Arcade's SSE status stream with the same callback
 token used for transaction broadcasts. Keep the token in the deployment
 secret manager; startup and connection logs do not print it.
 
+On SIGTERM or SIGINT the service stops scheduling work and drains active
+tasks, listeners and snapshot operations. It releases the monitor's SSE
+and header subscriptions before closing storage. After building, run
+`node --test scripts/shutdown.test.mjs` to check shutdown and cleanup errors.
+
 ### Monitor operator service
 
 The singleton `all` or `monitor` role can optionally expose wallet-toolbox's
