@@ -987,6 +987,11 @@ returned provider errors take precedence over `done`, counters and checkpoint
 hints; unfinished pages without durable progress stop instead of spinning.
 `WERR_NETWORK_CHAIN` and `ProcessSyncChunkResult.error` remain compatible.
 
+A BRC-38 merge checks both the data page and the final empty page. A provider
+error on either page or an unfinished final acknowledgement stops the import
+before sync history is merged. Check the destination before retrying. A provider
+may already have committed the data page.
+
 ### Canonical proof recovery during actions
 
 When services are configured, selected-change BEEF is checked before returning

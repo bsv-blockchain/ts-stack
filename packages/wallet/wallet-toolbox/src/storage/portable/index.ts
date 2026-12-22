@@ -70,6 +70,8 @@ import {
 } from '../schema/tables'
 import { createSyncMap, SyncMap } from '../schema/entities/EntityBase'
 import type * as sdk from '../../sdk'
+import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
+import { throwSyncResultError } from '../sync/syncFailure'
 import { verifyOne, verifyOneOrNone, verifyTruthy } from '../../utility/utilityHelpers'
 import { upgradeLegacyManagedChangeBasketDefault } from '../methods/managedChangePolicy'
 
@@ -547,7 +549,8 @@ async function mergeBRC38(
     offsets: SYNC_CHUNK_ENTITY_ORDER.map(name => ({ name, offset: 0 }))
   }
   const first = await storage.processSyncChunk(args, chunk)
-  const done = await storage.processSyncChunk(args, {
+  throwSyncResultError(first)
+  const completion = await storage.processSyncChunk(args, {
     fromStorageIdentityKey: chunk.fromStorageIdentityKey,
     toStorageIdentityKey: chunk.toStorageIdentityKey,
     userIdentityKey: data.user.identityKey,
@@ -564,6 +567,12 @@ async function mergeBRC38(
     commissions: [],
     provenTxReqs: []
   })
+  throwSyncResultError(completion)
+  if (!completion.done) {
+    throw new WERR_INVALID_OPERATION(
+      'Storage did not confirm completion of the BRC-38 merge. Check the destination before retrying.'
+    )
+  }
   const currentSyncState = verifyOne(
     await storage.findSyncStates({
       partial: {
@@ -585,8 +594,8 @@ async function mergeBRC38(
     mode: 'merge',
     identityKey: data.user.identityKey,
     userId: targetUser.userId,
-    inserts: first.inserts + done.inserts + syncStateResult.inserts,
-    updates: first.updates + done.updates + syncStateResult.updates
+    inserts: first.inserts + completion.inserts + syncStateResult.inserts,
+    updates: first.updates + completion.updates + syncStateResult.updates
   }
 }
 
