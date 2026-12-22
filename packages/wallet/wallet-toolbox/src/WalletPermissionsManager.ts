@@ -2363,7 +2363,9 @@ export class WalletPermissionsManager implements WalletInterface {
     const cacheKey = this.buildRequestKey(request)
     if (await this.hasRecentOrPendingGrant(cacheKey, usageType)) return true
 
+    const revision = this.inventoryRevision
     const token = await this.findProtocolToken(originator, privileged, protocolID, counterparty, true, lookupValues)
+    this.requireCurrentInventory(revision)
     if (token == null || this.isTokenExpired(token.expiry)) {
       return await this.requestProtocolGrant(request, token, seekPermission)
     }
@@ -2413,7 +2415,9 @@ export class WalletPermissionsManager implements WalletInterface {
     const cacheKey = this.buildRequestKey({ type: 'basket', originator, basket })
     if (await this.hasRecentOrPendingGrant(cacheKey, usageType)) return true
 
+    const revision = this.inventoryRevision
     const token = await this.findBasketToken(originator, basket, true, lookupValues)
+    this.requireCurrentInventory(revision)
     if (token == null) {
       if (!seekPermission)
         throw new Error('No basket permission found, and no user consent allowed (seekPermission=false).')
@@ -2494,6 +2498,7 @@ export class WalletPermissionsManager implements WalletInterface {
       return true
     }
 
+    const revision = this.inventoryRevision
     const token = await this.findCertificateToken(
       originator,
       privileged,
@@ -2503,6 +2508,7 @@ export class WalletPermissionsManager implements WalletInterface {
       /* includeExpired= */ true,
       lookupValues
     )
+    this.requireCurrentInventory(revision)
     if (token == null) {
       if (!seekPermission) {
         throw new Error('No certificate permission found (seekPermission=false).')
@@ -2587,14 +2593,17 @@ export class WalletPermissionsManager implements WalletInterface {
       )
     )
       return true
+    const revision = this.inventoryRevision
     const token =
       this.config.spendingAuthorizationMode === 'alwaysPrompt'
         ? undefined
         : await this.findSpendingToken(originator, lookupValues)
+    this.requireCurrentInventory(revision)
     if (token?.authorizedAmount) {
       // The stored action is already in the labeled history. Omit that one
       // action, then add this request's amount once.
       const spentSoFar = await this.querySpentSince(token, actionReference)
+      this.requireCurrentInventory(revision)
       if (spentSoFar + satoshis <= token.authorizedAmount) return true
       return await this.requestSpendingAuthorization({
         originator,
@@ -2696,7 +2705,9 @@ export class WalletPermissionsManager implements WalletInterface {
     if (await this.allowByPolicy(broad, seekPermission)) return true
     const broadKey = this.buildRequestKey(broad)
     if (await this.hasRecentOrPendingGrant(broadKey, broad.usageType)) return true
+    const revision = this.inventoryRevision
     const legacyToken = await this.findProtocolToken(originator, false, broad.protocolID!, '', true, lookupValues)
+    this.requireCurrentInventory(revision)
     if (legacyToken && !this.isTokenExpired(legacyToken.expiry)) {
       this.cachePermission(broadKey, legacyToken.expiry)
       return true
@@ -2729,7 +2740,9 @@ export class WalletPermissionsManager implements WalletInterface {
     }
     const cacheKey = this.buildRequestKey(request)
     if (await this.hasRecentOrPendingGrant(cacheKey, request.usageType)) return true
+    const revision = this.inventoryRevision
     const token = await this.findProtocolToken(originator, false, protocolID, '', true)
+    this.requireCurrentInventory(revision)
     if (token != null && !this.isTokenExpired(token.expiry)) {
       this.cachePermission(cacheKey, token.expiry)
       return true
@@ -4032,6 +4045,19 @@ export class WalletPermissionsManager implements WalletInterface {
   // Coalesce only identical concurrent storage reads. Never retain a decision,
   // decrypted token, failed request or different wallet's result.
   private readonly permissionReads = new Map<string, Promise<ListOutputsResult>>()
+  private inventoryRevision = 0
+
+  private requireCurrentInventory(revision: number): void {
+    if (revision !== this.inventoryRevision) throw new Error('Permission inventory changed during the request.')
+  }
+
+  private checkInventoryRows(page: ListOutputsResult, seen: Set<string>): void {
+    for (const out of page.outputs) {
+      if (seen.has(out.outpoint) && page.totalOutputs != null)
+        throw new Error('Repeated output in permission inventory.')
+      seen.add(out.outpoint)
+    }
+  }
 
   private async readPermissionPage(args: ListOutputsArgs): Promise<ListOutputsResult> {
     const key = JSON.stringify(args)
@@ -4048,6 +4074,7 @@ export class WalletPermissionsManager implements WalletInterface {
 
   /** Retain each page's own transaction evidence and the existing per-query work bound. */
   private async *permissionPages(basket: string, tags: string[]): AsyncGenerator<ListOutputsResult> {
+    const revision = this.inventoryRevision
     const limit = 256
     let offset = 0
     let total: number | undefined
@@ -4061,6 +4088,7 @@ export class WalletPermissionsManager implements WalletInterface {
         limit,
         ...(offset ? { offset } : {})
       })
+      this.requireCurrentInventory(revision)
       const count = page.outputs.length
       // Legacy providers can omit a total for one short, complete response.
       const expected = page.totalOutputs ?? (offset === 0 && count < limit ? count : -1)
@@ -4075,9 +4103,9 @@ export class WalletPermissionsManager implements WalletInterface {
       ) {
         throw new Error('Incomplete or changing permission inventory.')
       }
-      if (page.outputs.some(out => seen.has(out.outpoint))) throw new Error('Repeated page in permission inventory.')
-      for (const out of page.outputs) seen.add(out.outpoint)
+      this.checkInventoryRows(page, seen)
       yield page
+      this.requireCurrentInventory(revision)
       offset += count
     } while (offset < total)
   }
@@ -4223,7 +4251,10 @@ export class WalletPermissionsManager implements WalletInterface {
     originator: string,
     originatorLookupValues?: Array<string | undefined>
   ): Promise<PermissionToken | undefined> {
-    const originsToTry = originatorLookupValues?.length ? originatorLookupValues : [originator]
+    // Reviewed updates may supply only the previously recorded tags. A legacy
+    // grant on another port of the same host is still a standing limit.
+    const { normalized, lookupValues } = this.prepareOriginator(originator)
+    const originsToTry = Array.from(new Set([...(originatorLookupValues ?? []), ...lookupValues]))
 
     for await (const { page: result, output: out } of this.permissionRows(BASKET_MAP.spending, originsToTry, origin =>
       origin === undefined ? [] : [`originator ${origin}`]
@@ -4236,7 +4267,7 @@ export class WalletPermissionsManager implements WalletInterface {
 
       const domainDecoded = await this.decryptPermissionTokenText(domainRaw)
       const normalizedDomain = this.normalizeOriginator(domainDecoded)
-      if (normalizedDomain !== originator) continue
+      if (normalizedDomain !== normalized) continue
       const authorizedAmount = parseCanonicalPermissionInteger(
         await this.decryptPermissionTokenText(amtRaw),
         'Permission spending amount',
@@ -4249,7 +4280,7 @@ export class WalletPermissionsManager implements WalletInterface {
         outputIndex,
         outputScript: tx.outputs[outputIndex].lockingScript.toHex(),
         satoshis: out.satoshis,
-        originator,
+        originator: normalized,
         rawOriginator: domainDecoded,
         authorizedAmount,
         expiry: 0 // Not time-limited, monthly authorization
@@ -5086,39 +5117,38 @@ export class WalletPermissionsManager implements WalletInterface {
    * Lists spending authorization tokens (DSAP) for a given originator (or all).
    */
   public async listSpendingAuthorizations(params: { originator?: string }): Promise<PermissionToken[]> {
-    const basketName = BASKET_MAP.spending
-    const tags: string[] = []
-    if (params.originator) {
-      tags.push(`originator ${params.originator}`)
-    }
+    const filter = params.originator == null ? undefined : this.prepareOriginator(params.originator)
+    const origins = filter?.lookupValues ?? [undefined]
+    const seen = new Set<string>()
     const tokens: PermissionToken[] = []
-    for await (const result of this.permissionPages(basketName, tags)) {
-      for (const out of result.outputs) {
-        const source = await this.authenticatedPermissionTokenSource(result, out, 2)
-        if (source == null) continue
-        const { tx, txid, outputIndex, fields } = source
-        const [domainRaw, amtRaw] = fields
-        const domainDecoded = await this.decryptPermissionTokenText(domainRaw)
-        const authorizedAmount = parseCanonicalPermissionInteger(
-          await this.decryptPermissionTokenText(amtRaw),
-          'Permission spending amount',
-          MAX_MONEY_SATOSHIS
-        )
-        tokens.push({
-          tx: tx.toBEEF(),
-          txid,
-          outputIndex,
-          satoshis: out.satoshis,
-          outputScript: tx.outputs[outputIndex].lockingScript.toHex(),
-          originator: domainDecoded,
-          authorizedAmount,
-          expiry: 0
-        })
-      }
+    for await (const { page, output } of this.permissionRows(BASKET_MAP.spending, origins, origin =>
+      origin === undefined ? [] : [`originator ${origin}`]
+    )) {
+      const source = await this.authenticatedPermissionTokenSource(page, output, 2)
+      if (source == null) continue
+      const { tx, txid, outputIndex, fields } = source
+      const outpoint = `${txid}.${outputIndex}`
+      if (seen.has(outpoint)) continue
+      const domain = await this.decryptPermissionTokenText(fields[0])
+      if (filter && this.normalizeOriginator(domain) !== filter.normalized) continue
+      const authorizedAmount = parseCanonicalPermissionInteger(
+        await this.decryptPermissionTokenText(fields[1]),
+        'Permission spending amount',
+        MAX_MONEY_SATOSHIS
+      )
+      seen.add(outpoint)
+      tokens.push({
+        tx: tx.toBEEF(),
+        txid,
+        outputIndex,
+        satoshis: output.satoshis,
+        outputScript: tx.outputs[outputIndex].lockingScript.toHex(),
+        originator: domain,
+        authorizedAmount,
+        expiry: 0
+      })
     }
-    if (params.originator == null) return tokens
-    const normalizedOriginator = this.prepareOriginator(params.originator).normalized
-    return tokens.filter(token => this.normalizeOriginator(token.originator) === normalizedOriginator)
+    return tokens
   }
 
   /**
@@ -5319,6 +5349,7 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private clearTokenSessions(tokens: PermissionToken[]): void {
+    this.inventoryRevision++
     this.permissionReads.clear()
     for (const token of tokens) {
       const scope = this.tokenScope(token)
@@ -5387,14 +5418,10 @@ export class WalletPermissionsManager implements WalletInterface {
       include.protocol ? this.listProtocolPermissions({ originator }) : Promise.resolve([]),
       include.basket ? this.listBasketAccess({ originator }) : Promise.resolve([]),
       include.certificate ? this.listCertificateAccess({ originator }) : Promise.resolve([]),
-      include.spending
-        ? this.listSpendingAuthorizations({ originator: preparedOriginator.normalized })
-        : Promise.resolve([])
+      include.spending ? this.listSpendingAuthorizations({ originator }) : Promise.resolve([])
     ])
 
-    const spendingTokenList = spendingTokens.length > 0 ? [spendingTokens[0]] : []
-
-    const allTokens = [...protocolTokens, ...basketTokens, ...certificateTokens, ...spendingTokenList]
+    const allTokens = [...protocolTokens, ...basketTokens, ...certificateTokens, ...spendingTokens]
     const seen = new Set<string>()
     const deduped = allTokens.filter(t => {
       const key = `${t.txid}.${t.outputIndex}`
