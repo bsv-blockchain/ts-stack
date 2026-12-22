@@ -334,9 +334,13 @@ constraints apply only until the removal tests in
   still accepts a literal path and `glob: false`. Replacing glob 7 directly
   would break rimraf 3's callback interface.
 - The typography plugin pins postcss-selector-parser 6.0.10. Limit the
-  substitution to version 0.5.20 of that plugin and verify a Registrant
-  production build. The qs floor is 6.16.1 for
+  substitution to version 0.5.20 of that plugin. Select 6.1.6 for
+  [GHSA-67xj-gfww-g738](https://github.com/advisories/GHSA-67xj-gfww-g738)
+  and verify a Registrant production build. The qs floor is 6.16.1 for
   [GHSA-6pq8-jhm2-2vcw](https://github.com/advisories/GHSA-6pq8-jhm2-2vcw).
+- The workspace lock selects es-toolkit 1.54.0 for Mermaid and Recharts
+  to address [GHSA-mc5p-3gj7-h877](https://github.com/advisories/GHSA-mc5p-3gj7-h877).
+  Verify the documentation site and BTMS frontend after updates.
 - Mermaid 12.4.1 no longer requires the old Chevrotain lodash-es pin.
   Retire the brace-expansion substitutions. The four Jest services now
   use minimatch 11.0.10. The older minimatch 3 and 5 callers require callable
@@ -418,6 +422,12 @@ unchanged. Infrastructure locks are container/function build inputs, so this
 correction needs no public npm version change or consumer migration. Hosted
 Linux image and exact-head analysis gates remain required before promotion;
 these local results do not establish deployed behavior.
+
+The same five service locks now select Axios 1.23.0 to address
+[GHSA-6746-99mh-37fc](https://github.com/advisories/GHSA-6746-99mh-37fc).
+The existing ranges allow this version. The new release handles proxy lookup
+internally. Check the UHRP notifier, storage clients, Message Box tests and
+WAB integrations with fresh installs when updating these locks.
 
 The subsequent gRPC correction selects `@grpc/grpc-js` 1.14.5 in all seven
 standalone service locks, addressing two advisories found by the September 30 audit:
