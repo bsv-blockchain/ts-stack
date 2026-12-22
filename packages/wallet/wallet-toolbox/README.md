@@ -116,6 +116,58 @@ campaign logs remain in Git history. Deployment and native TTN acceptance eviden
 are maintained by network-ops; a passing component test does not establish a
 platform or production deployment result.
 
+## Reviewing a saved permission
+
+Use the opaque `requestID` from the wallet event. Keep the prompt tied to the
+origin, profile and session that requested access. For a free temporary grant,
+use `sessionDurationMs` where supported. To save or renew access, pass a
+`PermissionActionReview` to `grantPermission`, `grantGroupedPermission` or
+`grantCounterpartyPermission`. Keep a standing spending decision separate
+and require the user to choose its monthly limit.
+
+```ts
+await manager.grantPermission({
+  requestID,
+  review: {
+    confirm: async cost => showExactCost(cost),
+    beforeSubmit: async cost => {
+      if (!isCurrentProfile()) return false
+      await savePendingReference(cost.reference)
+      return isCurrentProfile()
+    }
+  }
+})
+```
+
+The host shows the exact net change once and returns a boolean. A negative
+`total` is a credit. Use the same review object as the second argument to
+`revokePermissions(tokens, review)`. A reviewed action supports up to 25
+outputs and 15 existing tokens. It cannot fall back to a session or split into
+multiple paid actions. A callback that fails or declines stops submission.
+After an uncertain response, reconcile the original reference before retrying.
+
+Use `isPermissionRequestActive(requestID)` when displaying an asynchronous
+result. On navigation call `cancelPermissionRequest(requestID)` to reject that
+prompt and its waiters. A false return cannot establish cancellation. Once
+submission has begun, the original outcome still needs to be resolved.
+`hasProtocolPermission`, `hasBasketAccess` and `hasCertificateAccess` check
+access without opening a new prompt. Use `revokeSessionPermissions(originator)`
+to end temporary access for one site.
+
+## Scheduling payments with verified ancestors
+
+Set `requireProvenAncestors: true` on the monitor options to check each
+scheduled group before submission. Keep the waiting-send task enabled.
+The monitor checks the selected signed bytes and reserves the group in one
+transaction under a shared active owner. Groups without a common active owner
+are deferred intact. For a raw
+parent with no embedded proof, it looks up the matching stored proof and
+validates it against the active chain. A missing or unverifiable proof leaves
+the original queued while unrelated groups can proceed. The host's
+`allowScheduledBroadcast` callback can still decline a group. A scheduled
+expiry reclaim uses this same queue. The option defaults to false and leaves
+foreground sends unchanged. See the [service configuration](../../../infra/wallet-infra/README.md).
+
 ## Diagnosing foreground BEEF verification failures
 
 The staging integration validates and repairs selected funding proofs before
@@ -625,6 +677,14 @@ binding.
 | **Permissions**    | `WalletPermissionsManager` for fine-grained per-app, per-protocol permission control with grouped approval flows                                 |
 | **MockChain**      | In-memory blockchain for testing — mock mining, UTXO tracking, and merkle proof generation without a network                                     |
 | **Entropy**        | `EntropyCollector` gathers mouse/touch entropy for high-quality randomness in browser environments                                               |
+
+`SetupClient.createStorageIdb` passes `databaseName` to migration as the storage
+label. Use `dbName` to select a separate IndexedDB database for each wallet.
+Omit it to retain the existing per-chain default. When upgrading, keep the
+existing database name exactly. Changing it opens a different database and
+can make a funded wallet appear empty. Migrate and verify the destination
+before switching names. Packed storage appends `-packed-v1` to the base name.
+An isolated restore uses its fixed profile namespace and rejects a custom name.
 
 `revealCounterpartyKeyLinkage` and `revealSpecificKeyLinkage` both ask for
 permission by default. `seekPermissionsForKeyLinkageRevelation` remains the

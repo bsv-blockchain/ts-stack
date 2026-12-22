@@ -77,6 +77,13 @@ qualified artifact, retain their checkpoints and export a current legacy-compati
 snapshot. Do not discard a checkpoint or restore a spent predecessor as current.
 Source merge, package publication and application release remain separate actions.
 
+## Saving access and handling cancelled prompts
+
+Pass the event's opaque `requestID` to `isPermissionRequestActive` or
+`cancelPermissionRequest`. Never derive it from a cache key. Follow the
+[reviewed grant example](../README.md#reviewing-a-saved-permission) for
+the two approval callbacks, renewal limits and recovery after a lost response.
+
 ## Certificate pagination
 
 The 2.17.0 source candidate reports `listCertificates` `totalCertificates` as
@@ -434,6 +441,14 @@ negotiated independently; importing their types does not enable a backend.
 `syncToWriterResumable` and `syncFromReaderResumable` yield between bounded
 commits when both adapters support the operation and preserve the exclusive
 fallback for older providers.
+
+`SetupClient.createStorageIdb` passes `databaseName` to migration as the storage
+label. Use `dbName` to select a separate IndexedDB database for each wallet.
+Omit it to retain the existing per-chain default. When upgrading, keep the
+existing database name exactly. Changing it opens a different database and
+can make a funded wallet appear empty. Migrate and verify the destination
+before switching names. Packed storage appends `-packed-v1` to the base name.
+An isolated restore uses its fixed profile namespace and rejects a custom name.
 
 The browser `StorageIdb` has an explicit packed version-one adapter. Passing
 `packed` in `StorageIdbOptions` selects a separate schema-version-7 namespace;

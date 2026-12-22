@@ -78,6 +78,13 @@ qualified artifact, retain their checkpoints and export a current legacy-compati
 snapshot. Do not discard a checkpoint or restore a spent predecessor as current.
 Source merge, package publication and application release remain separate actions.
 
+## Saving access and handling cancelled prompts
+
+Pass the event's opaque `requestID` to `isPermissionRequestActive` or
+`cancelPermissionRequest`. Never derive it from a cache key. Follow the
+[reviewed grant example](../README.md#reviewing-a-saved-permission) for
+the two approval callbacks, renewal limits and recovery after a lost response.
+
 ## Certificate pagination
 
 The 2.17.0 source candidate reports `listCertificates` `totalCertificates` as
