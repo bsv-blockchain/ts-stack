@@ -162,13 +162,18 @@ Set `requireProvenAncestors: true` on the monitor options to check each
 scheduled group before submission. Keep the waiting-send task enabled.
 The monitor checks the selected signed bytes and reserves the group in one
 transaction under a shared active owner. Groups without a common active owner
-are deferred intact. For a raw
-parent with no embedded proof, it looks up the matching stored proof and
+are deferred intact. For a raw parent with no embedded proof, the monitor
+looks up the matching stored proof and
 validates it against the active chain. A missing or unverifiable proof leaves
 the original queued while unrelated groups can proceed. The host's
 `allowScheduledBroadcast` callback can still decline a group. A scheduled
 expiry reclaim uses this same queue. The option defaults to false and leaves
 foreground sends unchanged. See the [service configuration](../../../infra/wallet-infra/README.md).
+
+To shut down a running monitor, call `stopTasks()`, await the promise returned
+by `startTasks()`, then await `destroy()` before closing storage. Stopping
+wakes an idle scheduler and lets active work finish. A second scheduler cannot
+start while the previous one is draining.
 
 ## Diagnosing foreground BEEF verification failures
 

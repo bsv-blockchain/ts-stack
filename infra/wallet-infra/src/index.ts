@@ -17,13 +17,13 @@ import {
   type WalletArgs
 } from '@bsv/wallet-toolbox'
 import { scheduledPolicy } from './scheduledPolicy.js'
+import { shutdownWallet } from './shutdown.js'
 import { configuredChaintracks } from './configuredChaintracks.js'
 import { EventSource } from 'eventsource'
 import knexPkg from 'knex'
 const { knex: makeKnex } = knexPkg
 import type { Knex } from 'knex'
 import { spawn, type ChildProcess } from 'node:child_process'
-import type { Server } from 'node:http'
 import { createRequire } from 'node:module'
 import packageJson from '../package.json' with { type: 'json' }
 import { trace, SpanStatusCode } from '@opentelemetry/api'
@@ -57,14 +57,6 @@ const { PrivateKey, KeyDeriver, LookupResolver } = createRequire(
 
 const tracer = trace.getTracer(packageJson.name, packageJson.version)
 let shutdownPromise: Promise<void> | undefined
-
-const closeHttpServer = async (server: Server): Promise<void> => {
-  await new Promise<void>((resolve, reject) => {
-    server.close((error?: Error) =>
-      error === undefined ? resolve() : reject(error)
-    )
-  })
-}
 
 // Load environment variables
 const {
@@ -822,19 +814,12 @@ await tracer.startActiveSpan('wallet-infra.bootstrap', async span => {
           { operation: 'shutdown', signal },
           'wallet-infra shutdown started'
         )
-        if (monitorTasksEnabled) {
-          context.monitor.stopTasks()
-          await monitorTasksPromise
-        }
-        if (monitorAdmin != null) {
-          await monitorAdmin.server.close()
-          await monitorAdmin.authWallet.destroy()
-        }
-        nginxProcess?.kill('SIGTERM')
-        if (role !== 'monitor' && context.server.server != null) {
-          await closeHttpServer(context.server.server as Server)
-        }
-        await context.wallet.destroy()
+        await shutdownWallet(
+          context,
+          monitorTasksPromise,
+          monitorAdmin,
+          nginxProcess
+        )
         log.info(
           { operation: 'shutdown', outcome: 'ok', signal },
           'wallet-infra shutdown complete'
