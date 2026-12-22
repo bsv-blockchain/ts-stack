@@ -1,5 +1,16 @@
 # BSV Wallet Toolbox
 
+## Switching the primary store
+
+Keep both stores connected until `await manager.setActive(storageIdentityKey)`
+completes. On the legacy sync path, the manager checks the actual selection on
+each provider. A newer destination timestamp can preserve an old selection
+even after a successful copy. The manager corrects that selection only when it
+still matches the previously observed value and reloads the stores before
+reporting success. On failure, keep the original store and wallet data, reload
+the providers and reconcile their selections before resuming writes. Confirm
+the same account, balance and history after reopening.
+
 ## Optional durable profile state (2.18.0 source candidate)
 
 `CWIStyleWalletManager` and its `WalletAuthenticationManager` subclass accept an

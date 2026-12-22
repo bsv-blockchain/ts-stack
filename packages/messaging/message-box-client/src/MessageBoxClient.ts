@@ -113,7 +113,7 @@ const MAX_JOINS_IN_FLIGHT = 16
 const JOIN_ANSWER_TIMEOUT_MS = 5_000
 
 /** The two pins for an origin disagree: a misconfiguration, not a connection failure. */
-class SocketIdentityPinConflictError extends Error {
+export class SocketIdentityPinConflictError extends Error {
   override name = 'SocketIdentityPinConflictError'
 }
 
@@ -967,10 +967,18 @@ interface MessageBoxMultiQuoteAccumulator {
  * await client.sendMessage({ recipient, messageBox: 'payment_inbox', body: 'Hello world' })
  */
 export class MessageBoxClient {
+  private readonly sourceHosts = new WeakMap<PeerMessage, string>()
+
+  /** Relay observed by this client. Never trust a host supplied by a message body. */
+  protected sourceOfMessage(message: PeerMessage): string | undefined {
+    return this.sourceHosts.get(message)
+  }
+
   private host: string
   public readonly authFetch: AuthFetch
   private readonly walletClient: WalletInterface
   private socket?: LiveSocket
+  private socketHost?: string
   private myIdentityKey?: string
   private readonly joinedRooms: Set<string> = new Set()
   private readonly lookupResolver: LookupResolver
@@ -1295,7 +1303,11 @@ export class MessageBoxClient {
     config: Parameters<AuthFetch['fetch']>[1]
   ): Promise<Response> {
     const origin = new URL(url).origin
-    const response = await this.authFetch.fetch(url, config)
+    const expectedIdentityKey = this.expectedServerIdentity(origin)
+    const response = await this.authFetch.fetch(
+      url,
+      expectedIdentityKey == null ? config : { ...config, expectedIdentityKey }
+    )
     const responseIdentityKey = response.headers?.get('x-bsv-auth-identity-key')
     if (responseIdentityKey == null) {
       throw new Error(
@@ -1386,6 +1398,14 @@ export class MessageBoxClient {
 
     Logger.log('[MB CLIENT] Setting up WebSocket connection...')
 
+    if (
+      this.socket != null &&
+      this.socketHost != null &&
+      overrideHost != null &&
+      normalizeMessageBoxHost(overrideHost) !== this.socketHost
+    ) {
+      throw new Error('Use a separate live connection for a different Message Box host.')
+    }
     if (this.socketAuthenticated && this.socket?.connected === true) {
       return
     }
@@ -1440,6 +1460,7 @@ export class MessageBoxClient {
       ...(expectedServerIdentityKey === undefined ? {} : { expectedServerIdentityKey })
     })
     this.socket = socket
+    this.socketHost = targetHost
     // A new socket carries none of the old one's listeners. Sends that were
     // waiting on the old one fall back when they time out, as they did when
     // their listener went with it.
@@ -1995,6 +2016,7 @@ export class MessageBoxClient {
         Logger.log('[MB CLIENT] Received a WebSocket room message')
         // Read after the decrypt so a subscription that went away while it ran
         // is not delivered to.
+        if (this.socketHost != null) this.sourceHosts.set(message, this.socketHost)
         await this.readLiveBody(message)
         // Isolated: subscribers share one listener now, so a throw must not
         // cost the rest of the room its message.
@@ -2134,6 +2156,10 @@ export class MessageBoxClient {
       checkPermissions: snapshot.checkPermissions,
       maximumPayment: snapshot.maximumPayment
     })
+
+    // WebSocket delivery cannot carry fee evidence. Keep the quote, budget and
+    // destination on the same authenticated HTTP path.
+    if (snapshot.checkPermissions) return await this.sendMessage(fallbackMessage(), overrideHost)
 
     // Ensure room is joined before sending. The message is already validated,
     // so a failure here is the socket's, e.g. one closed by a server restart.
@@ -2349,7 +2375,10 @@ export class MessageBoxClient {
     const snapshot = snapshotSendMessageParams(message)
     await this.assertInitialized()
 
-    const paymentData = await this.resolveMessagePayment(snapshot, overrideHost)
+    const finalHost = normalizeMessageBoxHost(
+      overrideHost ?? (await this.resolveHostForRecipient(snapshot.recipient))
+    )
+    const paymentData = await this.resolveMessagePayment(snapshot, finalHost)
     const messageId = await this.generateMessageId(snapshot)
     const finalBody = await this.encodeMessageBody(snapshot)
 
@@ -2364,10 +2393,6 @@ export class MessageBoxClient {
     }
 
     try {
-      const finalHost = normalizeMessageBoxHost(
-        overrideHost ?? (await this.resolveHostForRecipient(snapshot.recipient))
-      )
-
       const sendUrl = messageBoxEndpoint(finalHost, '/sendMessage')
       Logger.log('[MB CLIENT] Sending authenticated HTTP request')
       Logger.log('[MB CLIENT] Sending one authenticated Message Box request.')
@@ -2375,6 +2400,7 @@ export class MessageBoxClient {
       await this.ensureIdentityKey()
 
       const response = await this.authenticatedFetch(sendUrl, {
+        ...(snapshot.maximumPayment === 0 && { allowPayments: false }),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: stringifyBRC100(requestBody)
@@ -2701,7 +2727,7 @@ export class MessageBoxClient {
 
     // pick the host to POST to
     const finalHost = normalizeMessageBoxHost(
-      overrideHost ?? (await this.resolveHostForRecipient(allowedRecipients[0]))
+      overrideHost ?? Object.keys(deliveryAgentIdentityKeyByHost ?? {})[0] ?? this.host
     )
     const singleDeliveryKey = selectDeliveryAgentIdentityKey(
       deliveryAgentIdentityKeyByHost,
@@ -2777,6 +2803,7 @@ export class MessageBoxClient {
 
     try {
       const response = await this.authenticatedFetch(sendUrl, {
+        ...(snapshot.maximumPayment === 0 && { allowPayments: false }),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: stringifyBRC100(requestBody)
@@ -2814,6 +2841,25 @@ export class MessageBoxClient {
     }
   }
 
+  private async advertisementOutpoints(): Promise<Set<string>> {
+    const spendable = new Set<string>()
+    const limit = 1000
+    for (let offset = 0; offset < 10000;) {
+      const { outputs, totalOutputs } = await this.walletClient.listOutputs(
+        { basket: 'overlay advertisements', limit, offset },
+        this.originator
+      )
+      for (const output of outputs) {
+        if (output.spendable) spendable.add(output.outpoint)
+      }
+      offset += outputs.length
+      if (offset >= totalOutputs || (totalOutputs == null && outputs.length < limit))
+        return spendable
+      if (outputs.length === 0 || outputs.length > limit) break
+    }
+    throw new Error('Cannot verify all existing Message Box advertisements.')
+  }
+
   /**
    * @method anointHost
    * @async
@@ -2845,22 +2891,13 @@ export class MessageBoxClient {
     const overlayTokens = await this.queryAdvertisements(identityKey)
     Logger.log('[MB CLIENT] Resolved existing overlay advertisements')
 
-    // Fetch ALL spendable wallet basket outputs and cross-reference with overlay tokens.
-    // Only overlay tokens the wallet considers spendable are safe to spend as inputs.
-    // This prevents stale overlay tokens (spent externally) from breaking the combined tx.
-    const basketResult = await this.walletClient.listOutputs(
-      {
-        basket: 'overlay advertisements',
-        limit: 10000
-      },
-      this.originator
-    )
-    const spendableOutpoints = new Set(
-      basketResult.outputs.filter(o => o.spendable).map(o => o.outpoint)
-    )
+    const spendableOutpoints = await this.advertisementOutpoints()
     const tokensToSpend = overlayTokens.filter(t =>
-      spendableOutpoints.has(`${t.txid}.${t.outputIndex}`)
+      spendableOutpoints.delete(`${t.txid}.${t.outputIndex}`)
     )
+    if (tokensToSpend.length === 1 && tokensToSpend[0].host === host) {
+      return { txid: tokensToSpend[0].txid }
+    }
     const skipped = overlayTokens.length - tokensToSpend.length
     if (skipped > 0) {
       Logger.log('[MB CLIENT] Skipping non-spendable overlay advertisements')
@@ -3121,7 +3158,7 @@ export class MessageBoxClient {
     const fetchFromHost = async (host: string): Promise<PeerMessage[]> => {
       try {
         Logger.log('[MB CLIENT] Listing messages from a configured host')
-        return await this.fetchMessagePages(host, canonicalMessageBox, {
+        const rows = await this.fetchMessagePages(host, canonicalMessageBox, {
           offset,
           skip,
           limit,
@@ -3129,6 +3166,8 @@ export class MessageBoxClient {
           maxPages,
           messageId
         })
+        for (const row of rows) this.sourceHosts.set(row, host)
+        return rows
       } catch (err) {
         Logger.log('[MB CLIENT DEBUG] Message listing failed for a configured host')
         throw err // re-throw to be caught in the settled promise
@@ -3255,6 +3294,7 @@ export class MessageBoxClient {
     })
 
     await this.mapWithConcurrency(messages, 4, async message => {
+      this.sourceHosts.set(message, finalHost)
       try {
         const parsedBody: unknown =
           typeof message.body === 'string' ? this.tryParse(message.body) : message.body
@@ -3833,7 +3873,11 @@ export class MessageBoxClient {
     Logger.log('[MB CLIENT] Getting messageBox quote (single)...')
     const quoteUrl = `${messageBoxEndpoint(finalHost, '/permissions/quote')}?${queryParams.toString()}`
     Logger.log('[MB CLIENT] Sending authenticated quote request')
-    const response = await this.authenticatedFetch(quoteUrl, { method: 'GET' })
+    const response = await this.authenticatedFetch(quoteUrl, {
+      method: 'GET',
+      allowPayments: false,
+      requireMutualAuth: true
+    })
     if (!response.ok) {
       throw new Error(`Message Box quote request failed with HTTP ${response.status}.`)
     }
@@ -3944,7 +3988,11 @@ export class MessageBoxClient {
     const url = `${messageBoxEndpoint(host, '/permissions/quote')}?${qp.toString()}`
     Logger.log('[MB CLIENT] Sending authenticated multi-quote request')
 
-    const response = await this.authenticatedFetch(url, { method: 'GET' })
+    const response = await this.authenticatedFetch(url, {
+      method: 'GET',
+      allowPayments: false,
+      requireMutualAuth: true
+    })
     if (!response.ok) {
       throw new Error(`Message Box quote request failed with HTTP ${response.status}.`)
     }

@@ -5,8 +5,8 @@ kind: package
 domain: messaging
 version: '2.9.0'
 source_repo: 'bsv-blockchain/ts-stack'
-last_updated: '2026-11-20'
-last_verified: '2026-11-20'
+last_updated: '2026-12-22'
+last_verified: '2026-12-22'
 review_cadence_days: 30
 npm: 'https://www.npmjs.com/package/@bsv/message-box-client'
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/messaging/message-box-client'
@@ -16,7 +16,17 @@ tags: [messaging, message-box, brc-103, brc-29]
 
 # @bsv/message-box-client
 
-The unpublished 2.6 candidate accepts strict bounded base64 transaction bytes at the PeerPay receive boundary, alongside deployed array/byte representations. Outgoing encoding stays unchanged. This does not remove encrypted relay message limits or provide a durable settlement journal.
+The current source accepts the nested and top-level PeerPay derivation fields.
+New notices include matching copies for older readers. Transactions remain
+portable byte arrays on send. Receivers also accept bounded canonical base64.
+Keep the encrypted envelope and stable message ID. The body codec alone
+cannot establish cross-wallet delivery.
+
+Call `preflightPayment(recipient)` for a unique advertised, zero-fee route.
+Pass the returned host to the send or save it in the original recovery intent.
+Only specify the optional host override for a route both peers agreed to.
+After restart, reload with `findIncomingPaymentsByMessageId(id, host)` and
+verify the original credit before retrying. See the [package guide](https://github.com/bsv-blockchain/ts-stack/blob/main/packages/messaging/message-box-client/README.md#before-sending-money).
 
 This source candidate declares SDK peer `^2.8.6 || ^3.0.0 || ^4.0.1`. SDK3 remains
 a coordinated proposal; see the [qualification and migration limits](../../guides/identity-did-vc-migration.md)

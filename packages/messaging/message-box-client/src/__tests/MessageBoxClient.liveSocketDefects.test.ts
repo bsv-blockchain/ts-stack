@@ -854,6 +854,16 @@ describe('live-socket reconnection', () => {
     }
     const httpFallback = { ...live, checkPermissions: false, maximumPayment: undefined }
 
+    it('never uses a connected socket for a different explicitly selected relay', async () => {
+      const client = await connected()
+      const send = jest
+        .spyOn(client, 'sendMessage')
+        .mockResolvedValue({ status: 'success', messageId: 'live-1' })
+      await client.sendLiveMessage(live, 'https://other.example')
+      expect(send).toHaveBeenCalledWith(httpFallback, 'https://other.example')
+      expect(joinRoomEmits(latest())).toHaveLength(0)
+    })
+
     /** A server restart: the transport drops, the socket reconnects, the server closes it. */
     it('falls back to HTTP when the server closes the socket it is waiting on', async () => {
       const client = await connected()
