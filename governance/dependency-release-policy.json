@@ -158,11 +158,17 @@
   "overrideRemovalReview": {
     "reviewedAt": "2026-12-16",
     "method": "Compared frozen and range-refreshed graphs. Rehearsed removing the Mermaid lodash-es pin, all six brace-expansion pins and the Redocly minimatch override. The older minimatch generations now use their native callable APIs with patched dependencies. Verified wildcard header selection, brace alternatives, literal cache removal, service suites, generated types and audits. Unrelated exceptions retain their own deadlines.",
-    "retainedCount": 34,
-    "result": "Retired seven selectors and one nested minimatch substitution. Added four workspace selectors and nine service selectors for dependency paths whose upstream ranges exclude patched releases. Advanced the qs floor. No change to audit thresholds, lifecycle permissions or provenance controls.",
+    "retainedCount": 35,
+    "result": "Retired seven selectors and one nested minimatch substitution. Added four workspace selectors and nine service selectors for dependency paths whose upstream ranges exclude patched releases. Advanced the qs floor. No change to audit thresholds, lifecycle permissions or provenance controls. On 2026-12-21, added the parse5 selector: without it, jsdom 26 resolves parse5 7.3.0 and the audit fails. That change did not repeat the complete rehearsal.",
     "nextReview": "Rehearse removal monthly and after changes to the governed upstream dependencies; the recheck of Puppeteer/Chromium-BiDi provenance and the mutation-server-protocol/Zod security floor was due by 2026-12-01 and is not part of this rehearsal; review the qs floor by 2027-01-01; rehearse removal of the engine.io-client ws selector after each upstream release, and by 2027-01-02."
   },
   "overrideRegistry": [
+    {
+      "source": "pnpm-workspace.yaml",
+      "selector": "parse5@>=7.0.0 <8.1.1",
+      "value": "8.1.1",
+      "exceptionId": "parse5-jsdom-advisory-override"
+    },
     {
       "source": "pnpm-workspace.yaml",
       "selector": "@chainsafe/libp2p-yamux>@libp2p/utils",

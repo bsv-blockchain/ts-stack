@@ -54,6 +54,9 @@ overrides:
   # affected by GHSA-37g9-w4hg-h9qr (unbounded automatic pong replies). Select
   # the patched 8.23.1 already used by engine.io; the ws 8 API is unchanged.
   'engine.io-client>ws': 8.23.1
+  # jest-environment-jsdom pins jsdom 26 and its types, which only allow parse5 7,
+  # affected by GHSA-wp8c-jm64-5g84. Select 8.1.1, already used by jsdom 31.
+  'parse5@>=7.0.0 <8.1.1': 8.1.1
   # VeriFast's private browser harness uses CDP exclusively. Remove the unused
   # BiDi adapter and its vulnerable Zod 3 closure; retain provenance checks.
   'puppeteer-core@25.11.0>chromium-bidi': '-'
