@@ -566,6 +566,26 @@ unused watcher closure removes the unpatched `braces` advisory rather than
 adding a suppression. The existing full high-severity audit, service suites and
 Node 24 runtime contracts remain required.
 
+## December 21 mysql2 and parse5 advisory repair
+
+[GHSA-f763-mv98-7rv9](https://github.com/advisories/GHSA-f763-mv98-7rv9)
+affects `mysql2` up to 3.24.6. The workspace and six infrastructure locks select
+3.25.0, the first patched release. The direct ranges in Message Box, overlay,
+WAB, wallet-infra, EPIC and wallet-toolbox move to `^3.25.0`.
+
+The locks do not select a later release on purpose. From
+[3.26.0](https://github.com/sidorares/node-mysql2/releases/tag/v3.26.0), full
+`caching_sha2_password` authentication without TLS or a Unix socket fails with
+`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, unless the connection sets `serverPublicKey`
+or `allowPublicKeyRetrieval`. MySQL 8 uses that plugin by default. Before a lock
+refresh selects 3.26.0 or later, review how each service connects to MySQL.
+The published wallet-toolbox range already allowed these releases.
+
+[GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)
+affects `parse5` from 7.0.0 to below 8.1.1. Only `jest-environment-jsdom` brings
+that line into the workspace. The selector `parse5@>=7.0.0 <8.1.1` takes 8.1.1.
+Exception: `parse5-jsdom-advisory-override`.
+
 ## Update and release flow
 
 1. Refresh direct dependencies within their declared semver ranges after
