@@ -26,7 +26,7 @@ import type {
   WalletInterface
 } from '@bsv/sdk/wallet/Wallet.interfaces'
 import { validateBase64String } from '@bsv/sdk/wallet/validationHelpers'
-import { MessageBoxClient, SocketIdentityPinConflictError } from './MessageBoxClient.js'
+import { MessageBoxClient } from './MessageBoxClient.js'
 import {
   PeerPayRecovery,
   validatePeerPayId,
@@ -1068,13 +1068,9 @@ export class PeerPayClient extends MessageBoxClient {
       maximumPayment: 0,
       body: encodePeerPayBody(paymentToken)
     }
-    try {
-      await this.sendLiveMessage(message, host)
-    } catch (error) {
-      if (error instanceof SocketIdentityPinConflictError) throw error
-      Logger.warn('[PP CLIENT] Live send failed; falling back to HTTP')
-      await this.sendMessage(message, host)
-    }
+    // sendLiveMessage owns the single HTTP fallback. If its reply is lost,
+    // a second submission cannot establish whether the first one succeeded.
+    await this.sendLiveMessage(message, host)
   }
 
   /**

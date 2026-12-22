@@ -434,7 +434,9 @@ const host = await payments.preflightPayment(recipient)
 await payments.sendPayment({ recipient, amount: 25 }, host)
 ```
 
-A successful send means the relay accepted the message. If the outcome is
+A successful send means the relay accepted the message. Live payment delivery
+can fall back to HTTP once. If that reply is lost, the client reports the
+error without submitting the payment notice a second time. If the outcome is
 uncertain, check the original payment before attempting any further action.
 Use the journal below for restart-safe delivery. Preserve default encryption.
 
