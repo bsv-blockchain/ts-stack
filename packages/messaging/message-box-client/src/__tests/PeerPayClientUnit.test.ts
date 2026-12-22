@@ -249,7 +249,7 @@ describe('PeerPayClient Unit Tests', () => {
         transaction: [1, 2, 3],
         amount: 2
       })
-      jest.spyOn(peerPayClient, 'sendLiveMessage').mockRejectedValue(new Error('socket failed'))
+      jest.spyOn(peerPayClient, 'joinRoom').mockRejectedValue(new Error('socket failed'))
       const send = jest.spyOn(peerPayClient, 'sendMessage').mockResolvedValue({
         status: 'success',
         messageId: 'http-message'
@@ -262,6 +262,30 @@ describe('PeerPayClient Unit Tests', () => {
 
       expect(send).toHaveBeenCalledWith(
         expect.objectContaining({ recipient: PAYMENT_RECIPIENT, messageBox: 'payment_inbox' }),
+        'https://override.example'
+      )
+    })
+
+    it('does not repeat an HTTP fallback after the relay loses a payment reply', async () => {
+      const create = jest.spyOn(peerPayClient, 'createPaymentToken').mockResolvedValue({
+        customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
+        transaction: [1, 2, 3],
+        amount: 2
+      })
+      jest.spyOn(peerPayClient, 'joinRoom').mockRejectedValue(new Error('socket unavailable'))
+      const post = jest
+        .spyOn(peerPayClient, 'sendMessage')
+        .mockRejectedValue(new Error('reply lost'))
+      await expect(
+        peerPayClient.sendLivePayment(
+          { recipient: PAYMENT_RECIPIENT, amount: 2 },
+          'https://override.example'
+        )
+      ).rejects.toThrow('reply lost')
+      expect(create).toHaveBeenCalledTimes(1)
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(post).toHaveBeenCalledWith(
+        expect.objectContaining({ maximumPayment: 0 }),
         'https://override.example'
       )
     })

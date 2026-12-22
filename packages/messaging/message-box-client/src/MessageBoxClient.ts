@@ -113,7 +113,7 @@ const MAX_JOINS_IN_FLIGHT = 16
 const JOIN_ANSWER_TIMEOUT_MS = 5_000
 
 /** The two pins for an origin disagree: a misconfiguration, not a connection failure. */
-export class SocketIdentityPinConflictError extends Error {
+class SocketIdentityPinConflictError extends Error {
   override name = 'SocketIdentityPinConflictError'
 }
 
