@@ -57,12 +57,43 @@ describe('WalletPermissionsManager authenticated permission tokens', () => {
     const manager = new WalletPermissionsManager(wallet, 'admin.example')
     const row = { outpoint: valid.id('hex') + '.0', satoshis: 1 }
     const first = { totalOutputs: 2, outputs: [row], BEEF: valid.toBEEF() }
+    wallet.listOutputs.mockResolvedValueOnce({ ...first, outputs: [row, row] })
+    await expect(manager.listBasketAccess()).rejects.toThrow(/inventory/)
     for (const next of [first, { ...first, totalOutputs: 1 }, { ...first, outputs: [] }]) {
       wallet.listOutputs.mockResolvedValueOnce(first).mockResolvedValueOnce(next)
       await expect(manager.listBasketAccess()).rejects.toThrow(/inventory/)
     }
     wallet.listOutputs.mockResolvedValueOnce({ ...first, totalOutputs: 10001 })
     await expect(manager.listBasketAccess()).rejects.toThrow(/inventory/)
+  })
+
+  it('does not cache a read that completes after revocation', async () => {
+    const owner = new ProtoWallet(PrivateKey.fromRandom())
+    const wallet = walletWithOutput(owner, await basketToken(owner, 'documents'))
+    const manager = new WalletPermissionsManager(wallet, 'admin.example')
+    const request = { originator: 'app.example', basket: 'documents' }
+    const [token] = await manager.listBasketAccess()
+    const original = wallet.listOutputs.getMockImplementation()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => {
+      finish = resolve
+    })
+    let started!: () => void
+    const reading = new Promise<void>(resolve => {
+      started = resolve
+    })
+    wallet.listOutputs.mockImplementationOnce(async () => {
+      started()
+      await pending
+      return await original()
+    })
+    const result = manager.hasBasketAccess(request)
+    await reading
+    manager['clearTokenSessions']([token])
+    wallet.listOutputs.mockResolvedValue({ totalOutputs: 0, outputs: [] })
+    finish()
+    await expect(result).resolves.toBe(false)
+    await expect(manager.hasBasketAccess(request)).resolves.toBe(false)
   })
 
   it('shares concurrent protocol reads only for the same filters and releases both errors and results', async () => {
