@@ -417,6 +417,51 @@ client instance. Response reads are bounded and preserve the authenticated
 `sender` and `messageId`; always bind both `requestId` and `sender` to the
 original request recipient.
 
+### Load payments one page at a time
+
+Use `listIncomingPaymentsPage()` to show progress on a single relay. It
+defaults to the configured host and reads up to 100 stored messages. Pass a
+trusted host explicitly to read a different relay. Each request accepts
+`limit` from 1 to 1,000 and `offset` from 0 to 100,000. A relay must support
+the [page contract](../../../specs/messaging/message-box-http.yaml).
+The existing `listIncomingPayments()` remains available for older services.
+
+```ts
+const controller = new AbortController()
+const options = { limit: 25, signal: controller.signal }
+let page = await payments.listIncomingPaymentsPage(options)
+const pending = [...page.payments]
+let skipped = page.skipped
+while (page.hasMore && page.nextOffset < 100) {
+  // Render progress between requests. Cancel on a wallet or profile change.
+  page = await payments.listIncomingPaymentsPage({
+    ...options, host: page.host, offset: page.nextOffset
+  })
+  pending.push(...page.payments)
+  skipped += page.skipped
+}
+// Show that more messages remain when page.hasMore or skipped > 0.
+```
+
+The cursor advances by stored rows, including unreadable notices and
+envelopes carrying an additional payment. These are counted in `skipped`
+and left on the relay. A page with no usable payments may still have more
+rows. Restart at offset zero after acknowledgements or other inbox changes.
+Offsets refer to a live queue. A failed or cancelled read leaves the
+previously displayed results unconfirmed.
+
+Listing does not settle payments. The page, indexed recheck and acknowledgement
+use a mutually authenticated transport that cannot pay HTTP challenges. Pass
+the original payment object to the same client's `acceptPayment` or
+`rejectPayment`. The client checks its sender and content against a fresh
+indexed lookup on the source relay before settlement. Rejection can initiate
+a refund under the existing rules.
+
+After a restart, use `listIncomingPaymentsPage({ host, messageId })` with
+the saved relay and ID. Review the returned payment against the saved details
+and check local credit history before taking any action. A fresh lookup
+alone cannot prove whether a previous attempt succeeded.
+
 ### Before sending money
 
 Use `preflightPayment(recipient)` before creating a transaction. It requires

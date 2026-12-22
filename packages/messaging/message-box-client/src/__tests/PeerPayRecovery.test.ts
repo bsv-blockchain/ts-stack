@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals'
 import {
+  AuthFetch,
   Hash,
   MerklePath,
   PrivateKey,
@@ -218,6 +219,76 @@ function setup() {
 
 afterEach(() => {
   jest.restoreAllMocks()
+})
+
+test('a paged encrypted payment survives a restart, fresh lookup and acknowledgement on its original relay', async () => {
+  const { sendOriginal, inbox, payer, payee, receiver } = setup()
+  await sendOriginal()
+  const body = inbox.get('payment_inbox')![0].body
+  const { ciphertext } = await payer.encrypt({
+    protocolID: [1, 'messagebox'],
+    keyID: '1',
+    counterparty: recipient,
+    plaintext: Utils.toArray(JSON.stringify(body), 'utf8')
+  })
+  const row = {
+    sender,
+    messageId: id,
+    body: JSON.stringify({ encryptedMessage: Utils.toBase64(ciphertext) })
+  }
+  const headers = { 'x-bsv-auth-identity-key': sender }
+  const fetch = jest
+    .spyOn(AuthFetch.prototype, 'fetch')
+    .mockImplementation(async (url, options) => {
+      const request = JSON.parse(String(options?.body))
+      if (url === host + '/acknowledgeMessage')
+        return Response.json({ status: 'success' }, { headers })
+      const messages = request.offset === 0 ? [row] : []
+      return Response.json(
+        {
+          status: 'success',
+          messages,
+          hasMore: false,
+          limit: request.limit,
+          offset: request.offset,
+          nextOffset: request.offset + messages.length
+        },
+        { headers }
+      )
+    })
+  const page = await receiver.listIncomingPaymentsPage({ host: host + '/', limit: 10 })
+  expect(page).toMatchObject({ host, skipped: 0, nextOffset: 1, hasMore: false })
+  expect(page.payments[0]).toMatchObject({ messageId: id, sender, token: { amount: 25 } })
+  const restarted = new PeerPayClient({
+    walletClient: payee,
+    messageBoxHost: 'https://other.example'
+  })
+  const restored = await restarted.listIncomingPaymentsPage({ host: page.host, messageId: id })
+  expect(restored.payments).toEqual(page.payments)
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  await restarted.acceptPayment(restored.payments[0])
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(payee.createAction).not.toHaveBeenCalled()
+  expect(payer.createAction).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    host + '/listMessages',
+    host + '/listMessages',
+    host + '/listMessages',
+    host + '/acknowledgeMessage'
+  ])
+  for (const [, options] of fetch.mock.calls) {
+    expect(options).toMatchObject({ allowPayments: false, requireMutualAuth: true })
+  }
+  expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+    messageBox: 'payment_inbox',
+    messageId: id,
+    limit: 2,
+    offset: 0
+  })
+  expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({ messageIds: [id] })
+  expect(payee.internalizeAction.mock.invocationCallOrder[0]).toBeLessThan(
+    fetch.mock.invocationCallOrder[3]
+  )
 })
 
 test('lost transport response and restart resend only the original BRC-29 output', async () => {

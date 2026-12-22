@@ -4,7 +4,7 @@ release:
   '@bsv/wallet-toolbox': patch
 ---
 
-PeerPay can check a recipient inbox before funding and exchange payment notices with wallets using either derivation layout. Relay fees, payment reloads and acknowledgements stay on the selected route. Legacy storage switches verify the persisted primary on each provider before reporting success.
+PeerPay can check a recipient inbox before funding and exchange payment notices with wallets using either derivation layout. Relay fees, payment reloads and acknowledgements stay on the selected route. Use listIncomingPaymentsPage to read one authenticated relay page without settling payments or authorizing relay spend. Legacy storage switches verify the persisted primary on each provider before reporting success.
 
 ## Migration
 

@@ -22,6 +22,14 @@ portable byte arrays on send. Receivers also accept bounded canonical base64.
 Keep the encrypted envelope and stable message ID. The body codec alone
 cannot establish cross-wallet delivery.
 
+Use `listIncomingPaymentsPage({ host, limit: 25 })` for an authenticated,
+read-only page from one trusted relay. A skipped message still advances
+`nextOffset`. Keep the original payment object and client for settlement.
+If the app restarts, load the original again by `host` and `messageId`.
+Acknowledgements can change offsets, so restart pagination after a change.
+The [example](../../../packages/messaging/message-box-client/README.md#load-payments-one-page-at-a-time)
+covers cancellation and skipped rows.
+
 Call `preflightPayment(recipient)` for a unique advertised, zero-fee route.
 Pass the returned host to the send or save it in the original recovery intent.
 Only specify the optional host override for a route both peers agreed to.
