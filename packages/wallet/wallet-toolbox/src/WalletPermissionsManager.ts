@@ -1779,13 +1779,16 @@ export class WalletPermissionsManager implements WalletInterface {
       if (request.type === 'spending' && !once) this.validateSpendingExpiry(params.expiry)
       const expiry = once ? 0 : (params.expiry ?? 0)
       const items = [{ request, expiry, amount: params.amount }]
-      const outcome = params.review
-        ? await this.reviewIndividualGrant(params, items[0], matching)
-        : once
-          ? this.grantOutcome('once', items)
-          : await this.applyGrant(params, items, matching, () =>
-              this.grantPersistentPermission(request, expiry, params.amount)
-            )
+      let outcome: PermissionGrantOutcome
+      if (params.review) {
+        outcome = await this.reviewIndividualGrant(params, items[0], matching)
+      } else if (once) {
+        outcome = this.grantOutcome('once', items)
+      } else {
+        outcome = await this.applyGrant(params, items, matching, () =>
+          this.grantPersistentPermission(request, expiry, params.amount)
+        )
+      }
       this.settleActiveGrant(params.requestID, matching, 'resolve', true)
       return outcome
     } catch (error) {
@@ -1854,9 +1857,8 @@ export class WalletPermissionsManager implements WalletInterface {
       this.validateGroupedLifetime(params)
       const expiry = params.expiry || 0 // default: never expires
 
-      const toCreate: Array<{ request: PermissionRequest; expiry: number; amount?: number }> = []
-      const toRenew: Array<{ oldToken: PermissionToken; request: PermissionRequest; expiry: number; amount?: number }> =
-        []
+      const toCreate: GrantItem[] = []
+      const toRenew: RenewalItem[] = []
 
       if (params.granted.spendingAuthorization != null) {
         toCreate.push({
@@ -1897,52 +1899,7 @@ export class WalletPermissionsManager implements WalletInterface {
         }
       }
 
-      for (const b of params.granted.basketAccess || []) {
-        const item: GrantItem = {
-          request: { type: 'basket', originator, basket: b.basket, reason: b.description },
-          expiry
-        }
-        const oldToken = params.review && (await this.findBasketToken(originator, b.basket, true, originLookupValues))
-        if (oldToken) toRenew.push({ ...item, oldToken })
-        else toCreate.push(item)
-      }
-
-      for (const c of params.granted.certificateAccess || []) {
-        const item: GrantItem = {
-          request: {
-            type: 'certificate',
-            originator,
-            privileged: false,
-            certificate: {
-              verifier: c.verifierPublicKey,
-              certType: c.type,
-              fields: c.fields
-            },
-            reason: c.description
-          },
-          expiry
-        }
-        const oldToken =
-          params.review &&
-          (await this.findCertificateToken(
-            originator,
-            false,
-            c.verifierPublicKey,
-            c.type,
-            c.fields,
-            true,
-            originLookupValues
-          ))
-        // A broader live token can satisfy a lookup but should never be spent to issue a narrower grant.
-        if (
-          oldToken &&
-          !this.isTokenExpired(oldToken.expiry) &&
-          oldToken.certFields?.some(field => !c.fields.includes(field))
-        )
-          throw new Error('A broader certificate permission is already active.')
-        if (oldToken) toRenew.push({ ...item, oldToken })
-        else toCreate.push(item)
-      }
+      await this.addGroupedDataGrants(params, originator, originLookupValues, toCreate, toRenew)
 
       const outcome = await this.applyGroup(params, toCreate, toRenew, matching)
       this.settleActiveGrant(params.requestID, matching, 'resolve', true)
@@ -1950,6 +1907,62 @@ export class WalletPermissionsManager implements WalletInterface {
     } catch (error) {
       this.settleActiveGrant(params.requestID, matching, 'reject', error)
       throw error
+    }
+  }
+
+  private async addGroupedDataGrants(
+    params: GroupGrant,
+    originator: string,
+    originLookupValues: string[],
+    toCreate: GrantItem[],
+    toRenew: RenewalItem[]
+  ): Promise<void> {
+    const expiry = params.expiry || 0
+    for (const b of params.granted.basketAccess || []) {
+      const item: GrantItem = {
+        request: { type: 'basket', originator, basket: b.basket, reason: b.description },
+        expiry
+      }
+      const oldToken = params.review && (await this.findBasketToken(originator, b.basket, true, originLookupValues))
+      if (oldToken) toRenew.push({ ...item, oldToken })
+      else toCreate.push(item)
+    }
+
+    for (const c of params.granted.certificateAccess || []) {
+      const item: GrantItem = {
+        request: {
+          type: 'certificate',
+          originator,
+          privileged: false,
+          certificate: {
+            verifier: c.verifierPublicKey,
+            certType: c.type,
+            fields: c.fields
+          },
+          reason: c.description
+        },
+        expiry
+      }
+      const oldToken =
+        params.review &&
+        (await this.findCertificateToken(
+          originator,
+          false,
+          c.verifierPublicKey,
+          c.type,
+          c.fields,
+          true,
+          originLookupValues
+        ))
+      // A broader live token can satisfy a lookup but should never be spent to issue a narrower grant.
+      if (
+        oldToken &&
+        !this.isTokenExpired(oldToken.expiry) &&
+        oldToken.certFields?.some(field => !c.fields.includes(field))
+      )
+        throw new Error('A broader certificate permission is already active.')
+      if (oldToken) toRenew.push({ ...item, oldToken })
+      else toCreate.push(item)
     }
   }
 
