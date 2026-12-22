@@ -212,6 +212,18 @@ export interface AcknowledgeMessageParams {
   host?: string
 }
 
+export interface IncomingPaymentPageOptions {
+  /** Read one relay. Defaults to the configured host. */
+  host?: string
+  /** Offset counts stored messages, including unreadable entries. */
+  offset?: number
+  /** Maximum raw entries to examine in this request, from 1 to 1,000. Defaults to 100. */
+  limit?: number
+  /** Restore one payment from its original relay after restarting. */
+  messageId?: string
+  signal?: AbortSignal
+}
+
 /**
  * Parameters for listing messages in a message box.
  *

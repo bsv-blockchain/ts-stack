@@ -22,6 +22,7 @@
  * @license Open BSV License
  */
 
+import { transportWallet } from './Utils/transportWallet.js'
 import { MAX_MESSAGE_BODY_BYTES } from './messageBodySize.js'
 import { AuthFetch } from '@bsv/sdk/auth/clients/AuthFetch'
 import { PublicKey, Random } from '@bsv/sdk/primitives'
@@ -55,6 +56,7 @@ import {
   AdvertisementToken,
   EncryptedMessage,
   ListMessagesParams,
+  type IncomingPaymentPageOptions,
   MessageBoxClientOptions,
   Payment,
   PeerMessage,
@@ -293,6 +295,36 @@ function containsControlCharacter(value: string): boolean {
     if (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)) return true
   }
   return false
+}
+
+function checkInboxSignal(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('Inbox read cancelled')
+}
+
+function validateInboxProgress(
+  data: OwnDataRecord,
+  messages: PeerMessage[],
+  offset: number,
+  limit: number,
+  messageId?: string
+): number {
+  const nextOffset = offset + messages.length
+  if (
+    data.status !== 'success' ||
+    data.offset !== offset ||
+    data.limit !== limit ||
+    data.nextOffset !== nextOffset ||
+    messages.length > limit ||
+    typeof data.hasMore !== 'boolean' ||
+    (data.hasMore && messages.length === 0)
+  )
+    throw new Error('Invalid or unsupported inbox page')
+  if (
+    messageId !== undefined &&
+    (data.hasMore || messages.length > 1 || messages.some(row => row?.messageId !== messageId))
+  )
+    throw new Error('Expected at most one indexed message from the authenticated inbox')
+  return nextOffset
 }
 
 function exactBoundedText(
@@ -967,6 +999,7 @@ interface MessageBoxMultiQuoteAccumulator {
  * await client.sendMessage({ recipient, messageBox: 'payment_inbox', body: 'Hello world' })
  */
 export class MessageBoxClient {
+  private inboxTransport?: AuthFetch
   private readonly sourceHosts = new WeakMap<PeerMessage, string>()
 
   /** Relay observed by this client. Never trust a host supplied by a message body. */
@@ -1300,11 +1333,12 @@ export class MessageBoxClient {
   /** Require a mutually authenticated response and pin its server identity per origin. */
   private async authenticatedFetch(
     url: string,
-    config: Parameters<AuthFetch['fetch']>[1]
+    config: Parameters<AuthFetch['fetch']>[1],
+    transport = this.authFetch
   ): Promise<Response> {
     const origin = new URL(url).origin
     const expectedIdentityKey = this.expectedServerIdentity(origin)
-    const response = await this.authFetch.fetch(
+    const response = await transport.fetch(
       url,
       expectedIdentityKey == null ? config : { ...config, expectedIdentityKey }
     )
@@ -3379,6 +3413,73 @@ export class MessageBoxClient {
     return messages
   }
 
+  // A separate AuthFetch also blocks wallet funding with SDKs predating allowPayments.
+  private get inboxFetch(): AuthFetch {
+    this.inboxTransport ??= new AuthFetch(
+      transportWallet(this.walletClient),
+      undefined,
+      undefined,
+      this.originator
+    )
+    return this.inboxTransport
+  }
+
+  /** One bounded relay page. Retain raw progress even when a message cannot be read. */
+  protected async readInboxPage(
+    box: string,
+    { host = this.host, offset = 0, limit = 100, messageId, signal }: IncomingPaymentPageOptions
+  ) {
+    const relay = normalizeMessageBoxHost(host)
+    const messageBox = exactBoundedText(box, 'Message box', MAX_MESSAGE_BOX_BYTES, {
+      forbidControls: true
+    })
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000)
+      throw new RangeError('Inbox offset must be an integer from 0 to 100000')
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000)
+      throw new RangeError('Inbox limit must be an integer from 1 to 1000')
+    if (messageId !== undefined) {
+      exactBoundedText(messageId, 'Message ID', MAX_MESSAGE_ID_BYTES, { forbidControls: true })
+      if (offset !== 0) throw new RangeError('An indexed lookup starts at offset zero')
+    }
+    checkInboxSignal(signal)
+    const { data, pageMessages } = await this.fetchMessagePage(
+      relay,
+      messageBox,
+      offset,
+      limit,
+      messageId,
+      { signal }
+    )
+    checkInboxSignal(signal)
+    const nextOffset = validateInboxProgress(data, pageMessages, offset, limit, messageId)
+    const messages = await this.mapWithConcurrency(pageMessages, 4, async row => {
+      checkInboxSignal(signal)
+      return await this.readInboxMessage(row, relay)
+    })
+    checkInboxSignal(signal)
+    return { host: relay, offset, nextOffset, hasMore: data.hasMore === true, messages }
+  }
+
+  private async readInboxMessage(row: PeerMessage, host: string): Promise<PeerMessage | null> {
+    try {
+      const message = ownDataRecord(row, 'Inbox message') as unknown as PeerMessage
+      exactBoundedText(message.messageId, 'Message ID', MAX_MESSAGE_ID_BYTES, {
+        forbidControls: true
+      })
+      canonicalIdentityKey(message.sender, 'Inbox sender')
+      if (typeof message.body === 'string' && utf8Length(message.body) > MAX_MESSAGE_BODY_BYTES)
+        return null
+      const parsed = this.parseMessageEnvelope(message)
+      // Acknowledge only an ordinary notice. Additional payment data needs separate custody.
+      if (parsed.paymentData !== undefined || message.payment !== undefined) return null
+      await this.decryptMessageBody(parsed)
+      this.sourceHosts.set(message, host)
+      return message
+    } catch {
+      return null
+    }
+  }
+
   private async fetchMessagePages(
     host: string,
     messageBox: string,
@@ -3474,16 +3575,22 @@ export class MessageBoxClient {
     messageBox: string,
     offset: number,
     limit: number | undefined,
-    messageId?: string
+    messageId?: string,
+    inbox?: { signal?: AbortSignal }
   ): Promise<{ data: any; pageMessages: PeerMessage[] }> {
     const body: Record<string, unknown> = { messageBox, offset }
     if (limit != null) body.limit = limit
     if (messageId !== undefined) body.messageId = messageId
-    const response = await this.authenticatedFetch(messageBoxEndpoint(host, '/listMessages'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: stringifyBRC100(body)
-    })
+    const response = await this.authenticatedFetch(
+      messageBoxEndpoint(host, '/listMessages'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyBRC100(body),
+        ...(inbox && { signal: inbox.signal, allowPayments: false, requireMutualAuth: true })
+      },
+      inbox && this.inboxFetch
+    )
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
 
     const data = await response.json()
@@ -3664,7 +3771,18 @@ export class MessageBoxClient {
    * @example
    * await client.acknowledgeMessage({ messageIds: ['msg123', 'msg456'] })
    */
-  async acknowledgeMessage({ messageIds, host }: AcknowledgeMessageParams): Promise<string> {
+  async acknowledgeMessage(params: AcknowledgeMessageParams): Promise<string> {
+    return await this.acknowledge(params)
+  }
+
+  protected async acknowledgeInboxMessage(messageId: string, host: string): Promise<string> {
+    return await this.acknowledge({ messageIds: [messageId], host }, this.inboxFetch)
+  }
+
+  private async acknowledge(
+    { messageIds, host }: AcknowledgeMessageParams,
+    inbox?: AuthFetch
+  ): Promise<string> {
     if (!Array.isArray(messageIds) || messageIds.length === 0) {
       throw new Error('Message IDs array cannot be empty')
     }
@@ -3692,11 +3810,16 @@ export class MessageBoxClient {
     // 2. Dispatch parallel acknowledge requests
     const ackFromHost = async (host: string): Promise<string | null> => {
       try {
-        const res = await this.authenticatedFetch(messageBoxEndpoint(host, '/acknowledgeMessage'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: stringifyBRC100({ messageIds: [...new Set(canonicalMessageIds)] })
-        })
+        const res = await this.authenticatedFetch(
+          messageBoxEndpoint(host, '/acknowledgeMessage'),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: stringifyBRC100({ messageIds: [...new Set(canonicalMessageIds)] }),
+            ...(inbox && { allowPayments: false, requireMutualAuth: true })
+          },
+          inbox
+        )
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const data = await res.json()
         if (data.status === 'error') throw new Error(data.description)

@@ -1,4 +1,11 @@
-import { PrivateKey, PublicKey, P2PKH, Transaction, type WalletInterface } from '@bsv/sdk'
+import {
+  AuthFetch,
+  PrivateKey,
+  PublicKey,
+  P2PKH,
+  Transaction,
+  type WalletInterface
+} from '@bsv/sdk'
 import { jest } from '@jest/globals'
 import { PeerPayClient } from '../PeerPayClient.js'
 import { PeerTokenClient } from '../PeerTokenClient.js'
@@ -64,6 +71,162 @@ function adapter(): jest.Mocked<TokenSettlementAdapter> {
     acceptTokenSettlement: jest.fn().mockResolvedValue({ action: 'accept' })
   } as jest.Mocked<TokenSettlementAdapter>
 }
+
+describe('single-relay payment pages', () => {
+  const host = 'https://relay.example/api'
+  const row = message(JSON.stringify(paymentToken))
+  function reply(messages: unknown[], overrides: object = {}, identity = identityA) {
+    return Response.json(
+      {
+        status: 'success',
+        messages,
+        limit: 100,
+        offset: 0,
+        nextOffset: messages.length,
+        hasMore: false,
+        ...overrides
+      },
+      { headers: { 'x-bsv-auth-identity-key': identity } }
+    )
+  }
+  function setup() {
+    const account = wallet()
+    const client = new PeerPayClient({
+      messageBoxHost: host,
+      messageBox: 'custom',
+      walletClient: account
+    })
+    const fetch = jest
+      .spyOn(AuthFetch.prototype, 'fetch')
+      .mockRejectedValue(new Error('Unexpected network call'))
+    return { client, fetch, account }
+  }
+
+  afterEach(() => jest.restoreAllMocks())
+
+  it('counts skipped rows on a short page and returns the next payment without settlement', async () => {
+    const { client, fetch, account } = setup()
+    account.internalizeAction = jest.fn()
+    const bundled = message(JSON.stringify({ message: paymentToken, payment: { outputs: [] } }))
+    fetch
+      .mockResolvedValueOnce(reply([null, bundled, message('bad')], { hasMore: true }))
+      .mockResolvedValueOnce(reply([row], { offset: 3, nextOffset: 4 }))
+    const signal = new AbortController().signal
+    const first = await client.listIncomingPaymentsPage({ signal })
+    expect(first).toEqual({
+      host,
+      offset: 0,
+      nextOffset: 3,
+      skipped: 3,
+      hasMore: true,
+      payments: []
+    })
+    const second = await client.listIncomingPaymentsPage({
+      host: first.host,
+      offset: first.nextOffset
+    })
+    expect(second).toMatchObject({
+      offset: 3,
+      nextOffset: 4,
+      skipped: 0,
+      hasMore: false,
+      payments: [{ token: paymentToken }]
+    })
+    expect(account.internalizeAction).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenCalledWith(host + '/listMessages', expect.objectContaining({ signal }))
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
+      messageBox: 'custom',
+      offset: 3,
+      limit: 100
+    })
+  })
+
+  it('requires mutual authentication and the same server identity through delivery', async () => {
+    const { client, fetch } = setup()
+    fetch
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(reply([row]))
+      .mockResolvedValueOnce(reply([row], { limit: 2 }, identityB))
+    await expect(client.listIncomingPaymentsPage()).rejects.toThrow('mutually authenticated')
+    const page = await client.listIncomingPaymentsPage()
+    await expect(client.rejectPayment(page.payments[0])).rejects.toThrow('identity')
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not rely on older HTTP adapters honoring allowPayments', async () => {
+    const { client, fetch, account } = setup()
+    account.createAction = jest.fn()
+    fetch.mockImplementationOnce(async function (this: AuthFetch) {
+      const legacyWallet = (this as unknown as { wallet: WalletInterface }).wallet
+      await legacyWallet.createAction({ description: 'Unexpected fee' })
+      throw new Error('Unexpected fee')
+    })
+    await expect(client.listIncomingPaymentsPage()).rejects.toThrow('cannot move funds')
+    expect(account.createAction).not.toHaveBeenCalled()
+  })
+
+  it('refuses a changed body, duplicate ID or extra payment on the indexed re-read', async () => {
+    const { client, fetch } = setup()
+    fetch.mockResolvedValueOnce(reply([row]))
+    const [payment] = (await client.listIncomingPaymentsPage()).payments
+    for (const messages of [
+      [message(JSON.stringify({ ...paymentToken, amount: 2 }))],
+      [row, message('invalid')],
+      [message(paymentToken, { messageId: 'other' })],
+      [message(JSON.stringify({ message: paymentToken, payment: { outputs: [] } }))]
+    ]) {
+      fetch.mockResolvedValueOnce(reply(messages, { limit: 2 }))
+      await expect(client.rejectPayment({ ...payment })).rejects.toThrow('authenticated inbox')
+    }
+    expect(fetch.mock.calls.every(([url]) => url === host + '/listMessages')).toBe(true)
+    expect(fetch).toHaveBeenCalledTimes(5)
+  })
+
+  it('stops before transport or discards a late result on cancellation', async () => {
+    const { client, fetch } = setup()
+    const controller = new AbortController()
+    fetch.mockImplementationOnce(async () => {
+      controller.abort()
+      return reply([row])
+    })
+    const options = { signal: controller.signal }
+    await expect(client.listIncomingPaymentsPage(options)).rejects.toThrow('cancelled')
+    await expect(client.listIncomingPaymentsPage(options)).rejects.toThrow('cancelled')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects invalid cursors and limits before transport', async () => {
+    const { client, fetch } = setup()
+    for (const options of [
+      { limit: 0 },
+      { limit: 1_001 },
+      { offset: 1.1 },
+      { offset: 100_001 },
+      { offset: 1, messageId: 'one' },
+      { messageId: 'one\n' }
+    ]) {
+      await expect(client.listIncomingPaymentsPage(options)).rejects.toThrow()
+    }
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not invent progress for invalid or unsupported pages', async () => {
+    const { client, fetch } = setup()
+    for (const response of [
+      reply([], { hasMore: true }),
+      reply([row], { nextOffset: 4 }),
+      reply([row], { offset: 1 }),
+      reply([row], { hasMore: undefined }),
+      reply([row], { limit: 5 })
+    ]) {
+      fetch.mockResolvedValueOnce(response)
+      await expect(client.listIncomingPaymentsPage()).rejects.toThrow('inbox page')
+    }
+    fetch.mockResolvedValueOnce(reply([row, row], { limit: 1 }))
+    await expect(client.listIncomingPaymentsPage({ limit: 1 })).rejects.toThrow('inbox page')
+  })
+})
 
 describe('peer payment boundary validation', () => {
   let client: PeerPayClient
