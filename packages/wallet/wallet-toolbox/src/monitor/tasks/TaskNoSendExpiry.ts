@@ -54,10 +54,18 @@ export class TaskNoSendExpiry extends WalletMonitorTask {
           }),
         true
       )
+    // Both activation and retry already save the original reclaim as unsent.
+    // Route it through the same policy, ownership and reservation checks as any
+    // other queued payment instead of making a second direct handoff.
+    const queueOnly = this.monitor.options?.requireProvenAncestors === true
     const result =
       provider == null
-        ? await this.storage.runAsStorageProvider(storage => awaitFromSync(() => processNoSendExpiryLifecycle(storage)))
-        : await processNoSendExpiryLifecycle(provider, admission)
+        ? await this.storage.runAsStorageProvider(storage =>
+            awaitFromSync(() =>
+              queueOnly ? processNoSendExpiryLifecycle(storage, undefined, true) : processNoSendExpiryLifecycle(storage)
+            )
+          )
+        : await processNoSendExpiryLifecycle(provider, admission, queueOnly)
     if (result.inspected === 0) return ''
     return (
       `BRC-177 inspected=${result.inspected} cancelled=${result.cancelled} observed=${result.observed} ` +

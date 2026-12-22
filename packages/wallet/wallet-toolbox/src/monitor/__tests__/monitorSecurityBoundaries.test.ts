@@ -26,6 +26,22 @@ function monitorOptions(): any {
 }
 
 describe('monitor configuration and header trust boundaries', () => {
+  test('proven-ancestor checks are an explicit option for scheduled and manually invoked tasks', () => {
+    expect(Monitor.supportsProvenAncestorPolicy).toBe(true)
+    expect(new Monitor(monitorOptions()).options.requireProvenAncestors).toBeUndefined()
+    expect(() => new Monitor({ ...monitorOptions(), requireProvenAncestors: 'false' })).toThrow(
+      'requireProvenAncestors'
+    )
+    for (const startupTaskMode of ['default', 'multiuser', 'alltoother']) {
+      const monitor = new Monitor({ ...monitorOptions(), startupTaskMode, requireProvenAncestors: true })
+      const jobs = [...monitor._tasks, ...monitor._otherTasks].filter(task =>
+        ['NoSendExpiry', 'SendWaiting'].includes(task.name)
+      )
+      expect(jobs).toHaveLength(2)
+      expect(jobs.every(job => job.monitor.options.requireProvenAncestors)).toBe(true)
+    }
+  })
+
   test('rejects accessor-backed options without invoking them', () => {
     let invoked = false
     const options = monitorOptions()

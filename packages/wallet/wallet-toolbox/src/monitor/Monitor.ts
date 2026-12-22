@@ -54,6 +54,11 @@ export interface MonitorOptions {
   /** Maximum deactivated block headers retained for reproof. Default: 4096. */
   maxQueuedDeactivatedHeaders?: number
 
+  /** Require authenticated stored proofs for missing raw ancestors before a scheduled handoff.
+   * Also require a captured active owner and reservation for every request. Off by default.
+   * A supplied allowScheduledBroadcast callback can still defer the complete group. */
+  requireProvenAncestors?: boolean
+
   /** Synchronous, hold-only policy for scheduled groups. Only an explicit true allows submission. */
   allowScheduledBroadcast?: (group: ScheduledBroadcast) => boolean
 
@@ -145,6 +150,9 @@ export interface MonitorOptions {
  * and potentially that reorgs update proofs that were already received.
  */
 export class Monitor {
+  /** Hosts can check support before opting in, including when deployed with an older Toolbox. */
+  static readonly supportsProvenAncestorPolicy = true
+
   static createDefaultWalletMonitorOptions(
     chain: Chain,
     storage: MonitorStorage,
