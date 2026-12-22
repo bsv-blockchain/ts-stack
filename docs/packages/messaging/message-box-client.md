@@ -27,7 +27,7 @@ read-only page from one trusted relay. A skipped message still advances
 `nextOffset`. Keep the original payment object and client for settlement.
 If the app restarts, load the original again by `host` and `messageId`.
 Acknowledgements can change offsets, so restart pagination after a change.
-The [example](../../../packages/messaging/message-box-client/README.md#load-payments-one-page-at-a-time)
+The [example](https://github.com/bsv-blockchain/ts-stack/blob/main/packages/messaging/message-box-client/README.md#load-payments-one-page-at-a-time)
 covers cancellation and skipped rows.
 
 Call `preflightPayment(recipient)` for a unique advertised, zero-fee route.
