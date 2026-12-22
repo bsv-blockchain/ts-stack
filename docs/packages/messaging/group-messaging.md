@@ -3,7 +3,7 @@ id: pkg-group-messaging
 title: '@bsv/group-messaging'
 kind: package
 domain: messaging
-version: '0.2.0'
+version: '0.2.1'
 source_repo: 'bsv-blockchain/ts-stack'
 last_updated: '2026-11-20'
 last_verified: '2026-11-20'

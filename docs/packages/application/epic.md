@@ -4,7 +4,7 @@ title: '@bsv/epic'
 kind: package
 domain: application
 npm: '@bsv/epic'
-version: '0.1.0'
+version: '0.1.1'
 last_updated: '2026-12-16'
 last_verified: '2026-12-16'
 review_cadence_days: 30

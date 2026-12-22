@@ -2,9 +2,9 @@
 id: container-supply-chain
 title: 'Container Supply Chain'
 kind: reference
-version: '1.3.1'
-last_updated: '2026-12-16'
-last_verified: '2026-12-16'
+version: '1.3.2'
+last_updated: '2026-12-20'
+last_verified: '2026-12-20'
 review_cadence_days: 30
 status: stable
 tags: [reference, infrastructure, containers, security, releases]
@@ -146,15 +146,17 @@ at `3.5.10-r0`; `libssl3` requires that exact `libcrypto3` version. The
 immutable Node base nor service APIs, configuration or persistence, and it
 does not claim a publication or deployment.
 
-On December 16, 2026, the [Alpine 3.24 x86_64 repository](https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/)
-no longer offered the previous r32 pin. Pin `busybox`, `busybox-binsh` and `ssl_client` to
-`1.37.0-r34` in every governed service and frontend image. The governed base
-contains `1.37.0-r31`, which the image scan reports for CVE-2026-140044
-(information disclosure through the BusyBox HTTP daemon document root). The
-Alpine v3.24 x86_64 package index retrieved at review names all three
-packages at `1.37.0-r34`. The shell package requires the matching BusyBox
-version. The images do not run the BusyBox HTTP daemon, but the scan gate
-rejects every fixed high finding.
+Alpine 3.24 replaced BusyBox r32 with r34 in December 2026. On December 20
+the [x86_64 package index](https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/)
+offered r35 and no longer listed r34. Pin `busybox`, `busybox-binsh` and
+`ssl_client` to `1.37.0-r35` in every governed service and frontend image.
+The three packages come from the same [Alpine build](https://github.com/alpinelinux/aports/commit/6886ccb041fe43c9cf0f1a76ad3d9a1f2a24785c).
+The shell package requires the matching BusyBox revision.
+
+The governed base contains `1.37.0-r31`, which the image scan reports for
+CVE-2026-140044. Keep the explicit pins when refreshing the image. The
+images do not run the BusyBox HTTP daemon, but the scan gate rejects
+every fixed high finding.
 
 Wallet Infrastructure and the frontend images use `nginx=1.30.9-r0`
 from Alpine v3.24 main. That build includes the HTTP/2 fixes for
