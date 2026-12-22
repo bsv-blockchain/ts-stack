@@ -83,6 +83,7 @@ import {
   WERR_INTERNAL,
   WERR_INVALID_OPERATION,
   WERR_INVALID_PARAMETER,
+  WERR_NETWORK_CHAIN,
   WERR_NOT_IMPLEMENTED,
   WERR_UNAUTHORIZED
 } from '../sdk/WERR_errors'
@@ -197,6 +198,8 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
       (typeof options.dbName !== 'string' || options.dbName.trim() === '' || options.dbName !== options.dbName.trim())
     )
       throw new WERR_INVALID_PARAMETER('dbName', 'a non-empty IndexedDB base name without surrounding whitespace')
+    if (options.dbName !== undefined && /-(?:packed-v1|restore-v1-[0-9a-f]{32})$/.test(options.dbName))
+      throw new WERR_INVALID_PARAMETER('dbName', 'a base name without a reserved packed or restore suffix')
     if (options.dbName !== undefined && restoreProfileId !== undefined)
       throw new WERR_INVALID_PARAMETER('dbName', 'not supported with isolatedRestore')
     this.restoreProfileId = restoreProfileId
@@ -421,11 +424,20 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
    */
   async verifyDB(storageName?: string, storageIdentityKey?: string): Promise<IDBPDatabase<StorageIdbSchema>> {
     if (this.db != null) return this.db
-    this.db = await this.initDB(storageName, storageIdentityKey)
-    await this.migrateManagedChangeDefaults(this.db)
-    this._settings = (await this.db.getAll('settings'))[0]
-    this.whenLastAccess = new Date()
-    return this.db
+    const db = await this.initDB(storageName, storageIdentityKey)
+    try {
+      const settings = await db.getAll('settings')
+      if (settings.length !== 1) throw new WERR_INTERNAL('Wallet storage requires exactly one settings row')
+      if (settings[0].chain !== this.chain) throw new WERR_NETWORK_CHAIN()
+      await this.migrateManagedChangeDefaults(db)
+      this._settings = settings[0]
+      this.db = db
+      this.whenLastAccess = new Date()
+      return db
+    } catch (error) {
+      db.close()
+      throw error
+    }
   }
 
   /**

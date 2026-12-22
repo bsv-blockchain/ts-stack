@@ -33,6 +33,33 @@ describe('StorageIdb database name', () => {
     expect(() => new StorageIdb(options(' named'))).toThrow('dbName')
   })
 
+  test.each(['wallet-packed-v1', 'wallet-restore-v1-' + 'a'.repeat(32)])(
+    'reserves the storage layout suffix in %s',
+    name => {
+      expect(() => new StorageIdb(options(name))).toThrow('dbName')
+    }
+  )
+
+  test.each([false, true])('rejects a different chain before migrating defaults (packed=%s)', async packed => {
+    const name = 'chain-' + randomUUID()
+    const opts = { ...options(name), ...(packed ? { packed: {} } : {}) }
+    const original = new StorageIdb(opts)
+    await original.migrate('original', PrivateKey.fromRandom().toHex())
+    await original.destroy()
+    const wrong = new StorageIdb({ ...opts, chain: 'main' })
+    const reopened = new StorageIdb(opts)
+    try {
+      await expect(wrong.migrate('wrong', PrivateKey.fromRandom().toHex())).rejects.toMatchObject({
+        name: 'WERR_NETWORK_CHAIN'
+      })
+      await expect(wrong.makeAvailable()).rejects.toMatchObject({ name: 'WERR_NETWORK_CHAIN' })
+      expect(await reopened.makeAvailable()).toMatchObject({ chain: 'test', storageName: 'original' })
+    } finally {
+      await wrong.destroy()
+      await reopened.destroy()
+    }
+  })
+
   test('keeps custom packed storage apart from the regular database', () => {
     expect(new StorageIdb({ ...options('named'), packed: {} }).dbName).toBe('named-packed-v1')
     expect(new StorageIdb(options('named')).dbName).toBe('named')

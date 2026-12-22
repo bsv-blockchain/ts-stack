@@ -449,6 +449,8 @@ existing database name exactly. Changing it opens a different database and
 can make a funded wallet appear empty. Migrate and verify the destination
 before switching names. Packed storage appends `-packed-v1` to the base name.
 An isolated restore uses its fixed profile namespace and rejects a custom name.
+The packed and restore suffixes are reserved. Use a different base name for each
+chain. Opening an existing store on another chain fails before updating defaults.
 
 The browser `StorageIdb` has an explicit packed version-one adapter. Passing
 `packed` in `StorageIdbOptions` selects a separate schema-version-7 namespace;
