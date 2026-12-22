@@ -118,6 +118,8 @@ platform or production deployment result.
 
 ## Reviewing a saved permission
 
+Use SDK 4.3.0 or later with `completeBoundAction.reviewVersion === 1` for
+reviewed actions. An older SDK without that capability rejects the request.
 Use the opaque `requestID` from the wallet event. Keep the prompt tied to the
 origin, profile and session that requested access. For a free temporary grant,
 use `sessionDurationMs` where supported. To save or renew access, pass a
@@ -1184,6 +1186,12 @@ local-development ports. Permission and administrator authority is deliberately
 scoped to the normalized lowercase hostname: all ports on one hostname are the
 same originator. Existing authenticated permission tokens that recorded a port
 are discovered through a bounded compatibility lookup and compared by hostname.
+Permission queries request up to 256 outputs per page and check the evidence
+on the page that returned each output. Concurrent identical reads on the same
+manager share a request. Later lookups fetch fresh inventory. An active grant
+takes precedence over a matching expired grant. Changing totals, repeated pages
+or more than 10,000 outputs per filter stop the lookup. Refresh the inventory
+before retrying a failed read.
 
 ### ChainTracks sources and networks
 

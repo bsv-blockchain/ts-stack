@@ -425,7 +425,7 @@ describe('WalletPermissionsManager - Permission Checks', () => {
         {
           basket: 'admin basket-access',
           include: 'entire transactions',
-          limit: 10000,
+          limit: 256,
           tagQueryMode: 'all',
           tags: ['originator some-user.com', 'basket user-basket']
         },
@@ -435,7 +435,7 @@ describe('WalletPermissionsManager - Permission Checks', () => {
         {
           basket: 'admin basket-access',
           include: 'entire transactions',
-          limit: 10000,
+          limit: 256,
           tagQueryMode: 'all',
           tags: ['basket user-basket']
         },

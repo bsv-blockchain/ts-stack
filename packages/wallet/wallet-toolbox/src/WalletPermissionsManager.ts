@@ -4029,6 +4029,91 @@ export class WalletPermissionsManager implements WalletInterface {
     return [match[1].toLowerCase(), outputIndex]
   }
 
+  // Coalesce only identical concurrent storage reads. Never retain a decision,
+  // decrypted token, failed request or different wallet's result.
+  private readonly permissionReads = new Map<string, Promise<ListOutputsResult>>()
+
+  private async readPermissionPage(args: ListOutputsArgs): Promise<ListOutputsResult> {
+    const key = JSON.stringify(args)
+    const pending = this.permissionReads.get(key)
+    if (pending) return await pending
+    const read = this.underlying.listOutputs(args, this.adminOriginator)
+    this.permissionReads.set(key, read)
+    try {
+      return await read
+    } finally {
+      if (this.permissionReads.get(key) === read) this.permissionReads.delete(key)
+    }
+  }
+
+  /** Retain each page's own transaction evidence and the existing per-query work bound. */
+  private async *permissionPages(basket: string, tags: string[]): AsyncGenerator<ListOutputsResult> {
+    const limit = 256
+    let offset = 0
+    let total: number | undefined
+    const seen = new Set<string>()
+    do {
+      const page = await this.readPermissionPage({
+        basket,
+        tags,
+        tagQueryMode: 'all',
+        include: 'entire transactions',
+        limit,
+        ...(offset ? { offset } : {})
+      })
+      const count = page.outputs.length
+      // Legacy providers can omit a total for one short, complete response.
+      const expected = page.totalOutputs ?? (offset === 0 && count < limit ? count : -1)
+      total ??= expected
+      if (
+        !Number.isSafeInteger(total) ||
+        total > 10000 ||
+        expected !== total ||
+        count > limit ||
+        offset + count > total ||
+        (count === 0 && offset !== total)
+      ) {
+        throw new Error('Incomplete or changing permission inventory.')
+      }
+      if (page.outputs.some(out => seen.has(out.outpoint))) throw new Error('Repeated page in permission inventory.')
+      for (const out of page.outputs) seen.add(out.outpoint)
+      yield page
+      offset += count
+    } while (offset < total)
+  }
+
+  private async *permissionRows(
+    basket: string,
+    origins: Array<string | undefined>,
+    tags: (origin?: string) => string[]
+  ) {
+    for (const origin of origins) {
+      for await (const page of this.permissionPages(basket, tags(origin))) {
+        for (const output of page.outputs) yield { page, output }
+      }
+    }
+  }
+
+  private async findCurrentPermission(
+    basket: string,
+    origins: Array<string | undefined>,
+    tags: (origin?: string) => string[],
+    parse: (
+      page: ListOutputsResult,
+      output: ListOutputsResult['outputs'][number]
+    ) => Promise<PermissionToken | undefined>,
+    includeExpired: boolean
+  ): Promise<PermissionToken | undefined> {
+    let expired: PermissionToken | undefined
+    for await (const { page, output } of this.permissionRows(basket, origins, tags)) {
+      const token = await parse(page, output)
+      if (!token) continue
+      if (!this.isTokenExpired(token.expiry!)) return token
+      expired ??= token
+    }
+    return includeExpired ? expired : undefined
+  }
+
   /** Looks for a DPACP permission token matching origin/domain, privileged, protocol, cpty. */
   private async findProtocolToken(
     originator: string,
@@ -4041,32 +4126,20 @@ export class WalletPermissionsManager implements WalletInterface {
     const [secLevel, protoName] = protocolID
     const originsToTry = originatorLookupValues?.length ? originatorLookupValues : [originator]
 
-    for (const originTag of originsToTry) {
-      const result = await this.underlying.listOutputs(
-        {
-          basket: BASKET_MAP.protocol,
-          tags: this.protocolTokenTags(originTag, privileged, secLevel, protoName, counterparty),
-          tagQueryMode: 'all',
-          include: 'entire transactions',
-          limit: 10000
-        },
-        this.adminOriginator
-      )
-
-      for (const out of result.outputs) {
-        const token = await this.parseProtocolTokenOutput(result, out, {
+    return await this.findCurrentPermission(
+      BASKET_MAP.protocol,
+      originsToTry,
+      origin => this.protocolTokenTags(origin, privileged, secLevel, protoName, counterparty),
+      (page, out) =>
+        this.parseProtocolTokenOutput(page, out, {
           originator,
           privileged,
           securityLevel: secLevel,
           protocolName: protoName,
           counterparty
-        })
-        if (token == null) continue
-        if (!includeExpired && this.isTokenExpired(token.expiry!)) continue
-        return token
-      }
-    }
-    return undefined
+        }),
+      includeExpired
+    )
   }
 
   /** Finds ALL DPACP permission tokens matching origin/domain, privileged, protocol, cpty. Never filters by expiry. */
@@ -4082,33 +4155,21 @@ export class WalletPermissionsManager implements WalletInterface {
     const matches: PermissionToken[] = []
     const seen = new Set<string>()
 
-    for (const originTag of originsToTry) {
-      const result = await this.underlying.listOutputs(
-        {
-          basket: BASKET_MAP.protocol,
-          tags: this.protocolTokenTags(originTag, privileged, secLevel, protoName, counterparty),
-          tagQueryMode: 'all',
-          include: 'entire transactions',
-          limit: 10000
-        },
-        this.adminOriginator
-      )
-
-      for (const out of result.outputs) {
-        if (seen.has(out.outpoint)) continue
-        const token = await this.parseProtocolTokenOutput(result, out, {
-          originator,
-          privileged,
-          securityLevel: secLevel,
-          protocolName: protoName,
-          counterparty
-        })
-        if (token == null) continue
-        seen.add(out.outpoint)
-        matches.push(token)
-      }
+    for await (const { page: result, output: out } of this.permissionRows(BASKET_MAP.protocol, originsToTry, origin =>
+      this.protocolTokenTags(origin, privileged, secLevel, protoName, counterparty)
+    )) {
+      if (seen.has(out.outpoint)) continue
+      const token = await this.parseProtocolTokenOutput(result, out, {
+        originator,
+        privileged,
+        securityLevel: secLevel,
+        protocolName: protoName,
+        counterparty
+      })
+      if (token == null) continue
+      seen.add(out.outpoint)
+      matches.push(token)
     }
-
     return matches
   }
 
@@ -4121,28 +4182,13 @@ export class WalletPermissionsManager implements WalletInterface {
   ): Promise<PermissionToken | undefined> {
     const originsToTry = originatorLookupValues?.length ? originatorLookupValues : [originator]
 
-    for (const originTag of originsToTry) {
-      const result = await this.underlying.listOutputs(
-        {
-          basket: BASKET_MAP.basket,
-          tags: [originTag === undefined ? undefined : `originator ${originTag}`, `basket ${basket}`].filter(
-            (tag): tag is string => tag !== undefined
-          ),
-          tagQueryMode: 'all',
-          include: 'entire transactions',
-          limit: 10000
-        },
-        this.adminOriginator
-      )
-
-      for (const out of result.outputs) {
-        const token = await this.parseBasketTokenOutput(result, out, originator, basket)
-        if (token == null) continue
-        if (!includeExpired && this.isTokenExpired(token.expiry!)) continue
-        return token
-      }
-    }
-    return undefined
+    return await this.findCurrentPermission(
+      BASKET_MAP.basket,
+      originsToTry,
+      origin => (origin === undefined ? [`basket ${basket}`] : [`originator ${origin}`, `basket ${basket}`]),
+      (page, out) => this.parseBasketTokenOutput(page, out, originator, basket),
+      includeExpired
+    )
   }
 
   /** Looks for a DCAP token matching (origin, privileged, verifier, certType, fields subset). */
@@ -4157,37 +4203,19 @@ export class WalletPermissionsManager implements WalletInterface {
   ): Promise<PermissionToken | undefined> {
     const originsToTry = originatorLookupValues?.length ? originatorLookupValues : [originator]
 
-    for (const originTag of originsToTry) {
-      const result = await this.underlying.listOutputs(
-        {
-          basket: BASKET_MAP.certificate,
-          tags: [
-            originTag === undefined ? undefined : `originator ${originTag}`,
-            `privileged ${!!privileged}`,
-            `type ${certType}`,
-            `verifier ${verifier}`
-          ].filter((tag): tag is string => tag !== undefined),
-          tagQueryMode: 'all',
-          include: 'entire transactions',
-          limit: 10000
-        },
-        this.adminOriginator
-      )
-
-      for (const out of result.outputs) {
-        const token = await this.parseCertificateTokenOutput(result, out, {
-          originator,
-          privileged,
-          verifier,
-          certType,
-          fields
-        })
-        if (token == null) continue
-        if (!includeExpired && this.isTokenExpired(token.expiry!)) continue
-        return token
-      }
-    }
-    return undefined
+    return await this.findCurrentPermission(
+      BASKET_MAP.certificate,
+      originsToTry,
+      origin => [
+        ...(origin === undefined ? [] : [`originator ${origin}`]),
+        `privileged ${!!privileged}`,
+        `type ${certType}`,
+        `verifier ${verifier}`
+      ],
+      (page, out) =>
+        this.parseCertificateTokenOutput(page, out, { originator, privileged, verifier, certType, fields }),
+      includeExpired
+    )
   }
 
   /** Looks for a DSAP token matching origin, returning the first one found. */
@@ -4197,45 +4225,34 @@ export class WalletPermissionsManager implements WalletInterface {
   ): Promise<PermissionToken | undefined> {
     const originsToTry = originatorLookupValues?.length ? originatorLookupValues : [originator]
 
-    for (const originTag of originsToTry) {
-      const result = await this.underlying.listOutputs(
-        {
-          basket: BASKET_MAP.spending,
-          tags: originTag === undefined ? [] : [`originator ${originTag}`],
-          tagQueryMode: 'all',
-          include: 'entire transactions',
-          limit: 10000
-        },
-        this.adminOriginator
+    for await (const { page: result, output: out } of this.permissionRows(BASKET_MAP.spending, originsToTry, origin =>
+      origin === undefined ? [] : [`originator ${origin}`]
+    )) {
+      const source = await this.authenticatedPermissionTokenSource(result, out, 2)
+      if (source == null) continue
+      const { tx, txid, outputIndex, fields } = source
+      const domainRaw = fields[0]
+      const amtRaw = fields[1]
+
+      const domainDecoded = await this.decryptPermissionTokenText(domainRaw)
+      const normalizedDomain = this.normalizeOriginator(domainDecoded)
+      if (normalizedDomain !== originator) continue
+      const authorizedAmount = parseCanonicalPermissionInteger(
+        await this.decryptPermissionTokenText(amtRaw),
+        'Permission spending amount',
+        MAX_MONEY_SATOSHIS
       )
 
-      for (const out of result.outputs) {
-        const source = await this.authenticatedPermissionTokenSource(result, out, 2)
-        if (source == null) continue
-        const { tx, txid, outputIndex, fields } = source
-        const domainRaw = fields[0]
-        const amtRaw = fields[1]
-
-        const domainDecoded = await this.decryptPermissionTokenText(domainRaw)
-        const normalizedDomain = this.normalizeOriginator(domainDecoded)
-        if (normalizedDomain !== originator) continue
-        const authorizedAmount = parseCanonicalPermissionInteger(
-          await this.decryptPermissionTokenText(amtRaw),
-          'Permission spending amount',
-          MAX_MONEY_SATOSHIS
-        )
-
-        return {
-          tx: tx.toBEEF(),
-          txid,
-          outputIndex,
-          outputScript: tx.outputs[outputIndex].lockingScript.toHex(),
-          satoshis: out.satoshis,
-          originator,
-          rawOriginator: domainDecoded,
-          authorizedAmount,
-          expiry: 0 // Not time-limited, monthly authorization
-        }
+      return {
+        tx: tx.toBEEF(),
+        txid,
+        outputIndex,
+        outputScript: tx.outputs[outputIndex].lockingScript.toHex(),
+        satoshis: out.satoshis,
+        originator,
+        rawOriginator: domainDecoded,
+        authorizedAmount,
+        expiry: 0 // Not time-limited, monthly authorization
       }
     }
     return undefined
@@ -4886,11 +4903,9 @@ export class WalletPermissionsManager implements WalletInterface {
 
     for (const originTag of originVariants) {
       const tags = originTag != null ? [...baseTags, `originator ${originTag}`] : [...baseTags]
-      const result = await this.underlying.listOutputs(
-        { basket: BASKET_MAP.protocol, tags, tagQueryMode: 'all', include: 'entire transactions', limit: 10000 },
-        this.adminOriginator
-      )
-      await this.collectProtocolTokens(result, originFilter, seen, tokens)
+      for await (const result of this.permissionPages(BASKET_MAP.protocol, tags)) {
+        await this.collectProtocolTokens(result, originFilter, seen, tokens)
+      }
     }
     return tokens.filter(
       token =>
@@ -5003,17 +5018,9 @@ export class WalletPermissionsManager implements WalletInterface {
       if (originTag) {
         tags.push(`originator ${originTag}`)
       }
-      const result = await this.underlying.listOutputs(
-        {
-          basket: basketName,
-          tags,
-          tagQueryMode: 'all',
-          include: 'entire transactions',
-          limit: 10000
-        },
-        this.adminOriginator
-      )
-      await this.collectBasketTokens(result, originFilter, seen, tokens)
+      for await (const result of this.permissionPages(basketName, tags)) {
+        await this.collectBasketTokens(result, originFilter, seen, tokens)
+      }
     }
     return params.basket == null ? tokens : tokens.filter(token => token.basketName === params.basket)
   }
@@ -5084,39 +5091,30 @@ export class WalletPermissionsManager implements WalletInterface {
     if (params.originator) {
       tags.push(`originator ${params.originator}`)
     }
-    const result = await this.underlying.listOutputs(
-      {
-        basket: basketName,
-        tags,
-        tagQueryMode: 'all',
-        include: 'entire transactions',
-        limit: 10000
-      },
-      this.adminOriginator
-    )
-
     const tokens: PermissionToken[] = []
-    for (const out of result.outputs) {
-      const source = await this.authenticatedPermissionTokenSource(result, out, 2)
-      if (source == null) continue
-      const { tx, txid, outputIndex, fields } = source
-      const [domainRaw, amtRaw] = fields
-      const domainDecoded = await this.decryptPermissionTokenText(domainRaw)
-      const authorizedAmount = parseCanonicalPermissionInteger(
-        await this.decryptPermissionTokenText(amtRaw),
-        'Permission spending amount',
-        MAX_MONEY_SATOSHIS
-      )
-      tokens.push({
-        tx: tx.toBEEF(),
-        txid,
-        outputIndex,
-        satoshis: out.satoshis,
-        outputScript: tx.outputs[outputIndex].lockingScript.toHex(),
-        originator: domainDecoded,
-        authorizedAmount,
-        expiry: 0
-      })
+    for await (const result of this.permissionPages(basketName, tags)) {
+      for (const out of result.outputs) {
+        const source = await this.authenticatedPermissionTokenSource(result, out, 2)
+        if (source == null) continue
+        const { tx, txid, outputIndex, fields } = source
+        const [domainRaw, amtRaw] = fields
+        const domainDecoded = await this.decryptPermissionTokenText(domainRaw)
+        const authorizedAmount = parseCanonicalPermissionInteger(
+          await this.decryptPermissionTokenText(amtRaw),
+          'Permission spending amount',
+          MAX_MONEY_SATOSHIS
+        )
+        tokens.push({
+          tx: tx.toBEEF(),
+          txid,
+          outputIndex,
+          satoshis: out.satoshis,
+          outputScript: tx.outputs[outputIndex].lockingScript.toHex(),
+          originator: domainDecoded,
+          authorizedAmount,
+          expiry: 0
+        })
+      }
     }
     if (params.originator == null) return tokens
     const normalizedOriginator = this.prepareOriginator(params.originator).normalized
@@ -5168,11 +5166,9 @@ export class WalletPermissionsManager implements WalletInterface {
 
     for (const originTag of originVariants) {
       const tags = originTag != null ? [...baseTags, `originator ${originTag}`] : [...baseTags]
-      const result = await this.underlying.listOutputs(
-        { basket: BASKET_MAP.certificate, tags, tagQueryMode: 'all', include: 'entire transactions', limit: 10000 },
-        this.adminOriginator
-      )
-      await this.collectCertificateTokens(result, originFilter, seen, tokens)
+      for await (const result of this.permissionPages(BASKET_MAP.certificate, tags)) {
+        await this.collectCertificateTokens(result, originFilter, seen, tokens)
+      }
     }
     return tokens.filter(
       token =>
@@ -5323,6 +5319,7 @@ export class WalletPermissionsManager implements WalletInterface {
   }
 
   private clearTokenSessions(tokens: PermissionToken[]): void {
+    this.permissionReads.clear()
     for (const token of tokens) {
       const scope = this.tokenScope(token)
       if (scope) this.clearTokenScope(scope)
