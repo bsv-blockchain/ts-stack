@@ -103,6 +103,25 @@ function invalidateUnsentRequest(req: EntityProvenTxReq, grouped: boolean): void
   if (req.status !== 'unprocessed' && !req.submissionAttempted && !req.wasBroadcast) req.status = 'invalid'
 }
 
+function failedRequestDetail(req: EntityProvenTxReq): PostReqsToNetworkDetails {
+  return { txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' }
+}
+
+function recordMergeFailure(current: EntityProvenTxReq, error: WalletError, grouped: boolean): void {
+  const { code, message } = error
+  current.addHistoryNote({
+    when: new Date().toISOString(),
+    what: 'validateReqError',
+    txid: current.txid,
+    code,
+    message
+  })
+  current.attempts++
+  if (current.attempts > 6 || message.startsWith('The txid parameter must be known to storage')) {
+    invalidateUnsentRequest(current, grouped)
+  }
+}
+
 async function validateReqsAndMergeBeefs(
   storage: StorageProvider,
   reqs: EntityProvenTxReq[],
@@ -136,7 +155,7 @@ async function validateReqsAndMergeBeefs(
           })
           invalidateUnsentRequest(current, reqs.length > 1)
         })
-        r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })
+        r.details.push(failedRequestDetail(req))
       } else {
         const vreq: PostReqsToNetworkDetails = { txid: req.txid, req, status: 'unknown' }
         await storage.mergeReqToBeefToShareExternally(req.api, r.beef, [], trx)
@@ -144,26 +163,14 @@ async function validateReqsAndMergeBeefs(
         r.details.push(vreq)
       }
     } catch (error_: unknown) {
-      const { code, message } = WalletError.fromUnknown(error_)
-      if (code === 'WERR_NOT_ACTIVE') throw error_
+      const error = WalletError.fromUnknown(error_)
+      if (error.code === 'WERR_NOT_ACTIVE') throw error_
       // Missing ancestry during assembly is not a network attempt. Do not
       // age the signed request into an invalid state before its parent arrives.
       if (preserveScheduledRequest)
         throw new ScheduledProofUnavailable('Unable to assemble the scheduled proof', { cause: error_ })
-      await mutateRequest(storage, req, trx, writes, current => {
-        current.addHistoryNote({
-          when: new Date().toISOString(),
-          what: 'validateReqError',
-          txid: req.txid,
-          code,
-          message
-        })
-        current.attempts++
-        if (current.attempts > 6 || message.startsWith('The txid parameter must be known to storage')) {
-          invalidateUnsentRequest(current, reqs.length > 1)
-        }
-      })
-      r.details.push({ txid: req.txid, req, status: req.status === 'invalid' ? 'invalid' : 'serviceError' })
+      await mutateRequest(storage, req, trx, writes, current => recordMergeFailure(current, error, reqs.length > 1))
+      r.details.push(failedRequestDetail(req))
     }
   }
   return { r, vreqs, txids: vreqs.map(r => r.txid) }

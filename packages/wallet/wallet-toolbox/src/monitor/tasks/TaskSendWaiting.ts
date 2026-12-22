@@ -21,6 +21,16 @@ import { WERR_INVALID_PARAMETER } from '../../sdk/WERR_errors'
 
 class DeferredBroadcast extends Error {}
 
+/** Only preparation can defer a group. A failure after handoff may hide a submission. */
+function preparationError(error: unknown): unknown {
+  if (error instanceof ScheduledProofUnavailable) return new DeferredBroadcast('parent proof unavailable')
+  if (error instanceof ScheduledRequestChanged) return new DeferredBroadcast('scheduled request changed')
+  if (error instanceof NoCommonScheduledOwner)
+    return new DeferredBroadcast('no shared active owner for atomic broadcast')
+  if (error instanceof NoActiveRequestProfile) return new DeferredBroadcast('no active wallet profile')
+  return error
+}
+
 const MAX_ATOMIC_BROADCAST_TXIDS = MAXIMUM_SEND_WITH_TRANSACTIONS
 
 interface ExpandedWaitingRequests {
@@ -331,15 +341,7 @@ export class TaskSendWaiting extends WalletMonitorTask {
           ? await writes.prepare(post)
           : await this.storage.runAsStorageProvider(post)
     } catch (error) {
-      if (!handingOff && error instanceof ScheduledProofUnavailable)
-        throw new DeferredBroadcast('parent proof unavailable')
-      if (!handingOff && error instanceof ScheduledRequestChanged)
-        throw new DeferredBroadcast('scheduled request changed')
-      if (!handingOff && error instanceof NoCommonScheduledOwner)
-        throw new DeferredBroadcast('no shared active owner for atomic broadcast')
-      if (!handingOff && error instanceof NoActiveRequestProfile)
-        throw new DeferredBroadcast('no active wallet profile')
-      throw error
+      throw handingOff ? error : preparationError(error)
     }
 
     if (!handingOff && reqs.length > 1) throw new DeferredBroadcast('incomplete or held broadcast group')

@@ -3638,8 +3638,11 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
       const ids = Array.from(fields.keys())
       for (let i = 0; i < ids.length; i += CERTIFICATE_FIELD_SQL_CHUNK) {
         const batch = ids.slice(i, i + CERTIFICATE_FIELD_SQL_CHUNK)
-        const values = await this.readPackedWalletRows<TableCertificateField>('certificate_fields', db, async trx =>
-          this.findCertificateFieldsQuery({ partial: { userId }, trx }).whereIn('certificateId', batch)
+        const values = await this.readPackedWalletRows<TableCertificateField>(
+          'certificate_fields',
+          db,
+          async trx =>
+            await this.findCertificateFieldsQuery({ partial: { userId }, trx }).whereIn('certificateId', batch)
         )
         for (const field of this.validateEntities(values)) fields.get(field.certificateId)?.push(field)
       }
