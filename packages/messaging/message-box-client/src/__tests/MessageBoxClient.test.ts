@@ -1056,7 +1056,9 @@ describe('MessageBoxClient', () => {
     await client.anointHost('https://fresh.host')
 
     expect(querySpy).toHaveBeenCalledWith(
-      '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
+      '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+      undefined,
+      { requireComplete: true }
     )
   })
 

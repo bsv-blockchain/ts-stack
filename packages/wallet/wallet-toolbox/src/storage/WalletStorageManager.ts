@@ -3572,6 +3572,12 @@ export class WalletStorageManager implements sdk.WalletStorage {
     }
   }
 
+  private async verifyLegacySource(store: ManagedStorage, target: string): Promise<void> {
+    if ((await this.persistedPrimary(store)) !== target) {
+      throw new WERR_INVALID_OPERATION('Source primary selection was not retained during synchronization')
+    }
+  }
+
   private async confirmLegacyBackup(store: ManagedStorage, target: string): Promise<void> {
     const selected = await this.persistedPrimary(store)
     if (selected === target) return
@@ -3662,6 +3668,7 @@ export class WalletStorageManager implements sdk.WalletStorage {
           { identityKey, userId: (backupSource.user as TableUser).userId },
           storageIdentityKey
         )
+        await this.verifyLegacySource(backupSource, storageIdentityKey)
 
         for (const store of this._stores) {
           if (
@@ -3677,6 +3684,7 @@ export class WalletStorageManager implements sdk.WalletStorage {
               progLog
             )
             log += stwr.log
+            await this.verifyLegacySource(backupSource, storageIdentityKey)
             await this.confirmLegacyBackup(store, storageIdentityKey)
           }
         }

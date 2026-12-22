@@ -538,7 +538,7 @@ export interface PeerPayClientConfig {
   /** For recoverable payments, distinguish test chains that BRC-100 exposes as testnet. */
   currentNetwork?: () => Promise<PeerPayNetwork>
   networkPreset?: MessageBoxClientOptions['networkPreset']
-  serverIdentityKeysByHost?: MessageBoxClientOptions['serverIdentityKeysByHost']
+  serverIdentityKeysByHost?: NonNullable<MessageBoxClientOptions['serverIdentityKeysByHost']>
   messageBoxHost?: string
   messageBox?: string
   walletClient: WalletInterface
@@ -1035,6 +1035,7 @@ export class PeerPayClient extends MessageBoxClient {
       {
         recipient: normalizedPayment.recipient,
         messageBox: this.messageBox,
+        maximumPayment: 0,
         body: encodePeerPayBody(paymentToken)
       },
       host
@@ -1064,6 +1065,7 @@ export class PeerPayClient extends MessageBoxClient {
     const message = {
       recipient: normalizedPayment.recipient,
       messageBox: this.messageBox,
+      maximumPayment: 0,
       body: encodePeerPayBody(paymentToken)
     }
     try {

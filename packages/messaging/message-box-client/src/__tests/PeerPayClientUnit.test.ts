@@ -200,6 +200,7 @@ describe('PeerPayClient Unit Tests', () => {
         {
           recipient: PAYMENT_RECIPIENT,
           messageBox: 'payment_inbox',
+          maximumPayment: 0,
           body: expect.any(String)
         },
         'https://recipient.example'
@@ -235,6 +236,7 @@ describe('PeerPayClient Unit Tests', () => {
         {
           recipient: PAYMENT_RECIPIENT,
           messageBox: 'payment_inbox',
+          maximumPayment: 0,
           body: '{"customInstructions":{"derivationPrefix":"cHJl","derivationSuffix":"c3Vm"},"transaction":[1,2,3,4,5],"amount":2,"outputIndex":0,"derivationPrefix":"cHJl","derivationSuffix":"c3Vm"}'
         },
         'https://recipient.example'

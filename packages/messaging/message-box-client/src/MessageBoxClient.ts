@@ -1741,9 +1741,14 @@ export class MessageBoxClient {
    *
    * @param identityKey  the recipient’s public key
    * @param host?        if passed, only look for adverts anointed at that host
+   * @param options      require a successful lookup before changing the selected host
    * @returns            0-length array if nothing valid was found
    */
-  async queryAdvertisements(identityKey?: string, host?: string): Promise<AdvertisementToken[]> {
+  async queryAdvertisements(
+    identityKey?: string,
+    host?: string,
+    options?: { requireComplete?: boolean }
+  ): Promise<AdvertisementToken[]> {
     const hosts: AdvertisementToken[] = []
     const requestedIdentityKey = canonicalIdentityKey(
       identityKey ?? (await this.getIdentityKey()),
@@ -1761,109 +1766,135 @@ export class MessageBoxClient {
         query.host = normalizedFilterHost
       }
 
-      const result = await this.lookupResolver.query({
-        service: 'ls_messagebox',
-        query
-      })
-      if (result == null || typeof result !== 'object' || Array.isArray(result)) {
-        throw new Error('Message Box advertisement lookup returned an invalid result.')
-      }
-      const resultDescriptors = Object.getOwnPropertyDescriptors(result)
-      if (
-        Object.getOwnPropertySymbols(result).length !== 0 ||
-        Object.values(resultDescriptors).some(
-          property => property.get != null || property.set != null
-        ) ||
-        resultDescriptors.type?.value !== 'output-list' ||
-        !Array.isArray(resultDescriptors.outputs?.value)
-      ) {
-        throw new Error('Message Box advertisement lookup returned an invalid output list.')
-      }
-      const outputs = resultDescriptors.outputs.value as unknown[]
-      if (outputs.length > MAX_ADVERTISEMENT_OUTPUTS) {
-        throw new Error('Message Box advertisement lookup returned too many outputs.')
-      }
-
+      const outputs = await this.lookupAdvertisementOutputs(query)
       const anyoneWallet = new ProtoWallet('anyone')
       let totalBeefBytes = 0
-
       for (let i = 0; i < outputs.length; i++) {
         try {
-          if (!Object.prototype.hasOwnProperty.call(outputs, i))
-            throw new Error('Sparse output list')
-          const output = outputs[i]
-          if (output == null || typeof output !== 'object' || Array.isArray(output)) {
-            throw new Error('Invalid advertisement output')
-          }
-          const outputDescriptors = Object.getOwnPropertyDescriptors(output)
-          if (
-            Object.getOwnPropertySymbols(output).length !== 0 ||
-            Object.values(outputDescriptors).some(
-              property => property.get != null || property.set != null
-            )
-          ) {
-            throw new Error('Invalid advertisement output')
-          }
-          const outputIndex = outputDescriptors.outputIndex?.value
-          if (!Number.isSafeInteger(outputIndex) || outputIndex < 0 || outputIndex > 0xffffffff) {
-            throw new Error('Invalid advertisement output index')
-          }
-          const normalizedBeef = normalizeBRC100ByteArray(outputDescriptors.beef?.value)
-          if (normalizedBeef == null || normalizedBeef.length === 0) {
-            throw new Error('Invalid advertisement BEEF')
-          }
+          const { outputIndex, normalizedBeef } = this.advertisementOutput(outputs, i)
           totalBeefBytes += normalizedBeef.length
-          if (totalBeefBytes > MAX_ADVERTISEMENT_BEEF_BYTES) {
-            return []
-          }
-          const beef = Array.from(normalizedBeef)
-          const tx = Transaction.fromBEEF(beef)
-          const script = tx.outputs[outputIndex]?.lockingScript
-          if (script == null) throw new Error('Advertisement output index is out of range')
-          const token = decodeCanonicalPushDrop(script, {
-            fieldCount: 3,
-            maximumFieldBytes: 2048,
-            maximumPayloadBytes: 2161
-          })
-          const [identityKeyBuf, hostBuf, signature] = token.fields
-          if (
-            identityKeyBuf.length !== 33 ||
-            toHex(identityKeyBuf) !== requestedIdentityKey ||
-            hostBuf.length === 0 ||
-            hostBuf.length > 2048 ||
-            signature.length === 0 ||
-            signature.length > 80
-          ) {
-            throw new Error('Advertisement fields are invalid')
-          }
-          const advertisedHost = toUTF8Strict(hostBuf)
-          const verified = await anyoneWallet.verifySignature({
-            data: [...identityKeyBuf, ...hostBuf],
-            signature,
-            counterparty: requestedIdentityKey,
-            protocolID: [1, 'messagebox advertisement'],
-            keyID: '1'
-          })
-          if (verified.valid !== true) throw new Error('Advertisement signature is invalid')
-
-          hosts.push({
-            host: advertisedHost,
-            txid: tx.id('hex'),
-            outputIndex,
-            lockingScript: script,
-            beef
-          })
+          if (totalBeefBytes > MAX_ADVERTISEMENT_BEEF_BYTES) break
+          hosts.push(
+            await this.verifyAdvertisement(
+              anyoneWallet,
+              requestedIdentityKey,
+              normalizedBeef,
+              outputIndex
+            )
+          )
         } catch {
-          // skip any malformed / non-PushDrop outputs
+          // Public lookup results can contain unrelated or malformed outputs.
         }
       }
+      if (totalBeefBytes > MAX_ADVERTISEMENT_BEEF_BYTES) {
+        throw new Error('Message Box advertisement lookup exceeded its size limit.')
+      }
     } catch {
+      if (options?.requireComplete === true) {
+        throw new Error('Cannot verify existing Message Box advertisements. Try again later.')
+      }
       Logger.error('[MB CLIENT ERROR] Advertisement lookup failed')
+      return []
     }
     return hosts.flatMap(item => {
       const normalizedHost = normalizeOverlayMessageBoxHost(item.host)
       return normalizedHost == null ? [] : [{ ...item, host: normalizedHost }]
     })
+  }
+
+  private async lookupAdvertisementOutputs(query: Record<string, string>): Promise<unknown[]> {
+    const result = await this.lookupResolver.query({
+      service: 'ls_messagebox',
+      query
+    })
+    if (result == null || typeof result !== 'object' || Array.isArray(result)) {
+      throw new Error('Message Box advertisement lookup returned an invalid result.')
+    }
+    const resultDescriptors = Object.getOwnPropertyDescriptors(result)
+    if (
+      Object.getOwnPropertySymbols(result).length !== 0 ||
+      Object.values(resultDescriptors).some(
+        property => property.get != null || property.set != null
+      ) ||
+      resultDescriptors.type?.value !== 'output-list' ||
+      !Array.isArray(resultDescriptors.outputs?.value)
+    ) {
+      throw new Error('Message Box advertisement lookup returned an invalid output list.')
+    }
+    const outputs = resultDescriptors.outputs.value as unknown[]
+    if (outputs.length > MAX_ADVERTISEMENT_OUTPUTS) {
+      throw new Error('Message Box advertisement lookup returned too many outputs.')
+    }
+
+    return outputs
+  }
+
+  private advertisementOutput(
+    outputs: unknown[],
+    i: number
+  ): { outputIndex: number; normalizedBeef: Uint8Array | number[] } {
+    if (!Object.prototype.hasOwnProperty.call(outputs, i)) throw new Error('Sparse output list')
+    const output = outputs[i]
+    if (output == null || typeof output !== 'object' || Array.isArray(output)) {
+      throw new Error('Invalid advertisement output')
+    }
+    const outputDescriptors = Object.getOwnPropertyDescriptors(output)
+    if (
+      Object.getOwnPropertySymbols(output).length !== 0 ||
+      Object.values(outputDescriptors).some(
+        property => property.get != null || property.set != null
+      )
+    ) {
+      throw new Error('Invalid advertisement output')
+    }
+    const outputIndex = outputDescriptors.outputIndex?.value
+    if (!Number.isSafeInteger(outputIndex) || outputIndex < 0 || outputIndex > 0xffffffff) {
+      throw new Error('Invalid advertisement output index')
+    }
+    const normalizedBeef = normalizeBRC100ByteArray(outputDescriptors.beef?.value)
+    if (normalizedBeef == null || normalizedBeef.length === 0) {
+      throw new Error('Invalid advertisement BEEF')
+    }
+    return { outputIndex, normalizedBeef }
+  }
+
+  private async verifyAdvertisement(
+    anyoneWallet: ProtoWallet,
+    requestedIdentityKey: string,
+    normalizedBeef: Uint8Array | number[],
+    outputIndex: number
+  ): Promise<AdvertisementToken> {
+    const beef = Array.from(normalizedBeef)
+    const tx = Transaction.fromBEEF(beef)
+    const script = tx.outputs[outputIndex]?.lockingScript
+    if (script == null) throw new Error('Advertisement output index is out of range')
+    const token = decodeCanonicalPushDrop(script, {
+      fieldCount: 3,
+      maximumFieldBytes: 2048,
+      maximumPayloadBytes: 2161
+    })
+    const [identityKeyBuf, hostBuf, signature] = token.fields
+    if (
+      identityKeyBuf.length !== 33 ||
+      toHex(identityKeyBuf) !== requestedIdentityKey ||
+      hostBuf.length === 0 ||
+      hostBuf.length > 2048 ||
+      signature.length === 0 ||
+      signature.length > 80
+    ) {
+      throw new Error('Advertisement fields are invalid')
+    }
+    const advertisedHost = toUTF8Strict(hostBuf)
+    const verified = await anyoneWallet.verifySignature({
+      data: [...identityKeyBuf, ...hostBuf],
+      signature,
+      counterparty: requestedIdentityKey,
+      protocolID: [1, 'messagebox advertisement'],
+      keyID: '1'
+    })
+    if (verified.valid !== true) throw new Error('Advertisement signature is invalid')
+
+    return { host: advertisedHost, txid: tx.id('hex'), outputIndex, lockingScript: script, beef }
   }
 
   /**
@@ -2843,21 +2874,33 @@ export class MessageBoxClient {
 
   private async advertisementOutpoints(): Promise<Set<string>> {
     const spendable = new Set<string>()
+    const seen = new Set<string>()
     const limit = 1000
+    let total: number | undefined
     for (let offset = 0; offset < 10000;) {
-      const { outputs, totalOutputs } = await this.walletClient.listOutputs(
+      const page = await this.walletClient.listOutputs(
         { basket: 'overlay advertisements', limit, offset },
         this.originator
       )
-      for (const output of outputs) {
+      total ??= page.totalOutputs
+      if (total !== page.totalOutputs || page.outputs.length > limit) break
+      for (const output of page.outputs) {
+        seen.add(output.outpoint)
         if (output.spendable) spendable.add(output.outpoint)
       }
-      offset += outputs.length
-      if (offset >= totalOutputs || (totalOutputs == null && outputs.length < limit))
-        return spendable
-      if (outputs.length === 0 || outputs.length > limit) break
+      offset += page.outputs.length
+      if (seen.size !== offset) break
+      if (offset === total || (total == null && page.outputs.length < limit)) return spendable
+      if (page.outputs.length === 0) break
     }
     throw new Error('Cannot verify all existing Message Box advertisements.')
+  }
+
+  private async spendableAdvertisements(identityKey: string): Promise<AdvertisementToken[]> {
+    const tokens = await this.queryAdvertisements(identityKey, undefined, { requireComplete: true })
+    const available = await this.advertisementOutpoints()
+    // One revocation input per outpoint, even if several lookups returned the same proof.
+    return tokens.filter(token => available.delete(`${token.txid}.${token.outputIndex}`))
   }
 
   /**
@@ -2888,21 +2931,10 @@ export class MessageBoxClient {
     host = normalizeMessageBoxHost(host)
 
     const identityKey = await this.getIdentityKey()
-    const overlayTokens = await this.queryAdvertisements(identityKey)
-    Logger.log('[MB CLIENT] Resolved existing overlay advertisements')
-
-    const spendableOutpoints = await this.advertisementOutpoints()
-    const tokensToSpend = overlayTokens.filter(t =>
-      spendableOutpoints.delete(`${t.txid}.${t.outputIndex}`)
-    )
+    const tokensToSpend = await this.spendableAdvertisements(identityKey)
     if (tokensToSpend.length === 1 && tokensToSpend[0].host === host) {
       return { txid: tokensToSpend[0].txid }
     }
-    const skipped = overlayTokens.length - tokensToSpend.length
-    if (skipped > 0) {
-      Logger.log('[MB CLIENT] Skipping non-spendable overlay advertisements')
-    }
-    Logger.log('[MB CLIENT] Preparing spendable overlay advertisements for revocation')
 
     const fields: number[][] = [toArray(identityKey, 'hex'), toArray(host, 'utf8')]
     const pushdrop = new PushDrop(this.walletClient, this.originator)

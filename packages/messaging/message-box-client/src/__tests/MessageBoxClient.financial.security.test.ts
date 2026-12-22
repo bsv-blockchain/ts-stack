@@ -321,6 +321,25 @@ describe('MessageBoxClient financial and send authority', () => {
     expect(wallet.createAction).not.toHaveBeenCalled()
   })
 
+  it('refuses to pay for an advertisement when discovery is unavailable', async () => {
+    const { client, wallet } = clientWithWallet()
+    jest.spyOn(client['lookupResolver'], 'query').mockRejectedValue(new Error('offline'))
+    await expect(client.queryAdvertisements(sender)).resolves.toEqual([])
+    await expect(client.anointHost('https://relay.example')).rejects.toThrow('Cannot verify')
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
+  it('does not trust a repeated basket page as a complete set of advertisements', async () => {
+    const { client, wallet } = clientWithWallet()
+    jest.spyOn(client, 'queryAdvertisements').mockResolvedValue([])
+    wallet.listOutputs = jest.fn<WalletInterface['listOutputs']>().mockResolvedValue({
+      totalOutputs: 2,
+      outputs: [{ outpoint: '56'.repeat(32) + '.1', spendable: true, satoshis: 1 }]
+    })
+    await expect(client.anointHost('https://relay.example')).rejects.toThrow('Cannot verify')
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
   it('never funds an anointment after an incomplete basket read', async () => {
     const { client, wallet } = clientWithWallet()
     jest.spyOn(client, 'queryAdvertisements').mockResolvedValue([])
