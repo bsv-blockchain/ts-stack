@@ -12,7 +12,7 @@
 
 import { AuthFetch } from '@bsv/sdk/auth/clients/AuthFetch'
 import { createNonce } from '@bsv/sdk/auth/utils/createNonce'
-import { PublicKey } from '@bsv/sdk/primitives'
+import { Hash, PublicKey, Utils } from '@bsv/sdk/primitives'
 import { Brc29RemittanceModule } from '@bsv/sdk/remittance/modules/BasicBRC29'
 import {
   normalizeBRC100ByteArray,
@@ -26,7 +26,7 @@ import type {
   WalletInterface
 } from '@bsv/sdk/wallet/Wallet.interfaces'
 import { validateBase64String } from '@bsv/sdk/wallet/validationHelpers'
-import { MessageBoxClient } from './MessageBoxClient.js'
+import { MessageBoxClient, SocketIdentityPinConflictError } from './MessageBoxClient.js'
 import {
   PeerPayRecovery,
   validatePeerPayId,
@@ -44,12 +44,15 @@ import {
   DEFAULT_PAYMENT_REQUEST_MAX_AMOUNT,
   DEFAULT_PAYMENT_REQUEST_MIN_AMOUNT,
   type IncomingPaymentRequest,
+  type MessageBoxClientOptions,
   type PaymentRequestLimits,
   type PaymentRequestMessage,
   type PaymentRequestResponse,
   type PeerMessage
 } from './types.js'
 import * as Logger from './Utils/logger.js'
+import { normalizeMessageBoxHost } from './host.js'
+import { serializePaymentNotice } from './Utils/paymentNotice.js'
 import { decodePeerPayTransaction } from './Utils/peerPayTransaction.js'
 
 function hexToBytes(hex: string): number[] {
@@ -276,12 +279,28 @@ function optionalPaymail(value: unknown): string | undefined {
   return value
 }
 
+function paymentInstructions(token: PlainRecord): PlainRecord {
+  const nested = Object.hasOwn(token, 'customInstructions')
+  const instructions = nested ? dataRecord(token.customInstructions) : token
+  if (instructions == null) throw new TypeError('Incoming payment token is invalid')
+  if (
+    nested &&
+    (Object.hasOwn(token, 'derivationPrefix') || Object.hasOwn(token, 'derivationSuffix'))
+  ) {
+    if (
+      instructions.derivationPrefix !== token.derivationPrefix ||
+      instructions.derivationSuffix !== token.derivationSuffix
+    ) {
+      throw new TypeError('Conflicting payment instructions')
+    }
+  }
+  return instructions
+}
+
 function normalizePaymentToken(value: unknown, allowBase64 = false): PaymentToken {
   const token = dataRecord(value)
-  const customInstructions = dataRecord(token?.customInstructions)
-  if (token == null || customInstructions == null) {
-    throw new TypeError('Incoming payment token is invalid')
-  }
+  if (token == null) throw new TypeError('Incoming payment token is invalid')
+  const customInstructions = paymentInstructions(token)
   const transaction =
     allowBase64 && typeof token.transaction === 'string'
       ? decodePeerPayTransaction(token.transaction, MAX_PAYMENT_TRANSACTION_BYTES)
@@ -330,6 +349,23 @@ function normalizePaymentToken(value: unknown, allowBase64 = false): PaymentToke
   }
 }
 
+/**
+ * Serialize one payment for peers reading either BRC-29 instruction layout.
+ * This is the inner body. Send it using the authenticated, encrypted transport.
+ */
+export function encodePeerPayBody(token: PaymentToken): string {
+  return serializePaymentNotice(normalizePaymentToken(token))
+}
+
+/** Parse the inner notice only. Sender authentication and output verification remain mandatory. */
+export function decodePeerPayBody(body: unknown): PaymentToken {
+  return normalizePaymentToken(typeof body === 'string' ? JSON.parse(body) : body, true)
+}
+
+function paymentFingerprint(token: PaymentToken): string {
+  return Utils.toHex(Hash.sha256(Utils.toArray(stringifyBRC100(token), 'utf8')))
+}
+
 function paymentFromMessage(value: unknown): IncomingPayment | null {
   const message = dataRecord(value)
   if (message == null) return null
@@ -347,7 +383,7 @@ function paymentFromMessage(value: unknown): IncomingPayment | null {
     return {
       messageId: boundedMessageId(message.messageId),
       sender: canonicalIdentityKey(message.sender),
-      token: normalizePaymentToken(payment, true)
+      token: decodePeerPayBody(payment)
     }
   } catch {
     return null
@@ -501,6 +537,8 @@ interface PaymentRequestClassification {
 export interface PeerPayClientConfig {
   /** For recoverable payments, distinguish test chains that BRC-100 exposes as testnet. */
   currentNetwork?: () => Promise<PeerPayNetwork>
+  networkPreset?: MessageBoxClientOptions['networkPreset']
+  serverIdentityKeysByHost?: MessageBoxClientOptions['serverIdentityKeysByHost']
   messageBoxHost?: string
   messageBox?: string
   walletClient: WalletInterface
@@ -553,6 +591,10 @@ export interface IncomingPayment {
  * PeerPayClient enables peer-to-peer Bitcoin payments using MessageBox.
  */
 export class PeerPayClient extends MessageBoxClient {
+  private readonly paymentSources = new WeakMap<
+    IncomingPayment | PaymentToken,
+    { host: string; messageId: string; sender: string; fingerprint: string }
+  >()
   private readonly chainReader?: () => Promise<PeerPayNetwork>
   private readonly peerPayWalletClient: WalletInterface
   private _authFetchInstance?: AuthFetch
@@ -561,15 +603,16 @@ export class PeerPayClient extends MessageBoxClient {
   private readonly activePaymentRequestMutations = new Set<string>()
 
   constructor(config: PeerPayClientConfig) {
-    const {
-      messageBoxHost = 'https://message-box-us-1.bsvb.tech',
-      walletClient,
-      enableLogging = false,
-      originator
-    } = config
+    const { messageBoxHost, walletClient, enableLogging = false, originator } = config
 
-    // 🔹 Pass enableLogging to MessageBoxClient
-    super({ host: messageBoxHost, walletClient, enableLogging, originator })
+    super({
+      host: messageBoxHost,
+      walletClient,
+      enableLogging,
+      originator,
+      networkPreset: config.networkPreset,
+      serverIdentityKeysByHost: config.serverIdentityKeysByHost
+    })
 
     this.chainReader = config.currentNetwork
     this.messageBox = config.messageBox ?? STANDARD_PAYMENT_MESSAGEBOX
@@ -927,10 +970,52 @@ export class PeerPayClient extends MessageBoxClient {
   }
 
   /**
+   * Resolve and check a no-fee inbox before funding. Pass this exact host to
+   * sendPayment or retain it in the recovery intent. A quote is not a receipt.
+   */
+  async preflightPayment(recipient: string, hostOverride?: string): Promise<string> {
+    const identity = canonicalIdentityKey(recipient)
+    const host =
+      hostOverride == null
+        ? await this.uniquePaymentHost(identity)
+        : normalizeMessageBoxHost(hostOverride)
+    const quote = await this.getMessageBoxQuote(
+      { recipient: identity, messageBox: this.messageBox },
+      host
+    )
+    if (!('recipientFee' in quote) || quote.recipientFee !== 0 || quote.deliveryFee !== 0) {
+      throw new Error('PeerPay requires an available inbox with no delivery or recipient fee.')
+    }
+    return host
+  }
+
+  private async uniquePaymentHost(identity: string): Promise<string> {
+    const ads = await this.queryAdvertisements(identity)
+    const hosts = new Set(ads.map(ad => normalizeMessageBoxHost(ad.host)))
+    if (hosts.size !== 1) throw new Error('PeerPay requires one verified recipient inbox.')
+    return [...hosts][0]
+  }
+
+  private listedPayment(message: PeerMessage, overrideHost?: string): IncomingPayment | null {
+    const payment = paymentFromMessage(message)
+    const host = this.sourceOfMessage(message) ?? overrideHost
+    if (payment != null && host != null) {
+      const source = {
+        host: normalizeMessageBoxHost(host),
+        messageId: payment.messageId,
+        sender: payment.sender,
+        fingerprint: paymentFingerprint(payment.token)
+      }
+      this.paymentSources.set(payment, source)
+      this.paymentSources.set(payment.token, source)
+    }
+    return payment
+  }
+
+  /**
    * Sends Bitcoin to a PeerPay recipient.
    *
-   * This function validates the payment details and delegates the transaction
-   * to `sendLivePayment` for processing.
+   * Resolves the relay before creating a payment and uses that same route for delivery.
    *
    * @param {PaymentParams} payment - The payment details.
    * @param {string} payment.recipient - The recipient's identity key.
@@ -941,17 +1026,18 @@ export class PeerPayClient extends MessageBoxClient {
    */
   async sendPayment(payment: PaymentParams, hostOverride?: string): Promise<any> {
     const normalizedPayment = normalizePaymentParams(payment)
-
+    const host = normalizeMessageBoxHost(
+      hostOverride ?? (await this.resolveHostForRecipient(normalizedPayment.recipient))
+    )
     const paymentToken = await this.createPaymentToken(normalizedPayment)
 
-    // Ensure the recipient is included before sendings
     await this.sendMessage(
       {
         recipient: normalizedPayment.recipient,
         messageBox: this.messageBox,
-        body: stringifyBRC100(paymentToken)
+        body: encodePeerPayBody(paymentToken)
       },
-      hostOverride
+      host
     )
   }
 
@@ -971,30 +1057,21 @@ export class PeerPayClient extends MessageBoxClient {
    */
   async sendLivePayment(payment: PaymentParams, overrideHost?: string): Promise<void> {
     const normalizedPayment = normalizePaymentParams(payment)
+    const host = normalizeMessageBoxHost(
+      overrideHost ?? (await this.resolveHostForRecipient(normalizedPayment.recipient))
+    )
     const paymentToken = await this.createPaymentToken(normalizedPayment)
-
+    const message = {
+      recipient: normalizedPayment.recipient,
+      messageBox: this.messageBox,
+      body: encodePeerPayBody(paymentToken)
+    }
     try {
-      // Attempt WebSocket first
-      await this.sendLiveMessage(
-        {
-          recipient: normalizedPayment.recipient,
-          messageBox: this.messageBox,
-          body: stringifyBRC100(paymentToken)
-        },
-        overrideHost
-      )
-    } catch {
+      await this.sendLiveMessage(message, host)
+    } catch (error) {
+      if (error instanceof SocketIdentityPinConflictError) throw error
       Logger.warn('[PP CLIENT] Live send failed; falling back to HTTP')
-
-      // Fallback to HTTP if WebSocket fails
-      await this.sendMessage(
-        {
-          recipient: normalizedPayment.recipient,
-          messageBox: this.messageBox,
-          body: stringifyBRC100(paymentToken)
-        },
-        overrideHost
-      )
+      await this.sendMessage(message, host)
     }
   }
 
@@ -1023,7 +1100,7 @@ export class PeerPayClient extends MessageBoxClient {
 
       // Convert PeerMessage → IncomingPayment before calling onPayment
       onMessage: (message: PeerMessage) => {
-        const incomingPayment = paymentFromMessage(message)
+        const incomingPayment = this.listedPayment(message, overrideHost)
         if (incomingPayment == null) return
         onPayment(incomingPayment)
       }
@@ -1044,10 +1121,10 @@ export class PeerPayClient extends MessageBoxClient {
   async acceptPayment(payment: IncomingPayment): Promise<any> {
     const messageId = boundedMessageId(payment?.messageId)
     return await this.withPaymentMutation(messageId, async () => {
-      const incoming = await this.resolveFreshIncomingPayment(messageId)
+      const { incoming, host } = await this.resolveFreshIncomingPayment(payment, messageId)
       const result = await this.internalizePayment(incoming)
       try {
-        await this.acknowledgeMessage({ messageIds: [incoming.messageId] })
+        await this.acknowledgeMessage({ messageIds: [incoming.messageId], host })
       } catch {
         // Funds are already in local custody. A later retry may acknowledge the
         // message, but must not report the completed wallet mutation as a failure.
@@ -1069,13 +1146,24 @@ export class PeerPayClient extends MessageBoxClient {
     }
   }
 
-  private async resolveFreshIncomingPayment(messageId: unknown): Promise<IncomingPayment> {
-    const requestedMessageId = boundedMessageId(messageId)
-    const matches = await this.findIncomingPaymentsByMessageId(requestedMessageId)
-    if (matches.length !== 1) {
+  private async resolveFreshIncomingPayment(
+    payment: IncomingPayment,
+    messageId: string
+  ): Promise<{ incoming: IncomingPayment; host?: string }> {
+    const source =
+      this.paymentSources.get(payment) ??
+      this.paymentSources.get(dataRecord(payment)?.token as PaymentToken)
+    const matches = await this.findIncomingPaymentsByMessageId(messageId, source?.host)
+    if (
+      matches.length !== 1 ||
+      (source != null &&
+        (source.messageId !== messageId ||
+          source.sender !== matches[0].sender ||
+          source.fingerprint !== paymentFingerprint(matches[0].token)))
+    ) {
       throw new Error('Incoming payment is not present exactly once in the authenticated inbox')
     }
-    return matches[0]
+    return { incoming: matches[0], host: source?.host ?? this.paymentSources.get(matches[0])?.host }
   }
 
   /** Performs a bounded indexed lookup instead of scanning the whole inbox. */
@@ -1094,7 +1182,7 @@ export class PeerPayClient extends MessageBoxClient {
     })
     return messages.flatMap(message => {
       if (message.messageId !== requestedMessageId) return []
-      const payment = paymentFromMessage(message)
+      const payment = this.listedPayment(message, overrideHost)
       return payment == null ? [] : [payment]
     })
   }
@@ -1166,12 +1254,15 @@ export class PeerPayClient extends MessageBoxClient {
   async rejectPayment(payment: IncomingPayment): Promise<void> {
     const messageId = boundedMessageId(payment?.messageId)
     await this.withPaymentMutation(messageId, async () => {
-      await this.rejectPaymentWithoutLock(messageId)
+      await this.rejectPaymentWithoutLock(payment, messageId)
     })
   }
 
-  private async rejectPaymentWithoutLock(messageId: string): Promise<void> {
-    const incoming = await this.resolveFreshIncomingPayment(messageId)
+  private async rejectPaymentWithoutLock(
+    payment: IncomingPayment,
+    messageId: string
+  ): Promise<void> {
+    const { incoming, host } = await this.resolveFreshIncomingPayment(payment, messageId)
 
     if (incoming.token.amount - 1000 < 1000) {
       Logger.log('[PP CLIENT] Payment amount too small after fee, just acknowledging.')
@@ -1183,7 +1274,7 @@ export class PeerPayClient extends MessageBoxClient {
             '[PP CLIENT] Warning: authFetch is undefined! Ensure PeerPayClient is initialized correctly.'
           )
         }
-        await this.acknowledgeMessage({ messageIds: [incoming.messageId] })
+        await this.acknowledgeMessage({ messageIds: [incoming.messageId], host })
         Logger.log('[PP CLIENT] Small payment message acknowledged')
       } catch (error: any) {
         if (
@@ -1216,7 +1307,7 @@ export class PeerPayClient extends MessageBoxClient {
 
     try {
       Logger.log('[PP CLIENT] Acknowledging payment message after refunding...')
-      await this.acknowledgeMessage({ messageIds: [incoming.messageId] })
+      await this.acknowledgeMessage({ messageIds: [incoming.messageId], host })
       Logger.log('[PP CLIENT] Acknowledgment after refund successful.')
     } catch {
       Logger.error('[PP CLIENT] Error acknowledging a refunded payment message')
@@ -1244,7 +1335,7 @@ export class PeerPayClient extends MessageBoxClient {
       throw new Error('Incoming payment collection exceeds the configured limit')
     }
     return messages.flatMap(message => {
-      const payment = paymentFromMessage(message)
+      const payment = this.listedPayment(message, overrideHost)
       return payment == null ? [] : [payment]
     })
   }

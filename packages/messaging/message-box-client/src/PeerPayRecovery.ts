@@ -14,6 +14,7 @@ import { validateBase64String } from '@bsv/sdk/wallet/validationHelpers'
 import { validateWalletResult } from '@bsv/sdk/wallet/WalletResultValidation'
 import { encryptedBodyFits } from './messageBodySize.js'
 import { MessageBoxClient } from './MessageBoxClient.js'
+import { serializePaymentNotice } from './Utils/paymentNotice.js'
 import type { PaymentToken } from './PeerPayClient.js'
 import { normalizeMessageBoxHost } from './host.js'
 
@@ -146,7 +147,7 @@ function checkDeliveryBudget(template: Transaction, checkpoint: PeerPayCheckpoin
   }
   const growth = 256 * template.inputs.length
   if (transaction.length + growth > maxAtomicBytes) throw new Error('PeerPay transaction too large')
-  const bodyBytes = new TextEncoder().encode(stringifyBRC100(token)).length
+  const bodyBytes = new TextEncoder().encode(serializePaymentNotice(token)).length
   const signedBytes = bodyBytes + 4 * growth + 2 * 32
   if (!encryptedBodyFits(signedBytes)) throw new Error('PeerPay encrypted message too large')
 }
@@ -495,7 +496,10 @@ export class PeerPayRecovery {
     const body = Utils.toArray(stringifyBRC100(token), 'utf8')
     // An external wallet can return a different proof graph at signing.
     // Keep the checkpoint recoverable until a deliverable original exists.
-    if (!receiving && !encryptedBodyFits(body.length))
+    if (
+      !receiving &&
+      !encryptedBodyFits(new TextEncoder().encode(serializePaymentNotice(token)).length)
+    )
       throw new Error('PeerPay encrypted message too large')
     const tokenHash = hash(body)
     return { ...intent, token, messageBox, outputIndex, txid: tx.id('hex'), tokenHash }
@@ -509,7 +513,8 @@ export class PeerPayRecovery {
         recipient: payment.recipient,
         messageBox: payment.messageBox,
         maximumPayment: 0,
-        body: stringifyBRC100(payment.token)
+        checkPermissions: true,
+        body: serializePaymentNotice(payment.token)
       },
       this.host
     )

@@ -1200,7 +1200,7 @@ describe('MessageBoxClient', () => {
 
       expect(fetchSpy).toHaveBeenCalledWith(
         `https://quote.box/permissions/quote?recipient=${recipientA}&messageBox=inbox`,
-        { method: 'GET' }
+        { method: 'GET', allowPayments: false, requireMutualAuth: true }
       )
     })
 

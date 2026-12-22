@@ -257,6 +257,106 @@ describe('MessageBoxClient financial and send authority', () => {
     ).rejects.toThrow('blockedRecipients')
   })
 
+  it('delivers to the host that quoted the fee even if discovery changes', async () => {
+    const { client, fetch } = clientWithWallet()
+    const resolve = jest
+      .spyOn(client, 'resolveHostForRecipient')
+      .mockResolvedValueOnce('https://first.example')
+      .mockResolvedValue('https://second.example')
+    fetch
+      .mockResolvedValueOnce(
+        jsonResponse({ status: 'success', quote: { deliveryFee: 0, recipientFee: 0 } })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: 'success',
+          results: [{ recipient: recipientA, messageId: 'ab'.repeat(32) }]
+        })
+      )
+    await client.sendMessage({
+      recipient: recipientA,
+      messageBox: 'payment_inbox',
+      body: 'hello',
+      checkPermissions: true,
+      maximumPayment: 0
+    })
+    expect(fetch.mock.calls.map(call => new URL(String(call[0])).origin)).toEqual([
+      'https://first.example',
+      'https://first.example'
+    ])
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0][1]).toMatchObject({ allowPayments: false, requireMutualAuth: true })
+    expect(fetch.mock.calls[1][1]).toMatchObject({
+      allowPayments: false,
+      expectedIdentityKey: server
+    })
+  })
+
+  it('uses multiple bounded basket pages and reuses a single live, spendable advertisement', async () => {
+    const { client, wallet } = clientWithWallet()
+    const txid = '12'.repeat(32)
+    const ad = {
+      host: 'https://relay.example',
+      txid,
+      outputIndex: 1,
+      lockingScript: LockingScript.fromHex('51'),
+      beef: [1]
+    }
+    jest.spyOn(client, 'queryAdvertisements').mockResolvedValue([ad, ad])
+    wallet.listOutputs = jest
+      .fn<WalletInterface['listOutputs']>()
+      .mockResolvedValueOnce({
+        totalOutputs: 2,
+        outputs: [{ outpoint: '34'.repeat(32) + '.0', spendable: true, satoshis: 1 }]
+      })
+      .mockResolvedValueOnce({
+        totalOutputs: 2,
+        outputs: [{ outpoint: txid + '.1', spendable: true, satoshis: 1 }]
+      })
+    await expect(client.anointHost('https://relay.example/')).resolves.toEqual({ txid })
+    expect(wallet.listOutputs.mock.calls.map(([input]) => [input.limit, input.offset])).toEqual([
+      [1000, 0],
+      [1000, 1]
+    ])
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
+  it('never funds an anointment after an incomplete basket read', async () => {
+    const { client, wallet } = clientWithWallet()
+    jest.spyOn(client, 'queryAdvertisements').mockResolvedValue([])
+    wallet.listOutputs = jest
+      .fn<WalletInterface['listOutputs']>()
+      .mockResolvedValue({ outputs: [], totalOutputs: 1 })
+    await expect(client.anointHost('https://relay.example')).rejects.toThrow('Cannot verify')
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
+  it('enforces a live message fee limit via the quoted HTTP route without opening a socket', async () => {
+    const { client, wallet } = clientWithWallet()
+    const join = jest.spyOn(client, 'joinRoom')
+    const quote = jest
+      .spyOn(client, 'getMessageBoxQuote')
+      .mockResolvedValue({ deliveryFee: 4, recipientFee: 1, deliveryAgentIdentityKey: server })
+    await expect(
+      client.sendLiveMessage(
+        {
+          recipient: recipientA,
+          messageBox: 'payments',
+          body: 'hi',
+          checkPermissions: true,
+          maximumPayment: 4
+        },
+        'https://other.example'
+      )
+    ).rejects.toThrow('exceeds maximumPayment')
+    expect(quote).toHaveBeenCalledWith(
+      { recipient: recipientA, messageBox: 'payments' },
+      'https://other.example'
+    )
+    expect(join).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
   it('enforces maximumPayment before asking the wallet to create an action', async () => {
     const { client, wallet } = clientWithWallet()
     jest.spyOn(client, 'getMessageBoxQuote').mockResolvedValue({

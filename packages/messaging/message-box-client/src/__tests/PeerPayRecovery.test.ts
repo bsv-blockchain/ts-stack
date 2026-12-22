@@ -241,9 +241,13 @@ test('lost transport response and restart resend only the original BRC-29 output
     recipient,
     messageBox: 'payment_inbox',
     messageId: id,
-    maximumPayment: 0
+    maximumPayment: 0,
+    checkPermissions: true
   })
-  expect(JSON.parse(String(message.body))).toEqual(original.token)
+  expect(JSON.parse(String(message.body))).toEqual({
+    ...original.token,
+    ...original.token.customInstructions
+  })
   expect(payer.createAction).toHaveBeenCalledTimes(1)
   expect(payer.signAction).toHaveBeenCalledTimes(1)
   expect(payer.abortAction).not.toHaveBeenCalled()

@@ -636,3 +636,46 @@ test('a queued request releases ownership after a failed primary recovery reload
   await manager.setActive(firstKey)
   expect((await manager.getAuth(true)).isActive).toBe(true)
 })
+
+async function legacyPrimaryPair() {
+  const first = await makeStorage()
+  const second = await makeStorage()
+  const firstKey = first.getSettings().storageIdentityKey
+  const secondKey = second.getSettings().storageIdentityKey
+  const manager = new WalletStorageManager(identityKey, first, [second])
+  await manager.makeAvailable()
+  await manager.setActive(firstKey)
+  const { user } = await second.findOrInsertUser(identityKey)
+  await second.updateUser(user.userId, { updated_at: new Date(Date.now() + 60_000) })
+  return { first, second, firstKey, secondKey, manager, user }
+}
+
+test('legacy selection persists on a backup with a newer user timestamp and survives reopen', async () => {
+  const { first, second, secondKey, manager } = await legacyPrimaryPair()
+  await manager.setActive(secondKey)
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(secondKey)
+  expect((await first.findUserByIdentityKey(identityKey))?.activeStorage).toBe(secondKey)
+  const reopened = new WalletStorageManager(identityKey, first, [second])
+  await reopened.makeAvailable()
+  expect(reopened.getActiveStore()).toBe(secondKey)
+  expect(reopened.isActiveEnabled).toBe(true)
+})
+
+test('a legacy provider acknowledging without persisting cannot enable the new primary', async () => {
+  const { second, manager, secondKey } = await legacyPrimaryPair()
+  jest.spyOn(second, 'setActive').mockResolvedValueOnce(1)
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+  await manager.setActive(secondKey)
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(secondKey)
+})
+
+test('a concurrent third-party primary choice on a backup is never overwritten', async () => {
+  const { first, second, manager, secondKey, user } = await legacyPrimaryPair()
+  const foreign = 'f'.repeat(64)
+  const write = jest.spyOn(first, 'setActive')
+  await second.updateUser(user.userId, { activeStorage: foreign, updated_at: new Date(Date.now() + 60_000) })
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(foreign)
+})

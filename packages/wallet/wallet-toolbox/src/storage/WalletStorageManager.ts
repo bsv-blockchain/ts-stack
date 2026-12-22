@@ -3554,6 +3554,35 @@ export class WalletStorageManager implements sdk.WalletStorage {
     }
   }
 
+  /** A legacy sync may retain the destination's newer user row. Read the
+   * actual selection, independent of the manager's cached authorization. */
+  private async persistedPrimary(store: ManagedStorage): Promise<string | undefined> {
+    const { user, isNew } = await store.storage.findOrInsertUser(this._authId.identityKey)
+    if (isNew || user.identityKey !== this._authId.identityKey || user.userId !== store.user?.userId) {
+      throw new WERR_INVALID_OPERATION('Primary selection requires the original managed user')
+    }
+    return user.activeStorage
+  }
+
+  private async checkLegacySelections(): Promise<void> {
+    for (const store of this._stores) {
+      if ((await this.persistedPrimary(store)) !== store.user?.activeStorage) {
+        throw new WERR_INVALID_OPERATION('Primary selection changed. Reload the managed stores before retrying.')
+      }
+    }
+  }
+
+  private async confirmLegacyBackup(store: ManagedStorage, target: string): Promise<void> {
+    const selected = await this.persistedPrimary(store)
+    if (selected === target) return
+    if (selected !== store.user?.activeStorage) {
+      throw new WERR_INVALID_OPERATION('Backup primary selection changed during synchronization')
+    }
+    // Only repair the selection observed before the copy. Never replace the
+    // whole user row or force an artificially newer synchronization timestamp.
+    await store.storage.setActive({ identityKey: this._authId.identityKey, userId: store.user?.userId }, target)
+  }
+
   private async setActiveLegacy(storageIdentityKey: string, progLog?: (s: string) => string): Promise<string> {
     progLog ||= s => s
     if (!this.isAvailable()) await this.makeAvailable()
@@ -3575,6 +3604,12 @@ export class WalletStorageManager implements sdk.WalletStorage {
     let log = progLog(`setActive to ${(newActive.settings as TableSettings).storageName}`)
 
     log += await this.runAsSync(async _sync => {
+      try {
+        await this.checkLegacySelections()
+      } catch (error) {
+        this.invalidatePrimarySelection()
+        throw error
+      }
       // An earlier queued switch may have changed the primary since this call.
       // Decide even a no-op under the same ownership as an actual switch.
       if (storageIdentityKey === this.getActiveStore() && this.isActiveEnabled) {
@@ -3629,9 +3664,6 @@ export class WalletStorageManager implements sdk.WalletStorage {
         )
 
         for (const store of this._stores) {
-          // Update cached user.activeStorage of all stores
-          ;(store.user as TableUser).activeStorage = storageIdentityKey
-
           if (
             (store.settings as TableSettings).storageIdentityKey !==
             (backupSource.settings as TableSettings).storageIdentityKey
@@ -3645,19 +3677,21 @@ export class WalletStorageManager implements sdk.WalletStorage {
               progLog
             )
             log += stwr.log
+            await this.confirmLegacyBackup(store, storageIdentityKey)
           }
         }
 
-        this._isAvailable = false
+        this.invalidatePrimarySelection()
         await this.makeAvailable()
+        if (this.getActiveStore() !== storageIdentityKey || !this.isActiveEnabled) {
+          throw new WERR_INVALID_OPERATION('Primary selection is not agreed by all managed stores')
+        }
 
         return log
       } catch (error) {
         // Partial propagation can leave stores disagreeing about the primary.
         // Discard cached users before the next authorization or queued access.
-        this._isAvailable = false
-        this._authId.isActive = false
-        for (const store of this._stores) store.isAvailable = false
+        this.invalidatePrimarySelection()
         throw error
       }
     })

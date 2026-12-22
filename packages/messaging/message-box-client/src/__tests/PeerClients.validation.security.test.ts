@@ -88,6 +88,101 @@ describe('peer payment boundary validation', () => {
     expect(mockWallet.getPublicKey).not.toHaveBeenCalled()
   })
 
+  it('reads complete flat or matching dual instructions and ignores conflicting or partial payment notices', async () => {
+    const { customInstructions, ...base } = paymentToken
+    const flat = { ...base, transaction: 'AQID', ...customInstructions }
+    const dual = { ...flat, customInstructions }
+    const rows = [
+      flat,
+      dual,
+      { ...dual, derivationSuffix: 'Yw==' },
+      { ...dual, derivationPrefix: 'YQ==' },
+      { ...dual, customInstructions: null },
+      { ...paymentToken, derivationPrefix: flat.derivationPrefix },
+      { ...flat, derivationPrefix: null },
+      { ...flat, sender: identityB }
+    ].map((body, index) => message(JSON.stringify(body), { messageId: String(index) }))
+    jest.spyOn(client, 'listMessages').mockResolvedValue(rows)
+    expect(
+      (await client.listIncomingPayments()).map(({ messageId, token }) => [messageId, token])
+    ).toEqual([
+      ['0', paymentToken],
+      ['1', paymentToken]
+    ])
+  })
+
+  it('re-reads and acknowledges the original listing host even with a different configured inbox', async () => {
+    const host = 'https://second.example'
+    const row = message(paymentToken)
+    jest.spyOn(client, 'listMessages').mockResolvedValue([row])
+    const fresh = jest.spyOn(client, 'listMessagesLite').mockResolvedValue([row])
+    const ack = jest.spyOn(client, 'acknowledgeMessage').mockResolvedValue('success')
+    const [incoming] = await client.listIncomingPayments(host)
+    await client.rejectPayment(incoming)
+    expect(fresh).toHaveBeenCalledWith(expect.objectContaining({ host }))
+    expect(ack).toHaveBeenCalledWith({ host, messageIds: ['message-1'] })
+  })
+
+  it('preflights only one distinct verified host and refuses an additional fee before signing', async () => {
+    const host = 'https://relay.example'
+    const ad = {
+      host,
+      txid: '01'.repeat(32),
+      outputIndex: 0,
+      lockingScript: new P2PKH().lock(PublicKey.fromString(identityA).toHash()),
+      beef: [1]
+    }
+    const ads = jest
+      .spyOn(client, 'queryAdvertisements')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([ad, { ...ad, host: 'https://second.example' }])
+      .mockResolvedValue([ad, ad])
+    const quote = jest
+      .spyOn(client, 'getMessageBoxQuote')
+      .mockResolvedValue({ deliveryFee: 0, recipientFee: 0, deliveryAgentIdentityKey: identityB })
+    for (const _ of [0, 1])
+      await expect(client.preflightPayment(identityB)).rejects.toThrow('one verified')
+    expect(quote).not.toHaveBeenCalled()
+    await expect(client.preflightPayment(identityB)).resolves.toBe(host)
+    expect(quote).toHaveBeenCalledWith({ recipient: identityB, messageBox: 'payment_inbox' }, host)
+    for (const [deliveryFee, recipientFee] of [
+      [0, -1],
+      [1, 0],
+      [0, 1]
+    ]) {
+      quote.mockResolvedValueOnce({
+        deliveryFee,
+        recipientFee,
+        deliveryAgentIdentityKey: identityB
+      })
+      await expect(client.preflightPayment(identityB, host)).rejects.toThrow('no delivery')
+    }
+    expect(ads).toHaveBeenCalledTimes(3)
+    expect(mockWallet.createAction).toBeUndefined()
+  })
+
+  it('rejects an invalid explicit destination before funding either transport', async () => {
+    const fund = jest.spyOn(client, 'createPaymentToken')
+    const payment = { recipient: identityB, amount: 1 }
+    await expect(client.sendPayment(payment, 'http://insecure.example')).rejects.toThrow()
+    await expect(client.sendLivePayment(payment, 'http://insecure.example')).rejects.toThrow()
+    expect(fund).not.toHaveBeenCalled()
+  })
+
+  it('refuses replacement of a viewed payment under the same ID and sender', async () => {
+    const host = 'https://second.example'
+    const row = message(paymentToken)
+    jest.spyOn(client, 'listMessages').mockResolvedValue([row])
+    const fresh = jest
+      .spyOn(client, 'listMessagesLite')
+      .mockResolvedValue([message({ ...paymentToken, amount: 2 })])
+    const ack = jest.spyOn(client, 'acknowledgeMessage')
+    const [incoming] = await client.listIncomingPayments(host)
+    await expect(client.rejectPayment({ ...incoming })).rejects.toThrow('authenticated inbox')
+    expect(fresh).toHaveBeenCalledWith(expect.objectContaining({ host }))
+    expect(ack).not.toHaveBeenCalled()
+  })
+
   it('drops hostile payment envelopes without reading accessors or accepting spoofed authority', async () => {
     const accessor = Object.defineProperty({}, 'customInstructions', {
       enumerable: true,
