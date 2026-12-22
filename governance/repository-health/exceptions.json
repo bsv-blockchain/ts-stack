@@ -454,11 +454,12 @@
       "category": "override",
       "target": "@tailwindcss/typography 0.5.20 postcss-selector-parser dependency",
       "owner": "ts-stack-maintainers",
-      "reason": "The typography plugin pins 6.0.10 exactly. Use 6.1.5 for the same selector AST interface, scoped to this plugin version.",
+      "reason": "The typography plugin pins 6.0.10 exactly. Use 6.1.6 for the same selector AST interface, scoped to this plugin version.",
       "evidence": [
         "docs/reference/dependency-policy.md",
         "governance/dependency-release-policy.json#overrideRegistry",
-        "https://github.com/advisories/GHSA-rj75-hqrm-r3gf"
+        "https://github.com/advisories/GHSA-rj75-hqrm-r3gf",
+        "https://github.com/advisories/GHSA-67xj-gfww-g738"
       ],
       "created": "2026-12-16",
       "reviewBy": "2027-01-15",
