@@ -70,6 +70,63 @@ describe('listCertificates', () => {
     updated_at: new Date()
   })
 
+  test.each(['attached', 'separate'])(
+    'scopes %s fields and keyrings to the authenticated owner and certificate',
+    async source => {
+      const certificate = certificateRow(1)
+      const valid: TableCertificateField = {
+        certificateId: certificate.certificateId,
+        userId: certificate.userId,
+        created_at: new Date(),
+        updated_at: new Date(),
+        fieldName: 'name',
+        fieldValue: 'valid',
+        masterKey: 'matching-key'
+      }
+      const fields = [
+        valid,
+        { ...valid, userId: 456, fieldValue: 'wrong owner', masterKey: 'wrong-owner-key' },
+        { ...valid, certificateId: 2, fieldName: 'other', fieldValue: 'wrong certificate', masterKey: 'other-key' }
+      ]
+      const attached = source === 'attached'
+      mockStorage.findCertificates.mockResolvedValueOnce([attached ? { ...certificate, fields } : certificate])
+      mockStorage.findCertificateFields.mockResolvedValueOnce(fields)
+
+      const result = await listCertificates(mockStorage, auth, vargs)
+      expect(result.certificates).toHaveLength(1)
+      expect(result.certificates[0].fields).toEqual({ name: 'valid' })
+      expect(result.certificates[0].keyring).toEqual({ name: 'matching-key' })
+      expect(mockStorage.findCertificateFields).toHaveBeenCalledTimes(attached ? 0 : 1)
+    }
+  )
+
+  test('rejects a certificate outside the requested wallet before loading fields', async () => {
+    mockStorage.findCertificates.mockResolvedValueOnce([{ ...certificateRow(1), userId: 456 }])
+    await expect(listCertificates(mockStorage, auth, vargs)).rejects.toMatchObject({ code: 'WERR_UNAUTHORIZED' })
+    expect(mockStorage.findCertificateFields).not.toHaveBeenCalled()
+  })
+
+  test('a changed auth object cannot redirect metadata or its field lookup', async () => {
+    mockStorage.findCertificates.mockImplementationOnce(async () => {
+      auth.userId = 456
+      return [certificateRow(1)]
+    })
+    mockStorage.findCertificateFields.mockResolvedValueOnce([])
+    await listCertificates(mockStorage, auth, vargs)
+    expect(mockStorage.findCertificateFields.mock.calls[0][0].partial).toEqual({ userId: 123, certificateId: 1 })
+  })
+
+  test('an empty page without an owner cannot leak totals from another wallet', async () => {
+    auth.userId = undefined
+    vargs.offset = 5
+    mockStorage.findCertificates.mockResolvedValueOnce([])
+    await expect(listCertificates(mockStorage, auth, vargs)).resolves.toEqual({
+      totalCertificates: 0,
+      certificates: []
+    })
+    expect(mockStorage.countCertificates).not.toHaveBeenCalled()
+  })
+
   test('reports every match when a short page starts at a non-zero offset', async () => {
     // Five matches, offset 3, limit 10: the page holds the last two.
     // totalCertificates is the matching set, not the page length.

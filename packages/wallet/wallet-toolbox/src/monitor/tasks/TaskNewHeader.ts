@@ -41,7 +41,8 @@ export class TaskNewHeader extends WalletMonitorTask {
     return copyValidatedMonitorHeader(
       await this.monitor.chaintracks.findChainTipHeader(),
       'chain tip header',
-      true,
+      // Match Monitor.processNewBlockHeader for locally mined mock blocks.
+      this.monitor.chain !== 'mock',
       this.monitor.chain
     )
   }
