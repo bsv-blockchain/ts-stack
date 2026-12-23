@@ -1,4 +1,5 @@
 import {
+  AuthFetch,
   LockingScript,
   PrivateKey,
   Transaction,
@@ -76,7 +77,7 @@ describe('MessageBoxClient hardening branches', () => {
       host: 'https://message-box.example/api',
       walletClient: wallet
     })
-    fetchMock = jest.spyOn(client.authFetch, 'fetch')
+    fetchMock = jest.spyOn(AuthFetch.prototype, 'fetch')
   })
 
   afterEach(() => {
@@ -1209,6 +1210,8 @@ describe('MessageBoxClient hardening branches', () => {
         disconnect: jest.fn()
       }
       ;(client as any).socket = socket
+      ;(client as any).socketAuthenticated = true
+      ;(client as any).socketHost = 'https://override.example'
       ;(client as any).myIdentityKey = identityKey
       jest.spyOn(client, 'joinRoom').mockResolvedValue()
       const fallback = jest.spyOn(client, 'sendMessage').mockResolvedValue({
@@ -1263,7 +1266,7 @@ describe('MessageBoxClient hardening branches', () => {
           skipEncryption: true,
           maximumPayment: 7
         }),
-        undefined
+        'https://override.example'
       )
     })
 

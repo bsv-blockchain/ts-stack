@@ -1843,6 +1843,10 @@ export abstract class StorageClientBase implements WalletStorageProvider {
    * This must match the `AuthFetch` identity securing the remote conneciton.
    * @param newActiveStorageIdentityKey which must be a currently configured backup storage provider.
    */
+  compareAndSetActive(auth: AuthId, expected: string, target: string): Promise<boolean> {
+    return this.forwardRpc<boolean>('compareAndSetActive', [auth, expected, target])
+  }
+
   setActive(auth: AuthId, newActiveStorageIdentityKey: string): Promise<number> {
     return this.forwardRpc<number>('setActive', [auth, newActiveStorageIdentityKey])
   }

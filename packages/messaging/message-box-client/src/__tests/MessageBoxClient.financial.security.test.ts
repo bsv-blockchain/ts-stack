@@ -1,6 +1,14 @@
-import { LockingScript, PrivateKey, Transaction, type WalletInterface } from '@bsv/sdk'
+import {
+  AuthFetch,
+  LockingScript,
+  PrivateKey,
+  Transaction,
+  Utils,
+  type WalletInterface
+} from '@bsv/sdk'
 import { jest } from '@jest/globals'
 import { MessageBoxClient } from '../MessageBoxClient.js'
+import { PeerPayClient } from '../PeerPayClient.js'
 
 const sender = PrivateKey.fromRandom().toPublicKey().toString()
 const recipientA = PrivateKey.fromRandom().toPublicKey().toString()
@@ -23,6 +31,7 @@ function createWallet(): jest.Mocked<WalletInterface> {
     createHmac: jest.fn().mockResolvedValue({ hmac: Array<number>(32).fill(0xab) }),
     encrypt: jest.fn().mockResolvedValue({ ciphertext: [1, 2, 3] }),
     createAction: jest.fn(async args => actionResult(args)),
+    abortAction: jest.fn(),
     internalizeAction: jest.fn().mockResolvedValue({ accepted: true })
   } as unknown as jest.Mocked<WalletInterface>
 }
@@ -44,8 +53,136 @@ function clientWithWallet(wallet = createWallet()) {
     host: 'https://message-box.example/api',
     walletClient: wallet
   })
-  return { client, wallet, fetch: jest.spyOn(client.authFetch, 'fetch') }
+  return { client, wallet, fetch: jest.spyOn(AuthFetch.prototype, 'fetch') }
 }
+
+// Return a BRC-105 challenge through the SDK's normal authenticated response parser.
+function paymentPeer() {
+  let reply: (sender: string, payload: number[]) => void
+  return {
+    listenForGeneralMessages(callback: typeof reply) {
+      reply = callback
+      return 1
+    },
+    stopListeningForGeneralMessages: jest.fn(),
+    toPeer: jest.fn(async (request: number[]) => {
+      const frame = new Utils.Writer()
+      frame.write(request.slice(0, 32))
+      frame.writeVarIntNum(402)
+      const headers = {
+        'x-bsv-payment-version': '1.0',
+        'x-bsv-payment-satoshis-required': '1',
+        'x-bsv-payment-derivation-prefix': 'cHJl'
+      }
+      frame.writeVarIntNum(Object.keys(headers).length)
+      for (const value of [...Object.entries(headers).flat(), '{}']) {
+        const bytes = Utils.toArray(value, 'utf8')
+        frame.writeVarIntNum(bytes.length)
+        frame.write(bytes)
+      }
+      reply(server, frame.toArray())
+    })
+  }
+}
+
+describe('no-fee HTTP transport', () => {
+  const host = 'https://message-box.example/api'
+  const message = {
+    recipient: recipientA,
+    messageBox: 'inbox',
+    body: 'hello',
+    skipEncryption: true
+  }
+
+  afterEach(() => jest.restoreAllMocks())
+
+  function setup(sdk: string) {
+    const wallet = createWallet()
+    wallet.createAction.mockRejectedValue(new Error('Test wallet declined payment'))
+    const client = new PeerPayClient({ messageBoxHost: host, walletClient: wallet })
+    const peer = paymentPeer()
+    const fetch = AuthFetch.prototype.fetch
+    const request = jest.spyOn(AuthFetch.prototype, 'fetch').mockImplementation(function (
+      this: AuthFetch,
+      url,
+      options
+    ) {
+      this.peers[new URL(url).origin] = {
+        peer: peer as never,
+        identityKey: server,
+        supportsMutualAuth: true,
+        pendingCertificateRequests: []
+      }
+      // The oldest supported SDK peers ignore allowPayments on receipt of a 402.
+      const config = sdk === 'legacy' ? { ...options, allowPayments: undefined } : options
+      return fetch.call(this, url, config)
+    })
+    return { client, wallet, peer, request }
+  }
+
+  it.each(['workspace', 'legacy'])('refuses 402 payments with %s AuthFetch behavior', async sdk => {
+    const { client, wallet, peer } = setup(sdk)
+    await expect(client.preflightPayment(recipientA, host)).rejects.toThrow(
+      sdk === 'legacy' ? 'cannot move funds' : 'HTTP 402'
+    )
+    expect(wallet.createAction).not.toHaveBeenCalled()
+    await expect(client.sendMessage({ ...message, maximumPayment: 0 }, host)).rejects.toThrow(
+      sdk === 'legacy' ? 'Failed to send message' : 'HTTP 402'
+    )
+    expect(peer.toPeer).toHaveBeenCalledTimes(2)
+    expect(wallet.createAction).not.toHaveBeenCalled()
+
+    // An ordinary send still reaches the wallet, proving the challenge is payable.
+    await expect(client.sendMessage(message, host)).rejects.toThrow('Failed to send message')
+    expect(wallet.createAction).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['workspace', 'legacy'])(
+    'protects batch quotes and sends with %s AuthFetch behavior',
+    async sdk => {
+      const { client, wallet, peer, request } = setup(sdk)
+      const recipients = [recipientA, recipientB]
+      const batch = {
+        recipients,
+        messageBox: 'inbox',
+        body: 'hello',
+        skipEncryption: true,
+        maximumPayment: 0
+      }
+      await expect(client.sendMessageToRecipients(batch, host)).rejects.toThrow(
+        sdk === 'legacy' ? 'cannot move funds' : 'HTTP 402'
+      )
+      expect(wallet.createAction).not.toHaveBeenCalled()
+
+      request.mockResolvedValueOnce(
+        jsonResponse({
+          quotesByRecipient: recipients.map(recipient => ({
+            recipient,
+            messageBox: batch.messageBox,
+            recipientFee: 0,
+            deliveryFee: 0,
+            status: 'always_allow'
+          })),
+          blockedRecipients: []
+        })
+      )
+      await expect(client.sendMessageToRecipients(batch, host)).resolves.toMatchObject({
+        status: 'error',
+        sent: []
+      })
+      expect(request).toHaveBeenLastCalledWith(
+        host + '/sendMessage',
+        expect.objectContaining({
+          method: 'POST',
+          allowPayments: false,
+          expectedIdentityKey: server
+        })
+      )
+      expect(peer.toPeer).toHaveBeenCalledTimes(2)
+      expect(wallet.createAction).not.toHaveBeenCalled()
+    }
+  )
+})
 
 describe('MessageBoxClient financial and send authority', () => {
   afterEach(() => jest.restoreAllMocks())

@@ -1577,6 +1577,21 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
     return await this.updateIdb(id, update, 'txLabelId', 'tx_labels', trx)
   }
 
+  async compareAndSetActive(auth: AuthId, expected: string, target: string): Promise<boolean> {
+    const userId = verifyId(auth.userId)
+    const transaction = this.toDbTrx(['users'], 'readwrite')
+    const users = transaction.objectStore('users')
+    try {
+      const user = await users.get(userId)
+      if (user == null || user.identityKey !== auth.identityKey || user.activeStorage !== expected) return false
+      const update = this.validatePartialForUpdate<TableUser>({ activeStorage: target })
+      await (users.put as (value: TableUser) => Promise<IDBValidKey>)({ ...user, ...update })
+      return true
+    } finally {
+      await transaction.done
+    }
+  }
+
   async updateUser(id: number, update: Partial<TableUser>, trx?: TrxToken): Promise<number> {
     return await this.updateIdb(id, update, 'userId', 'users', trx)
   }

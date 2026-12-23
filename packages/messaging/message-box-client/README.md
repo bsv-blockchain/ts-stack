@@ -435,7 +435,9 @@ let skipped = page.skipped
 while (page.hasMore && page.nextOffset < 100) {
   // Render progress between requests. Cancel on a wallet or profile change.
   page = await payments.listIncomingPaymentsPage({
-    ...options, host: page.host, offset: page.nextOffset
+    ...options,
+    host: page.host,
+    offset: page.nextOffset
   })
   pending.push(...page.payments)
   skipped += page.skipped
@@ -469,6 +471,10 @@ one distinct signed advertisement and a mutually authenticated zero-fee
 quote. If both parties already agreed on a relay, pass its URL as the second
 argument. The returned URL is the route to retain. A missing or ambiguous
 route, refusal, fee or unavailable quote stops this check before funding.
+Quotes and sends with `maximumPayment: 0` use a wallet that refuses payment
+actions even when an older SDK handles a relay fee challenge automatically.
+If the live connection changes during encoding, the client retries over HTTP
+on the original relay with the same message ID.
 An advertisement does not prove a peer can parse a payment or spend an output.
 For older services the existing send helpers still accept an explicit URL and
 retain their discovery fallback. Configure `networkPreset` for the right chain.

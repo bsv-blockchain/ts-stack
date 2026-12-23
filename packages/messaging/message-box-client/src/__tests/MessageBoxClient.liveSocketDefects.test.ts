@@ -62,6 +62,7 @@ const { AuthSocketClient } = await import('@bsv/authsocket-client')
 const { MessageBoxClient } = await import('../MessageBoxClient.js')
 
 const IDENTITY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
+const HOST = 'https://message-box-us-1.bsvb.tech'
 const BOX = 'test_inbox'
 const ROOM = `${IDENTITY}-${BOX}`
 
@@ -94,11 +95,12 @@ const authenticateSoon = (): void => {
 const clients: Array<InstanceType<typeof MessageBoxClient>> = []
 
 const connected = async (
-  socketOptions?: Record<string, unknown>
+  socketOptions?: Record<string, unknown>,
+  walletClient = new WalletClient()
 ): Promise<InstanceType<typeof MessageBoxClient>> => {
   const client = new MessageBoxClient({
-    walletClient: new WalletClient(),
-    host: 'https://message-box-us-1.bsvb.tech',
+    walletClient,
+    host: HOST,
     socketOptions: socketOptions as any
   })
   clients.push(client)
@@ -864,6 +866,49 @@ describe('live-socket reconnection', () => {
       expect(joinRoomEmits(latest())).toHaveLength(0)
     })
 
+    it.each(['another relay', 'another socket on the same relay', 'a pending reconnect'])(
+      'keeps the original relay and generated ID when encoding overlaps %s',
+      async change => {
+        const wallet = new WalletClient()
+        const client = await connected(undefined, wallet)
+        const messageId = '01'.repeat(32)
+        const send = jest.spyOn(client, 'sendMessage').mockResolvedValue({
+          status: 'success',
+          messageId
+        })
+        const encrypt = jest.spyOn(wallet, 'encrypt').mockImplementationOnce(async () => {
+          if (change === 'a pending reconnect') {
+            drop(latest())
+            latest().connected = true
+            fire('connect')
+          } else {
+            await client.disconnectWebSocket()
+            const nextHost = change === 'another relay' ? 'https://other.example' : HOST
+            const connecting = client.initializeConnection(nextHost)
+            fire('authenticationSuccess')
+            await connecting
+          }
+          return { ciphertext: [1, 2, 3] }
+        })
+
+        const sending = client.sendLiveMessage(
+          { recipient: IDENTITY, messageBox: BOX, body: live.body },
+          change === 'another relay' ? `${HOST}/` : undefined
+        )
+        await expect(sending).resolves.toMatchObject({ status: 'success', messageId })
+        expect(encrypt).toHaveBeenCalledTimes(1)
+        for (const socket of sockets) {
+          expect(socket.emit).not.toHaveBeenCalledWith('sendMessage', expect.anything())
+          expect(socket.handlers[`sendMessageAck-${ROOM}`]).toBeUndefined()
+        }
+        expect(send).toHaveBeenCalledTimes(1)
+        expect(send).toHaveBeenCalledWith(
+          { ...httpFallback, messageId, skipEncryption: false },
+          HOST
+        )
+      }
+    )
+
     /** A server restart: the transport drops, the socket reconnects, the server closes it. */
     it('falls back to HTTP when the server closes the socket it is waiting on', async () => {
       const client = await connected()
@@ -883,14 +928,18 @@ describe('live-socket reconnection', () => {
       await client.disconnectWebSocket()
     })
 
-    it('falls back to HTTP when authentication times out', async () => {
+    it('keeps the connection override when authentication times out', async () => {
       const client = await connected()
+      await client.disconnectWebSocket()
+      const connecting = client.initializeConnection('https://override.example')
+      authenticateSoon()
+      await connecting
       const sendMessage = jest.spyOn(client, 'sendMessage')
       jest.useFakeTimers()
 
       drop(latest())
 
-      const sending = client.sendLiveMessage(live, 'https://override.example')
+      const sending = client.sendLiveMessage(live)
       await jest.advanceTimersByTimeAsync(5_000)
       await expect(sending).resolves.toMatchObject({ status: 'success' })
       expect(sendMessage).toHaveBeenCalledTimes(1)

@@ -1175,7 +1175,7 @@ describe('MessageBoxClient', () => {
 
     it('gets a single-recipient quote from the override host', async () => {
       const client = makeClient()
-      const fetchSpy = jest.spyOn(client.authFetch, 'fetch').mockResolvedValue(
+      const fetchSpy = jest.spyOn(AuthFetch.prototype, 'fetch').mockResolvedValue(
         makeQuoteResponse({
           status: 'success',
           quote: {
@@ -1208,7 +1208,7 @@ describe('MessageBoxClient', () => {
 
     it('throws when a single-recipient quote response has no authenticated server key', async () => {
       const client = makeClient()
-      jest.spyOn(client.authFetch, 'fetch').mockResolvedValue(
+      jest.spyOn(AuthFetch.prototype, 'fetch').mockResolvedValue(
         makeQuoteResponse(
           {
             status: 'success',
@@ -1231,7 +1231,7 @@ describe('MessageBoxClient', () => {
 
     it('aggregates a multi-recipient quote payload', async () => {
       const client = makeClient()
-      jest.spyOn(client.authFetch, 'fetch').mockResolvedValue(
+      jest.spyOn(AuthFetch.prototype, 'fetch').mockResolvedValue(
         makeQuoteResponse({
           quotesByRecipient: [
             {
@@ -1292,7 +1292,7 @@ describe('MessageBoxClient', () => {
 
     it('expands a single quote payload across all recipients in a host group', async () => {
       const client = makeClient()
-      jest.spyOn(client.authFetch, 'fetch').mockImplementation(async () =>
+      jest.spyOn(AuthFetch.prototype, 'fetch').mockImplementation(async () =>
         makeQuoteResponse({
           quote: {
             deliveryFee: 5,
