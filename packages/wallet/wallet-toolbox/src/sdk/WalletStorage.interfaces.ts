@@ -165,11 +165,14 @@ export interface WalletStorageSync extends WalletStorageWriter, WalletStorageSyn
   ) => Promise<{ syncState: TableSyncState; isNew: boolean }>
 
   /**
-   * Updagte the `activeStorage` property of the authenticated user by their `userId`.
+   * Update the `activeStorage` property of the authenticated user by their `userId`.
    * @param auth
    * @param newActiveStorageIdentityKey
    */
   setActive: (auth: AuthId, newActiveStorageIdentityKey: string) => Promise<number>
+
+  /** Atomically change one authenticated user's primary only if it still equals expected. */
+  compareAndSetActive?: (auth: AuthId, expected: string, target: string) => Promise<boolean>
 
   getSyncChunk: (args: RequestSyncChunkArgs) => Promise<SyncChunk>
   /**

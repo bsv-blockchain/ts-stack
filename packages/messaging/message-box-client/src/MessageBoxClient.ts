@@ -999,7 +999,7 @@ interface MessageBoxMultiQuoteAccumulator {
  * await client.sendMessage({ recipient, messageBox: 'payment_inbox', body: 'Hello world' })
  */
 export class MessageBoxClient {
-  private inboxTransport?: AuthFetch
+  private unpaidTransport?: AuthFetch
   private readonly sourceHosts = new WeakMap<PeerMessage, string>()
 
   /** Relay observed by this client. Never trust a host supplied by a message body. */
@@ -1330,14 +1330,26 @@ export class MessageBoxClient {
     }
   }
 
+  // SDK peers predating allowPayments can still handle HTTP 402 automatically.
+  // Keep the wallet restriction on every unpaid request, including quotes and sends.
+  private get unpaidFetch(): AuthFetch {
+    this.unpaidTransport ??= new AuthFetch(
+      transportWallet(this.walletClient),
+      undefined,
+      undefined,
+      this.originator
+    )
+    return this.unpaidTransport
+  }
+
   /** Require a mutually authenticated response and pin its server identity per origin. */
   private async authenticatedFetch(
     url: string,
-    config: Parameters<AuthFetch['fetch']>[1],
-    transport = this.authFetch
+    config: Parameters<AuthFetch['fetch']>[1]
   ): Promise<Response> {
     const origin = new URL(url).origin
     const expectedIdentityKey = this.expectedServerIdentity(origin)
+    const transport = config?.allowPayments === false ? this.unpaidFetch : this.authFetch
     const response = await transport.fetch(
       url,
       expectedIdentityKey == null ? config : { ...config, expectedIdentityKey }
@@ -2097,6 +2109,15 @@ export class MessageBoxClient {
     })
   }
 
+  private canSendLive(socket: LiveSocket, host: string): boolean {
+    return (
+      this.socket === socket &&
+      this.socketHost === host &&
+      this.socketAuthenticated &&
+      socket.connected
+    )
+  }
+
   /** Attaches this socket's only acknowledgement listener for a room. */
   private dispatchAcks(socket: LiveSocket, event: string): void {
     if (this.dispatchedEvents.has(event)) return
@@ -2226,21 +2247,29 @@ export class MessageBoxClient {
     // destination on the same authenticated HTTP path.
     if (snapshot.checkPermissions) return await this.sendMessage(fallbackMessage(), overrideHost)
 
+    // An existing connection can have its own host override. Keep that choice
+    // even if another caller replaces the connection while this send awaits.
+    const selectedSocket = this.socketAuthenticated ? this.socket : undefined
+    const currentHost = this.socket == null ? undefined : this.socketHost
+    const selectedHost = normalizeMessageBoxHost(overrideHost ?? currentHost ?? this.host)
+    // Keep discovery for default connections, but retain a connection-level override.
+    const fallbackHost = overrideHost ?? (currentHost === this.host ? undefined : currentHost)
+
     // Ensure room is joined before sending. The message is already validated,
     // so a failure here is the socket's, e.g. one closed by a server restart.
     try {
-      await this.joinRoom(snapshot.messageBox, overrideHost)
+      await this.joinRoom(snapshot.messageBox, selectedHost)
     } catch (error) {
       // A conflicting pin is a misconfiguration; HTTP would only hide it.
       if (error instanceof SocketIdentityPinConflictError) throw error
       Logger.warn('[MB CLIENT WARNING] WebSocket unavailable, falling back to HTTP')
-      return await this.sendMessage(fallbackMessage(), overrideHost)
+      return await this.sendMessage(fallbackMessage(), fallbackHost)
     }
 
-    // Fallback to HTTP if WebSocket is not connected
-    if (!this.socket?.connected) {
-      Logger.warn('[MB CLIENT WARNING] WebSocket not connected, falling back to HTTP')
-      return await this.sendMessage(fallbackMessage(), overrideHost)
+    const socket = selectedSocket ?? this.socket
+    if (socket == null || !this.canSendLive(socket, selectedHost)) {
+      Logger.warn('[MB CLIENT WARNING] WebSocket unavailable, falling back to HTTP')
+      return await this.sendMessage(fallbackMessage(), selectedHost)
     }
 
     const finalMessageId = await this.generateMessageId(snapshot)
@@ -2249,6 +2278,12 @@ export class MessageBoxClient {
     Logger.log('[MB CLIENT] Sending a WebSocket room message')
 
     const outgoingBody = await this.encodeMessageBody(snapshot)
+
+    // Both wallet calls can outlive the connection. Check before touching
+    // the acknowledgement queue, then register and emit on the same socket.
+    if (!this.canSendLive(socket, selectedHost)) {
+      return await this.sendMessage(fallbackMessage(finalMessageId), selectedHost)
+    }
 
     return await new Promise((resolve, reject) => {
       const ackEvent = `sendMessageAck-${roomId}`
@@ -2271,7 +2306,7 @@ export class MessageBoxClient {
           Logger.warn(
             '[MB CLIENT] WebSocket message failed or returned unexpected response. Falling back to HTTP.'
           )
-          this.sendMessage(fallbackMessage(finalMessageId), overrideHost)
+          this.sendMessage(fallbackMessage(finalMessageId), fallbackHost)
             .then(resolve)
             .catch(reject)
         } else {
@@ -2284,10 +2319,10 @@ export class MessageBoxClient {
       const waiting = this.pendingAcks.get(ackEvent) ?? []
       waiting.push(ackHandler)
       this.pendingAcks.set(ackEvent, waiting)
-      if (this.socket != null) this.dispatchAcks(this.socket, ackEvent)
+      this.dispatchAcks(socket, ackEvent)
 
       // Emit message to room
-      this.socket?.emit('sendMessage', {
+      socket.emit('sendMessage', {
         roomId,
         message: {
           messageId: finalMessageId,
@@ -2304,7 +2339,7 @@ export class MessageBoxClient {
           // Dropped from the queue, or it would take an ack meant for a later send.
           this.dropPendingAck(ackEvent, ackHandler)
           Logger.warn('[CLIENT] WebSocket acknowledgment timed out, falling back to HTTP')
-          this.sendMessage(fallbackMessage(finalMessageId), overrideHost)
+          this.sendMessage(fallbackMessage(finalMessageId), fallbackHost)
             .then(resolve)
             .catch(reject)
         }
@@ -3413,17 +3448,6 @@ export class MessageBoxClient {
     return messages
   }
 
-  // A separate AuthFetch also blocks wallet funding with SDKs predating allowPayments.
-  private get inboxFetch(): AuthFetch {
-    this.inboxTransport ??= new AuthFetch(
-      transportWallet(this.walletClient),
-      undefined,
-      undefined,
-      this.originator
-    )
-    return this.inboxTransport
-  }
-
   /** One bounded relay page. Retain raw progress even when a message cannot be read. */
   protected async readInboxPage(
     box: string,
@@ -3581,16 +3605,12 @@ export class MessageBoxClient {
     const body: Record<string, unknown> = { messageBox, offset }
     if (limit != null) body.limit = limit
     if (messageId !== undefined) body.messageId = messageId
-    const response = await this.authenticatedFetch(
-      messageBoxEndpoint(host, '/listMessages'),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: stringifyBRC100(body),
-        ...(inbox && { signal: inbox.signal, allowPayments: false, requireMutualAuth: true })
-      },
-      inbox && this.inboxFetch
-    )
+    const response = await this.authenticatedFetch(messageBoxEndpoint(host, '/listMessages'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: stringifyBRC100(body),
+      ...(inbox && { signal: inbox.signal, allowPayments: false, requireMutualAuth: true })
+    })
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
 
     const data = await response.json()
@@ -3776,12 +3796,12 @@ export class MessageBoxClient {
   }
 
   protected async acknowledgeInboxMessage(messageId: string, host: string): Promise<string> {
-    return await this.acknowledge({ messageIds: [messageId], host }, this.inboxFetch)
+    return await this.acknowledge({ messageIds: [messageId], host }, true)
   }
 
   private async acknowledge(
     { messageIds, host }: AcknowledgeMessageParams,
-    inbox?: AuthFetch
+    inbox = false
   ): Promise<string> {
     if (!Array.isArray(messageIds) || messageIds.length === 0) {
       throw new Error('Message IDs array cannot be empty')
@@ -3810,16 +3830,12 @@ export class MessageBoxClient {
     // 2. Dispatch parallel acknowledge requests
     const ackFromHost = async (host: string): Promise<string | null> => {
       try {
-        const res = await this.authenticatedFetch(
-          messageBoxEndpoint(host, '/acknowledgeMessage'),
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: stringifyBRC100({ messageIds: [...new Set(canonicalMessageIds)] }),
-            ...(inbox && { allowPayments: false, requireMutualAuth: true })
-          },
-          inbox
-        )
+        const res = await this.authenticatedFetch(messageBoxEndpoint(host, '/acknowledgeMessage'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: stringifyBRC100({ messageIds: [...new Set(canonicalMessageIds)] }),
+          ...(inbox && { allowPayments: false, requireMutualAuth: true })
+        })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const data = await res.json()
         if (data.status === 'error') throw new Error(data.description)

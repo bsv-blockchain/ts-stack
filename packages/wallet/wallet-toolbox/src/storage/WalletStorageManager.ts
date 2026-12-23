@@ -306,6 +306,10 @@ export class WalletStorageManager implements sdk.WalletStorage {
    * In addition, if there are conflicting `activeStorage` selections among backup storage providers then the active remains disabled.
    */
   get isActiveEnabled(): boolean {
+    return this._isAvailable && this.hasEnabledSelection()
+  }
+
+  private hasEnabledSelection(): boolean {
     return (
       this.#providerReplacementPending === undefined &&
       this.#primaryHandoffPending === undefined &&
@@ -388,7 +392,7 @@ export class WalletStorageManager implements sdk.WalletStorage {
     }
     const ua = (store.user as TableUser).activeStorage
     const si = (store.settings as TableSettings).storageIdentityKey
-    if (ua === si && !this.isActiveEnabled) {
+    if (ua === si && !this.hasEnabledSelection()) {
       // This store's user record selects it as the enabled active storage — swap.
       backups.push(this._active)
       this._active = store
@@ -3581,12 +3585,16 @@ export class WalletStorageManager implements sdk.WalletStorage {
   private async confirmLegacyBackup(store: ManagedStorage, target: string): Promise<void> {
     const selected = await this.persistedPrimary(store)
     if (selected === target) return
-    if (selected !== store.user?.activeStorage) {
+    if (selected === undefined || selected !== store.user?.activeStorage) {
       throw new WERR_INVALID_OPERATION('Backup primary selection changed during synchronization')
     }
-    // Only repair the selection observed before the copy. Never replace the
-    // whole user row or force an artificially newer synchronization timestamp.
-    await store.storage.setActive({ identityKey: this._authId.identityKey, userId: store.user?.userId }, target)
+    // A separate read followed by setActive would overwrite a concurrent choice.
+    const auth = { identityKey: this._authId.identityKey, userId: store.user?.userId }
+    if ((await store.storage.compareAndSetActive?.(auth, selected, target)) !== true) {
+      throw new WERR_INVALID_OPERATION(
+        'Cannot safely repair the backup primary. Reload and reconcile the managed stores.'
+      )
+    }
   }
 
   private async setActiveLegacy(storageIdentityKey: string, progLog?: (s: string) => string): Promise<string> {
