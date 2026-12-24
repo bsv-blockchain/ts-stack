@@ -56,6 +56,29 @@ describe.each(['to', 'from'] as const)('sync %s failure contracts', direction =>
     }
   )
 
+  test.each([{ inserts: -1 }, { updates: 0.5 }, { done: 'true' }, { updates: Number.MAX_SAFE_INTEGER + 1 }])(
+    'does not advance from a malformed success %j',
+    async malformed => {
+      const reader = await makeStorage()
+      const writer = await makeStorage()
+      const { user } = await reader.findOrInsertUser(identityKey)
+      await reader.findOrInsertTxLabel(user.userId, 'resumable')
+      const apply = jest.spyOn(writer, 'processSyncChunk').mockResolvedValueOnce({
+        inserts: 0,
+        updates: 0,
+        done: true,
+        maxUpdated_at: undefined,
+        ...malformed
+      } as ProcessSyncChunkResult)
+      await expect(copy(reader, writer)).rejects.toThrow('invalid acknowledgement')
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(await writer.countTxLabels({ partial: {} })).toBe(0)
+      apply.mockRestore()
+      await copy(reader, writer)
+      expect(await writer.countTxLabels({ partial: {} })).toBe(1)
+    }
+  )
+
   test('copies regtest profiles without crossing a network boundary', async () => {
     const reader = await makeStorage('regtest')
     const writer = await makeStorage('regtest')
@@ -133,7 +156,9 @@ test('preserves normal errors, rejects malformed returned failures, and retains 
   const original = new Error('custom failure')
   expect(() => throwSyncResultError({ error: original } as ProcessSyncChunkResult)).toThrow(original)
   expect(() => throwSyncResultError({ error: 'malformed' } as never)).toThrow(WERR_INTERNAL)
-  expect(() => throwSyncResultError({} as ProcessSyncChunkResult)).not.toThrow()
+  expect(() => throwSyncResultError({} as ProcessSyncChunkResult)).toThrow('invalid acknowledgement')
+  expect(() => throwSyncResultError(null as never)).toThrow('invalid acknowledgement')
+  expect(() => throwSyncResultError({ done: false, updates: 0, inserts: 0, maxUpdated_at: undefined })).not.toThrow()
   const encoded = WalletError.unknownToJson(new WERR_NETWORK_CHAIN())
   expect(WalletErrorFromJson(JSON.parse(encoded))).toBeInstanceOf(WERR_NETWORK_CHAIN)
 })

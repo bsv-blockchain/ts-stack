@@ -113,6 +113,101 @@ describe('Monitor.runOnce compatibility', () => {
     consoleLog.mockRestore()
   })
 
+  it('stops before triggers during setup and still allows a standalone pass', async () => {
+    const { monitor } = createMonitor()
+    const trigger = jest.fn(() => ({ run: true }))
+    const execute = jest.fn(async () => '')
+    const setup = jest.fn(async () => monitor.stopTasks())
+    monitor.addTask(new ControlledTask(monitor, 'First', setup, trigger, execute))
+    await monitor.startTasks()
+    expect(trigger).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+    await monitor.runOnce()
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(setup).toHaveBeenCalledTimes(1)
+  })
+
+  it('honors a stop before setup, between triggers and after a fresh start', async () => {
+    const { monitor } = createMonitor()
+    const setup = jest.fn(async () => {})
+    const trigger = jest.fn(() => {
+      monitor.stopTasks()
+      return { run: true }
+    })
+    const skipped = jest.fn(() => ({ run: true }))
+    const execute = jest.fn(async () => '')
+    monitor.addTask(new ControlledTask(monitor, 'First', setup, trigger, execute))
+    monitor.addTask(new ControlledTask(monitor, 'Second', setup, skipped, execute))
+
+    const first = monitor.startTasks()
+    monitor.stopTasks()
+    await first
+    expect(setup).not.toHaveBeenCalled()
+    await monitor.startTasks()
+    expect(trigger).toHaveBeenCalledTimes(1)
+    expect(skipped).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('drains the active task without dispatching the remaining queue or starting a second loop', async () => {
+    const { monitor, events } = createMonitor()
+    const trigger = () => ({ run: true })
+    const setup = jest.fn(async () => {})
+    const second = jest.fn(async () => '')
+    let release!: () => void
+    const held = new Promise<void>(resolve => {
+      release = resolve
+    })
+    let started!: () => void
+    const running = new Promise<void>(resolve => {
+      started = resolve
+    })
+    const first = jest.fn(async () => {
+      started()
+      await held
+      return 'committed'
+    })
+    monitor.addTask(new ControlledTask(monitor, 'First', setup, trigger, first))
+    monitor.addTask(new ControlledTask(monitor, 'Second', setup, trigger, second))
+    const drained = jest.fn()
+    const loop = monitor.startTasks().then(drained)
+    await running
+    monitor.stopTasks()
+    expect(drained).not.toHaveBeenCalled()
+    const restart = monitor.startTasks()
+    monitor.stopTasks()
+    release()
+    await expect(restart).rejects.toThrow('already')
+    await loop
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).not.toHaveBeenCalled()
+    expect(events).toEqual([{ event: 'First', details: 'committed' }])
+    expect(drained).toHaveBeenCalledTimes(1)
+  })
+
+  it('wakes the idle scheduler immediately and clears the pending timer on repeated stops', async () => {
+    const { monitor } = createMonitor()
+    monitor.options.taskRunWaitMsecs = 60000
+    jest.useFakeTimers()
+    try {
+      const delivered = jest.fn()
+      const pass = jest.spyOn(monitor, 'runOnce')
+      const loop = monitor.startTasks().then(delivered)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(jest.getTimerCount()).toBe(1)
+      await jest.advanceTimersByTimeAsync(60000)
+      expect(pass).toHaveBeenCalledTimes(2)
+      monitor.stopTasks()
+      monitor.stopTasks()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(jest.getTimerCount()).toBe(0)
+      expect(delivered).toHaveBeenCalledTimes(1)
+      await loop
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('sets tasks up once, runs ready tasks in order, and records their full logs', async () => {
     const { monitor, events } = createMonitor()
     const setup = jest.fn(async () => {})

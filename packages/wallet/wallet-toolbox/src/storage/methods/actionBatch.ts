@@ -593,7 +593,9 @@ export async function extendActionBatch(
   }
   const remainingCapacity =
     maxReservedOutputs < 0 ? Number.MAX_SAFE_INTEGER : maxReservedOutputs - alreadyReserved.length
-  if (remainingCapacity <= 0 && (args.requestedOutputs > 0 || args.explicitOutpoints.length > 0)) {
+  // A resolved external input still needs the provider's explicit-input check.
+  // Only local outputs count towards reservation capacity (checked below).
+  if (remainingCapacity <= 0 && args.requestedOutputs > 0) {
     throw new WERR_INVALID_OPERATION(`action batch already holds the maximum of ${maxReservedOutputs} outputs`)
   }
   const explicitByOutpoint = await storage.findOutputsByOutpoints(userId, args.explicitOutpoints)

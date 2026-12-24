@@ -71,7 +71,9 @@ The 2.17.0 source candidate reports `listCertificates` `totalCertificates` as
 the size of the matching set at every offset, including full and empty later
 pages in IndexedDB. Non-empty final pages use the skipped rows plus the page;
 other pages count without a page window. User, deletion, type and certifier
-filters and returned certificate fields are unchanged. Upgrade the affected
+filters and returned certificate fields are unchanged. Packed storage retries
+large field reads in smaller batches within the same snapshot. A certificate
+that exceeds the allocation limit by itself still fails. Upgrade the affected
 local storage package or remote Storage service to receive corrected totals.
 No API, wire or schema migration is required.
 
@@ -115,6 +117,78 @@ for the concrete merge requirements. Historical source checkpoints and test
 campaign logs remain in Git history. Deployment and native TTN acceptance evidence
 are maintained by network-ops; a passing component test does not establish a
 platform or production deployment result.
+
+## Reviewing a saved permission
+
+Use SDK 4.3.0 or later with `completeBoundAction.reviewVersion === 1` for
+reviewed actions. An older SDK without that capability rejects the request.
+Use the opaque `requestID` from the wallet event. Keep the prompt tied to the
+origin, profile and session that requested access. For a free temporary grant,
+use `sessionDurationMs` where supported. To save or renew access, pass a
+`PermissionActionReview` to `grantPermission`, `grantGroupedPermission` or
+`grantCounterpartyPermission`. Keep a standing spending decision separate
+and require the user to choose its monthly limit.
+
+```ts
+await manager.grantPermission({
+  requestID,
+  review: {
+    confirm: async cost => showExactCost(cost),
+    beforeSubmit: async cost => {
+      if (!isCurrentProfile()) return false
+      await savePendingReference(cost.reference)
+      return isCurrentProfile()
+    }
+  }
+})
+```
+
+The host shows the exact net change once and returns a boolean. A negative
+`total` is a credit. Use the same review object as the second argument to
+`revokePermissions(tokens, review)`. A reviewed action supports up to 25
+outputs and 15 existing tokens. It cannot fall back to a session or split into
+multiple paid actions. A callback that fails or declines stops submission.
+After an uncertain response, reconcile the original reference before retrying.
+
+Use `isPermissionRequestActive(requestID)` when displaying an asynchronous
+result. On navigation call `cancelPermissionRequest(requestID)` to reject that
+prompt and its waiters. A successful cancellation prevents the pending save
+and cache update. A temporary grant installs access and settles its prompt in
+one step. Once the grant commits or a durable save starts, cancellation returns
+false. Ending the app session during submission rejects the app's waiters.
+The host still receives the save result or can reconcile an uncertain reference.
+Wait for that result before retrying.
+
+Managers sharing a wallet check the site's current spending limit before every
+durable approval, including approvals without review callbacks. If a competing
+prompt is saving a limit or has changed it, refresh before approving a change.
+
+`hasProtocolPermission`, `hasBasketAccess` and `hasCertificateAccess` check
+access without opening a new prompt. Use `revokeSessionPermissions(originator)`
+to end temporary access for one site.
+
+## Scheduling payments with verified ancestors
+
+Set `requireProvenAncestors: true` on the monitor options to check each
+scheduled group before submission. Keep the waiting-send task enabled.
+The monitor checks the selected signed bytes and reserves the group in one
+transaction under a shared active owner. Each reservation must update exactly
+one row. If a reservation misses a row, the transaction rolls back and the
+monitor defers the whole group without sending. Use a provider that supports
+primary write fences. IndexedDB lacks this capability, so strict mode defers
+its scheduled groups. Groups without a common active writer are deferred intact.
+For a raw parent with no embedded proof, the monitor looks up the matching
+stored proof and validates it against the active chain. A missing or
+unverifiable proof leaves the original queued while unrelated groups can
+proceed. The host's
+`allowScheduledBroadcast` callback can still decline a group. A scheduled
+expiry reclaim uses this same queue. The option defaults to false and leaves
+foreground sends unchanged. See the [service configuration](../../../infra/wallet-infra/README.md).
+
+To shut down a running monitor, call `stopTasks()`, await the promise returned
+by `startTasks()`, then await `destroy()` before closing storage. Stopping
+wakes an idle scheduler and lets active work finish. A second scheduler cannot
+start while the previous one is draining.
 
 ## Diagnosing foreground BEEF verification failures
 
@@ -626,6 +700,19 @@ binding.
 | **MockChain**      | In-memory blockchain for testing — mock mining, UTXO tracking, and merkle proof generation without a network                                     |
 | **Entropy**        | `EntropyCollector` gathers mouse/touch entropy for high-quality randomness in browser environments                                               |
 
+`SetupClient.createStorageIdb` passes `databaseName` to migration as the storage
+label. Use `dbName` to select a separate IndexedDB database for each wallet.
+Omit it to retain the existing per-chain default. When upgrading, keep the
+existing database name exactly. Changing it opens a different database and
+can make a funded wallet appear empty. Migrate and verify the destination
+before switching names. Packed storage appends `-packed-v1` to the base name.
+An isolated restore uses its fixed profile namespace and rejects a custom name.
+The packed and restore suffixes are reserved. Use a different base name for each
+chain. A chain mismatch or an unrelated database layout aborts the schema
+upgrade so the original database remains available at its previous version.
+When reopening version 7, the provider also checks the existing stores, keys,
+indexes and settings before updating basket defaults.
+
 `revealCounterpartyKeyLinkage` and `revealSpecificKeyLinkage` both ask for
 permission by default. `seekPermissionsForKeyLinkageRevelation` remains the
 legacy combined switch. Leave
@@ -923,6 +1010,11 @@ returned provider errors take precedence over `done`, counters and checkpoint
 hints; unfinished pages without durable progress stop instead of spinning.
 `WERR_NETWORK_CHAIN` and `ProcessSyncChunkResult.error` remain compatible.
 
+A BRC-38 merge checks both the data page and the final empty page. A provider
+error on either page or an unfinished final acknowledgement stops the import
+before sync history is merged. Check the destination before retrying. A provider
+may already have committed the data page.
+
 ### Canonical proof recovery during actions
 
 When services are configured, selected-change BEEF is checked before returning
@@ -1122,6 +1214,12 @@ local-development ports. Permission and administrator authority is deliberately
 scoped to the normalized lowercase hostname: all ports on one hostname are the
 same originator. Existing authenticated permission tokens that recorded a port
 are discovered through a bounded compatibility lookup and compared by hostname.
+Permission queries request up to 256 outputs per page and check the evidence
+on the page that returned each output. Concurrent identical reads on the same
+manager share a request. Later lookups fetch fresh inventory. An active grant
+takes precedence over a matching expired grant. Changing totals, repeated pages
+or more than 10,000 outputs per filter stop the lookup. Refresh the inventory
+before retrying a failed read.
 
 ### ChainTracks sources and networks
 

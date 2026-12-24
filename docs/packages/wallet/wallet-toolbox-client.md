@@ -4,8 +4,8 @@ title: '@bsv/wallet-toolbox-client'
 kind: package
 domain: wallet
 version: '3.0.0'
-last_updated: '2026-11-21'
-last_verified: '2026-11-21'
+last_updated: '2026-12-22'
+last_verified: '2026-12-22'
 review_cadence_days: 30
 npm: 'https://www.npmjs.com/package/@bsv/wallet-toolbox-client'
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/wallet/wallet-toolbox/client'
@@ -14,6 +14,19 @@ tags: [wallet, browser, indexeddb, storage, brc-100]
 ---
 
 # @bsv/wallet-toolbox-client
+
+## Permission requests and recovery
+
+See the [reviewed grant example](https://github.com/bsv-blockchain/ts-stack/blob/main/packages/wallet/wallet-toolbox/README.md#reviewing-a-saved-permission).
+Store the original reference before submission and reconcile it on interruption.
+Use the prompt ID from the event to cancel an outstanding request on navigation.
+Invalid sync acknowledgements stop a copy. Resume from the destination's durable checkpoint.
+
+Choose a stable IndexedDB base name with `dbName` when creating a new wallet.
+`databaseName` remains the storage label. Renaming an existing database without
+migrating its contents can make the wallet appear empty. Omission preserves the
+per-chain default. Packed names retain their suffix. Isolated restore keeps
+its dedicated namespace.
 
 ## nLockTime finality
 

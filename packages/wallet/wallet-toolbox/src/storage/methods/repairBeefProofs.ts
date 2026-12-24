@@ -1,3 +1,4 @@
+import { arraysEqual } from '../../utility/utilityHelpers'
 import { runInSeries } from '../../utility/runInSeries'
 import { findProofRecords, mapProofWork } from './proofWork'
 import { Beef, MerklePath } from '@bsv/sdk'
@@ -96,4 +97,59 @@ export async function repairBeefProofs(storage: StorageProvider, beef: Beef, trx
     }, trx)
   }
   return repaired
+}
+
+/** Local proof failure only. Transport and ownership failures retain their own identities. */
+export class ScheduledProofUnavailable extends Error {}
+
+/**
+ * Only the monitor's private outgoing envelope may be enriched. A stored proof
+ * is evidence about a raw parent already present, never permission to add a
+ * transaction or replace signed bytes. Txid-only references stay references.
+ */
+export async function repairScheduledProofs(
+  storage: StorageProvider,
+  envelope: Beef,
+  selected: string[],
+  trx?: TrxToken
+): Promise<Beef> {
+  try {
+    const graph = await repairBeefProofs(storage, envelope, trx)
+    const requests = new Set(selected)
+    const parents = new Set<string>()
+    for (const tx of graph.txs) {
+      if (tx.isTxidOnly || tx.bumpIndex != null) continue
+      for (const id of tx.inputTxids) parents.add(id)
+    }
+
+    const missing = graph.txs.filter(
+      tx => !tx.isTxidOnly && tx.bumpIndex == null && !requests.has(tx.txid) && parents.has(tx.txid)
+    )
+    if (missing.length !== 0) {
+      const records = await findProofRecords(
+        storage,
+        missing.map(tx => tx.txid),
+        trx
+      )
+      const proofs = new Map(records.map(record => [record.txid.toLowerCase(), record]))
+      if (proofs.size !== records.length || records.length !== missing.length) throw new ScheduledProofUnavailable()
+      const paths = await mapProofWork(missing, async tx => {
+        const record = proofs.get(tx.txid)
+        const raw = tx.rawTx
+        if (!record || !raw || !arraysEqual(record.rawTx, raw)) throw new ScheduledProofUnavailable()
+        // The validator canonicalizes identifiers and records replacement authority
+        // on its argument. Never confer that authority on a stored object here.
+        const proof = { ...record, rawTx: raw, merklePath: Array.from(record.merklePath) }
+        await validateSyncProof(storage, proof)
+        return MerklePath.fromBinary(proof.merklePath)
+      })
+      for (const path of paths) graph.mergeBump(path)
+    }
+    if (!graph.isValid(true)) throw new ScheduledProofUnavailable()
+    return graph
+  } catch (cause) {
+    // No provider handoff or reservation has occurred. Keep the original queued
+    // while later groups continue, including during a temporary header outage.
+    throw new ScheduledProofUnavailable('Scheduled ancestor proof is unavailable', { cause })
+  }
 }

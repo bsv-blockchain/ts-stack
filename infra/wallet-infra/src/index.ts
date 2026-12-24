@@ -16,13 +16,14 @@ import {
   type WalletLoggerLevel,
   type WalletArgs
 } from '@bsv/wallet-toolbox'
+import { scheduledPolicy } from './scheduledPolicy.js'
+import { shutdownWallet } from './shutdown.js'
 import { configuredChaintracks } from './configuredChaintracks.js'
 import { EventSource } from 'eventsource'
 import knexPkg from 'knex'
 const { knex: makeKnex } = knexPkg
 import type { Knex } from 'knex'
 import { spawn, type ChildProcess } from 'node:child_process'
-import type { Server } from 'node:http'
 import { createRequire } from 'node:module'
 import packageJson from '../package.json' with { type: 'json' }
 import { trace, SpanStatusCode } from '@opentelemetry/api'
@@ -56,14 +57,6 @@ const { PrivateKey, KeyDeriver, LookupResolver } = createRequire(
 
 const tracer = trace.getTracer(packageJson.name, packageJson.version)
 let shutdownPromise: Promise<void> | undefined
-
-const closeHttpServer = async (server: Server): Promise<void> => {
-  await new Promise<void>((resolve, reject) => {
-    server.close((error?: Error) =>
-      error === undefined ? resolve() : reject(error)
-    )
-  })
-}
 
 // Load environment variables
 const {
@@ -551,7 +544,9 @@ function createMonitorAdmin(
   }
 }
 
-async function setupWalletStorageAndMonitor(): Promise<WalletRuntimeContext> {
+async function setupWalletStorageAndMonitor(
+  policy: ReturnType<typeof scheduledPolicy>
+): Promise<WalletRuntimeContext> {
   try {
     if (!SERVER_PRIVATE_KEY) {
       throw new Error('SERVER_PRIVATE_KEY must be set')
@@ -670,7 +665,7 @@ async function setupWalletStorageAndMonitor(): Promise<WalletRuntimeContext> {
     )
     const keyDeriver = new KeyDeriver(rootKey)
 
-    const monitor = new Monitor(monitorOptions)
+    const monitor = new Monitor({ ...monitorOptions, ...policy })
 
     const wallet = new Wallet({
       chain,
@@ -748,13 +743,20 @@ await tracer.startActiveSpan('wallet-infra.bootstrap', async span => {
     const walletToolboxVersion = String(
       packageJson.dependencies['@bsv/wallet-toolbox']
     ).replace(/^[~^]/, '')
-    const context = await setupWalletStorageAndMonitor()
+    const policy = scheduledPolicy(
+      role,
+      readBoolean('WALLET_STORAGE_MONITOR_REQUIRE_PROVEN_ANCESTORS', false),
+      Monitor
+    )
+    const context = await setupWalletStorageAndMonitor(policy)
     log.info(
       {
         operation: 'storage.setup',
         wallet_toolbox_version: walletToolboxVersion,
         network: BSV_NETWORK,
         monitor_tasks_enabled: monitorTasksEnabled,
+        monitor_require_proven_ancestors:
+          policy.requireProvenAncestors ?? false,
         monitor_startup_task_mode: context.monitor.options.startupTaskMode,
         monitor_admin_enabled: monitorAdminConfig != null
       },
@@ -812,19 +814,12 @@ await tracer.startActiveSpan('wallet-infra.bootstrap', async span => {
           { operation: 'shutdown', signal },
           'wallet-infra shutdown started'
         )
-        if (monitorTasksEnabled) {
-          context.monitor.stopTasks()
-          await monitorTasksPromise
-        }
-        if (monitorAdmin != null) {
-          await monitorAdmin.server.close()
-          await monitorAdmin.authWallet.destroy()
-        }
-        nginxProcess?.kill('SIGTERM')
-        if (role !== 'monitor' && context.server.server != null) {
-          await closeHttpServer(context.server.server as Server)
-        }
-        await context.wallet.destroy()
+        await shutdownWallet(
+          context,
+          monitorTasksPromise,
+          monitorAdmin,
+          nginxProcess
+        )
         log.info(
           { operation: 'shutdown', outcome: 'ok', signal },
           'wallet-infra shutdown complete'

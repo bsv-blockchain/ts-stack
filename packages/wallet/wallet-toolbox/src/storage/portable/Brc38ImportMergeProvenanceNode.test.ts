@@ -28,6 +28,7 @@ import { runInSeries } from '../../utility/runInSeries'
 import { importBRC38, type BRC38WalletData } from './index'
 import * as ids from './Brc38ImportIdMap'
 import * as utilityHelpers from '../../utility/utilityHelpers'
+import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 import { EntitySyncState } from '../schema/entities/EntitySyncState'
 
 const nativeTables = [
@@ -140,6 +141,30 @@ describe('actual native merge and independently durable original provenance', ()
       async trx => await readBrc38ImportOriginal(trx, admission.scope, sourceRow, 2097152)
     )
   }
+  test.each([
+    { page: 1, failure: 'rejected' },
+    { page: 2, failure: 'rejected' },
+    { page: 2, failure: 'unfinished' }
+  ])('portable merge stops on a $failure acknowledgement for page $page', async ({ page, failure }) => {
+    await open()
+    const legacy = await previewDestinationFixture()
+    cleanup.push(async () => await legacy.close())
+    await localUser(legacy.storage)
+    jest.spyOn(legacy.storage, 'getServices').mockReturnValue(proof.services)
+    const write = legacy.storage.processSyncChunk.bind(legacy.storage)
+    const rejected = new WERR_INVALID_OPERATION('Provider rejected this sync page')
+    let calls = 0
+    const pages = jest.spyOn(legacy.storage, 'processSyncChunk').mockImplementation(async (args, chunk) => {
+      const reply = await write(args, chunk)
+      calls++
+      if (calls !== page) return reply
+      return failure === 'rejected' ? { ...reply, error: rejected } : { ...reply, done: false }
+    })
+    const result = importBRC38(legacy.storage, original, { mode: 'merge' })
+    if (failure === 'rejected') await expect(result).rejects.toBe(rejected)
+    else await expect(result).rejects.toThrow('did not confirm completion')
+    expect(pages).toHaveBeenCalledTimes(page)
+  })
   test('all13 actual native tables match legacy merge while raw incoming IDs/profile/history and existing local primary remain distinct', async () => {
     await open(data => {
       data.user.userId = 8

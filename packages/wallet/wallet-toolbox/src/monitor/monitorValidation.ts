@@ -148,6 +148,10 @@ export function validateMonitorOptions(value: unknown): void {
       throw new WERR_INVALID_PARAMETER(property, 'a function or absent')
     }
   }
+  const requireProven = read('requireProvenAncestors')
+  if (requireProven !== undefined && typeof requireProven !== 'boolean') {
+    throw new WERR_INVALID_PARAMETER('requireProvenAncestors', 'a boolean or absent')
+  }
   const eventSourceClass = read('EventSourceClass')
   if (eventSourceClass !== undefined && typeof eventSourceClass !== 'function') {
     throw new WERR_INVALID_PARAMETER('EventSourceClass', 'a constructor or absent')

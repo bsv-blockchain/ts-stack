@@ -87,6 +87,7 @@ None; HTTP JSON-RPC only.
 | WALLET_STORAGE_TRUST_PROXY_HOPS          | No        | Exact trusted reverse-proxy hop count, 0–10 (default 0/direct exposure)                                                                                     |
 | WALLET_STORAGE_MONITOR_START_TASKS       | No        | Enable monitor work for `all`/`monitor` roles (default true; historical alias supported)                                                                    |
 | WALLET_STORAGE_MONITOR_STARTUP_TASK_MODE | No        | `default`, `multiuser`, `alltoother`, or `none` (default `default`; historical alias supported)                                                             |
+| WALLET_STORAGE_MONITOR_REQUIRE_PROVEN_ANCESTORS | No | Require validated proofs for unselected ancestors before scheduled broadcast. Defaults to `false`. Enable only with a compatible Toolbox release. |
 | WALLET_STORAGE_MONITOR_ADMIN_ENABLED     | No        | Enable the private authenticated monitor operator listener on an `all` or `monitor` singleton (default false)                                               |
 | WALLET_STORAGE_MONITOR_ADMIN_HOST        | No        | Operator listener bind host (default `127.0.0.1`)                                                                                                           |
 | WALLET_STORAGE_MONITOR_ADMIN_PORT        | No        | Operator listener port (default `8082`; must not collide with the storage/nginx listener)                                                                   |

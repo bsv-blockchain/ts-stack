@@ -503,7 +503,7 @@ describe('WalletPermissionsManager - Regression & Integration with Underlying Wa
         {
           basket: 'admin basket-access',
           include: 'entire transactions',
-          limit: 10000,
+          limit: 256,
           tagQueryMode: 'all',
           tags: ['originator app.example.com', 'basket user-basket']
         },
@@ -513,7 +513,7 @@ describe('WalletPermissionsManager - Regression & Integration with Underlying Wa
         {
           basket: 'admin basket-access',
           include: 'entire transactions',
-          limit: 10000,
+          limit: 256,
           tagQueryMode: 'all',
           tags: ['basket user-basket']
         },
