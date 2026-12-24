@@ -136,6 +136,37 @@ export interface StorageIdbOptions extends StorageProviderOptions {
   isolatedRestore?: { profileId: string }
 }
 
+type WalletUpgradeTransaction = IDBPTransaction<StorageIdbSchema, string[], 'versionchange'>
+
+function walletSettings(rows: TableSettings[], chain: TableSettings['chain']): TableSettings {
+  if (rows.length !== 1) throw new WERR_INTERNAL('Wallet storage requires exactly one settings row')
+  if (rows[0].chain !== chain) throw new WERR_NETWORK_CHAIN()
+  return rows[0]
+}
+
+// Even the supported version 2 layout with only an outputs store has this
+// unique compound index. A store name by itself does not identify a wallet.
+function hasLegacyWalletLayout(transaction: WalletUpgradeTransaction): boolean {
+  if (!transaction.objectStoreNames.contains('outputs')) return false
+  const outputs = transaction.objectStore('outputs')
+  if (
+    outputs.keyPath !== 'outputId' ||
+    !outputs.autoIncrement ||
+    !outputs.indexNames.contains('transactionId_vout_userId')
+  )
+    return false
+  const index = outputs.index('transactionId_vout_userId')
+  const path = index.keyPath
+  return (
+    index.unique &&
+    Array.isArray(path) &&
+    path.length === 3 &&
+    path[0] === 'transactionId' &&
+    path[1] === 'vout' &&
+    path[2] === 'userId'
+  )
+}
+
 /**
  * Shared cursor-scan loop used by all `filterXxx` methods of StorageIdb.
  *
@@ -426,11 +457,9 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
     if (this.db != null) return this.db
     const db = await this.initDB(storageName, storageIdentityKey)
     try {
-      const settings = await db.getAll('settings')
-      if (settings.length !== 1) throw new WERR_INTERNAL('Wallet storage requires exactly one settings row')
-      if (settings[0].chain !== this.chain) throw new WERR_NETWORK_CHAIN()
+      const settings = walletSettings(await db.getAll('settings'), this.chain)
       await this.migrateManagedChangeDefaults(db)
-      this._settings = settings[0]
+      this._settings = settings
       this.db = db
       this.whenLastAccess = new Date()
       return db
@@ -497,57 +526,83 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
         (storageIdentityKey !== undefined && (storageIdentityKey.length < 1 || storageIdentityKey.length > 256)))
     )
       throw new WERR_INVALID_PARAMETER('storageName/storageIdentityKey', 'bounded packed-profile metadata')
-    const db = await openDB<StorageIdbSchema>(this.dbName, 7, {
-      upgrade(db, _oldVersion, _newVersion, transaction) {
-        if (packed !== undefined && _oldVersion !== 0)
-          throw new WERR_INVALID_OPERATION('Packed IndexedDB requires a new database namespace')
-        upgradeAllStoresV1(db)
-        upgradeActionBatchStoresV2(db)
-        const proofs = transaction.objectStore('proven_txs')
-        if (!proofs.indexNames.contains('height')) proofs.createIndex('height', 'height')
-        const transactions = transaction.objectStore('transactions')
-        if (!transactions.indexNames.contains('txid_userId')) {
-          transactions.createIndex('txid_userId', ['txid', 'userId'])
-        }
-        if (!transactions.indexNames.contains('noSendExpiryState')) {
-          transactions.createIndex('noSendExpiryState', 'noSendExpiryState')
-        }
-        if (!transactions.indexNames.contains('noSendExpiryReclaimTxid')) {
-          transactions.createIndex('noSendExpiryReclaimTxid', 'noSendExpiryReclaimTxid')
-        }
-        const outputs = transaction.objectStore('outputs')
-        if (!outputs.indexNames.contains('userId_basketId')) {
-          outputs.createIndex('userId_basketId', ['userId', 'basketId'])
-        }
-        if (!outputs.indexNames.contains('txid_vout_userId')) {
-          outputs.createIndex('txid_vout_userId', ['txid', 'vout', 'userId'], { unique: true })
-        }
-        if (!db.objectStoreNames.contains('settings')) {
-          if (storageName == null || storageName === '' || storageIdentityKey == null || storageIdentityKey === '') {
-            throw new WERR_INVALID_OPERATION('migrate must be called before first access')
-          }
-          const settings = db.createObjectStore('settings', { keyPath: 'storageIdentityKey' })
-          const s: TableSettings = {
-            created_at: new Date(),
-            updated_at: new Date(),
-            storageIdentityKey,
-            storageName,
-            chain,
-            dbtype: 'IndexedDB',
-            maxOutputScript
-          }
-          void settings.put(s)
-        }
-        if (packed !== undefined) {
-          // Fresh, unpublished packed namespaces only. Replica certificate
-          // identity follows the entity policy and deliberately excludes type.
-          transaction
-            .objectStore('certificates')
-            .createIndex('userId_certifier_serialNumber', ['userId', 'certifier', 'serialNumber'])
-          upgradePackedIdb(db as unknown as PackedIdbDatabase, packed.maximumLogicalBytes, packed.maximumRecords)
-        }
-        if (restoreProfileId !== undefined) upgradeIdbImportJournal(db as unknown as PackedIdbDatabase)
+    function applyUpgrade(db: IDBPDatabase<StorageIdbSchema>, transaction: WalletUpgradeTransaction): void {
+      upgradeAllStoresV1(db)
+      upgradeActionBatchStoresV2(db)
+      const proofs = transaction.objectStore('proven_txs')
+      if (!proofs.indexNames.contains('height')) proofs.createIndex('height', 'height')
+      const transactions = transaction.objectStore('transactions')
+      if (!transactions.indexNames.contains('txid_userId')) {
+        transactions.createIndex('txid_userId', ['txid', 'userId'])
       }
+      if (!transactions.indexNames.contains('noSendExpiryState')) {
+        transactions.createIndex('noSendExpiryState', 'noSendExpiryState')
+      }
+      if (!transactions.indexNames.contains('noSendExpiryReclaimTxid')) {
+        transactions.createIndex('noSendExpiryReclaimTxid', 'noSendExpiryReclaimTxid')
+      }
+      const outputs = transaction.objectStore('outputs')
+      if (!outputs.indexNames.contains('userId_basketId')) {
+        outputs.createIndex('userId_basketId', ['userId', 'basketId'])
+      }
+      if (!outputs.indexNames.contains('txid_vout_userId')) {
+        outputs.createIndex('txid_vout_userId', ['txid', 'vout', 'userId'], { unique: true })
+      }
+      if (!db.objectStoreNames.contains('settings')) {
+        if (storageName == null || storageName === '' || storageIdentityKey == null || storageIdentityKey === '') {
+          throw new WERR_INVALID_OPERATION('migrate must be called before first access')
+        }
+        const settings = db.createObjectStore('settings', { keyPath: 'storageIdentityKey' })
+        const s: TableSettings = {
+          created_at: new Date(),
+          updated_at: new Date(),
+          storageIdentityKey,
+          storageName,
+          chain,
+          dbtype: 'IndexedDB',
+          maxOutputScript
+        }
+        void settings.put(s)
+      }
+      if (packed !== undefined) {
+        // Fresh, unpublished packed namespaces only. Replica certificate
+        // identity follows the entity policy and deliberately excludes type.
+        transaction
+          .objectStore('certificates')
+          .createIndex('userId_certifier_serialNumber', ['userId', 'certifier', 'serialNumber'])
+        upgradePackedIdb(db as unknown as PackedIdbDatabase, packed.maximumLogicalBytes, packed.maximumRecords)
+      }
+      if (restoreProfileId !== undefined) upgradeIdbImportJournal(db as unknown as PackedIdbDatabase)
+    }
+
+    let upgradeError: unknown
+    const db = await openDB<StorageIdbSchema>(this.dbName, 7, {
+      async upgrade(db, oldVersion, _newVersion, transaction) {
+        // idb waits for the version-change transaction, not the callback's
+        // promise. Only await its own requests and explicitly abort on refusal.
+        void transaction.done.catch(() => undefined)
+        try {
+          if (oldVersion !== 0) {
+            if (packed !== undefined)
+              throw new WERR_INVALID_OPERATION('Packed IndexedDB requires a new database namespace')
+            if (!hasLegacyWalletLayout(transaction))
+              throw new WERR_INVALID_OPERATION('Unrecognized IndexedDB wallet layout')
+            if (db.objectStoreNames.contains('settings')) {
+              const store = transaction.objectStore('settings')
+              const existing = walletSettings(await store.getAll(undefined, 2), chain)
+              if (store.keyPath !== 'storageIdentityKey' || existing.dbtype !== 'IndexedDB')
+                throw new WERR_INVALID_OPERATION('Unrecognized IndexedDB wallet settings')
+            }
+          }
+          applyUpgrade(db, transaction)
+        } catch (error) {
+          upgradeError = error
+          if (transaction.error == null) transaction.abort()
+        }
+      }
+    }).catch((error: unknown) => {
+      // An intentional abort otherwise replaces the wallet error with AbortError.
+      throw upgradeError ?? error
     })
     return packed === undefined
       ? db

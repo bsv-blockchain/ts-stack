@@ -1667,8 +1667,10 @@ export class WalletPermissionsManager implements WalletInterface {
       await this.grantPermissionWithOutcome(params)
       return
     }
+    const once = this.isOneTime(request, params)
+    if (!once) this.beginGrantSubmission(params.requestID, matching)
     this.settleActiveGrant(params.requestID, matching, 'resolve', true)
-    if (!this.isOneTime(request, params))
+    if (!once)
       await this.withUnreviewedMint([request], () =>
         this.grantPersistentPermission(request, params.expiry || 0, params.amount)
       )
@@ -1692,6 +1694,16 @@ export class WalletPermissionsManager implements WalletInterface {
     if (!prompt || this.submittingGrants.has(prompt)) return false
     this.endPrompt(requestID)
     return true
+  }
+
+  private assertActiveGrant(requestID: string, matching: object): void {
+    if (this.activeRequests.get(requestID) !== matching) throw new Error('Permission session ended.')
+  }
+
+  /** Check and claim the exact prompt synchronously before committing to a durable save. */
+  private beginGrantSubmission(requestID: string, matching: object): void {
+    this.assertActiveGrant(requestID, matching)
+    this.submittingGrants.add(matching)
   }
 
   private dismissiblePrompt(requestID: string) {
@@ -1747,13 +1759,6 @@ export class WalletPermissionsManager implements WalletInterface {
       if (this.isOneTime(request, params)) throw new Error('Standing spending authorizations are disabled.')
       if (amount === undefined || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_MONEY_SATOSHIS)
         throw new Error('Review an explicit monthly spending limit.')
-      // Separate requests can wait for approval at once, but there is one standing limit per site.
-      const current = await this.findSpendingToken(
-        request.originator,
-        this.buildOriginatorLookupValues(previous?.rawOriginator, request.originator)
-      )
-      if (current?.txid !== previous?.txid || current?.outputIndex !== previous?.outputIndex)
-        throw new Error('The spending limit changed. Refresh before making another change.')
       const spent = await this.queryOriginatorSpend(previous ?? request, request.actionReference)
       const total = spent + validateSatoshis(request.spending?.satoshis, 'requested payment')
       if (!Number.isSafeInteger(total) || amount < total)
@@ -2007,12 +2012,24 @@ export class WalletPermissionsManager implements WalletInterface {
       confirm: async cost => current() && (await confirm(cost)) === true && current(),
       beforeSubmit: async cost => {
         if (!current() || (await beforeSubmit(cost)) !== true || !current()) return false
-        this.submittingGrants.add(matching)
+        this.beginGrantSubmission(params.requestID, matching)
         return true
       }
     }
     for (const key of keys) this.reviewingScopes.add(key)
     try {
+      // Another prompt may have saved a limit while the history query was pending.
+      // Keep the spending scope reserved from this read through persistence.
+      for (const { request } of items) {
+        if (request.type !== 'spending') continue
+        const previous = request.previousToken
+        const saved = await this.findSpendingToken(
+          request.originator,
+          this.buildOriginatorLookupValues(previous?.rawOriginator, request.originator)
+        )
+        if (saved?.txid !== previous?.txid || saved?.outputIndex !== previous?.outputIndex)
+          throw new Error('The spending limit changed. Refresh before making another change.')
+      }
       return await this.applyGrant(params, items, matching, async () => {
         await this.persistReviewedGrant(items, toRenew, guarded)
         if (!active()) return
@@ -2064,17 +2081,17 @@ export class WalletPermissionsManager implements WalletInterface {
     matching: object,
     persist: () => Promise<void>
   ): Promise<PermissionGrantOutcome> {
-    const assertActive = () => {
-      if (this.activeRequests.get(params.requestID) !== matching) throw new Error('Permission session ended.')
-    }
-    assertActive()
+    this.assertActiveGrant(params.requestID, matching)
     if (params.sessionDurationMs !== undefined) return this.keepGrantForSession(items, params.sessionDurationMs)
     try {
       if (params.review) await persist()
       else
         await this.withUnreviewedMint(
           items.map(item => item.request),
-          persist
+          () => {
+            this.beginGrantSubmission(params.requestID, matching)
+            return persist()
+          }
         )
     } catch (error) {
       if (
@@ -2085,10 +2102,10 @@ export class WalletPermissionsManager implements WalletInterface {
         items.some(({ request }) => request.type === 'spending' || request.privileged || request.renewal)
       )
         throw error
-      assertActive()
+      this.assertActiveGrant(params.requestID, matching)
       return this.keepGrantForSession(items, params.unfundedSessionDurationMs, 'unfunded')
     }
-    assertActive()
+    this.assertActiveGrant(params.requestID, matching)
     const saved = new Set(items.map(({ request }) => this.buildRequestKey(request)))
     for (const [key, grant] of this.sessionPermissions) {
       if (saved.has(this.buildRequestKey(grant.request))) this.sessionPermissions.delete(key)

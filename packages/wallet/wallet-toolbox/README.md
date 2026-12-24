@@ -71,7 +71,9 @@ The 2.17.0 source candidate reports `listCertificates` `totalCertificates` as
 the size of the matching set at every offset, including full and empty later
 pages in IndexedDB. Non-empty final pages use the skipped rows plus the page;
 other pages count without a page window. User, deletion, type and certifier
-filters and returned certificate fields are unchanged. Upgrade the affected
+filters and returned certificate fields are unchanged. Packed storage retries
+large field reads in smaller batches within the same snapshot. A certificate
+that exceeds the allocation limit by itself still fails. Upgrade the affected
 local storage package or remote Storage service to receive corrected totals.
 No API, wire or schema migration is required.
 
@@ -150,8 +152,10 @@ After an uncertain response, reconcile the original reference before retrying.
 
 Use `isPermissionRequestActive(requestID)` when displaying an asynchronous
 result. On navigation call `cancelPermissionRequest(requestID)` to reject that
-prompt and its waiters. A false return cannot establish cancellation. Once
-submission has begun, the original outcome still needs to be resolved.
+prompt and its waiters. A successful cancellation prevents the pending save
+and cache update. Once an individual or grouped save begins, cancellation
+returns false. Wait for the original outcome before retrying. If another
+prompt saved a spending limit first, refresh it before approving a change.
 `hasProtocolPermission`, `hasBasketAccess` and `hasCertificateAccess` check
 access without opening a new prompt. Use `revokeSessionPermissions(originator)`
 to end temporary access for one site.
@@ -161,11 +165,15 @@ to end temporary access for one site.
 Set `requireProvenAncestors: true` on the monitor options to check each
 scheduled group before submission. Keep the waiting-send task enabled.
 The monitor checks the selected signed bytes and reserves the group in one
-transaction under a shared active owner. Groups without a common active owner
-are deferred intact. For a raw parent with no embedded proof, the monitor
-looks up the matching stored proof and
-validates it against the active chain. A missing or unverifiable proof leaves
-the original queued while unrelated groups can proceed. The host's
+transaction under a shared active owner. Each reservation must update exactly
+one row. If a reservation misses a row, the transaction rolls back and the
+monitor defers the whole group without sending. Use a provider that supports
+primary write fences. IndexedDB lacks this capability, so strict mode defers
+its scheduled groups. Groups without a common active writer are deferred intact.
+For a raw parent with no embedded proof, the monitor looks up the matching
+stored proof and validates it against the active chain. A missing or
+unverifiable proof leaves the original queued while unrelated groups can
+proceed. The host's
 `allowScheduledBroadcast` callback can still decline a group. A scheduled
 expiry reclaim uses this same queue. The option defaults to false and leaves
 foreground sends unchanged. See the [service configuration](../../../infra/wallet-infra/README.md).
@@ -693,7 +701,8 @@ can make a funded wallet appear empty. Migrate and verify the destination
 before switching names. Packed storage appends `-packed-v1` to the base name.
 An isolated restore uses its fixed profile namespace and rejects a custom name.
 The packed and restore suffixes are reserved. Use a different base name for each
-chain. Opening an existing store on another chain fails before updating defaults.
+chain. A chain mismatch or an unrelated database layout aborts the schema
+upgrade so the original database remains available at its previous version.
 
 `revealCounterpartyKeyLinkage` and `revealSpecificKeyLinkage` both ask for
 permission by default. `seekPermissionsForKeyLinkageRevelation` remains the

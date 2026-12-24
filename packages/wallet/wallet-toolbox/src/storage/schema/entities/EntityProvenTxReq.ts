@@ -1,5 +1,4 @@
 import { terminalNoteWhen } from '../../../utility/terminalReqNotes'
-import { awaitVoidFromSync } from '../../../utility/promiseFromSync'
 import { ProvenTxReqStatus, ProvenTxReqTerminalStatus, ReqHistoryNote } from '../../../sdk/types'
 import { TrxToken } from '../../../sdk/WalletStorage.interfaces'
 import { WERR_INTERNAL, WERR_INVALID_PARAMETER } from '../../../sdk/WERR_errors'
@@ -336,6 +335,14 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
    * @param trx
    */
   async updateStorageDynamicProperties(storage: WalletStorageManager | StorageProvider, trx?: TrxToken) {
+    await this.updateStorageDynamicPropertiesWithCount(storage, trx)
+  }
+
+  /** @internal Keep the affected row count for callers reserving a group under one writer. */
+  async updateStorageDynamicPropertiesWithCount(
+    storage: WalletStorageManager | StorageProvider,
+    trx?: TrxToken
+  ): Promise<number> {
     this.updated_at = new Date()
     this.updateApi()
     const update: Partial<TableProvenTxReqDynamics> = {
@@ -351,12 +358,10 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
       rebroadcastAttempts: this.rebroadcastAttempts
     }
     if (storage.isStorageProvider()) {
-      const sp = storage as StorageProvider
-      await sp.updateProvenTxReqDynamics(this.id, update, trx)
-    } else {
-      const wsm = storage as WalletStorageManager
-      await wsm.runAsStorageProvider(sp => awaitVoidFromSync(() => sp.updateProvenTxReqDynamics(this.id, update, trx)))
+      return await (storage as StorageProvider).updateProvenTxReqDynamics(this.id, update, trx)
     }
+    const wsm = storage as WalletStorageManager
+    return await wsm.runAsStorageProvider(sp => sp.updateProvenTxReqDynamics(this.id, update, trx))
   }
 
   async insertOrMerge(storage: EntityStorage, trx?: TrxToken): Promise<EntityProvenTxReq> {

@@ -18,6 +18,14 @@ function consent() {
   }
 }
 
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 function expectCost(review: ReturnType<typeof consent>, requestedOutputs: number, recoveredInputs: number) {
   expect(review.confirm).toHaveBeenCalledTimes(1)
   const quote = review.confirm.mock.calls[0][0]
@@ -259,6 +267,109 @@ describe('reviewed permission grants with a funded local signer', () => {
     await expired
     expect(review.confirm).not.toHaveBeenCalled()
     expect(signed).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes an overlapping approval when the saved limit changes during the history read', async () => {
+    const payment = { originator: 'overlap.example', satoshis: 3 }
+    const first = prompt('onSpendingAuthorizationRequested')
+    const accepted = host.ensureSpendingAuthorization(payment)
+    const requestID = await first
+    const second = prompt('onSpendingAuthorizationRequested', requestID)
+    const rejected = expect(host.ensureSpendingAuthorization(payment)).rejects.toThrow(/limit changed.*Refresh/)
+    const staleID = await second
+    const reading = deferred()
+    const resume = deferred()
+    const list = ctx.wallet.listActions.bind(ctx.wallet)
+    jest.spyOn(ctx.wallet, 'listActions').mockImplementationOnce(async (...args) => {
+      const history = await list(...args)
+      reading.resolve()
+      await resume.promise
+      return history
+    })
+    const signed = jest.spyOn(ctx.wallet, 'signAction')
+    const stale = consent()
+    const refresh = expect(host.grantPermission({ requestID: staleID, amount: 20, review: stale })).rejects.toThrow(
+      /limit changed.*Refresh/
+    )
+    await reading.promise
+    try {
+      await host.grantPermission({ requestID, amount: 10, review: consent() })
+      await expect(accepted).resolves.toBe(true)
+    } finally {
+      resume.resolve()
+    }
+    await refresh
+    await rejected
+    expect(stale.confirm).not.toHaveBeenCalled()
+    expect(signed).toHaveBeenCalledTimes(1)
+    expect(await manager().listSpendingAuthorizations({ originator: payment.originator })).toMatchObject([
+      { authorizedAmount: 10 }
+    ])
+  })
+
+  async function unreviewedBasket(kind: 'individual' | 'grouped', name: string) {
+    const item = { ...basket, basket: name }
+    if (kind === 'individual') {
+      const prompted = prompt('onBasketAccessRequested')
+      const access = host.ensureBasketAccess(item)
+      const requestID = await prompted
+      return { item, requestID, access, grant: () => host.grantPermissionWithOutcome({ requestID }) }
+    }
+
+    host = new WalletPermissionsManager(ctx.wallet, 'local.wallet')
+    const granted = { basketAccess: [{ basket: name, description: 'Read these receipts' }] }
+    jest.spyOn(host as any, 'fetchManifestGroupPermissions').mockResolvedValue(granted)
+    const prompted = new Promise<string>(resolve => {
+      host.bindCallback('onGroupedPermissionRequested', ({ requestID }) => resolve(requestID))
+    })
+    const access = host.waitForAuthentication({}, originator)
+    const requestID = await prompted
+    return { item, requestID, access, grant: () => host.grantGroupedPermissionWithOutcome({ requestID, granted }) }
+  }
+
+  describe.each(['individual', 'grouped'] as const)('unreviewed %s grant', kind => {
+    it('leaves no write or cached grant when cancellation succeeds before persistence', async () => {
+      const { item, requestID, access, grant } = await unreviewedBasket(kind, `${kind} cancelled`)
+      const denied = expect(access).rejects.toMatchObject({ code: 'ERR_PERMISSION_DENIED' })
+      const create = jest.spyOn(ctx.wallet, 'createAction')
+      // Group preparation awaits token lookups. An individual grant can start saving synchronously.
+      const preparing = kind === 'grouped' ? grant() : undefined
+      expect(host.cancelPermissionRequest(requestID)).toBe(true)
+      await expect(preparing ?? grant()).rejects.toThrow(/session ended|not found/)
+      await denied
+      expect(create).not.toHaveBeenCalled()
+      expect(await host.hasBasketAccess(item)).toBe(false)
+      expect(host.listSessionPermissions()).toEqual([])
+    })
+
+    it('refuses cancellation during a save and reports its successful result', async () => {
+      const { item, requestID, access, grant } = await unreviewedBasket(kind, `${kind} saving`)
+      const create = ctx.wallet.createAction.bind(ctx.wallet)
+      const saving = jest.spyOn(ctx.wallet, 'createAction').mockImplementationOnce(async (...args) => {
+        expect(host.cancelPermissionRequest(requestID)).toBe(false)
+        expect(host.isPermissionRequestActive(requestID)).toBe(true)
+        return await create(...args)
+      })
+      await expect(grant()).resolves.toMatchObject({ persistence: 'token' })
+      await access
+      expect(saving).toHaveBeenCalledTimes(1)
+      expect(host.isPermissionRequestActive(requestID)).toBe(false)
+      expect(await host.hasBasketAccess(item)).toBe(true)
+      expect(await manager().hasBasketAccess(item)).toBe(true)
+    })
+
+    it('preserves the save error for both callers when cancellation is too late', async () => {
+      const { item, requestID, access, grant } = await unreviewedBasket(kind, `${kind} failed`)
+      const failed = expect(access).rejects.toThrow('permission store unavailable')
+      jest.spyOn(ctx.wallet, 'createAction').mockImplementationOnce(async () => {
+        expect(host.cancelPermissionRequest(requestID)).toBe(false)
+        throw new Error('permission store unavailable')
+      })
+      await expect(grant()).rejects.toThrow('permission store unavailable')
+      await failed
+      expect(host.isPermissionRequestActive(requestID)).toBe(false)
+      expect(await host.hasBasketAccess(item)).toBe(false)
+    })
   })
 
   it('does not release the app or replay after storage commits but the response is lost', async () => {
