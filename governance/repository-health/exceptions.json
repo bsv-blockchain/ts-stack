@@ -463,6 +463,21 @@
       "created": "2026-12-16",
       "reviewBy": "2027-01-15",
       "removeWhen": "Remove once the typography plugin resolves a patched selector parser natively and the Registrant stylesheet build passes."
+    },
+    {
+      "id": "parse5-jsdom-advisory-override",
+      "category": "override",
+      "target": "pnpm-workspace.yaml override for parse5 releases from 7.0.0 to below 8.1.1",
+      "owner": "ts-stack-maintainers",
+      "reason": "jest-environment-jsdom 30.5 pins jsdom 26 and @types/jsdom 21, which allow only parse5 7. Every parse5 7 release is affected by GHSA-wp8c-jm64-5g84. Select 8.1.1, the first patched release, which jsdom 31 already uses in this workspace. parse5 8 is ESM-only; the supported Node versions load it through require. Only test tooling uses this path.",
+      "evidence": [
+        "pnpm-workspace.yaml#overrides",
+        "docs/reference/dependency-policy.md",
+        "https://github.com/advisories/GHSA-wp8c-jm64-5g84"
+      ],
+      "created": "2026-12-21",
+      "reviewBy": "2027-01-20",
+      "removeWhen": "Remove when jest-environment-jsdom resolves parse5 8.1.1 or newer without a workspace selector and the SDK jsdom tests pass."
     }
   ]
 }
