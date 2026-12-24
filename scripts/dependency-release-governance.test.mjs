@@ -32,7 +32,8 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 34)
+  assert.equal(overrides.length, 35)
+  assert.equal(overrides.find(entry => entry.selector === 'parse5@>=7.0.0 <8.1.1')?.value, '8.1.1')
   assert.equal(overrides.find(entry => entry.selector === 'engine.io-client>ws')?.value, '8.23.1')
   assert.deepEqual(
     overrides.filter(entry => entry.selector === 'engine.io-client').map(entry => entry.value),

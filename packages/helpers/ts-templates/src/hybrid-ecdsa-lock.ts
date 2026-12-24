@@ -14,7 +14,8 @@ import type Script from '@bsv/sdk/script/Script'
 /**
  * Shared internals of the precompiled hybrid ECDSA + hash-signature locks
  * (PostQuantumWallet, SPHINCSWallet). Each lock is a Runar-compiled script with
- * two constructor slots, each an OP_0 placeholder that becomes a 20-byte push.
+ * two constructor slots. Each slot is an OP_0 placeholder that becomes a direct
+ * push of a fixed-width commitment (20 bytes unless the lock says otherwise).
  * Not a public entry point.
  */
 
@@ -35,12 +36,26 @@ export interface PrecompiledTwoSlotLock {
   sha256: string
   firstSlotOffset: number
   secondSlotOffset: number
+  /** Width in bytes of the first commitment. Defaults to 20 (HASH160). */
+  firstSlotLength?: number
+  /** Width in bytes of the second commitment. Defaults to 20 (HASH160). */
+  secondSlotLength?: number
+}
+
+function slotLengths(lock: PrecompiledTwoSlotLock): [number, number] {
+  return [lock.firstSlotLength ?? HASH_LENGTH, lock.secondSlotLength ?? HASH_LENGTH]
+}
+
+/** Length in bytes of a locking script of this template with both slots filled. */
+export function bakedScriptLength(lock: PrecompiledTwoSlotLock): number {
+  const [firstLength, secondLength] = slotLengths(lock)
+  return lock.byteLength + firstLength + secondLength
 }
 
 /** Byte offset of the second slot's push opcode after the first slot is baked. */
 export function bakedSecondSlotOffset(lock: PrecompiledTwoSlotLock): number {
-  // The first slot grows by 20 bytes, so the second slot moves by the same amount.
-  return lock.secondSlotOffset + HASH_LENGTH
+  // The first slot grows by its value length, so the second slot moves by the same amount.
+  return lock.secondSlotOffset + slotLengths(lock)[0]
 }
 
 /** Decodes the payload once and checks its length, digest and slots. */
@@ -63,14 +78,18 @@ export function templateLoader(lock: PrecompiledTwoSlotLock): () => Uint8Array {
   }
 }
 
-/** Substitutes the two 20-byte commitments into the template. */
+/** Substitutes the two commitments into the template, each as a direct push. */
 export function bakeTwoSlots(
   lock: PrecompiledTwoSlotLock,
   template: Uint8Array,
   first: number[],
   second: number[]
 ): LockingScript {
-  const output = new Uint8Array(lock.byteLength + 2 * HASH_LENGTH)
+  const [firstLength, secondLength] = slotLengths(lock)
+  if (first.length !== firstLength || second.length !== secondLength) {
+    throw new Error(`${lock.name} commitments must be ${firstLength} and ${secondLength} bytes`)
+  }
+  const output = new Uint8Array(bakedScriptLength(lock))
   let sourceOffset = 0
   let outputOffset = 0
   for (const [slotOffset, value] of [
@@ -79,35 +98,39 @@ export function bakeTwoSlots(
   ] as const) {
     output.set(template.subarray(sourceOffset, slotOffset), outputOffset)
     outputOffset += slotOffset - sourceOffset
-    output[outputOffset++] = HASH_LENGTH
+    output[outputOffset++] = value.length
     output.set(value, outputOffset)
-    outputOffset += HASH_LENGTH
+    outputOffset += value.length
     sourceOffset = slotOffset + 1
   }
   output.set(template.subarray(sourceOffset), outputOffset)
   return new LockingScript([], output, undefined, false)
 }
 
-/** Checks that `lockingScript` is the template with two 20-byte commitments. */
+/** Checks that `lockingScript` is the template with its two commitments filled. */
 export function validateTwoSlotScript(
   lock: PrecompiledTwoSlotLock,
   template: Uint8Array,
   lockingScript: Script
 ): Uint8Array {
   const bytes = lockingScript.toUint8Array()
-  const bakedLength = lock.byteLength + 2 * HASH_LENGTH
+  const bakedLength = bakedScriptLength(lock)
   if (bytes.length !== bakedLength) {
     throw new Error(`${lock.name} locking script must be ${bakedLength} bytes`)
   }
+  const [firstLength, secondLength] = slotLengths(lock)
   const first = lock.firstSlotOffset
   const second = lock.secondSlotOffset
   const bakedSecond = bakedSecondSlotOffset(lock)
   if (
-    bytes[first] !== HASH_LENGTH ||
-    bytes[bakedSecond] !== HASH_LENGTH ||
+    bytes[first] !== firstLength ||
+    bytes[bakedSecond] !== secondLength ||
     !equalBytes(bytes.subarray(0, first), template.subarray(0, first)) ||
-    !equalBytes(bytes.subarray(first + 21, bakedSecond), template.subarray(first + 1, second)) ||
-    !equalBytes(bytes.subarray(bakedSecond + 21), template.subarray(second + 1))
+    !equalBytes(
+      bytes.subarray(first + 1 + firstLength, bakedSecond),
+      template.subarray(first + 1, second)
+    ) ||
+    !equalBytes(bytes.subarray(bakedSecond + 1 + secondLength), template.subarray(second + 1))
   ) {
     throw new Error(`${lock.name} locking script structure is invalid`)
   }
@@ -119,11 +142,12 @@ export function readTwoSlots(
   lock: PrecompiledTwoSlotLock,
   bytes: Uint8Array
 ): [number[], number[]] {
+  const [firstLength, secondLength] = slotLengths(lock)
   const first = lock.firstSlotOffset
   const bakedSecond = bakedSecondSlotOffset(lock)
   return [
-    Array.from(bytes.subarray(first + 1, first + 21)),
-    Array.from(bytes.subarray(bakedSecond + 1, bakedSecond + 21))
+    Array.from(bytes.subarray(first + 1, first + 1 + firstLength)),
+    Array.from(bytes.subarray(bakedSecond + 1, bakedSecond + 1 + secondLength))
   ]
 }
 
