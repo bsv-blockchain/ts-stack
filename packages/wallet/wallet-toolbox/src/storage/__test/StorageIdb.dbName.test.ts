@@ -1,6 +1,9 @@
 import 'fake-indexeddb/auto'
 import { PrivateKey } from '@bsv/sdk'
 import { randomUUID } from 'node:crypto'
+import { deleteDB, openDB } from 'idb'
+import { upgradeActionBatchStoresV2, upgradeAllStoresV1 } from '../idbHelpers'
+import type { StorageIdbSchema } from '../schema/StorageIdbSchema'
 import { StorageIdb, StorageIdbOptions } from '../StorageIdb'
 import { SetupClient } from '../../SetupClient'
 
@@ -19,6 +22,29 @@ async function open(dbName?: string): Promise<StorageIdb> {
   await storage.migrate('dbName test', PrivateKey.fromRandom().toHex())
   await storage.makeAvailable()
   return storage
+}
+
+// Request the original version explicitly, just as the old client would.
+async function inspectDatabase(name: string, version: number) {
+  const db = await openDB(name, version)
+  try {
+    const names = Array.from(db.objectStoreNames)
+    const tx = db.transaction(names, 'readonly')
+    const stores = await Promise.all(
+      names.map(async name => {
+        const store = tx.objectStore(name)
+        const indexes = Array.from(store.indexNames, name => {
+          const { keyPath, unique, multiEntry } = store.index(name)
+          return { name, keyPath, unique, multiEntry }
+        })
+        return { name, keyPath: store.keyPath, autoIncrement: store.autoIncrement, indexes, rows: await store.getAll() }
+      })
+    )
+    await tx.done
+    return { version: db.version, stores }
+  } finally {
+    db.close()
+  }
 }
 
 describe('StorageIdb database name', () => {
@@ -57,6 +83,85 @@ describe('StorageIdb database name', () => {
     } finally {
       await wrong.destroy()
       await reopened.destroy()
+    }
+  })
+
+  test('refuses a wrong-chain upgrade without changing v6, then upgrades on the original chain', async () => {
+    const name = 'legacy-' + randomUUID()
+    const wrong = new StorageIdb({ ...options(name), chain: 'main' })
+    const matching = new StorageIdb(options(name))
+    const stamp = new Date('2026-01-01')
+    const settings = {
+      created_at: stamp,
+      updated_at: stamp,
+      storageIdentityKey: '42'.repeat(32),
+      storageName: 'original',
+      chain: 'test',
+      dbtype: 'IndexedDB',
+      maxOutputScript: 1024
+    }
+    const proof = {
+      created_at: stamp,
+      updated_at: stamp,
+      provenTxId: 1,
+      txid: 'ab'.repeat(32),
+      height: 800000,
+      index: 0,
+      blockHash: 'cd'.repeat(32),
+      merkleRoot: 'ef'.repeat(32),
+      rawTx: [1, 2, 3],
+      merklePath: [4, 5, 6]
+    }
+    const old = await openDB<StorageIdbSchema>(name, 6, {
+      upgrade(db) {
+        upgradeAllStoresV1(db)
+        upgradeActionBatchStoresV2(db)
+        db.createObjectStore('settings', { keyPath: 'storageIdentityKey' })
+      }
+    })
+    try {
+      await old.put('settings', settings)
+      await old.put('proven_txs', proof)
+      expect(old.transaction('proven_txs').store.indexNames.contains('height')).toBe(false)
+      old.close()
+      const before = await inspectDatabase(name, 6)
+      await expect(wrong.migrate('wrong', '43'.repeat(32))).rejects.toMatchObject({ name: 'WERR_NETWORK_CHAIN' })
+      expect(await inspectDatabase(name, 6)).toEqual(before)
+
+      await expect(matching.migrate('new label', '44'.repeat(32))).resolves.toBe('7')
+      expect(await matching.makeAvailable()).toEqual(settings)
+      expect(await matching.db!.getAllFromIndex('proven_txs', 'height', proof.height)).toEqual([proof])
+    } finally {
+      old.close()
+      await wrong.destroy()
+      await matching.destroy()
+      await deleteDB(name)
+    }
+  })
+
+  test.each([false, true])('leaves an unrelated v1 database intact (has outputs=%s)', async hasOutputs => {
+    const name = 'preferences-' + randomUUID()
+    const wallet = new StorageIdb(options(name))
+    const other = await openDB(name, 1, {
+      upgrade(db) {
+        const preferences = db.createObjectStore('preferences', { keyPath: 'id' })
+        preferences.createIndex('theme', 'theme')
+        if (hasOutputs) {
+          const outputs = db.createObjectStore('outputs', { keyPath: 'outputId', autoIncrement: true })
+          outputs.createIndex('transactionId_vout_userId', 'label', { unique: true })
+        }
+      }
+    })
+    try {
+      await other.put('preferences', { id: 1, theme: 'dark' })
+      other.close()
+      const before = await inspectDatabase(name, 1)
+      await expect(wallet.migrate('wallet', '42'.repeat(32))).rejects.toMatchObject({ name: 'WERR_INVALID_OPERATION' })
+      expect(await inspectDatabase(name, 1)).toEqual(before)
+    } finally {
+      other.close()
+      await wallet.destroy()
+      await deleteDB(name)
     }
   })
 

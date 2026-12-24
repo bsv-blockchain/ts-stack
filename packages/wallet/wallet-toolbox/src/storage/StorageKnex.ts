@@ -3624,6 +3624,31 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
     return this.validateEntities(rows)
   }
 
+  private async attachCertificateFieldBatch(
+    db: Knex,
+    userId: number,
+    ids: number[],
+    fields: Map<number, TableCertificateField[]>
+  ): Promise<void> {
+    let values: TableCertificateField[]
+    try {
+      values = await this.readPackedWalletRows<TableCertificateField>(
+        'certificate_fields',
+        db,
+        async trx => await this.findCertificateFieldsQuery({ partial: { userId }, trx }).whereIn('certificateId', ids)
+      )
+    } catch (error) {
+      // The packed allocation budget can be tighter than the SQL parameter limit.
+      // Retry serially on the same snapshot, keeping each certificate indivisible.
+      if (!(error instanceof SnapshotResourceLimitError) || ids.length <= 1) throw error
+      const middle = Math.floor(ids.length / 2)
+      await this.attachCertificateFieldBatch(db, userId, ids.slice(0, middle), fields)
+      await this.attachCertificateFieldBatch(db, userId, ids.slice(middle), fields)
+      return
+    }
+    for (const field of this.validateEntities(values)) fields.get(field.certificateId)?.push(field)
+  }
+
   /** Keep field reads inside the certificate snapshot, including packed text hydration.
    * Group by owner even for internal queries which span more than one wallet. */
   private async attachCertificateFields(rows: TableCertificateX[], db: Knex): Promise<void> {
@@ -3637,14 +3662,7 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
     for (const [userId, fields] of owners) {
       const ids = Array.from(fields.keys())
       for (let i = 0; i < ids.length; i += CERTIFICATE_FIELD_SQL_CHUNK) {
-        const batch = ids.slice(i, i + CERTIFICATE_FIELD_SQL_CHUNK)
-        const values = await this.readPackedWalletRows<TableCertificateField>(
-          'certificate_fields',
-          db,
-          async trx =>
-            await this.findCertificateFieldsQuery({ partial: { userId }, trx }).whereIn('certificateId', batch)
-        )
-        for (const field of this.validateEntities(values)) fields.get(field.certificateId)?.push(field)
+        await this.attachCertificateFieldBatch(db, userId, ids.slice(i, i + CERTIFICATE_FIELD_SQL_CHUNK), fields)
       }
     }
   }

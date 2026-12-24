@@ -324,7 +324,10 @@ export class StorageReqWrite {
         this.markSubmission(req, current)
         rows.push(current)
       }
-      for (const row of rows) await row.updateStorageDynamicProperties(this.storage, trx)
+      for (const row of rows) {
+        const changed = await row.updateStorageDynamicPropertiesWithCount(this.storage, trx)
+        if (changed !== 1) throw new ScheduledRequestChanged()
+      }
     })
     if (!recorded) throw new NoActiveRequestProfile()
     for (const [index, req] of reqs.entries()) {

@@ -382,6 +382,20 @@ test('a changed sibling or failed second write cannot strand the first payment o
     writes.mockRestore()
     expect((await saved()).map(req => req.toApi())).toEqual(initial)
     expect(ctx.services.postBeef).not.toHaveBeenCalled()
+
+    // A provider can resolve successfully even when the second reservation matched no row.
+    for (const count of [0, 2]) {
+      const mismatch = jest
+        .spyOn(storage, 'updateProvenTxReqDynamics')
+        .mockImplementationOnce(update)
+        .mockResolvedValueOnce(count)
+      expect(await send()).toContain('deferred: scheduled request changed')
+      expect(mismatch).toHaveBeenCalledTimes(2)
+      mismatch.mockRestore()
+      expect((await saved()).map(req => req.toApi())).toEqual(initial)
+      expect(ctx.services.postBeef).not.toHaveBeenCalled()
+    }
+
     expect(await send()).toContain('post.status success')
     expect(ctx.services.postBeef).toHaveBeenCalledTimes(1)
     expect((await saved()).map(req => req.status)).toEqual(['unmined', 'unmined'])

@@ -1,5 +1,10 @@
 import { ListCertificatesArgs } from '@bsv/sdk'
 import { sdk } from '../../../src/index.client'
+import * as packedFields from '../../../src/storage/portable/Brc38NativePackedTextFieldsNode'
+import * as packedSchema from '../../../src/storage/portable/Brc38NativePackedTextSchemaNode'
+import * as packedText from '../../../src/storage/portable/Brc38NativePackedTextWalletNode'
+import * as packedWallet from '../../../src/storage/portable/Brc38NativePackedWalletNode'
+import { SnapshotResourceLimitError } from '../../../src/storage/snapshot/SnapshotResourceLimitError'
 import { _tu, expectToThrowWERR, TestWalletNoSetup } from '../../utils/TestUtilsWalletStorage'
 
 describe('listCertificates tests', () => {
@@ -7,11 +12,13 @@ describe('listCertificates tests', () => {
 
   const env = _tu.getEnv('test')
   const ctxs: TestWalletNoSetup[] = []
+  let sqlite: TestWalletNoSetup
 
   beforeAll(async () => {
     if (env.runMySQL) ctxs.push(await _tu.createLegacyWalletMySQLCopy('listCertificatesTests'))
     if (env.runPostgres) ctxs.push(await _tu.createLegacyWalletPostgresCopy('listCertificatesTests'))
-    ctxs.push(await _tu.createLegacyWalletSQLiteCopy('listCertificatesTests'))
+    sqlite = await _tu.createLegacyWalletSQLiteCopy('listCertificatesTests')
+    ctxs.push(sqlite)
   })
 
   afterAll(async () => {
@@ -103,6 +110,61 @@ describe('listCertificates tests', () => {
       } finally {
         activeStorage.knex.off('query', observe)
       }
+    }
+  })
+
+  test('packed field reads split within one snapshot and keep the single-certificate limit', async () => {
+    const { wallet, activeStorage } = sqlite
+    const args = { certifiers: [], types: ['exOl3KM0dIJ04EW5pZgbZmPag6MdJXd3/a1enmUU/BA='] }
+    const baseline = await wallet.listCertificates({ ...args, limit: 2 })
+    expect(baseline.certificates).toHaveLength(2)
+    try {
+      // Each fixture certificate has one field and one key. Keep the real SQL rows
+      // and packed allocation check, simulating only native storage and payloads.
+      let bytes = 300_000
+      jest.spyOn(packedWallet, 'withBrc38NativePackedWalletTransaction').mockImplementation((db, run) => run(db, true))
+      jest.spyOn(packedSchema, 'hasBrc38NativePackedTextSchema').mockResolvedValue(true)
+      jest
+        .spyOn(packedText, 'hydrateBrc38NativePackedTextWalletRows')
+        .mockImplementation(async (_db, _table, rows) => rows)
+      jest
+        .spyOn(packedFields, 'readBrc38NativePackedTextDescriptor')
+        .mockImplementation(async (_db, input) =>
+          input.table === 'certificateFields' ? { bytes, sha256: 'a'.repeat(64) } : undefined
+        )
+      const first = await wallet.listCertificates({ ...args, limit: 1 })
+      const second = await wallet.listCertificates({ ...args, limit: 1, offset: 1 })
+      const certificates = jest.spyOn(activeStorage, 'findCertificatesQuery')
+      const fields = jest.spyOn(activeStorage, 'findCertificateFieldsQuery')
+      const full = await wallet.listCertificates({ ...args, limit: 500 })
+      expect(full).toEqual(baseline)
+      expect(full.certificates).toEqual([...first.certificates, ...second.certificates])
+      expect([first.totalCertificates, second.totalCertificates]).toEqual([2, 2])
+      expect(fields).toHaveBeenCalledTimes(3)
+      const snapshot = certificates.mock.calls[0][0].trx
+      expect(snapshot).toBeDefined()
+      for (const [query] of fields.mock.calls) expect(query.trx).toBe(snapshot)
+
+      bytes = 600_000
+      await expect(wallet.listCertificates({ ...args, limit: 1 })).rejects.toBeInstanceOf(SnapshotResourceLimitError)
+      fields.mockClear()
+      await expect(wallet.listCertificates({ ...args, limit: 2 })).rejects.toBeInstanceOf(SnapshotResourceLimitError)
+      expect(fields).toHaveBeenCalledTimes(2)
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
+  test('field read failures other than packed allocation limits propagate without retry', async () => {
+    const failure = new sdk.WERR_INVALID_OPERATION('Certificate field data is unavailable')
+    const fields = jest.spyOn(sqlite.activeStorage, 'findCertificateFieldsQuery').mockImplementation(() => {
+      throw failure
+    })
+    try {
+      await expect(sqlite.wallet.listCertificates({ certifiers: [], types: [], limit: 2 })).rejects.toBe(failure)
+      expect(fields).toHaveBeenCalledTimes(1)
+    } finally {
+      fields.mockRestore()
     }
   })
 
