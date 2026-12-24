@@ -524,6 +524,7 @@ describe('live-socket reconnection', () => {
       const sending = client.sendLiveMessage({
         recipient: IDENTITY,
         messageBox: BOX,
+        messageId: `m${index}`,
         body: `m${index}`,
         skipEncryption: true
       })
@@ -534,6 +535,135 @@ describe('live-socket reconnection', () => {
 
     expect(socket.handlers[ackEvent] ?? []).toHaveLength(1)
   }, 30000)
+
+  describe('send acknowledgements in one room', () => {
+    const event = `sendMessageAck-${ROOM}`
+
+    async function fixture() {
+      const client = await connected()
+      const socket = latest()
+      const http = jest.spyOn(client, 'sendMessage').mockImplementation(async message => ({
+        status: 'success',
+        messageId: message.messageId!,
+        message: 'HTTP'
+      }))
+      const send = (messageId: string) =>
+        client.sendLiveMessage({
+          recipient: IDENTITY,
+          messageBox: BOX,
+          messageId,
+          body: `body ${messageId}`,
+          skipEncryption: true
+        })
+      jest.useFakeTimers()
+      return { client, socket, http, send }
+    }
+
+    it('matches a reordered success before falling back for the sole legacy rejection', async () => {
+      const { socket, http, send } = await fixture()
+      const first = send('one')
+      const second = send('two')
+      await jest.advanceTimersByTimeAsync(0)
+      expect(socket.emit.mock.calls.filter(([name]) => name === 'sendMessage')).toHaveLength(2)
+      expect(socket.handlers[event]).toHaveLength(1)
+      fire(event, { status: 'success', messageId: 'two' })
+      fire(event, { status: 'error', code: 'ERR_MESSAGE_REJECTED' })
+      await expect(second).resolves.toEqual({ status: 'success', messageId: 'two' })
+      await expect(first).resolves.toMatchObject({ message: 'HTTP', messageId: 'one' })
+
+      const third = send('three')
+      await jest.advanceTimersByTimeAsync(0)
+      fire(event, { status: 'error' })
+      fire(event, { status: 'success', messageId: 'two' })
+      fire(event, { status: 'success', messageId: 'three' })
+      await expect(third).resolves.toEqual({ status: 'success', messageId: 'three' })
+      await jest.advanceTimersByTimeAsync(10_000)
+      expect(http).toHaveBeenCalledTimes(1)
+      expect(http).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'one', body: 'body one' }),
+        HOST
+      )
+    })
+
+    it('never guesses which concurrent send an ID-less rejection belongs to', async () => {
+      const { http, send } = await fixture()
+      const first = send('one')
+      const second = send('two')
+      await jest.advanceTimersByTimeAsync(0)
+      fire(event, { status: 'error' })
+      expect(http).not.toHaveBeenCalled()
+      fire(event, { status: 'error', messageId: 'two' })
+      fire(event, { status: 'success', messageId: 'one' })
+      await expect(first).resolves.toEqual({ status: 'success', messageId: 'one' })
+      await expect(second).resolves.toMatchObject({ message: 'HTTP', messageId: 'two' })
+      expect(http).toHaveBeenCalledTimes(1)
+      expect(http).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'two' }), HOST)
+    })
+
+    it('ignores a late success or anonymous rejection after the previous send timed out', async () => {
+      const { http, send } = await fixture()
+      const old = send('old')
+      await jest.advanceTimersByTimeAsync(9_999)
+      const next = send('next')
+      await jest.advanceTimersByTimeAsync(1)
+      await expect(old).resolves.toMatchObject({ message: 'HTTP', messageId: 'old' })
+      fire(event, { status: 'success', messageId: 'old' })
+      fire(event, { status: 'error' })
+      fire(event, { status: 'success', messageId: 'next' })
+      await expect(next).resolves.toEqual({ status: 'success', messageId: 'next' })
+      await jest.advanceTimersByTimeAsync(10_000)
+      expect(http).toHaveBeenCalledTimes(1)
+      expect(http).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'old' }), HOST)
+    })
+
+    it('requires a matching ID even on a success with just one pending send', async () => {
+      const { http, send } = await fixture()
+      const sending = send('mine')
+      await jest.advanceTimersByTimeAsync(0)
+      fire(event, { status: 'success' })
+      fire(event, { status: 'success', messageId: 'someone-else' })
+      await jest.advanceTimersByTimeAsync(10_000)
+      await expect(sending).resolves.toMatchObject({ message: 'HTTP', messageId: 'mine' })
+      expect(http).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps an overlapping retry from replacing the original waiter', async () => {
+      const { socket, http, send } = await fixture()
+      const original = send('same')
+      await jest.advanceTimersByTimeAsync(0)
+      await expect(send('same')).resolves.toMatchObject({ message: 'HTTP', messageId: 'same' })
+      expect(socket.emit.mock.calls.filter(([name]) => name === 'sendMessage')).toHaveLength(1)
+      fire(event, { status: 'success', messageId: 'same' })
+      await expect(original).resolves.toEqual({ status: 'success', messageId: 'same' })
+      expect(http).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps replies and fallbacks scoped to the socket and relay that sent each attempt', async () => {
+      const { client, socket, http, send } = await fixture()
+      const old = send('retry')
+      await jest.advanceTimersByTimeAsync(0)
+      await client.disconnectWebSocket()
+      await expect(old).resolves.toMatchObject({ message: 'HTTP', messageId: 'retry' })
+
+      const relay = 'https://other.example'
+      const opening = client.initializeConnection(relay)
+      fire('authenticationSuccess')
+      await opening
+      const retry = send('retry')
+      await jest.advanceTimersByTimeAsync(0)
+      fireOn(socket, event, { status: 'success', messageId: 'retry' })
+      fire(event, { status: 'error', messageId: 'retry' })
+      await expect(retry).resolves.toMatchObject({ message: 'HTTP', messageId: 'retry' })
+      await jest.advanceTimersByTimeAsync(10_000)
+      expect(http).toHaveBeenCalledTimes(2)
+      expect(http).toHaveBeenNthCalledWith(1, expect.objectContaining({ messageId: 'retry' }), HOST)
+      expect(http).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ messageId: 'retry' }),
+        relay
+      )
+    })
+  })
 
   /** A body the client cannot read is delivered as an error, not thrown away. */
   it('delivers a message whose ciphertext is unreadable', async () => {
