@@ -2,6 +2,7 @@ import { sha256 } from '@bsv/sdk/primitives/Hash'
 import PublicKey from '@bsv/sdk/primitives/PublicKey'
 import Random from '@bsv/sdk/primitives/Random'
 import { toArray, toBase64, toHex } from '@bsv/sdk/primitives/utils'
+import { validateOriginator } from '@bsv/sdk/wallet/validationHelpers'
 import type { WalletInterface } from '@bsv/sdk/wallet/Wallet.interfaces'
 import { BRC29_PROTOCOL_ID, HEADERS } from './constants.js'
 
@@ -12,6 +13,12 @@ export interface Payment402Options {
   cacheTimeoutMs?: number
   /** Maximum response bytes retained by the opt-in paid-content cache (default: 8 MiB). */
   maxCachedResponseBytes?: number
+  /**
+   * BRC-100 originator passed to wallet calls. Defaults to the payment URL host
+   * (bare hostname with optional port, no scheme). Agents paying a third-party
+   * server can supply their own application originator.
+   */
+  originator?: string
 }
 
 /** The five headers the client must attach to a paid request. */
@@ -42,6 +49,19 @@ function isCompressedPublicKey(value: string): boolean {
   } catch {
     return false
   }
+}
+
+const INVALID_PAYMENT_ORIGINATOR =
+  'Payment originator must be a canonical DNS hostname with an optional port'
+
+function resolvePaymentOriginator(defaultHost: string, originator?: string): string {
+  const candidate = originator ?? defaultHost
+  try {
+    validateOriginator(candidate)
+  } catch {
+    throw new TypeError(INVALID_PAYMENT_ORIGINATOR)
+  }
+  return candidate
 }
 
 function validatedPaymentUrl(url: string): URL {
@@ -132,12 +152,17 @@ async function readResponseWithinLimit(
  * const headers = await constructPaymentHeaders(wallet, 'https://example.com/articles/foo', 100, serverKey)
  * const res = await fetch('https://example.com/articles/foo', { headers })
  * ```
+ *
+ * The wallet originator defaults to the payment URL host (`example.com`). Pass
+ * `originator` when the calling application is not that host, for example an
+ * agent paying a third-party server.
  */
 export async function constructPaymentHeaders(
   wallet: WalletInterface,
   url: string,
   satoshis: number,
-  serverIdentityKey: string
+  serverIdentityKey: string,
+  originator?: string
 ): Promise<PaymentHeaders> {
   if (!Number.isSafeInteger(satoshis) || satoshis <= 0) {
     throw new RangeError('Payment price must be a positive safe integer')
@@ -146,7 +171,7 @@ export async function constructPaymentHeaders(
   if (!isCompressedPublicKey(serverIdentityKey)) {
     throw new TypeError('Server identity must be a canonical compressed public key')
   }
-  const originator = parsedUrl.origin
+  const resolvedOriginator = resolvePaymentOriginator(parsedUrl.host, originator)
   const nonce = toBase64(Random(8))
   const time = String(Date.now())
   const timeSuffixB64 = toBase64(toArray(time, 'utf8'))
@@ -158,7 +183,7 @@ export async function constructPaymentHeaders(
       keyID: `${nonce} ${timeSuffixB64}`,
       counterparty: serverIdentityKey
     },
-    originator
+    resolvedOriginator
   )
 
   const pkh = PublicKey.fromString(derivedPubKey).toHash('hex') as string
@@ -166,7 +191,7 @@ export async function constructPaymentHeaders(
   // Get sender identity key
   const { publicKey: senderIdentityKey } = await wallet.getPublicKey(
     { identityKey: true },
-    originator
+    resolvedOriginator
   )
   if (!isCompressedPublicKey(senderIdentityKey)) {
     throw new TypeError('Wallet returned an invalid sender identity key')
@@ -192,7 +217,7 @@ export async function constructPaymentHeaders(
       labels: ['402-payment'],
       options: { randomizeOutputs: false }
     },
-    originator
+    resolvedOriginator
   )
 
   const txBase64 = toBase64(
@@ -221,18 +246,25 @@ export async function constructPaymentHeaders(
  * const fetch402 = create402Fetch({ wallet })
  * const response = await fetch402('https://example.com/articles/foo')
  * ```
+ *
+ * Pass `originator` to identify the calling application to the wallet. When it
+ * is omitted, each payment uses the challenged URL host.
  */
 export function create402Fetch(options: Payment402Options) {
   const {
     wallet,
     cacheTimeoutMs = 0,
-    maxCachedResponseBytes = DEFAULT_MAX_CACHED_RESPONSE_BYTES
+    maxCachedResponseBytes = DEFAULT_MAX_CACHED_RESPONSE_BYTES,
+    originator
   } = options
   if (!Number.isSafeInteger(cacheTimeoutMs) || cacheTimeoutMs < 0) {
     throw new RangeError('cacheTimeoutMs must be a non-negative safe integer')
   }
   if (!Number.isSafeInteger(maxCachedResponseBytes) || maxCachedResponseBytes < 1) {
     throw new RangeError('maxCachedResponseBytes must be a positive safe integer')
+  }
+  if (originator !== undefined) {
+    resolvePaymentOriginator(originator)
   }
   const cache = new Map<string, CacheEntry>()
 
@@ -283,7 +315,8 @@ export function create402Fetch(options: Payment402Options) {
       wallet,
       paymentUrl.href,
       satoshis,
-      serverHeader
+      serverHeader,
+      originator
     )
 
     // Retransmit with payment headers
