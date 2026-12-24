@@ -216,3 +216,10 @@ export function transactionDisputeFromReq(req: {
   if (record != null) return disputeFromRecord(req.txid, record)
   return inferredDispute(req.txid, req.status, notes)
 }
+
+/**
+ * The number of blocks at which the wallet takes a mined transaction as
+ * immutable: the default of `MonitorOptions.disputeFinalDepth`. The block that
+ * holds the transaction counts as depth 1.
+ */
+export const DEFAULT_DISPUTE_FINAL_DEPTH = 100
