@@ -1583,7 +1583,7 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
     const users = transaction.objectStore('users')
     try {
       const user = await users.get(userId)
-      if (user == null || user.identityKey !== auth.identityKey || user.activeStorage !== expected) return false
+      if (user?.identityKey !== auth.identityKey || user.activeStorage !== expected) return false
       const update = this.validatePartialForUpdate<TableUser>({ activeStorage: target })
       await (users.put as (value: TableUser) => Promise<IDBValidKey>)({ ...user, ...update })
       return true
