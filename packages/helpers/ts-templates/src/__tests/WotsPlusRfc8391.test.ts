@@ -16,6 +16,7 @@ import {
 } from '@bsv/sdk'
 import { WotsPlusRfc8391 } from '../WotsPlusRfc8391.js'
 import { R1C_VERIFY_FLAGS } from '../R1Comb.js'
+import { bakeTwoSlots } from '../hybrid-ecdsa-lock.js'
 import {
   WOTS_PLUS_PUBLIC_KEY_LENGTH,
   WOTS_PLUS_SIGNATURE_LENGTH,
@@ -297,6 +298,13 @@ describe('WOTS+', () => {
     expect(() => wotsPlusAddresses({ tree: 1n << 64n })).toThrow('64 bits')
   })
 
+  it('uses layer 0, tree 0 and index 0 when no position is given', () => {
+    const { wots } = json('example.json')
+    const { otsAddress, ltreeAddress } = wotsPlusAddresses()
+    expect(Utils.toHex(otsAddress)).toBe(wots.otsAddress)
+    expect(Utils.toHex(ltreeAddress)).toBe(wots.ltreeAddress)
+  })
+
   it('makes a different key for another pubSeed or index with the same skSeed', () => {
     const other = wotsPlusKeygen(wotsSeed, wotsSeed)
     expect(other.publicKey.slice(72)).not.toEqual(wotsPublicKey.slice(72))
@@ -316,6 +324,23 @@ describe('WotsPlusRfc8391 locking script', () => {
     bytes[bytes.length - 1]! ^= 1
     expect(WotsPlusRfc8391.isWotsPlusRfc8391(LockingScript.fromBinary(bytes))).toBe(false)
     expect(WotsPlusRfc8391.isWotsPlusRfc8391(new LockingScript([{ op: OP.OP_TRUE }]))).toBe(false)
+  })
+
+  it('never bakes a commitment of another width into a slot', () => {
+    const lock = {
+      name: 'Test',
+      base64: '',
+      byteLength: 4,
+      sha256: '',
+      firstSlotOffset: 1,
+      secondSlotOffset: 2,
+      secondSlotLength: 32
+    }
+    const bytes = Uint8Array.of(0x76, 0, 0, 0x88)
+    const hash = (length: number) => Array.from({ length }, () => 0x11)
+    expect(() => bakeTwoSlots(lock, bytes, hash(19), hash(32))).toThrow('must be 20 and 32 bytes')
+    expect(() => bakeTwoSlots(lock, bytes, hash(20), hash(20))).toThrow('must be 20 and 32 bytes')
+    expect(bakeTwoSlots(lock, bytes, hash(20), hash(32)).toBinary()).toHaveLength(56)
   })
 
   it('requires a 20-byte ECDSA hash and a 32-byte WOTS+ hash', () => {
