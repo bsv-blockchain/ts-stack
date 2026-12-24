@@ -2,7 +2,7 @@ import { Monitor } from '../../src/monitor/Monitor'
 import { LockingScript, Script, Transaction } from '@bsv/sdk'
 import { _tu, setLogging } from '../utils/TestUtilsWalletStorage'
 import { StorageProvider, WalletStorageManager } from '../../src/index.all'
-import { TaskArcadeSSE } from '../../src/monitor/tasks/TaskArcSSE'
+import { TaskBsvBroadcasterSSE } from '../../src/monitor/tasks/TaskArcSSE'
 import { TaskReconcilePendingTransactions } from '../../src/monitor/tasks/TaskReconcilePendingTransactions'
 import { failPendingDescendants } from '../../src/storage/methods/reconcileFailedTransactionInputs'
 import { transactionDisputeFromReq } from '../../src/monitor/transactionDispute'
@@ -364,7 +364,7 @@ describe('a REJECTED answer after RECEIVED', () => {
       reportDisputedReq: Monitor.prototype.reportDisputedReq,
       reportFailedDescendants: Monitor.prototype.reportFailedDescendants
     }
-    const task = new TaskArcadeSSE(monitor)
+    const task = new TaskBsvBroadcasterSSE(monitor)
     await task.asyncSetup()
 
     FakeEventSource.instances[0].emit('status', {
@@ -434,7 +434,7 @@ describe('a REJECTED answer after RECEIVED', () => {
       reportDisputedReq: Monitor.prototype.reportDisputedReq,
       reportFailedDescendants: Monitor.prototype.reportFailedDescendants
     }
-    const task = new TaskArcadeSSE(monitor)
+    const task = new TaskBsvBroadcasterSSE(monitor)
     await task.asyncSetup()
 
     FakeEventSource.instances[0].emit('status', {
@@ -547,7 +547,7 @@ describe('a REJECTED answer after RECEIVED', () => {
     const D = await addGrandchild(jam, new Date())
     FakeEventSource.instances = []
     const monitor = sseMonitor(jam.manager)
-    const task = new TaskArcadeSSE(monitor)
+    const task = new TaskBsvBroadcasterSSE(monitor)
     await task.asyncSetup()
 
     emitRejected(jam)
@@ -579,7 +579,7 @@ describe('a REJECTED answer after RECEIVED', () => {
     expect(await jam.storage.supportsPrimaryWriteFences()).toBe(true)
     FakeEventSource.instances = []
     const monitor = sseMonitor(jam.manager)
-    const task = new TaskArcadeSSE(monitor)
+    const task = new TaskBsvBroadcasterSSE(monitor)
     await task.asyncSetup()
     failScanAfterTerminal(jam)
 
@@ -626,7 +626,7 @@ describe('a REJECTED answer after RECEIVED', () => {
     jam = await seedJam(new Date())
     FakeEventSource.instances = []
     const monitor = sseMonitor(jam.manager)
-    const task = new TaskArcadeSSE(monitor)
+    const task = new TaskBsvBroadcasterSSE(monitor)
     await task.asyncSetup()
     failMarkFailed()
 
@@ -672,7 +672,7 @@ describe('a REJECTED answer after RECEIVED', () => {
       if (args[0].txid === current.txids.R) failedWhenTold.push('failed')
       return result
     })
-    const task = new TaskArcadeSSE(monitor)
+    const task = new TaskBsvBroadcasterSSE(monitor)
     await task.asyncSetup()
 
     emitRejected(jam)
@@ -707,7 +707,7 @@ describe('a REJECTED answer after RECEIVED', () => {
     await seedLateRecovery(jam)
     FakeEventSource.instances = []
     const monitor = sseMonitor(jam.manager)
-    const task = new TaskArcadeSSE(monitor)
+    const task = new TaskBsvBroadcasterSSE(monitor)
     await task.asyncSetup()
 
     emitRejected(jam)
