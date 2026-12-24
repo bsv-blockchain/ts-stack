@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="400" viewBox="0 0 980 400" role="img">
+<title>Adversary accuracy, everyday mix at 100 sat/kB</title>
+<rect width="100%" height="100%" fill="#f7f4ef"/>
+<text x="24" y="32" font-family="Georgia, serif" font-size="18" fill="#1c1915">Adversary accuracy, everyday mix at 100 sat/kB</text>
+<line x1="60" y1="60" x2="60" y2="300" stroke="#222"/>
+<line x1="60" y1="300" x2="940" y2="300" stroke="#222"/>
+<text x="16" y="68" font-size="12" font-family="ui-sans-serif, sans-serif" fill="#444">1</text>
+<rect x="70" y="128.97" width="28" height="171.03" fill="#9a3412"/>
+<text x="70" y="124.97" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.71</text>
+<rect x="106" y="140.00" width="28" height="160.00" fill="#1d4e89"/>
+<text x="106" y="136.00" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.67</text>
+<text x="70" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">round</text>
+<rect x="190" y="76.55" width="28" height="223.45" fill="#9a3412"/>
+<text x="190" y="72.55" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.93</text>
+<rect x="226" y="151.03" width="28" height="148.97" fill="#1d4e89"/>
+<text x="226" y="147.03" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.62</text>
+<text x="190" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">largest-is-change</text>
+<rect x="310" y="300.00" width="28" height="0.00" fill="#9a3412"/>
+<text x="310" y="296.00" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.00</text>
+<rect x="346" y="300.00" width="28" height="0.00" fill="#1d4e89"/>
+<text x="346" y="296.00" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.00</text>
+<text x="310" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">unnecessary-input</text>
+<rect x="430" y="200.69" width="28" height="99.31" fill="#9a3412"/>
+<text x="430" y="196.69" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.41</text>
+<rect x="466" y="214.48" width="28" height="85.52" fill="#1d4e89"/>
+<text x="466" y="210.48" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.36</text>
+<text x="430" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">output-position</text>
+<rect x="550" y="300.00" width="28" height="0.00" fill="#9a3412"/>
+<text x="550" y="296.00" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.00</text>
+<rect x="586" y="294.48" width="28" height="5.52" fill="#1d4e89"/>
+<text x="586" y="290.48" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.02</text>
+<text x="550" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">denomination</text>
+<rect x="670" y="60.00" width="28" height="240.00" fill="#9a3412"/>
+<text x="670" y="64.00" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">1.00</text>
+<rect x="706" y="71.03" width="28" height="228.97" fill="#1d4e89"/>
+<text x="706" y="67.03" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.95</text>
+<text x="670" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">combined</text>
+<rect x="790" y="180.00" width="28" height="120.00" fill="#9a3412"/>
+<text x="790" y="176.00" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.50</text>
+<rect x="826" y="202.53" width="28" height="97.47" fill="#1d4e89"/>
+<text x="826" y="198.53" font-size="10" font-family="ui-sans-serif, sans-serif" fill="#222">0.41</text>
+<text x="790" y="322" font-size="11" font-family="ui-sans-serif, sans-serif" fill="#1c1915">random</text>
+<rect x="24" y="348" width="14" height="14" fill="#9a3412"/><text x="44" y="360" font-size="13" font-family="ui-sans-serif, sans-serif" fill="#1c1915">single-change</text>
+<rect x="244" y="348" width="14" height="14" fill="#1d4e89"/><text x="264" y="360" font-size="13" font-family="ui-sans-serif, sans-serif" fill="#1c1915">default-inventory</text>
+</svg>

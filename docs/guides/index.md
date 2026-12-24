@@ -27,6 +27,12 @@ explicit operational assumptions.
 4. [AI-agent implementation brief](wallet-recovery-agent-brief.md): give a coding
    agent the source map, constraints and acceptance criteria.
 
+## Wallet change outputs
+
+[How wallet-toolbox manages change outputs](./wallet-toolbox-change-inventory.md)
+runs the default wallet, storage, and funding allocator over scripted BSV payments
+and records input size, fees, keys, and UTXO count.
+
 ## Available Guides
 
 ### 1. [Build a Wallet-Aware App](./wallet-aware-app.md)
