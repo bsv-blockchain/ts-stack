@@ -307,6 +307,85 @@ describe('reviewed permission grants with a funded local signer', () => {
     ])
   })
 
+  it.each(['individual', 'grouped'])('rejects a stale ordinary %s limit before releasing the app', async kind => {
+    const site = `mixed-${kind}.example`
+    host = new WalletPermissionsManager(ctx.wallet, 'local.wallet')
+    const manifest = jest.spyOn(host as any, 'fetchManifestGroupPermissions').mockResolvedValue(null)
+    const first = prompt('onSpendingAuthorizationRequested')
+    const accepted = host.ensureSpendingAuthorization({ originator: site, satoshis: 3 })
+    const requestID = await first
+    const granted = { spendingAuthorization: { amount: 20, description: 'Monthly limit' } }
+    const second =
+      kind === 'individual'
+        ? prompt('onSpendingAuthorizationRequested', requestID)
+        : new Promise<string>(resolve => {
+            host.bindCallback('onGroupedPermissionRequested', pending => resolve(pending.requestID))
+          })
+    if (kind === 'grouped') manifest.mockResolvedValue(granted)
+    const waiting =
+      kind === 'individual'
+        ? host.ensureSpendingAuthorization({ originator: site, satoshis: 4 })
+        : host.waitForAuthentication({}, site)
+    const denied = expect(waiting).rejects.toThrow(/limit changed.*Refresh/)
+    const staleID = await second
+    const signed = jest.spyOn(ctx.wallet, 'signAction')
+    await host.grantPermission({ requestID, amount: 10, review: consent() })
+    await expect(accepted).resolves.toBe(true)
+
+    const stale =
+      kind === 'individual'
+        ? host.grantPermission({ requestID: staleID, amount: 20 })
+        : host.grantGroupedPermission({ requestID: staleID, granted })
+    await expect(stale).rejects.toThrow(/limit changed.*Refresh/)
+    await denied
+    expect(signed).toHaveBeenCalledTimes(1)
+    expect(await manager().listSpendingAuthorizations({ originator: site })).toMatchObject([{ authorizedAmount: 10 }])
+  })
+
+  it('reserves one site across managers sharing the signer through confirmation and submission', async () => {
+    const site = 'shared-limits.example'
+    const other = manager()
+    const first = prompt('onSpendingAuthorizationRequested')
+    const accepted = host.ensureSpendingAuthorization({ originator: site, satoshis: 3 })
+    const requestID = await first
+    async function competitor() {
+      const requested = new Promise<string>(resolve => {
+        const id = other.bindCallback('onSpendingAuthorizationRequested', pending => {
+          other.unbindCallback('onSpendingAuthorizationRequested', id)
+          resolve(pending.requestID)
+        })
+      })
+      const denied = expect(
+        other.ensureSpendingAuthorization({ originator: `${site}:8443`, satoshis: 4 })
+      ).rejects.toThrow(/in progress.*Refresh/)
+      return { requestID: await requested, denied }
+    }
+    const reviewed = await competitor()
+    const ordinary = await competitor()
+    const review = consent()
+    const competingReview = consent()
+    review.confirm.mockImplementationOnce(async () => {
+      await expect(
+        other.grantPermissionWithOutcome({ requestID: reviewed.requestID, amount: 20, review: competingReview })
+      ).rejects.toThrow(/in progress.*Refresh/)
+      await reviewed.denied
+      return true
+    })
+    const sign = ctx.wallet.signAction.bind(ctx.wallet)
+    const signed = jest.spyOn(ctx.wallet, 'signAction').mockImplementationOnce(async (...args) => {
+      await expect(other.grantPermission({ requestID: ordinary.requestID, amount: 30 })).rejects.toThrow(
+        /in progress.*Refresh/
+      )
+      await ordinary.denied
+      return await sign(...args)
+    })
+    await host.grantPermission({ requestID, amount: 10, review })
+    await expect(accepted).resolves.toBe(true)
+    expect(competingReview.confirm).not.toHaveBeenCalled()
+    expect(signed).toHaveBeenCalledTimes(1)
+    expect(await manager().listSpendingAuthorizations({ originator: site })).toMatchObject([{ authorizedAmount: 10 }])
+  })
+
   async function unreviewedBasket(kind: 'individual' | 'grouped', name: string) {
     const item = { ...basket, basket: name }
     if (kind === 'individual') {

@@ -107,7 +107,12 @@ import {
   capturePackedIdbRetainedFields,
   type PackedIdbRetainedFields
 } from './idbPackedConnection'
-import { upgradePackedIdb, type PackedIdbDatabase, type PackedIdbTransaction } from './idbPackedFields'
+import {
+  packedIdbDateTimestamp,
+  upgradePackedIdb,
+  type PackedIdbDatabase,
+  type PackedIdbTransaction
+} from './idbPackedFields'
 import {
   collectPackedIdb,
   openPackedIdbSnapshot,
@@ -137,34 +142,111 @@ export interface StorageIdbOptions extends StorageProviderOptions {
 }
 
 type WalletUpgradeTransaction = IDBPTransaction<StorageIdbSchema, string[], 'versionchange'>
+type WalletLayoutTransaction = WalletUpgradeTransaction | IDBPTransaction<StorageIdbSchema, string[], 'readonly'>
+type WalletStoreLayout = [
+  keyPath: string | string[],
+  autoIncrement: boolean,
+  indexes: string[],
+  uniqueIndexes?: string[]
+]
+
+// Required v7 stores in transaction order. Additional indexes and stores are
+// allowed. Compound index names join their key fields with underscores.
+const walletLayout: Record<string, WalletStoreLayout> = {
+  action_batches: ['actionBatchId', true, ['userId', 'expiresAt'], ['userId_batchId']],
+  action_batch_outputs: ['outputId', false, ['actionBatchId']],
+  action_batch_blobs: [['actionBatchId', 'digest'], false, ['actionBatchId']],
+  certificates: ['certificateId', true, ['userId'], ['userId_type_certifier_serialNumber']],
+  certificate_fields: [['certificateId', 'fieldName'], false, ['userId', 'certificateId']],
+  commissions: ['commissionId', true, ['userId'], ['transactionId']],
+  monitor_events: ['id', true, []],
+  outputs: [
+    'outputId',
+    true,
+    ['userId', 'userId_basketId', 'transactionId', 'basketId', 'spentBy'],
+    ['transactionId_vout_userId', 'txid_vout_userId']
+  ],
+  output_baskets: ['basketId', true, ['userId'], ['name_userId']],
+  output_tags: ['outputTagId', true, ['userId'], ['tag_userId']],
+  output_tags_map: [['outputTagId', 'outputId'], false, ['outputTagId', 'outputId']],
+  proven_txs: ['provenTxId', true, ['height'], ['txid']],
+  proven_tx_reqs: ['provenTxReqId', true, ['provenTxId', 'status', 'batch'], ['txid']],
+  sync_states: ['syncStateId', true, ['userId', 'status'], ['refNum']],
+  transactions: [
+    'transactionId',
+    true,
+    ['userId', 'status', 'status_userId', 'provenTxId', 'txid_userId', 'noSendExpiryState', 'noSendExpiryReclaimTxid'],
+    ['reference']
+  ],
+  tx_labels: ['txLabelId', true, ['userId'], ['label_userId']],
+  tx_labels_map: [['txLabelId', 'transactionId'], false, ['txLabelId', 'transactionId']],
+  users: ['userId', true, [], ['identityKey']],
+  settings: ['storageIdentityKey', false, []]
+}
+
+function matchesWalletStore(
+  tx: WalletLayoutTransaction,
+  name: string,
+  [keyPath, autoIncrement, indexes, unique = []]: WalletStoreLayout
+): boolean {
+  if (!tx.objectStoreNames.contains(name)) return false
+  const store = tx.objectStore(name)
+  if (store.autoIncrement !== autoIncrement || JSON.stringify(store.keyPath) !== JSON.stringify(keyPath)) return false
+  for (const indexName of [...indexes, ...unique]) {
+    if (!store.indexNames.contains(indexName)) return false
+    const index = store.index(indexName)
+    const path = indexName.includes('_') ? indexName.split('_') : indexName
+    if (
+      index.multiEntry ||
+      index.unique !== unique.includes(indexName) ||
+      JSON.stringify(index.keyPath) !== JSON.stringify(path)
+    )
+      return false
+  }
+  return true
+}
 
 function walletSettings(rows: TableSettings[], chain: TableSettings['chain']): TableSettings {
   if (rows.length !== 1) throw new WERR_INTERNAL('Wallet storage requires exactly one settings row')
-  if (rows[0].chain !== chain) throw new WERR_NETWORK_CHAIN()
-  return rows[0]
+  const row = rows[0]
+  if (
+    row?.dbtype !== 'IndexedDB' ||
+    typeof row.storageIdentityKey !== 'string' ||
+    row.storageIdentityKey.length === 0 ||
+    typeof row.storageName !== 'string' ||
+    row.storageName.length === 0 ||
+    !Number.isSafeInteger(row.maxOutputScript) ||
+    row.maxOutputScript < 0 ||
+    !Number.isFinite(packedIdbDateTimestamp(row.created_at)) ||
+    !Number.isFinite(packedIdbDateTimestamp(row.updated_at))
+  )
+    throw new WERR_INVALID_OPERATION('Unrecognized IndexedDB wallet settings')
+  if (row.chain !== chain) throw new WERR_NETWORK_CHAIN()
+  return row
 }
 
-// Even the supported version 2 layout with only an outputs store has this
-// unique compound index. A store name by itself does not identify a wallet.
-function hasLegacyWalletLayout(transaction: WalletUpgradeTransaction): boolean {
-  if (!transaction.objectStoreNames.contains('outputs')) return false
-  const outputs = transaction.objectStore('outputs')
-  if (
-    outputs.keyPath !== 'outputId' ||
-    !outputs.autoIncrement ||
-    !outputs.indexNames.contains('transactionId_vout_userId')
-  )
-    return false
-  const index = outputs.index('transactionId_vout_userId')
-  const path = index.keyPath
-  return (
-    index.unique &&
-    Array.isArray(path) &&
-    path.length === 3 &&
-    path[0] === 'transactionId' &&
-    path[1] === 'vout' &&
-    path[2] === 'userId'
-  )
+// A database already at version 7 never enters the upgrade callback. Check
+// its actual schema and settings in a readonly view before any default migration.
+async function readWalletSettings(
+  db: IDBPDatabase<StorageIdbSchema>,
+  chain: TableSettings['chain'],
+  packed: boolean
+): Promise<TableSettings> {
+  const names = Object.keys(walletLayout)
+  if (names.some(name => !db.objectStoreNames.contains(name)))
+    throw new WERR_INVALID_OPERATION('Incomplete IndexedDB wallet layout')
+  const tx = db.transaction(names, 'readonly')
+  try {
+    for (const name of names) {
+      if (!matchesWalletStore(tx, name, walletLayout[name]))
+        throw new WERR_INVALID_OPERATION('Unrecognized IndexedDB wallet layout')
+    }
+    if (packed && !matchesWalletStore(tx, 'certificates', ['certificateId', true, ['userId_certifier_serialNumber']]))
+      throw new WERR_INVALID_OPERATION('Unrecognized packed IndexedDB wallet layout')
+    return walletSettings(await tx.objectStore('settings').getAll(undefined, 2), chain)
+  } finally {
+    await tx.done
+  }
 }
 
 /**
@@ -457,7 +539,7 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
     if (this.db != null) return this.db
     const db = await this.initDB(storageName, storageIdentityKey)
     try {
-      const settings = walletSettings(await db.getAll('settings'), this.chain)
+      const settings = await readWalletSettings(db, this.chain, this.packedOptions !== undefined)
       await this.migrateManagedChangeDefaults(db)
       this._settings = settings
       this.db = db
@@ -585,13 +667,13 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
           if (oldVersion !== 0) {
             if (packed !== undefined)
               throw new WERR_INVALID_OPERATION('Packed IndexedDB requires a new database namespace')
-            if (!hasLegacyWalletLayout(transaction))
+            // The supported version 2 layout can contain only this outputs store.
+            if (!matchesWalletStore(transaction, 'outputs', ['outputId', true, [], ['transactionId_vout_userId']]))
               throw new WERR_INVALID_OPERATION('Unrecognized IndexedDB wallet layout')
             if (db.objectStoreNames.contains('settings')) {
-              const store = transaction.objectStore('settings')
-              const existing = walletSettings(await store.getAll(undefined, 2), chain)
-              if (store.keyPath !== 'storageIdentityKey' || existing.dbtype !== 'IndexedDB')
+              if (!matchesWalletStore(transaction, 'settings', walletLayout.settings))
                 throw new WERR_INVALID_OPERATION('Unrecognized IndexedDB wallet settings')
+              walletSettings(await transaction.objectStore('settings').getAll(undefined, 2), chain)
             }
           }
           applyUpgrade(db, transaction)
@@ -1702,26 +1784,7 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
     this.managedChangeDefaultsMigrated = false
   }
 
-  allStores: string[] = [
-    'action_batches',
-    'action_batch_outputs',
-    'action_batch_blobs',
-    'certificates',
-    'certificate_fields',
-    'commissions',
-    'monitor_events',
-    'outputs',
-    'output_baskets',
-    'output_tags',
-    'output_tags_map',
-    'proven_txs',
-    'proven_tx_reqs',
-    'sync_states',
-    'transactions',
-    'tx_labels',
-    'tx_labels_map',
-    'users'
-  ]
+  allStores: string[] = Object.keys(walletLayout).filter(name => name !== 'settings')
 
   override async insertActionBatch(batch: TableActionBatch, trx?: TrxToken): Promise<number> {
     const tx = this.toDbTrx(['action_batches'], 'readwrite', trx)

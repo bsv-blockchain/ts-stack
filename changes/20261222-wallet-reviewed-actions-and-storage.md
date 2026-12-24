@@ -4,9 +4,11 @@ release:
 ---
 
 Review exact costs before granting or renewing saved access. Cancel a pending
-prompt by ID before saving starts. Concurrent spending reviews check the current
-limit under the same lock as the save. Named IndexedDB upgrades preserve the
-original database on chain or layout mismatch. Certificate reads split batches
+prompt by ID before saving starts. Temporary grants settle their prompts when
+access begins. After submission, ending the app session preserves the host's
+save result. Durable spending approvals check the current limit across managers
+using the same wallet. IndexedDB checks existing version 7 layouts and upgrades
+before writing defaults. Certificate reads split batches
 that exceed the packed storage budget. Monitors can require validated ancestor
 proofs and a confirmed reservation for every member of a scheduled group.
 The wallet also rejects malformed sync receipts and checks external inputs at
