@@ -191,17 +191,19 @@ interface AuthDataWalk {
   maxGeneralPayloadBytes?: number | null
   seen: WeakSet<object>
   pending: AuthDataFrame[]
+  /** Snapshot arrays already verified as dense bytes during this walk. */
+  verifiedByteArrays: WeakSet<object>
 }
 
 type RetainAuthData = (value: unknown) => void
 
-function visitAuthArray(
+/** Reads an array's length and checks it against the array's byte limit. */
+function authArrayLength(
   candidate: unknown[],
   current: AuthDataFrame,
-  context: AuthDataWalk,
-  retain: RetainAuthData
-): number {
-  const { snapshot, maxGeneralPayloadBytes, pending } = context
+  context: AuthDataWalk
+): { length: number; separatePayload: boolean } {
+  const { maxGeneralPayloadBytes } = context
   const separatePayload =
     maxGeneralPayloadBytes !== undefined && current.depth === 1 && current.key === 'payload'
   const maxArrayBytes = separatePayload
@@ -212,6 +214,17 @@ function visitAuthArray(
   if (!Number.isSafeInteger(length) || length < 0 || length > maxArrayBytes) {
     throw new Error('Authentication message array exceeds its limit.')
   }
+  return { length, separatePayload }
+}
+
+function visitAuthArray(
+  candidate: unknown[],
+  current: AuthDataFrame,
+  context: AuthDataWalk,
+  retain: RetainAuthData
+): number {
+  const { snapshot, pending } = context
+  const { length, separatePayload } = authArrayLength(candidate, current, context)
   // Capture each descriptor value once without retaining one descriptor object
   // per byte. The captured values supply both validation and the owned snapshot.
   const values: unknown[] = []
@@ -229,6 +242,7 @@ function visitAuthArray(
     // JSON uses at most three digits and a comma for each byte.
     let bytes = 0
     if (!separatePayload) bytes += length * 4 + 2
+    context.verifiedByteArrays.add(values)
     if (snapshot) retain(values)
     return bytes
   }
@@ -306,12 +320,18 @@ function visitAuthValue(
     : visitAuthObject(candidate, current, context, retain)
 }
 
-function walkAuthData<T>(value: T, snapshot: boolean, maxGeneralPayloadBytes?: number | null): T {
+function walkAuthData<T>(
+  value: T,
+  snapshot: boolean,
+  maxGeneralPayloadBytes?: number | null,
+  verifiedByteArrays = new WeakSet<object>()
+): T {
   const context: AuthDataWalk = {
     snapshot,
     maxGeneralPayloadBytes,
     seen: new WeakSet<object>(),
-    pending: [{ value, depth: 0 }]
+    pending: [{ value, depth: 0 }],
+    verifiedByteArrays
   }
   let result: unknown = value
   let bytes = 0
@@ -351,13 +371,15 @@ function assertOwnedAuthByteArray(
   value: unknown,
   name: string,
   maxBytes: number,
-  allowEmpty = false
+  allowEmpty: boolean,
+  verifiedByteArrays?: WeakSet<object>
 ): asserts value is number[] {
   if (
     !Array.isArray(value) ||
     (!allowEmpty && value.length === 0) ||
     value.length > maxBytes ||
-    value.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255)
+    (verifiedByteArrays?.has(value) !== true &&
+      value.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255))
   ) {
     throw new Error(`${name} must be a dense byte array of at most ${maxBytes} bytes.`)
   }
@@ -365,7 +387,8 @@ function assertOwnedAuthByteArray(
 
 function assertValidAuthMessageShape(
   value: unknown,
-  maxGeneralPayloadBytes?: number | null
+  maxGeneralPayloadBytes?: number | null,
+  verifiedByteArrays?: WeakSet<object>
 ): asserts value is AuthMessage {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid authentication message.')
@@ -396,7 +419,9 @@ function assertValidAuthMessageShape(
       assertOwnedAuthByteArray(
         message.signature,
         'initialResponse.signature',
-        MAX_AUTH_SIGNATURE_BYTES
+        MAX_AUTH_SIGNATURE_BYTES,
+        false,
+        verifiedByteArrays
       )
       break
     case 'certificateRequest':
@@ -407,7 +432,9 @@ function assertValidAuthMessageShape(
       assertOwnedAuthByteArray(
         message.signature,
         'certificateRequest.signature',
-        MAX_AUTH_SIGNATURE_BYTES
+        MAX_AUTH_SIGNATURE_BYTES,
+        false,
+        verifiedByteArrays
       )
       break
     case 'certificateResponse':
@@ -420,7 +447,9 @@ function assertValidAuthMessageShape(
       assertOwnedAuthByteArray(
         message.signature,
         'certificateResponse.signature',
-        MAX_AUTH_SIGNATURE_BYTES
+        MAX_AUTH_SIGNATURE_BYTES,
+        false,
+        verifiedByteArrays
       )
       break
     case 'general':
@@ -432,9 +461,16 @@ function assertValidAuthMessageShape(
         maxGeneralPayloadBytes === null
           ? Number.MAX_SAFE_INTEGER
           : (maxGeneralPayloadBytes ?? MAX_AUTH_MESSAGE_BYTES),
-        true
+        true,
+        verifiedByteArrays
       )
-      assertOwnedAuthByteArray(message.signature, 'general.signature', MAX_AUTH_SIGNATURE_BYTES)
+      assertOwnedAuthByteArray(
+        message.signature,
+        'general.signature',
+        MAX_AUTH_SIGNATURE_BYTES,
+        false,
+        verifiedByteArrays
+      )
       break
     default:
       throw new Error(`Unknown authentication message type: ${String(message.messageType)}`)
@@ -479,7 +515,8 @@ export function snapshotAuthMessage(
     typeof candidate === 'object' &&
     Object.getOwnPropertyDescriptor(candidate, 'messageType')?.value === 'general'
   const payloadBudget = isGeneral ? maxGeneralPayloadBytes : undefined
-  const snapshot = walkAuthData(candidate, true, payloadBudget)
-  assertValidAuthMessageShape(snapshot, payloadBudget)
+  const verifiedByteArrays = new WeakSet<object>()
+  const snapshot = walkAuthData(candidate, true, payloadBudget, verifiedByteArrays)
+  assertValidAuthMessageShape(snapshot, payloadBudget, verifiedByteArrays)
   return snapshot
 }
