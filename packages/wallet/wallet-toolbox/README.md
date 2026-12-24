@@ -153,9 +153,16 @@ After an uncertain response, reconcile the original reference before retrying.
 Use `isPermissionRequestActive(requestID)` when displaying an asynchronous
 result. On navigation call `cancelPermissionRequest(requestID)` to reject that
 prompt and its waiters. A successful cancellation prevents the pending save
-and cache update. Once an individual or grouped save begins, cancellation
-returns false. Wait for the original outcome before retrying. If another
-prompt saved a spending limit first, refresh it before approving a change.
+and cache update. A temporary grant installs access and settles its prompt in
+one step. Once the grant commits or a durable save starts, cancellation returns
+false. Ending the app session during submission rejects the app's waiters.
+The host still receives the save result or can reconcile an uncertain reference.
+Wait for that result before retrying.
+
+Managers sharing a wallet check the site's current spending limit before every
+durable approval, including approvals without review callbacks. If a competing
+prompt is saving a limit or has changed it, refresh before approving a change.
+
 `hasProtocolPermission`, `hasBasketAccess` and `hasCertificateAccess` check
 access without opening a new prompt. Use `revokeSessionPermissions(originator)`
 to end temporary access for one site.
@@ -703,6 +710,8 @@ An isolated restore uses its fixed profile namespace and rejects a custom name.
 The packed and restore suffixes are reserved. Use a different base name for each
 chain. A chain mismatch or an unrelated database layout aborts the schema
 upgrade so the original database remains available at its previous version.
+When reopening version 7, the provider also checks the existing stores, keys,
+indexes and settings before updating basket defaults.
 
 `revealCounterpartyKeyLinkage` and `revealSpecificKeyLinkage` both ask for
 permission by default. `seekPermissionsForKeyLinkageRevelation` remains the

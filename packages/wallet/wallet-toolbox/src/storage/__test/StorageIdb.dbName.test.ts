@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { PrivateKey } from '@bsv/sdk'
 import { randomUUID } from 'node:crypto'
 import { deleteDB, openDB } from 'idb'
-import { upgradeActionBatchStoresV2, upgradeAllStoresV1 } from '../idbHelpers'
+import { upgradeActionBatchStoresV2, upgradeAllStoresV1, upgradeOutputBaskets } from '../idbHelpers'
 import type { StorageIdbSchema } from '../schema/StorageIdbSchema'
 import { StorageIdb, StorageIdbOptions } from '../StorageIdb'
 import { SetupClient } from '../../SetupClient'
@@ -42,6 +42,60 @@ async function inspectDatabase(name: string, version: number) {
     )
     await tx.done
     return { version: db.version, stores }
+  } finally {
+    db.close()
+  }
+}
+
+const stamp = new Date('2026-01-01')
+const settings = {
+  created_at: stamp,
+  updated_at: stamp,
+  storageIdentityKey: '42'.repeat(32),
+  storageName: 'original',
+  chain: 'test',
+  dbtype: 'IndexedDB',
+  maxOutputScript: 1024
+}
+const basket = {
+  created_at: stamp,
+  updated_at: stamp,
+  basketId: 1,
+  userId: 1,
+  isDeleted: false,
+  name: 'default',
+  numberOfDesiredUTXOs: 144,
+  minimumDesiredUTXOValue: 32
+}
+
+type V7Defect = 'unrelated store' | 'truncated wallet' | 'invalid settings' | 'wrong key path' | 'wrong index'
+
+async function seedVersion7(name: string, defect?: V7Defect) {
+  const db = await openDB<StorageIdbSchema>(name, 7, {
+    upgrade(db, _old, _next, tx) {
+      db.createObjectStore('settings', { keyPath: 'storageIdentityKey' })
+      if (defect === 'unrelated store' || defect === 'truncated wallet') {
+        upgradeOutputBaskets(db)
+        return
+      }
+      if (defect === 'wrong key path' || defect === 'wrong index') {
+        const keyPath = defect === 'wrong key path' ? 'id' : 'userId'
+        const users = db.createObjectStore('users', { keyPath, autoIncrement: true })
+        users.createIndex('identityKey', defect === 'wrong index' ? 'other' : 'identityKey', { unique: true })
+      }
+      upgradeAllStoresV1(db)
+      upgradeActionBatchStoresV2(db)
+      tx.objectStore('proven_txs').createIndex('height', 'height')
+      const transactions = tx.objectStore('transactions')
+      transactions.createIndex('txid_userId', ['txid', 'userId'])
+      transactions.createIndex('noSendExpiryState', 'noSendExpiryState')
+      transactions.createIndex('noSendExpiryReclaimTxid', 'noSendExpiryReclaimTxid')
+    }
+  })
+  try {
+    const partial = { chain: settings.chain, storageIdentityKey: settings.storageIdentityKey }
+    await db.put('settings', defect === 'unrelated store' || defect === 'invalid settings' ? partial : settings)
+    await db.put('output_baskets', basket)
   } finally {
     db.close()
   }
@@ -90,16 +144,6 @@ describe('StorageIdb database name', () => {
     const name = 'legacy-' + randomUUID()
     const wrong = new StorageIdb({ ...options(name), chain: 'main' })
     const matching = new StorageIdb(options(name))
-    const stamp = new Date('2026-01-01')
-    const settings = {
-      created_at: stamp,
-      updated_at: stamp,
-      storageIdentityKey: '42'.repeat(32),
-      storageName: 'original',
-      chain: 'test',
-      dbtype: 'IndexedDB',
-      maxOutputScript: 1024
-    }
     const proof = {
       created_at: stamp,
       updated_at: stamp,
@@ -160,6 +204,41 @@ describe('StorageIdb database name', () => {
       expect(await inspectDatabase(name, 1)).toEqual(before)
     } finally {
       other.close()
+      await wallet.destroy()
+      await deleteDB(name)
+    }
+  })
+
+  test.each<V7Defect>(['unrelated store', 'truncated wallet', 'invalid settings', 'wrong key path', 'wrong index'])(
+    'rejects a v7 database with %s before writing basket defaults',
+    async defect => {
+      const name = 'incompatible-v7-' + randomUUID()
+      const wallet = new StorageIdb(options(name))
+      await seedVersion7(name, defect)
+      try {
+        const before = await inspectDatabase(name, 7)
+        await expect(wallet.migrate('new label', '43'.repeat(32))).rejects.toMatchObject({
+          name: 'WERR_INVALID_OPERATION'
+        })
+        await expect(wallet.makeAvailable()).rejects.toMatchObject({ name: 'WERR_INVALID_OPERATION' })
+        expect(await inspectDatabase(name, 7)).toEqual(before)
+      } finally {
+        await wallet.destroy()
+        await deleteDB(name)
+      }
+    }
+  )
+
+  test('a complete v7 wallet reopens and migrates its legacy basket default', async () => {
+    const name = 'wallet-v7-' + randomUUID()
+    const wallet = new StorageIdb(options(name))
+    await seedVersion7(name)
+    try {
+      await expect(wallet.migrate('new label', '43'.repeat(32))).resolves.toBe('7')
+      expect(await wallet.makeAvailable()).toEqual(settings)
+      expect(await wallet.findUsers({ partial: {} })).toEqual([])
+      expect(await wallet.db!.get('output_baskets', 1)).toMatchObject({ minimumDesiredUTXOValue: 5000 })
+    } finally {
       await wallet.destroy()
       await deleteDB(name)
     }
