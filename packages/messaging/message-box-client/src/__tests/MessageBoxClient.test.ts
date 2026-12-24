@@ -413,7 +413,7 @@ describe('MessageBoxClient', () => {
         'sendMessageAck-0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798-test_inbox'
       ]?.({
         status: 'success',
-        messageId: 'mocked123'
+        messageId: validHmacHex
       })
     }, 100)
 
@@ -435,7 +435,7 @@ describe('MessageBoxClient', () => {
     // Check the resolved result
     expect(result).toEqual({
       status: 'success',
-      messageId: 'mocked123'
+      messageId: validHmacHex
     })
   }, 15000)
 

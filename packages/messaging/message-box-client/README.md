@@ -136,6 +136,11 @@ await messages.sendLiveMessage({
 
 `sendLiveMessage()` uses an authenticated WebSocket and falls back to the HTTP
 send route when the socket is unavailable or does not acknowledge delivery.
+A success must echo the sent message ID. A legacy error without an ID triggers
+immediate fallback only when it identifies a single outstanding send unambiguously.
+Otherwise each unconfirmed send waits up to ten seconds before retrying over
+HTTP with its original ID and relay. After 1,024 acknowledgement rooms on one
+socket, sends to additional rooms use HTTP until the socket is replaced.
 A conflicting WebSocket identity pin is a misconfiguration, not an unavailable
 socket, so it still throws.
 It captures and validates the same immutable recipient, message-box, body,

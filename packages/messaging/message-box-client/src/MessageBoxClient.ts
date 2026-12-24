@@ -91,6 +91,9 @@ const MAX_MESSAGE_ID_BYTES = 256
 const MAX_MESSAGE_CIPHERTEXT_BYTES = MAX_MESSAGE_BODY_BYTES + 256
 const MAX_MESSAGE_RECIPIENTS = 100
 const MAX_ACKNOWLEDGMENT_IDS = 1_000
+// AuthSocket has no off(). Use HTTP for further rooms instead of retaining
+// an unlimited number of listeners for the lifetime of one socket.
+const MAX_LIVE_ACK_ROOMS = 1_024
 const MAX_MESSAGE_FEE = 2_147_483_647
 const MAX_PAYMENT_BEEF_BYTES = 32 * 1024 * 1024
 const MAX_PAYMENT_OUTPUTS = MAX_MESSAGE_RECIPIENTS + 1
@@ -128,6 +131,10 @@ const PERMANENT_JOIN_REFUSALS = new Set([
 
 /** The live socket, as the authsocket wrapper builds it. */
 type LiveSocket = ReturnType<typeof AuthSocketClient>
+interface LiveAckRoom {
+  pending: Map<string, (success?: SendMessageResponse) => void>
+  anonymousErrorIsAmbiguous: boolean
+}
 /** The server's answer to an accepted join. */
 interface JoinedRoomPayload {
   roomId?: string
@@ -1050,14 +1057,8 @@ export class MessageBoxClient {
   /** Live-status subscribers. Isolated from each other when notified. */
   private readonly liveStatusListeners = new Set<(status: LiveStatus) => void>()
   private lastLiveStatus: LiveStatus = { state: 'closed', rooms: [] }
-  /**
-   * Sends waiting on an acknowledgement, oldest first, by ack event. A refusal
-   * carries no messageId, so the ack can only go to the oldest send in flight;
-   * that is what a listener per send did, since the settled ones returned at
-   * once and the first unsettled one took it.
-   */
-  private readonly pendingAcks: Map<string, Array<(response?: SendMessageResponse) => void>> =
-    new Map()
+  /** One listener per room on this socket. Only unsettled sends retain a callback. */
+  private readonly ackRooms = new Map<string, LiveAckRoom>()
   /**
    * A wait timed out with the socket still down. Covers bounded
    * `reconnectionAttempts` running out, which the wrapper gives no way to
@@ -1507,11 +1508,9 @@ export class MessageBoxClient {
     })
     this.socket = socket
     this.socketHost = targetHost
-    // A new socket carries none of the old one's listeners. Sends that were
-    // waiting on the old one fall back when they time out, as they did when
-    // their listener went with it.
+    // A new socket carries none of the old one's listeners.
     this.dispatchedEvents.clear()
-    this.pendingAcks.clear()
+    this.ackRooms.clear()
     this.clearJoins()
     for (const { event } of this.roomHandlers) this.dispatchLive(socket, event)
     this.attachSocketHandlers(socket, targetHost, targetOrigin)
@@ -1579,6 +1578,7 @@ export class MessageBoxClient {
     if (this.socket !== socket) return
     Logger.error('[MB CLIENT ERROR] WebSocket authentication failed')
     this.socketAuthenticated = false
+    this.fallbackPendingAcks()
     this.settleAuthWait?.(new Error('[MB CLIENT ERROR] WebSocket authentication failed!'))
   }
 
@@ -1589,6 +1589,7 @@ export class MessageBoxClient {
     this.joinedRooms.clear()
     this.clearJoins()
     this.socketAuthenticated = false
+    this.fallbackPendingAcks()
 
     const retriedBySocketIo =
       this.socketReconnects &&
@@ -2118,23 +2119,47 @@ export class MessageBoxClient {
     )
   }
 
-  /** Attaches this socket's only acknowledgement listener for a room. */
-  private dispatchAcks(socket: LiveSocket, event: string): void {
-    if (this.dispatchedEvents.has(event)) return
-    this.dispatchedEvents.add(event)
-    socket.on(event, (response?: SendMessageResponse) => {
-      if (this.socket !== socket) return
-      this.pendingAcks.get(event)?.[0]?.(response)
+  private dispatchAcks(
+    socket: LiveSocket,
+    event: string,
+    recipient: PubKeyHex
+  ): LiveAckRoom | undefined {
+    const existing = this.ackRooms.get(event)
+    if (existing != null) return existing
+    if (this.ackRooms.size >= MAX_LIVE_ACK_ROOMS) return undefined
+
+    const room: LiveAckRoom = { pending: new Map(), anonymousErrorIsAmbiguous: false }
+    socket.on(event, (response?: unknown) => {
+      if (this.socket !== socket || !this.socketAuthenticated || !socket.connected) return
+      try {
+        const ack = ownDataRecord(response, 'WebSocket acknowledgement')
+        if (typeof ack.messageId === 'string') {
+          const settle = room.pending.get(ack.messageId)
+          if (settle == null) return
+          if (ack.status === 'success') settle(validateSendResponse(ack, recipient, ack.messageId))
+          else if (ack.status === 'error') settle()
+          return
+        }
+        // Legacy errors omit the ID. Never guess between multiple sends, or
+        // attribute a late or repeated error to a later send on this socket.
+        if ('messageId' in ack || ack.status !== 'error' || room.anonymousErrorIsAmbiguous) return
+        room.anonymousErrorIsAmbiguous = true
+        if (room.pending.size === 1) room.pending.values().next().value?.()
+      } catch {
+        // A malformed reply cannot confirm delivery. The send still has its timeout.
+        Logger.warn('[MB CLIENT WARNING] Invalid WebSocket acknowledgement')
+      }
     })
+    this.ackRooms.set(event, room)
+    return room
   }
 
-  /** Takes a settled or abandoned send out of its room's queue. */
-  private dropPendingAck(event: string, handler: (response?: SendMessageResponse) => void): void {
-    const waiting = this.pendingAcks.get(event)
-    if (waiting == null) return
-    const index = waiting.indexOf(handler)
-    if (index >= 0) waiting.splice(index, 1)
-    if (waiting.length === 0) this.pendingAcks.delete(event)
+  private fallbackPendingAcks(): void {
+    for (const room of this.ackRooms.values()) {
+      if (room.pending.size === 0) continue
+      room.anonymousErrorIsAmbiguous = true
+      for (const settle of room.pending.values()) settle()
+    }
   }
 
   /** Decrypts or parses a live message in place, exactly once per arrival. */
@@ -2285,65 +2310,40 @@ export class MessageBoxClient {
       return await this.sendMessage(fallbackMessage(finalMessageId), selectedHost)
     }
 
-    return await new Promise((resolve, reject) => {
-      const ackEvent = `sendMessageAck-${roomId}`
-      let handled = false
-      let timeoutId: ReturnType<typeof setTimeout> | undefined
+    const room = this.dispatchAcks(socket, `sendMessageAck-${roomId}`, snapshot.recipient)
+    const fallback = () => this.sendMessage(fallbackMessage(finalMessageId), selectedHost)
+    // Overlapping attempts with the same deduplication key cannot be
+    // distinguished on this socket. Never replace the original waiter.
+    if (room == null || room.pending.has(finalMessageId)) return await fallback()
 
-      const ackHandler = (response?: SendMessageResponse): void => {
-        if (handled) return
-        handled = true
-        if (timeoutId != null) {
-          clearTimeout(timeoutId)
-          timeoutId = undefined
-        }
-
-        this.dropPendingAck(ackEvent, ackHandler)
-
-        Logger.log('[MB CLIENT] Received a WebSocket acknowledgment')
-
-        if (response?.status !== 'success') {
-          Logger.warn(
-            '[MB CLIENT] WebSocket message failed or returned unexpected response. Falling back to HTTP.'
-          )
-          this.sendMessage(fallbackMessage(finalMessageId), fallbackHost)
-            .then(resolve)
-            .catch(reject)
-        } else {
-          Logger.log('[MB CLIENT] Message sent successfully via WebSocket')
-          resolve(response)
-        }
+    return await new Promise<SendMessageResponse>((resolve, reject) => {
+      const settle = (success?: SendMessageResponse): void => {
+        if (room.pending.get(finalMessageId) !== settle) return
+        room.pending.delete(finalMessageId)
+        clearTimeout(timer)
+        if (success != null) resolve(success)
+        else fallback().then(resolve, reject)
       }
-
-      // One listener per room, with this send queued behind any already waiting.
-      const waiting = this.pendingAcks.get(ackEvent) ?? []
-      waiting.push(ackHandler)
-      this.pendingAcks.set(ackEvent, waiting)
-      this.dispatchAcks(socket, ackEvent)
-
-      // Emit message to room
-      socket.emit('sendMessage', {
-        roomId,
-        message: {
-          messageId: finalMessageId,
-          recipient: snapshot.recipient,
-          body: outgoingBody
-        }
-      })
-
-      // Timeout: Fallback to HTTP if no acknowledgment received
-      timeoutId = setTimeout(() => {
-        if (!handled) {
-          handled = true
-          timeoutId = undefined
-          // Dropped from the queue, or it would take an ack meant for a later send.
-          this.dropPendingAck(ackEvent, ackHandler)
-          Logger.warn('[CLIENT] WebSocket acknowledgment timed out, falling back to HTTP')
-          this.sendMessage(fallbackMessage(finalMessageId), fallbackHost)
-            .then(resolve)
-            .catch(reject)
-        }
-      }, 10000)
+      const abandon = (): void => {
+        if (room.pending.get(finalMessageId) !== settle) return
+        room.anonymousErrorIsAmbiguous = true
+        settle()
+      }
+      // Register the timeout before emit so a synchronous reply can clear it.
+      const timer = setTimeout(abandon, 10_000)
+      room.pending.set(finalMessageId, settle)
+      try {
+        socket.emit('sendMessage', {
+          roomId,
+          message: {
+            messageId: finalMessageId,
+            recipient: snapshot.recipient,
+            body: outgoingBody
+          }
+        })
+      } catch {
+        abandon()
+      }
     })
   }
 
@@ -2431,7 +2431,8 @@ export class MessageBoxClient {
     this.requestedRooms.clear()
     this.roomHandlers = []
     this.dispatchedEvents.clear()
-    this.pendingAcks.clear()
+    this.fallbackPendingAcks()
+    this.ackRooms.clear()
     // A rebuild in flight would undo the close.
     clearTimeout(this.rebuildTimer)
     clearTimeout(this.rebuildHoldTimer)

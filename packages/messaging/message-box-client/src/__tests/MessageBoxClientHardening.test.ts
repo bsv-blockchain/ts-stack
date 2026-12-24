@@ -1218,15 +1218,12 @@ describe('MessageBoxClient hardening branches', () => {
         status: 'success',
         messageId: 'fallback'
       })
-      // One acknowledgement listener serves the room, and each send queues
-      // behind it, so wait for the send to be queued rather than for a
-      // listener of its own.
+      // The second send reuses the room's listener. Wait for each emission.
       const ackEvent = `sendMessageAck-${recipientA}-inbox`
-      const waitForAckHandler = async (): Promise<(response?: unknown) => void> => {
+      const waitForAckHandler = async (count: number): Promise<(response?: unknown) => void> => {
         for (let attempt = 0; attempt < 50; attempt++) {
-          const queued = ((client as any).pendingAcks.get(ackEvent) ?? []).length
           const handler = listeners.get(ackEvent)
-          if (handler != null && queued > 0) return handler
+          if (handler != null && socket.emit.mock.calls.length === count) return handler
           await new Promise(resolve => setImmediate(resolve))
         }
         throw new Error('WebSocket acknowledgement handler was not registered')
@@ -1236,11 +1233,12 @@ describe('MessageBoxClient hardening branches', () => {
         {
           recipient: recipientA,
           messageBox: 'inbox',
+          messageId: 'live',
           body: { hello: 'world' }
         },
         'https://override.example'
       )
-      const successfulAck = await waitForAckHandler()
+      const successfulAck = await waitForAckHandler(1)
       successfulAck({
         status: 'success',
         messageId: 'live'
@@ -1250,11 +1248,12 @@ describe('MessageBoxClient hardening branches', () => {
       const fallbackSend = client.sendLiveMessage({
         recipient: recipientA,
         messageBox: 'inbox',
+        messageId: 'fallback',
         body: 'hello',
         skipEncryption: true,
         maximumPayment: 7
       })
-      const failedAck = await waitForAckHandler()
+      const failedAck = await waitForAckHandler(2)
       expect(failedAck).toBe(successfulAck)
       failedAck({ status: 'error' })
       await expect(fallbackSend).resolves.toMatchObject({ messageId: 'fallback' })
@@ -1262,6 +1261,7 @@ describe('MessageBoxClient hardening branches', () => {
         expect.objectContaining({
           recipient: recipientA,
           messageBox: 'inbox',
+          messageId: 'fallback',
           body: 'hello',
           skipEncryption: true,
           maximumPayment: 7

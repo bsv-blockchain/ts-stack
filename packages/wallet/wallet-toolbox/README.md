@@ -4,9 +4,9 @@
 
 Keep both stores connected until `await manager.setActive(storageIdentityKey)`
 completes. On the legacy sync path, the manager checks the actual selection on
-each provider. A newer destination timestamp can preserve an old selection
-even after a successful copy. The manager uses `compareAndSetActive` to check
-and repair that selection in one write. If another writer changes it or the
+each provider. While switching, it copies wallet data without merging the user
+row. A provider must implement `compareAndSetActive` to change a selection on
+either the source or a backup. If the original selection has changed or the
 provider lacks conditional writes, the switch stops. The manager reports
 `isActiveEnabled` as false until a reload confirms that the stores agree.
 On failure, keep the original store and wallet data, reload
