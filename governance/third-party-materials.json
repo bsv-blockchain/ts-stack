@@ -26,7 +26,7 @@
     {
       "id": "docs-site-bundled-materials",
       "path": "governance/docs-site-bundled-materials.json",
-      "sha256": "aa42cc7837e6d0078dec88117285e7078f5d7ce6e159fc84dd8402dbcac1bc50"
+      "sha256": "6cfa9551cd9d62a8e50379ca24ae17436a415134654f6094305c563537119284"
     },
     {
       "id": "license-continuity",
@@ -628,6 +628,21 @@
       "paths": ["packages/helpers/ts-templates/src/PostQuantumWallet.artifact.ts"]
     },
     {
+      "id": "runar-post-quantum-wots-plus-wallet-artifact",
+      "name": "Runar PostQuantumWOTSPlusWallet contract artifact and RFC 8391 WOTS+ reference (via bsv-blockchain/script-templates 078a73049402ed43b47c8246adfd7daea5ac9a3d)",
+      "version": "dc5ffa383fc0cb20ecdeae6737b887dc5761ad8b",
+      "licenseExpression": "MIT",
+      "licenseText": "runar-MIT",
+      "copyright": ["Copyright (c) 2025 Rúnar Contributors"],
+      "source": "https://github.com/icellan/runar/blob/dc5ffa383fc0cb20ecdeae6737b887dc5761ad8b/examples/ts/post-quantum-wots-plus-wallet/PostQuantumWOTSPlusWallet.runar.ts",
+      "incorporation": "compiled locking script artifact (base64-encoded), RFC 8391 WOTS+ code ported to @bsv/sdk hashes, and conformance vectors",
+      "paths": [
+        "packages/helpers/ts-templates/src/WotsPlusRfc8391.artifact.ts",
+        "packages/helpers/ts-templates/src/Rfc8391WotsPlus.ts",
+        "packages/helpers/ts-templates/test/vectors/wots-plus-rfc8391"
+      ]
+    },
+    {
       "id": "runar-sphincs-wallet-artifact",
       "name": "Runar SPHINCSWallet contract artifact",
       "version": "f906b348a244c953f98212ce98e3515813afa278",
@@ -911,6 +926,7 @@
         "preuniform-open-bsv4-standard",
         "runar-r1k1-wallet-artifact",
         "runar-post-quantum-wallet-artifact",
+        "runar-post-quantum-wots-plus-wallet-artifact",
         "runar-sphincs-wallet-artifact",
         "runar-slh-dsa-reference"
       ]

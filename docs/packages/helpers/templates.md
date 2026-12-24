@@ -5,8 +5,8 @@ kind: package
 domain: helpers
 version: '2.4.0'
 source_repo: 'bsv-blockchain/ts-stack'
-last_updated: '2026-12-08'
-last_verified: '2026-12-08'
+last_updated: '2026-12-18'
+last_verified: '2026-12-18'
 review_cadence_days: 30
 npm: 'https://www.npmjs.com/package/@bsv/templates'
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/helpers/ts-templates'
@@ -66,7 +66,8 @@ root and subpath entries and build the same script bytes.
 - **Bsv21Binary** — BRC-162 (BSV-21 binary) token outputs with one canonical encoding per value, `bigint` amounts, and a strict CBOR payload codec (`encodeStrictCbor`, `decodeStrictCbor`, `tryDecodeStrictCbor`)
 - **R1K1Wallet** — Salted P-256 hardware signing with independent secp256k1 recovery
 - **R1Comb** (subpath `@bsv/templates/R1Comb.ts`) — 1-of-N (N = 1..5) P-256 vault lock, byte-identical to the BSV Wallet Vault; about 45 KB per lock
-- **PostQuantumWallet** (subpath `@bsv/templates/PostQuantumWallet.ts`) — ECDSA spend authorized by a one-time WOTS+ signature over the ECDSA signature; 19,636-byte lock, no compiler at use time
+- **WotsPlusRfc8391** (subpath `@bsv/templates/WotsPlusRfc8391.ts`) — the canonical `wots-plus-rfc8391` script template from [script-templates](https://github.com/bsv-blockchain/script-templates/tree/main/templates/wots-plus-rfc8391): ECDSA spend authorized by a one-time RFC 8391 WOTS+ signature over SHA-256 of the ECDSA signature; 39,619-byte lock, BRC-269 V addresses (type `0x02`)
+- **PostQuantumWallet** (subpath `@bsv/templates/PostQuantumWallet.ts`, deprecated) — the earlier ECDSA + WOTS+ lock, kept for outputs that already use it; use WotsPlusRfc8391 for new outputs
 - **SPHINCSWallet** (subpath `@bsv/templates/SPHINCSWallet.ts`) — ECDSA spend authorized by a stateless SLH-DSA-SHA2-128s signature over the ECDSA signature; 188,631-byte lock, one key signs many spends
 - **Script utilities** — Type detection, parsing, serialization helpers
 - **Wallet integration** — Templates accept WalletInterface for BRC-29/BRC-42 derivation
@@ -247,7 +248,43 @@ R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlo
 Any one committed key opens the output alone. No key appears on the chain
 until it spends. Every refusal throws `R1CombError`.
 
-### Lock to an ECDSA key and a one-time WOTS+ key
+### Lock to an ECDSA key and a one-time RFC 8391 WOTS+ key
+
+`WotsPlusRfc8391` is the canonical `wots-plus-rfc8391` script template. Its
+`template.hex` and `SPEC.md` in script-templates are the authority; the package
+passes every conformance vector of that template.
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import { WotsPlusRfc8391, wotsPlusKeygen, wotsPlusSign } from '@bsv/templates/WotsPlusRfc8391.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const skSeed: number[] // 32 secret bytes, one value per output
+declare const pubSeed: number[] // 32 public bytes
+declare const tx: Transaction // input 0 spends the locked output
+
+const wots = wotsPlusKeygen(skSeed, pubSeed)
+const template = new WotsPlusRfc8391()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  WotsPlusRfc8391.wotsPublicKeyHash(wots.publicKey) // SHA-256, 32 bytes
+)
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey,
+  wotsPublicKey: wots.publicKey, // 104 bytes
+  signWots: message => wotsPlusSign(message, wots) // message = SHA-256(ecdsaSig)
+})
+```
+
+The lock is 39,619 bytes and an unlock at most 2,361 bytes. A signer uses
+sighash `0x41` and a deterministic ECDSA signer, and never makes a second WOTS+
+signature with a key, even when the first transaction never reached the chain
+(SPEC section 7). `toAddress` and `fromAddress` give the BRC-269 V address.
+
+### Lock to an ECDSA key and a one-time WOTS+ key (deprecated)
+
+`PostQuantumWallet` is kept for outputs that already use its script. Use
+`WotsPlusRfc8391` for new outputs.
 
 ```ts
 import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'

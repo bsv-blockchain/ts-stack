@@ -1,6 +1,6 @@
 {
   "name": "@bsv/overlay-discovery-services",
-  "version": "2.2.11",
+  "version": "2.2.12",
   "sideEffects": false,
   "engines": {
     "node": ">=22"

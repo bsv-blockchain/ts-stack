@@ -4,7 +4,7 @@ title: '@bsv/sigma-permission-module'
 kind: package
 domain: wallet
 npm: '@bsv/sigma-permission-module'
-version: '0.1.0'
+version: '0.1.1'
 last_updated: '2026-11-22'
 last_verified: '2026-11-22'
 review_cadence_days: 30

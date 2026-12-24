@@ -58,7 +58,7 @@
     "@opentelemetry/semantic-conventions": "^1.43.0",
     "dotenv": "^17.4.2",
     "mongodb": "7.9.1",
-    "mysql2": "^3.24.4",
+    "mysql2": "^3.25.0",
     "pino": "^10.3.1"
   }
 }
