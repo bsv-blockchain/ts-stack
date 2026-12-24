@@ -3306,6 +3306,26 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
     return await this.toDb(trx)<TableUser>('users').where({ userId: id }).update(this.validatePartialForUpdate(update))
   }
 
+  async compareAndSetActive(auth: AuthId, expected: string, target: string): Promise<boolean> {
+    const userId = verifyId(auth.userId)
+    const { identityKey } = auth
+    const dbtype = await this.verifyReadyForDatabaseAccess()
+    const user = this.toDb()<TableUser>('users').where({ userId })
+    // Match the exact keys observed by the manager even on case-insensitive MySQL databases.
+    if (dbtype === 'MySQL') {
+      void user.whereRaw('CAST(?? AS BINARY) = ? AND CAST(?? AS BINARY) = ?', [
+        'identityKey',
+        identityKey,
+        'activeStorage',
+        expected
+      ])
+    } else {
+      void user.where({ identityKey, activeStorage: expected })
+    }
+    const updated = await user.update(this.validatePartialForUpdate<TableUser>({ activeStorage: target }))
+    return updated === 1
+  }
+
   override async updateMonitorEvent(id: number, update: Partial<TableMonitorEvent>, trx?: TrxToken): Promise<number> {
     await this.verifyReadyForDatabaseAccess(trx)
     return await this.updateLocalPackedWalletRow('monitor_events', 'id', id, update, trx)

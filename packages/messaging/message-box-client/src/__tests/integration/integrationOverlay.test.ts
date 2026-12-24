@@ -116,7 +116,7 @@ describe('Overlay Integration Tests', () => {
   test('overlay advertisement is idempotent', async () => {
     const result1 = await clientA.anointHost(MESSAGEBOX_HOST)
     const result2 = await clientA.anointHost(MESSAGEBOX_HOST)
-    expect(result1.txid).not.toBe(result2.txid)
+    expect(result1.txid).toBe(result2.txid)
   })
 
   test('clientA sends and acknowledges multiple messages to clientB', async () => {

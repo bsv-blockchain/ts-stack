@@ -497,8 +497,8 @@ test.each([false, true])(
     const entered = deferred(),
       release = deferred(),
       failure = new Error('synthetic primary switch failure')
-    const update = first.setActive.bind(first)
-    jest.spyOn(first, 'setActive').mockImplementationOnce(async (...args) => {
+    const update = first.compareAndSetActive.bind(first)
+    jest.spyOn(first, 'compareAndSetActive').mockImplementationOnce(async (...args) => {
       entered.resolve()
       await release.promise
       if (failEarlier) throw failure
@@ -567,7 +567,7 @@ test.each(['', 'unregistered'])(
   async key => {
     const first = await makeStorage()
     const manager = new WalletStorageManager(identityKey, first)
-    const update = jest.spyOn(first, 'setActive')
+    const update = jest.spyOn(first, 'compareAndSetActive')
     const format = jest.fn((message: string) => message)
     expect(manager.isAvailable()).toBe(false)
     await expect(manager.setActive(key, format)).rejects.toMatchObject({ code: 'WERR_INVALID_PARAMETER' })
@@ -635,4 +635,222 @@ test('a queued request releases ownership after a failed primary recovery reload
   await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
   await manager.setActive(firstKey)
   expect((await manager.getAuth(true)).isActive).toBe(true)
+})
+
+async function legacyPrimaryPair() {
+  const first = await makeStorage()
+  const second = await makeStorage()
+  const firstKey = first.getSettings().storageIdentityKey
+  const secondKey = second.getSettings().storageIdentityKey
+  const manager = new WalletStorageManager(identityKey, first, [second])
+  await manager.makeAvailable()
+  await manager.setActive(firstKey)
+  const { user } = await second.findOrInsertUser(identityKey)
+  await second.updateUser(user.userId, { updated_at: new Date(Date.now() + 60_000) })
+  return { first, second, firstKey, secondKey, manager, user }
+}
+
+test('legacy selection persists on a backup with a newer user timestamp and survives reopen', async () => {
+  const { first, second, firstKey, secondKey, manager, user } = await legacyPrimaryPair()
+  const repair = jest.spyOn(second, 'compareAndSetActive')
+  await manager.setActive(secondKey)
+  expect(repair).toHaveBeenCalledWith({ identityKey, userId: user.userId }, firstKey, secondKey)
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(secondKey)
+  expect((await first.findUserByIdentityKey(identityKey))?.activeStorage).toBe(secondKey)
+  const reopened = new WalletStorageManager(identityKey, first, [second])
+  await reopened.makeAvailable()
+  expect(reopened.getActiveStore()).toBe(secondKey)
+  expect(reopened.isActiveEnabled).toBe(true)
+})
+
+test('a legacy provider acknowledging without persisting cannot enable the new primary', async () => {
+  const { second, manager, secondKey } = await legacyPrimaryPair()
+  jest.spyOn(second, 'compareAndSetActive').mockResolvedValueOnce(true)
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+  await manager.setActive(secondKey)
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(secondKey)
+})
+
+test('legacy preflight invalidates stale authorization until the conflicting selection is reconciled', async () => {
+  const { first, second, manager, firstKey, secondKey, user } = await legacyPrimaryPair()
+  const foreign = 'f'.repeat(64)
+  const write = jest.spyOn(first, 'compareAndSetActive')
+  expect(manager.isActiveEnabled).toBe(true)
+  await second.updateUser(user.userId, { activeStorage: foreign, updated_at: new Date(Date.now() + 60_000) })
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(manager.isAvailable()).toBe(false)
+  expect(manager.isActiveEnabled).toBe(false)
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(foreign)
+
+  await manager.makeAvailable()
+  expect(manager.getActiveStore()).toBe(firstKey)
+  expect(manager.getConflictingStores()).toEqual([secondKey])
+  expect(manager.isActiveEnabled).toBe(false)
+  await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+
+  await manager.setActive(firstKey)
+  expect(manager.getConflictingStores()).toEqual([])
+  expect(manager.isActiveEnabled).toBe(true)
+  expect((await manager.getAuth(true)).isActive).toBe(true)
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+})
+
+async function sharedLegacyStores() {
+  const handles = await Promise.all([makeStorage(), makeStorage(), makeStorage()])
+  const [a, b, c] = handles.map(store => store.getSettings().storageIdentityKey)
+  // Seed a common selection without a previous sync checkpoint that could skip the user row.
+  for (const store of handles) {
+    const { user } = await store.findOrInsertUser(identityKey)
+    await store.updateUser(user.userId, { activeStorage: a })
+  }
+  async function connect([first, ...backups]: StorageIdb[]) {
+    const manager = new WalletStorageManager(identityKey, first, backups)
+    await manager.makeAvailable()
+    return manager
+  }
+  const openHandles = () => Promise.all(handles.map(store => makeStorage(store.dbName)))
+  const others = await openHandles()
+  for (const [index, store] of handles.entries()) expect(store.db).not.toBe(others[index].db)
+  const manager = await connect(handles)
+  const competitor = await connect(others)
+  for (const current of [manager, competitor]) {
+    expect(current.getActiveStore()).toBe(a)
+    expect(current.isActiveEnabled).toBe(true)
+  }
+  async function reopen() {
+    await Promise.all([...handles, ...others].map(store => store.destroy()))
+    const reopened = await openHandles()
+    return { reopened, current: await connect(reopened) }
+  }
+  return { handles, others, manager, competitor, b, c, reopen }
+}
+
+test('a stale primary switch cannot overwrite another manager’s completed switch on any store', async () => {
+  const { handles, manager, competitor, b, c, reopen } = await sharedLegacyStores()
+  const source = handles[0]
+  const compare = source.compareAndSetActive.bind(source)
+  const write = jest.spyOn(source, 'compareAndSetActive').mockImplementationOnce(async (...args) => {
+    // The first manager has finished its reads but has not yet written A → B.
+    await competitor.setActive(c)
+    expect(competitor.getActiveStore()).toBe(c)
+    expect(competitor.isActiveEnabled).toBe(true)
+    for (const store of handles) expect((await store.findUserByIdentityKey(identityKey))?.activeStorage).toBe(c)
+    return await compare(...args)
+  })
+
+  await expect(manager.setActive(b)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(write).toHaveBeenCalledTimes(1)
+  expect(manager.isAvailable()).toBe(false)
+  expect(manager.isActiveEnabled).toBe(false)
+  const { reopened, current } = await reopen()
+  for (const store of reopened) expect((await store.findUserByIdentityKey(identityKey))?.activeStorage).toBe(c)
+  expect(current.getActiveStore()).toBe(c)
+  expect(current.isActiveEnabled).toBe(true)
+})
+
+test('a newer source user cannot overwrite a competing backup selection during the copy', async () => {
+  const { handles, others, manager, b, c, reopen } = await sharedLegacyStores()
+  const backup = handles[1]
+  const competingBackup = others[1]
+  const copy = backup.processSyncChunk.bind(backup)
+  jest.spyOn(backup, 'processSyncChunk').mockImplementationOnce(async (...args) => {
+    const { user } = await competingBackup.findOrInsertUser(identityKey)
+    const source = await handles[0].findUserByIdentityKey(identityKey)
+    expect(source?.activeStorage).toBe(b)
+    await competingBackup.updateUser(user.userId, {
+      activeStorage: c,
+      updated_at: new Date(source!.updated_at.getTime() - 60_000)
+    })
+    return await copy(...args)
+  })
+
+  await expect(manager.setActive(b)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(manager.isAvailable()).toBe(false)
+  expect(manager.isActiveEnabled).toBe(false)
+  expect((await backup.findUserByIdentityKey(identityKey))?.activeStorage).toBe(c)
+  const { reopened, current } = await reopen()
+  expect((await reopened[1].findUserByIdentityKey(identityKey))?.activeStorage).toBe(c)
+  expect(current.isActiveEnabled).toBe(false)
+  await expect(current.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+})
+
+test('IndexedDB admits only one matching primary repair for the original user', async () => {
+  const { second, firstKey, secondKey, user } = await legacyPrimaryPair()
+  const auth = { identityKey, userId: user.userId }
+  const wrongUser = { ...auth, identityKey: firstKey }
+  await expect(second.compareAndSetActive(wrongUser, firstKey, secondKey)).resolves.toBe(false)
+
+  const foreign = 'f'.repeat(64)
+  const results = await Promise.all([
+    second.compareAndSetActive(auth, firstKey, secondKey),
+    second.compareAndSetActive(auth, firstKey, foreign)
+  ])
+  expect(results.filter(Boolean)).toHaveLength(1)
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(results[0] ? secondKey : foreign)
+})
+
+test('legacy repair preserves a foreign selection made just after the final backup read', async () => {
+  const { second, manager, firstKey, secondKey, user } = await legacyPrimaryPair()
+  const foreign = 'f'.repeat(64)
+  const write = jest.spyOn(second, 'setActive')
+  const compare = second.compareAndSetActive.bind(second)
+  const repair = jest.spyOn(second, 'compareAndSetActive').mockImplementationOnce(async (...args) => {
+    await second.updateUser(user.userId, { activeStorage: foreign })
+    return await compare(...args)
+  })
+
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(repair).toHaveBeenCalledTimes(1)
+  expect(repair).toHaveBeenCalledWith({ identityKey, userId: user.userId }, firstKey, secondKey)
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(foreign)
+  await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+})
+
+test('legacy repair refuses a stale backup without conditional write support', async () => {
+  const { second, manager, firstKey, secondKey } = await legacyPrimaryPair()
+  Object.defineProperty(second, 'compareAndSetActive', { value: undefined })
+  const write = jest.spyOn(second, 'setActive')
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+  await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+})
+
+test('legacy repair propagates a failed conditional write without retrying unconditionally', async () => {
+  const { second, manager, firstKey, secondKey } = await legacyPrimaryPair()
+  const failure = new Error('synthetic conditional write failure')
+  jest.spyOn(second, 'compareAndSetActive').mockRejectedValueOnce(failure)
+  const write = jest.spyOn(second, 'setActive')
+  await expect(manager.setActive(secondKey)).rejects.toBe(failure)
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+  await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+})
+
+test('a legacy source that ignores the primary switch cannot promote its backup', async () => {
+  const { first, second, firstKey, secondKey, manager } = await legacyPrimaryPair()
+  jest.spyOn(first, 'compareAndSetActive').mockResolvedValueOnce(true)
+  const write = jest.spyOn(second, 'compareAndSetActive')
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+  expect((await first.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
+})
+
+test('legacy sync rechecks its source before repairing a stale backup', async () => {
+  const { first, second, firstKey, secondKey, manager } = await legacyPrimaryPair()
+  const copy = second.processSyncChunk.bind(second)
+  const write = jest.spyOn(second, 'compareAndSetActive')
+  jest.spyOn(second, 'processSyncChunk').mockImplementationOnce(async (...args) => {
+    const result = await copy(...args)
+    const { user } = await first.findOrInsertUser(identityKey)
+    await first.updateUser(user.userId, { activeStorage: firstKey })
+    return result
+  })
+  await expect(manager.setActive(secondKey)).rejects.toMatchObject({ code: 'WERR_INVALID_OPERATION' })
+  expect(write).not.toHaveBeenCalled()
+  expect((await second.findUserByIdentityKey(identityKey))?.activeStorage).toBe(firstKey)
 })

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { knex } from 'knex'
+import { EntitySyncState } from '../schema/entities/EntitySyncState'
 import { StorageKnex } from '../StorageKnex'
 import { StorageProvider } from '../StorageProvider'
 import { snapshotSyncTables } from './SnapshotSync'
@@ -200,14 +201,26 @@ test.each(
               makeAvailable: async () => settings,
               getSettings: () => settings,
               findOrInsertUser: async () => ({ user: { ...user } }),
-              setActive: async (_auth: unknown, activeStorage: string) => {
+              getSyncCheckpoint: async () => {
+                const state = new EntitySyncState()
+                state.id = 1
+                return state.makeSyncCheckpoint()
+              },
+              getSyncChunk: async () => ({ user: { ...user } }),
+              processSyncChunk: async (_args: unknown, chunk: { user?: unknown }) => {
+                expect(chunk.user).toBeUndefined()
+                return { done: true, inserts: 0, updates: 0 }
+              },
+              compareAndSetActive: async (_auth: unknown, expected: string, activeStorage: string) => {
                 if (first) {
                   first = false
                   entered.resolve()
                   await release.promise
                   if (failFirst) throw failure
                 }
+                if (user.activeStorage !== expected) return false
                 user.activeStorage = activeStorage
+                return true
               }
             }
           }
@@ -218,16 +231,6 @@ test.each(
             providers.slice(1) as unknown as WalletStorageProvider[]
           )
           await manager.makeAvailable()
-          manager.syncToWriter = async (_auth, writer, source) => {
-            const target = providers.find(
-              p => p.getSettings().storageIdentityKey === writer.getSettings().storageIdentityKey
-            )!
-            const origin = providers.find(
-              p => p.getSettings().storageIdentityKey === source!.getSettings().storageIdentityKey
-            )!
-            target.user.activeStorage = origin.user.activeStorage
-            return { inserts: 0, updates: 0, log: '' }
-          }
           const switching = manager.setActive('B')
           const checkedSwitch = failFirst ? expect(switching).rejects.toBe(failure) : switching
           await entered.promise

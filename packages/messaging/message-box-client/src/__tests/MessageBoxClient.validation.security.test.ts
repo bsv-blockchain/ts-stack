@@ -1,4 +1,4 @@
-import { PrivateKey, type WalletInterface } from '@bsv/sdk'
+import { AuthFetch, PrivateKey, type WalletInterface } from '@bsv/sdk'
 import { jest } from '@jest/globals'
 import { MessageBoxClient } from '../MessageBoxClient.js'
 import type { SendMessageParams } from '../types.js'
@@ -279,7 +279,7 @@ describe('MessageBoxClient boundary validation', () => {
   it('rejects quote responses whose shape or row cardinality is not authoritative', async () => {
     const instance = client()
     jest
-      .spyOn(instance.authFetch, 'fetch')
+      .spyOn(AuthFetch.prototype, 'fetch')
       .mockResolvedValue(response({ status: 'success', quotesByRecipient: [] }))
     const params: GetQuoteParams = {
       recipient: [recipientA, recipientB],
@@ -413,7 +413,7 @@ describe('MessageBoxClient boundary validation', () => {
 
   it('validates single-quote transport status, authority, and fee fields', async () => {
     const instance = client()
-    const fetch = jest.spyOn(instance.authFetch, 'fetch')
+    const fetch = jest.spyOn(AuthFetch.prototype, 'fetch')
     fetch
       .mockResolvedValueOnce(response({}, 503))
       .mockResolvedValueOnce(response({ status: 'denied' }))
@@ -441,7 +441,7 @@ describe('MessageBoxClient boundary validation', () => {
   it('falls back from a legacy single quote to authoritative per-recipient quotes', async () => {
     const instance = client()
     jest
-      .spyOn(instance.authFetch, 'fetch')
+      .spyOn(AuthFetch.prototype, 'fetch')
       .mockResolvedValueOnce(response({ quote: { deliveryFee: 7, recipientFee: 0 } }))
       .mockResolvedValueOnce(response({ quote: { deliveryFee: 7, recipientFee: 0 } }))
       .mockResolvedValueOnce(response({ quote: { deliveryFee: 7, recipientFee: -1 } }))
@@ -481,7 +481,7 @@ describe('MessageBoxClient boundary validation', () => {
       headers: new Headers()
     }
     const instance = client()
-    const fetch = jest.spyOn(instance.authFetch, 'fetch')
+    const fetch = jest.spyOn(AuthFetch.prototype, 'fetch')
     fetch
       .mockResolvedValueOnce(response({}, 503))
       .mockResolvedValueOnce(withoutIdentity)
