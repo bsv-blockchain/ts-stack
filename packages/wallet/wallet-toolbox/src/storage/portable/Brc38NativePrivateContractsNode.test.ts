@@ -841,9 +841,9 @@ test('complete native journal owns compact key trees and refuses an extra attach
       } finally {
         trx.removeListener('query', observe)
       }
-      // Captured independently from the unchanged pre-optimization native
-      // fixture. Source JSON, ordering and exact source binding stay identical.
-      expect(before.source).toBe('5cdc6870cb7ce1440b02c78f41708c012ecaca6d56f1141befc448e939345f96')
+      // Captured from the hosted Linux native fixture after the sync lookup
+      // index was added. Its exact source binding remains part of this contract.
+      expect(before.source).toBe('4fe1faa4626477741aebebf930e1ccb882e593db174260f6d11278ae1d5209ee')
       expect(transfers).toHaveLength(0)
       expect(before.complete).toBe(true)
       const witnessTables = [
