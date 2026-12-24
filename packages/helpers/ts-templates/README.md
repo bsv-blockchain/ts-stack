@@ -45,18 +45,19 @@ policy and lifecycle-script restrictions stay unchanged.
 
 ## Current Templates
 
-| Name                                            | Description                                           |
-| ----------------------------------------------- | ----------------------------------------------------- |
-| [Bsv21Binary](./src/Bsv21Binary.ts)             | Lock and decode BRC-162 (BSV-21 binary) token outputs |
-| [OneColor](./src/OneColor.ts)                   | Lock, decode and read BRC-162 1Color token outputs    |
-| [OpReturn](./src/OpReturn.ts)                   | Tag data in a non-spendable script                    |
-| [Metant](./src/Metanet.ts)                      | Create transactions that follow the Metanet protocol  |
-| [MultiPushDrop](./src/MultiPushDrop.ts)         | Create data tokens with multiple trusted owners       |
-| [P2MSKH](./src/P2MSKH.ts)                       | Spend with an M-of-N public-key threshold             |
-| [R1K1Wallet](./src/R1K1Wallet.ts)               | Use P-256 hardware normally and a K1 recovery key     |
-| [R1Comb](./src/R1Comb.ts)                       | Let any one of 1..5 P-256 hardware keys open a vault  |
-| [PostQuantumWallet](./src/PostQuantumWallet.ts) | Spend with ECDSA plus a one-time WOTS+ signature      |
-| [SPHINCSWallet](./src/SPHINCSWallet.ts)         | Spend with ECDSA plus a stateless SLH-DSA signature   |
+| Name                                            | Description                                              |
+| ----------------------------------------------- | -------------------------------------------------------- |
+| [Bsv21Binary](./src/Bsv21Binary.ts)             | Lock and decode BRC-162 (BSV-21 binary) token outputs    |
+| [OneColor](./src/OneColor.ts)                   | Lock, decode and read BRC-162 1Color token outputs       |
+| [OpReturn](./src/OpReturn.ts)                   | Tag data in a non-spendable script                       |
+| [Metant](./src/Metanet.ts)                      | Create transactions that follow the Metanet protocol     |
+| [MultiPushDrop](./src/MultiPushDrop.ts)         | Create data tokens with multiple trusted owners          |
+| [P2MSKH](./src/P2MSKH.ts)                       | Spend with an M-of-N public-key threshold                |
+| [R1K1Wallet](./src/R1K1Wallet.ts)               | Use P-256 hardware normally and a K1 recovery key        |
+| [R1Comb](./src/R1Comb.ts)                       | Let any one of 1..5 P-256 hardware keys open a vault     |
+| [WotsPlusRfc8391](./src/WotsPlusRfc8391.ts)     | Canonical `wots-plus-rfc8391`: ECDSA plus RFC 8391 WOTS+ |
+| [PostQuantumWallet](./src/PostQuantumWallet.ts) | Deprecated: ECDSA plus a one-time WOTS+ signature        |
+| [SPHINCSWallet](./src/SPHINCSWallet.ts)         | Spend with ECDSA plus a stateless SLH-DSA signature      |
 
 ### Signing trust boundary
 
@@ -324,7 +325,60 @@ R1Comb.verifyVaultInput({ tx, inputIndex: 0, sourceSatoshis, lockingScript, unlo
 - The locks and unlocks are byte-identical to the Vault's. See
   `test/vectors/r1comb/README.md`.
 
-### Hybrid ECDSA + WOTS+: `PostQuantumWallet`
+### Canonical hybrid ECDSA + RFC 8391 WOTS+: `WotsPlusRfc8391`
+
+`WotsPlusRfc8391` (subpath `@bsv/templates/WotsPlusRfc8391.ts`, not in the
+root entry) is the `wots-plus-rfc8391` script template of
+[script-templates](https://github.com/bsv-blockchain/script-templates/tree/main/templates/wots-plus-rfc8391).
+That repository's `template.hex` and `SPEC.md` are the authority for the bytes
+and the rules; this package stores the same bytes precompiled and passes every
+conformance vector in `test/vectors/wots-plus-rfc8391/`, including the spends
+in the script interpreter and the BRC-269 addresses.
+
+The lock (39,619 bytes) commits to HASH160 of a compressed secp256k1 public
+key and SHA-256 of a 104-byte RFC 8391 WOTS+ public key (WOTSP-SHA2_256:
+`pubSeed || otsAddress || ltreeAddress || leaf`). A spend gives an ECDSA
+signature over the transaction and a WOTS+ signature over SHA-256 of that
+exact ECDSA signature. An unlock is at most 2,361 bytes.
+
+```ts
+import { Hash, PrivateKey, type Transaction } from '@bsv/sdk'
+import { WotsPlusRfc8391, wotsPlusKeygen, wotsPlusSign } from '@bsv/templates/WotsPlusRfc8391.ts'
+
+declare const ecdsaKey: PrivateKey
+declare const skSeed: number[] // 32 secret bytes, one value per output
+declare const pubSeed: number[] // 32 public bytes
+declare const tx: Transaction // input 0 spends the locked output
+
+const wots = wotsPlusKeygen(skSeed, pubSeed) // layer 0, tree 0, index 0
+const template = new WotsPlusRfc8391()
+const lockingScript = template.lock(
+  Hash.hash160(ecdsaKey.toPublicKey().encode(true) as number[]),
+  WotsPlusRfc8391.wotsPublicKeyHash(wots.publicKey)
+)
+
+tx.inputs[0].unlockingScriptTemplate = template.unlock({
+  ecdsaPrivateKey: ecdsaKey, // or ecdsaPublicKey + signEcdsaDigest(digest)
+  wotsPublicKey: wots.publicKey,
+  // `message` is SHA-256 of the exact ECDSA checksig bytes.
+  signWots: message => wotsPlusSign(message, wots)
+})
+```
+
+- `WotsPlusRfc8391.toAddress` and `fromAddress` encode and read the BRC-269 V
+  address (type `0x02`).
+- SPEC section 7 applies: one WOTS+ key per output, never a second WOTS+
+  signature with a key (even when the first transaction never reached the
+  chain), a deterministic ECDSA signer, and sighash `0x41`. The unlocker binds
+  one transaction digest per unlocker, as `PostQuantumWallet` does; a wallet
+  must persist that binding across restarts.
+- `sighashPreimage`, `ecdsaChecksigSignature`, `wotsMessage` and
+  `unlockingScript` build the same spend one step at a time.
+
+### Hybrid ECDSA + WOTS+: `PostQuantumWallet` (deprecated)
+
+`PostQuantumWallet` predates the canonical template and is kept for outputs
+that already use its script. Use `WotsPlusRfc8391` for new outputs.
 
 `PostQuantumWallet` (subpath `@bsv/templates/PostQuantumWallet.ts`, not in the
 root entry) is the Runar `PostQuantumWallet` contract, stored precompiled. The

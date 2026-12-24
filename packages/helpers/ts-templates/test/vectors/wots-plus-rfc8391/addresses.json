@@ -1,0 +1,49 @@
+{
+  "description": "BRC-269 V addresses (type 0x02). payload = 0x0c07 || 0x02 || ecdsaHash || wotsHash (55 bytes); address = base58(payload || first 4 bytes of SHA-256(SHA-256(payload))), 59 bytes, 80 characters.",
+  "prefix": "0c07",
+  "type": "02",
+  "cases": [
+    {
+      "name": "brc269-example",
+      "ecdsaHash": "c9c1c35bfcc335fba396fddd419ba330035c7584",
+      "wotsHash": "a6e25994ad3f4cf6f4f9ac3dbc2d757f8f7174ab5a8db99d319bfafde9418efd",
+      "address": "V1SyGcd2zAfuLzjmux7k9eJkRqgZYF5VhkGpXXXdoXKvW1WrGjR1VkACz8UpFFNri4EHcoDF6AgnWpQv"
+    },
+    {
+      "name": "all-zero",
+      "ecdsaHash": "0000000000000000000000000000000000000000",
+      "wotsHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "address": "V1SsoiDtPuF1eZ6hRPBcP9dQDR52pFYLimFizcZW5cZj3RLX67ZgQkpBaCsipJNTjj2AzZKqGUfrGsmf"
+    },
+    {
+      "name": "all-ff",
+      "ecdsaHash": "ffffffffffffffffffffffffffffffffffffffff",
+      "wotsHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "address": "V1SzjpGCaeHihLS6vpzYhcDQvHYdBD4BrkD41GNeH3saj9nV6gArXeF9m4Sx9DHN8w8GLpHAoqaNwijF"
+    },
+    {
+      "name": "runar-fixture",
+      "ecdsaHash": "b46abf4d9e1746e33bcc39cea3de876c29c4adf3",
+      "wotsHash": "02b5087eb375b8ccc611886afe216aa545f3c730e37808ef2a69a0d5834c7417",
+      "address": "V1Sxh6X7ca9bERUabbybyygdkDZgdekPEEpr315LJK7x3UbyDsfCJafEz4srnYrThrr1cEvn3rL841N5"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "old 47-byte v1 address (HASH160 wotsHash)",
+      "address": "V4xP9yKY4VtaFxnGKS393dy6N1Uomf6PhxQ6Sor8qvjAgD8HHHQzZjwwQTao6Te"
+    },
+    {
+      "name": "bad checksum",
+      "address": "V1SyGcd2zAfuLzjmux7k9eJkRqgZYF5VhkGpXXXdoXKvW1WrGjR1VkACz8UpFFNri4EHcoDF6AgnWpQ1"
+    },
+    {
+      "name": "type 0x01",
+      "address": "V1SrLWaioRdCJDQNQWJoqBijiyCyBHZeZmKVWsiVc624pH4tGAoqNrjEoGuavLTxJr8CGYFuYocMygG1"
+    },
+    {
+      "name": "prefix 0x0c06",
+      "address": "UzvNTxQmaAij4u61x2wzgJBe33tu3DLcUN4uedTTKpWd8eudnpAM6jxD5KozmhsaGdLgCnxzf6DVg6SB"
+    }
+  ]
+}
