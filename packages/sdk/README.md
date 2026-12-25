@@ -87,6 +87,30 @@ previous defaults; no API, wire or wallet-data migration is required.
 A timeout does not undo a request already dispatched to a server. Reconcile
 an ambiguous financial operation before submitting it again.
 
+`StorageUploader` accepts the same `requestTimeoutMs` and `responseTimeoutMs`.
+Some UHRP hosts answer the file upload PUT only after they broadcast its
+advertisement, which can take longer than the 30,000 ms default:
+
+```ts
+import { StorageUploader, type WalletInterface } from '@bsv/sdk'
+
+declare const wallet: WalletInterface
+
+const uploader = new StorageUploader({
+  storageURL: 'https://storage.example',
+  wallet,
+  requestTimeoutMs: 90_000,
+  responseTimeoutMs: 90_000
+})
+```
+
+`requestTimeoutMs` bounds the default fetch client's DNS resolution and socket
+inactivity, which covers the PUT, and is AuthFetch's transport deadline.
+`responseTimeoutMs` is AuthFetch's response wait on the authenticated routes.
+Both default to 30,000 ms, accept 1–2,147,483,647 and throw `RangeError` at
+construction when invalid. A supplied `fetchClient` keeps its own limits.
+`createPublicNetworkFetch` accepts the same `requestTimeoutMs` option.
+
 ## DID serial-token API retirement (3.0 candidate)
 
 The proposed SDK 3.0 release removes `CanonicalDIDToken`, `DID_TOKEN_PROTOCOL`,

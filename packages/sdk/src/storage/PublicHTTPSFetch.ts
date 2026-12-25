@@ -45,6 +45,7 @@ type StreamModule = {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000
+const MAX_TIMER_MS = 2_147_483_647
 const MAX_DNS_ADDRESSES = 64
 const FORBIDDEN_REQUEST_HEADERS = new Set([
   'connection',
@@ -158,9 +159,18 @@ async function defaultAddressResolver(hostname: string): Promise<ResolvedAddress
   return await dns.lookup(hostname, { all: true, verbatim: true })
 }
 
+function checkedRequestTimeout(value: number | undefined): number {
+  const timeoutMs = value === undefined ? REQUEST_TIMEOUT_MS : value
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {
+    throw new RangeError('requestTimeoutMs must be an integer between 1 and 2147483647')
+  }
+  return timeoutMs
+}
+
 async function resolveWithDeadline(
   resolver: AddressResolver,
-  hostname: string
+  hostname: string,
+  timeoutMs: number
 ): Promise<ResolvedAddress[]> {
   let timeout: ReturnType<typeof setTimeout> | undefined
   try {
@@ -169,7 +179,7 @@ async function resolveWithDeadline(
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(
           () => reject(new Error('Restricted HTTPS DNS resolution timed out')),
-          REQUEST_TIMEOUT_MS
+          timeoutMs
         )
       })
     ])
@@ -233,12 +243,17 @@ function responseHeaders(rawHeaders: string[]): Headers {
  * Build a fetch implementation that resolves and approves every address, then
  * pins the approved DNS answer into the TLS connection. This closes both
  * direct private-address SSRF and resolve/check/connect DNS-rebinding races.
+ *
+ * `requestTimeoutMs` bounds DNS resolution and socket inactivity in Node; it
+ * defaults to 30000 and must be an integer between 1 and 2147483647. The
+ * browser fallback uses the platform fetch, which this option does not bound.
  */
 export function createPublicNetworkFetch(
-  options: { expectedOrigin?: string; allowHTTP?: boolean } = {},
+  options: { expectedOrigin?: string; allowHTTP?: boolean; requestTimeoutMs?: number } = {},
   resolver: AddressResolver = defaultAddressResolver
 ): typeof fetch {
   const allowHTTP = options.allowHTTP === true
+  const requestTimeoutMs = checkedRequestTimeout(options.requestTimeoutMs)
   const origin = options.expectedOrigin === undefined ? undefined : new URL(options.expectedOrigin)
   if (
     origin !== undefined &&
@@ -259,7 +274,7 @@ export function createPublicNetworkFetch(
     if (!nodeRuntime) {
       return await fetch(target, { ...init, redirect: 'error' })
     }
-    const addresses = await resolveWithDeadline(resolver, target.hostname)
+    const addresses = await resolveWithDeadline(resolver, target.hostname, requestTimeoutMs)
     if (
       addresses.length === 0 ||
       addresses.length > MAX_DNS_ADDRESSES ||
@@ -358,7 +373,7 @@ export function createPublicNetworkFetch(
       } else {
         init.signal?.addEventListener('abort', abort, { once: true })
       }
-      request.setTimeout(REQUEST_TIMEOUT_MS, () => {
+      request.setTimeout(requestTimeoutMs, () => {
         request.destroy(new Error('Restricted HTTPS request timed out'))
       })
       request.on('error', rejectOnce)
