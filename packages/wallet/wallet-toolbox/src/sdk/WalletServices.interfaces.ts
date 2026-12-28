@@ -10,6 +10,7 @@ import {
 // adding `deployment` and `apiPrefix` for Arcade support). Type-only import avoids a
 // runtime circular dependency with the ARC provider module.
 import type { ArcConfig } from '../services/providers/ARC'
+import type { WalletToolboxWhatsOnChainConfig } from '../services/providers/whatsOnChainConfig'
 import { Chain, ReqHistoryNote } from './types'
 import { WalletError } from './WalletError'
 import { TableOutput } from '../storage/schema/tables/TableOutput'
@@ -261,6 +262,23 @@ export interface WalletServicesOptions {
    * testnet: `https://api.whatsonchain.com/v1/bsv/test`
    */
   whatsOnChainApiKey?: string
+  /**
+   * Optional configuration for the WhatsOnChain provider that `Services` builds:
+   * `url`, `httpClient`, `requestTimeoutMsecs`, `requestGate` and
+   * `gateEveryRequest`. The API key stays in `whatsOnChainApiKey` and is sent
+   * to the configured `url`.
+   *
+   * A `requestGate` given here is used instead of the shared keyless
+   * public-rate scheduler. It waits at the calls described on
+   * `WalletToolboxWhatsOnChainConfig.requestGate`, or with `gateEveryRequest`
+   * before every WhatsOnChain request start, with or without an API key.
+   * Without one, keyless requests keep the shared scheduler, and
+   * `gateEveryRequest` extends it to every keyless request start.
+   *
+   * Default is undefined: the public endpoint for the chain and the default
+   * HTTP client, timeout and pacing.
+   */
+  whatsOnChainConfig?: Omit<WalletToolboxWhatsOnChainConfig, 'apiKey'>
   /**
    * The initial approximate BSV/USD exchange rate.
    */

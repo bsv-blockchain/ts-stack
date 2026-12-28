@@ -1,4 +1,4 @@
-import { Beef, HexString, HttpClientRequestOptions, HttpClientResponse, WhatsOnChainConfig } from '@bsv/sdk'
+import { Beef, HexString, HttpClientRequestOptions, HttpClientResponse } from '@bsv/sdk'
 import { toArray, toHex } from '@bsv/sdk/primitives/utils'
 import { convertProofToMerklePath } from '../../utility/tscProofToMerklePath'
 import SdkWhatsOnChain from './SdkWhatsOnChain'
@@ -35,6 +35,7 @@ import {
   wocRetryAfterMsecs
 } from './whatsOnChainHelpers'
 import { throwIfWocAborted, waitOrAbort } from './whatsOnChainPublicRate'
+import type { WalletToolboxWhatsOnChainConfig } from './whatsOnChainConfig'
 import { validateHeaderFormat, validateHeaderProofOfWork } from '../chaintracker/chaintracks/util/blockHeaderUtilities'
 import { normalizeTxid, validateMerklePathResult } from '../validateMerklePathResult'
 import { validateStatusForTxidsResult } from '../validateStatusForTxidsResult'
@@ -47,6 +48,8 @@ import {
   validatePostBeefResultOrServiceError,
   validatePostTxResultOrServiceError
 } from '../validatePostBeefResult'
+
+export type { WalletToolboxWhatsOnChainConfig } from './whatsOnChainConfig'
 
 const HEX_32_BYTES = /^[0-9a-fA-F]{64}$/
 const UINT32_MAX = 0xffffffff
@@ -141,18 +144,9 @@ export function validateWocChainInfo(value: unknown, expectedChain: Chain): WocC
   }
 }
 
-export interface WalletToolboxWhatsOnChainConfig extends WhatsOnChainConfig {
-  /**
-   * Optional request-start gate, for example the shared keyless public-rate
-   * scheduler. A gate that receives an aborted `signal` rejects without a start.
-   */
-  requestGate?: (signal?: AbortSignal) => Promise<void>
-  /** Whole-request deadline applied to every explorer call. Defaults to 30 seconds. */
-  requestTimeoutMsecs?: number
-}
-
 export class WhatsOnChainNoServices extends SdkWhatsOnChain {
   private readonly requestGate?: (signal?: AbortSignal) => Promise<void>
+  private readonly gateEveryRequest: boolean
 
   constructor(chain: Chain = 'main', config: WalletToolboxWhatsOnChainConfig = {}) {
     if (chain === 'mock') throw new Error("WhatsOnChain does not support 'mock' chain. Use MockServices directly.")
@@ -161,14 +155,38 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     if (requestGate !== undefined && typeof requestGate !== 'function') {
       throw new Error('WhatsOnChain request gate must be a function or absent.')
     }
+    const gateEveryRequest = Object.getOwnPropertyDescriptor(config, 'gateEveryRequest')?.value ?? false
+    if (typeof gateEveryRequest !== 'boolean') {
+      throw new Error('WhatsOnChain gateEveryRequest must be a boolean or absent.')
+    }
     this.requestGate = requestGate
+    // Without a gate the flag has no effect.
+    this.gateEveryRequest = gateEveryRequest && requestGate !== undefined
+  }
+
+  /**
+   * With `gateEveryRequest`, this is the one place that waits on the gate:
+   * each start waits once, including each start of a subclass that wraps or
+   * repeats `super.request`. Otherwise the callers below wait on it themselves.
+   */
+  protected override request<T, Data = unknown>(
+    url: string,
+    options: HttpClientRequestOptions<Data>
+  ): Promise<HttpClientResponse<T>> {
+    const gate = this.gateEveryRequest && this.isAvailable ? this.requestGate : undefined
+    if (gate == null) return super.request<T, Data>(url, options)
+    return (async () => {
+      await gate(options.signal)
+      throwIfWocAborted(options.signal)
+      return await super.request<T, Data>(url, options)
+    })()
   }
 
   private async requestWithAnonymousAuthFallback<T>(
     url: string,
     requestOptions: HttpClientRequestOptions
   ): Promise<HttpClientResponse<T>> {
-    await this.requestGate?.()
+    if (!this.gateEveryRequest) await this.requestGate?.()
     const response = await this.request<T>(url, requestOptions)
     if ((response.status !== 401 && response.status !== 403) || this.apiKey.trim() === '') {
       return response
@@ -176,8 +194,8 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
 
     // Treat the anonymous retry as another public request start so a stale
     // key cannot create a burst above the documented keyless allowance.
-    if (this.requestGate != null) await this.requestGate()
-    else await wait(350)
+    if (this.requestGate == null) await wait(350)
+    else if (!this.gateEveryRequest) await this.requestGate()
     return await this.request<T>(url, {
       method: 'GET',
       headers: { Accept: 'application/json' }
@@ -494,6 +512,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
   /**
    * @param signal optional cancellation. After it aborts, the lookup starts no
    * further request, backoff or public-rate wait and returns an error result.
+   * With `gateEveryRequest` it also cancels a request in flight.
    */
   async getUtxoStatus(
     output: string,
@@ -504,7 +523,9 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     const r: GetUtxoStatusResult = { name: 'WoC', status: 'error', error: new WERR_INTERNAL(), details: [] }
     const scriptHash = validateScriptHash(output, outputFormat)
     const url = `${this.URL}/script/${scriptHash}/unspent/all`
-    const requestOptions = { method: 'GET', headers: this.getHttpHeaders() }
+    const requestOptions: HttpClientRequestOptions = { method: 'GET', headers: this.getHttpHeaders() }
+    // With gateEveryRequest, `request` waits on the gate and needs the signal.
+    if (this.gateEveryRequest) requestOptions.signal = signal
 
     for (let retry = 0; retry <= WOC_RATE_LIMIT_RETRIES; retry++) {
       try {
@@ -544,11 +565,12 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
   /**
    * Keyless lookups wait on the shared public-rate scheduler, when one is
    * configured, before each request start. A configured API key carries its
-   * own allowance, so keyed lookups are not paced here.
+   * own allowance, so keyed lookups are not paced here. With
+   * `gateEveryRequest`, `request` waits on the gate instead.
    */
   private async waitForPublicRequestStart(signal?: AbortSignal): Promise<void> {
     throwIfWocAborted(signal)
-    if (this.requestGate != null && this.apiKey.trim() === '') await this.requestGate(signal)
+    if (this.requestGate != null && !this.gateEveryRequest && this.apiKey.trim() === '') await this.requestGate(signal)
     throwIfWocAborted(signal)
   }
 
