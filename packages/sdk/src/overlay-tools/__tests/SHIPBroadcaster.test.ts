@@ -458,7 +458,7 @@ describe('SHIPCast', () => {
     expect(() => validateSTEAK([], ['tm_foo'])).toThrow('not a valid STEAK object')
   })
 
-  it('accepts Go overlay STEAK shapes with null index lists and ancillaryTxids', () => {
+  it('accepts Go overlay STEAK shapes with null index lists and ancillary txids', () => {
     const ancillaryTxid = '00'.repeat(32)
     expect(
       validateSTEAK({ tm_foo: { outputsToAdmit: null, coinsToRetain: null } }, ['tm_foo'])
@@ -496,6 +496,57 @@ describe('SHIPCast', () => {
     expect(() =>
       validateSTEAK({ tm_foo: { outputsToAdmit: '0', coinsToRetain: [] } }, ['tm_foo'])
     ).toThrow('outputsToAdmit is invalid')
+    expect(
+      validateSTEAK(
+        {
+          tm_foo: {
+            outputsToAdmit: [0],
+            coinsToRetain: [],
+            coinsRemoved: null,
+            ancillaryTxIDs: []
+          }
+        },
+        ['tm_foo']
+      )
+    ).toEqual({ tm_foo: { outputsToAdmit: [0], coinsToRetain: [], coinsRemoved: [] } })
+    expect(
+      validateSTEAK(
+        {
+          tm_foo: {
+            outputsToAdmit: [0],
+            coinsToRetain: null,
+            coinsRemoved: null,
+            ancillaryTxIDs: [ancillaryTxid]
+          }
+        },
+        ['tm_foo']
+      )
+    ).toEqual({ tm_foo: { outputsToAdmit: [0], coinsToRetain: [], coinsRemoved: [] } })
+    expect(
+      validateSTEAK(
+        { tm_foo: { outputsToAdmit: [0], coinsToRetain: [], ancillaryTxIDs: null } },
+        ['tm_foo']
+      )
+    ).toEqual({ tm_foo: { outputsToAdmit: [0], coinsToRetain: [] } })
+    expect(() =>
+      validateSTEAK(
+        {
+          tm_foo: {
+            outputsToAdmit: [0],
+            coinsToRetain: [],
+            ancillaryTxids: [ancillaryTxid],
+            ancillaryTxIDs: [ancillaryTxid]
+          }
+        },
+        ['tm_foo']
+      )
+    ).toThrow('unexpected instruction fields')
+    expect(() =>
+      validateSTEAK(
+        { tm_foo: { outputsToAdmit: [0], coinsToRetain: [], ancillaryTxIDs: ['00'.repeat(31)] } },
+        ['tm_foo']
+      )
+    ).toThrow('ancillaryTxIDs is invalid')
   })
 
   it.each([
