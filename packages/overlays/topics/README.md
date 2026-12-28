@@ -391,3 +391,22 @@ The SDK4 peer alternative starts at `@bsv/sdk ^4.0.1`, which restores numeric
 wallet results and legacy wire compatibility. Existing SDK2/3 alternatives and
 lower bounds remain unchanged. SDK4 users should install the 4.0.1 hotfix; no
 application-wallet wire or data migration is required.
+
+## Generic 1Color provider
+
+Use `admitColor` with authenticated BEEF and a transactional outpoint index.
+Unlike Mandala this does not require an issuer registry. The host must verify
+scripts, chain and source bytes before calling it. Pass only admitted unspent
+coins keyed by canonical txid.vout. Atomically reserve every input, write
+the returned outputs and save the receipt by transaction ID. Enforce unique
+spends even across concurrent requests. Return the original receipt on replay.
+Index a `tm_color` deployment under its derived asset ID immediately. Submit
+later spends under each affected `tm_color_<assetId>`. An unbalanced spend
+can consume value without admitting replacements. Never count burns as live.
+
+Use `readColorQuestion` to parse a BRC-207 lookup. Load one consistent
+snapshot including original source BEEF and mark consumed outputs and burns
+spent. `answerColor` returns an output-list for admission or spendability.
+Limit request and response sizes in the host. The host owns discovery, chain
+monitoring, reconciliation of competing spends, rollback and replay after
+reorgs. These helpers do not broadcast or supply network observations.
