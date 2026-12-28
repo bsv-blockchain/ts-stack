@@ -126,6 +126,7 @@ const storageRpcMethods = new Set([
   'relinquishOutput',
   'renewActionBatch',
   'resumeActionBatch',
+  'compareAndSetActive',
   'setActive',
   'updateProvenTxReqWithNewProvenTx'
 ])
@@ -174,6 +175,7 @@ const authIdRpcMethods = new Set([
   'relinquishOutput',
   'renewActionBatch',
   'resumeActionBatch',
+  'compareAndSetActive',
   'setActive'
 ])
 
@@ -1378,6 +1380,9 @@ export class StorageServer {
   private async authorizeStandardRpcCall(method: string, params: any[], req: Request): Promise<void> {
     if (authIdRpcMethods.has(method)) {
       await this.bindAuthenticatedAuth(params, req, activeStorageRpcMethods.has(method))
+      if (method === 'compareAndSetActive' && (typeof params[1] !== 'string' || typeof params[2] !== 'string')) {
+        throw new WERR_INVALID_OPERATION('Conditional primary repair requires the expected and target storage keys')
+      }
       return
     }
     await this.validateParam0(params, req)

@@ -294,6 +294,29 @@ describe('StorageServer JSON-RPC boundary', () => {
     expect(captured.statusCode).toBe(413)
   })
 
+  test('binds a conditional backup repair to the authenticated user', async () => {
+    const compareAndSetActive = jest.fn(async () => false)
+    const server = makeServer({ compareAndSetActive })
+    const captured = makeResponse()
+    await invoke(
+      server,
+      'handleRpcRequest',
+      makeRequest({
+        jsonrpc: '2.0',
+        method: 'compareAndSetActive',
+        params: [{ identityKey: 'alice', userId: 999 }, 'previous', 'selected'],
+        id: 1
+      }),
+      captured.response
+    )
+    expect(compareAndSetActive).toHaveBeenCalledWith(
+      expect.objectContaining({ identityKey: 'alice', userId: 7 }),
+      'previous',
+      'selected'
+    )
+    expect(captured.body.result).toBe(false)
+  })
+
   test('advertises compact checkpoints without modifying stored settings and authenticates checkpoint reads', async () => {
     const settings = { storageIdentityKey: 'storage-key' }
     const getSyncCheckpoint = jest.fn(async () => ({ syncStateId: 1, offsets: [] }))

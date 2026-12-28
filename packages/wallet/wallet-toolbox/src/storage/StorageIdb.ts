@@ -89,6 +89,7 @@ import {
 import { EntityTimeStamp, TransactionStatus } from '../sdk/types'
 import { isAutoSpendableChangeOutput, managedChangeOutputFields } from './methods/managedChange'
 import { selectCanonicalChange } from './methods/actionPlanning'
+import { restoreOutputScript } from './methods/restoreOutputScript'
 import {
   DEFAULT_MANAGED_CHANGE_MINIMUM_SATOSHIS,
   isLegacyManagedChangeBasketDefault
@@ -623,10 +624,9 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
       if (output != null) {
         // mark output as spent by transactionId
         await this.updateOutput(output.outputId, { spendable: false, spentBy: transactionId }, dbTrx)
-        // Hydrate the locking script for the chosen output. Identical to Knex canon at
-        // StorageKnex.allocateChangeInput: required when the script was offloaded into
-        // rawTx storage due to exceeding maxOutputScript.
-        await this.validateOutputScript(output, dbTrx)
+        // The candidate scan cleared every script; restore the chosen one, whether
+        // it was offloaded into rawTx storage or stored inline on the row.
+        await restoreOutputScript(this, output, dbTrx)
       }
       return output
     } finally {
@@ -1575,6 +1575,21 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
 
   async updateTxLabel(id: number, update: Partial<TableTxLabel>, trx?: TrxToken): Promise<number> {
     return await this.updateIdb(id, update, 'txLabelId', 'tx_labels', trx)
+  }
+
+  async compareAndSetActive(auth: AuthId, expected: string, target: string): Promise<boolean> {
+    const userId = verifyId(auth.userId)
+    const transaction = this.toDbTrx(['users'], 'readwrite')
+    const users = transaction.objectStore('users')
+    try {
+      const user = await users.get(userId)
+      if (user?.identityKey !== auth.identityKey || user.activeStorage !== expected) return false
+      const update = this.validatePartialForUpdate<TableUser>({ activeStorage: target })
+      await (users.put as (value: TableUser) => Promise<IDBValidKey>)({ ...user, ...update })
+      return true
+    } finally {
+      await transaction.done
+    }
   }
 
   async updateUser(id: number, update: Partial<TableUser>, trx?: TrxToken): Promise<number> {

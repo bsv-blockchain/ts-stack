@@ -152,6 +152,23 @@ describe('action batch reservations', () => {
     await ctx.storage.abortActionBatch(begun.batchId)
   })
 
+  test('the signer receives the original inline script when the funding transaction is already known', async () => {
+    setReservationLimit(ctx, 1)
+    const preview = await ctx.storage.beginActionBatch({ batchId: 'preview-row', firstAction: firstAction() })
+    const [output] = preview.reservedOutputs
+    await ctx.storage.abortActionBatch(preview.batchId)
+    const original = await ctx.activeStorage.findOutputById(output.outputId)
+    expect(original?.lockingScript).toHaveLength(25)
+    // A received BRC-29 payment stores the script inline, without a raw transaction offset.
+    await ctx.activeStorage.updateOutput(output.outputId, { lockingScript: original!.lockingScript, scriptOffset: 0 })
+    const action = firstAction()
+    action.options.knownTxids = [output.txid!]
+    const begun = await ctx.storage.beginActionBatch({ batchId: 'known-inline', firstAction: action })
+    expect(begun.reservedOutputs.map(row => row.outputId)).toEqual([output.outputId])
+    expect(begun.reservedOutputs[0].lockingScript).toEqual(original!.lockingScript)
+    await ctx.storage.abortActionBatch(begun.batchId)
+  })
+
   test('reservations prefer completed ancestry but retain sending liquidity as a last resort', async () => {
     const basket = (
       await ctx.activeStorage.findOutputBaskets({
