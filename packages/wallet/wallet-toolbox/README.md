@@ -198,6 +198,11 @@ proceed. The host's
 expiry reclaim uses this same queue. The option defaults to false and leaves
 foreground sends unchanged. See the [service configuration](../../../infra/wallet-infra/README.md).
 
+Proof checks merge observations into the latest stored request. Replaying a
+long history compares matching notes in place and indexes differences by
+timestamp. A concurrent note is preserved even if it arrived after the proof
+lookup started. The polling schedule and retry limits are unchanged.
+
 To shut down a running monitor, call `stopTasks()`, await the promise returned
 by `startTasks()`, then await `destroy()` before closing storage. Stopping
 wakes an idle scheduler and lets active work finish. A second scheduler cannot
