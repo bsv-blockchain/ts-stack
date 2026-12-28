@@ -48,12 +48,15 @@ function legacy(script: LockingScript, txid: string, index: number): Candidate |
 // The templates decoder accepts 32-byte asset IDs. Normalize only the prefix
 // of a legacy 36-byte reference for decoding, never the signed transaction.
 function binary(script: LockingScript, txid: string, index: number): Candidate | undefined {
-  const [first, ...rest] = script.chunks
+  const first = script.chunks[0]
   let vout = 0
   if (first.op === 36 && first.data?.length === 36) {
     vout = new DataView(Uint8Array.from(first.data).buffer).getUint32(32, true)
-    if (vout === 0) return
-    script = new LockingScript([{ op: 32, data: first.data.slice(0, 32) }, ...rest])
+    if (vout === 0 || first.invalidLength) return
+    script = new LockingScript([
+      { op: 32, data: first.data.slice(0, 32) },
+      ...script.chunks.slice(1)
+    ])
   }
   let decoded
   try {
@@ -73,6 +76,10 @@ function binary(script: LockingScript, txid: string, index: number): Candidate |
     binary: true,
     mint: false
   }
+}
+
+function readCandidate(script: LockingScript, txid: string, index: number) {
+  return isTokenShaped(script) ? binary(script, txid, index) : legacy(script, txid, index)
 }
 
 type Balance = { value: bigint; authority: boolean }
@@ -99,6 +106,42 @@ export interface ColorAdmission {
   receipt: Record<string, { outputsToAdmit: number[]; coinsToRetain: number[] }>
 }
 
+function inputBalances(inputs: string[], prior: ReadonlyMap<string, ColorCoin>) {
+  const balances = new Map<string, Balance>()
+  for (const point of inputs) {
+    const coin = prior.get(point)
+    if (!coin || coin.role === 'burn') continue
+    const balance = balances.get(coin.assetId) ?? { value: 0n, authority: false }
+    if (coin.role === 'authority') balance.authority = true
+    else balance.value += coin.amount
+    balances.set(coin.assetId, balance)
+  }
+  return balances
+}
+
+function outputGroups(tx: Transaction) {
+  const id = tx.id('hex')
+  const groups = new Map<string, Candidate[]>()
+  for (const [index, out] of tx.outputs.entries()) {
+    const candidate = readCandidate(out.lockingScript, id, index)
+    if (!candidate) continue
+    const group = groups.get(candidate.assetId) ?? []
+    group.push(candidate)
+    groups.set(candidate.assetId, group)
+  }
+  return groups
+}
+
+function checkTopics(topics: readonly string[], expected: Set<string>) {
+  if (
+    !expected.size ||
+    topics.length !== expected.size ||
+    new Set(topics).size !== topics.length ||
+    topics.some(t => !expected.has(t))
+  )
+    throw new Error('Mismatched color topics')
+}
+
 /**
  * Call inside a serializable write after authenticating BEEF. The map must be
  * populated only from the provider's unspent index, never caller metadata.
@@ -119,25 +162,8 @@ export function admitColor(
     new Set(inputs).size !== inputs.length
   )
     throw new Error('Invalid color inputs')
-  const balances = new Map<string, Balance>()
-  for (const point of inputs) {
-    const coin = prior.get(point)
-    if (!coin || coin.role === 'burn') continue
-    const balance = balances.get(coin.assetId) ?? { value: 0n, authority: false }
-    if (coin.role === 'authority') balance.authority = true
-    else balance.value += coin.amount
-    balances.set(coin.assetId, balance)
-  }
-  const id = tx.id('hex')
-  const groups = new Map<string, Candidate[]>()
-  for (const [index, out] of tx.outputs.entries()) {
-    const script = out.lockingScript
-    const candidate = (isTokenShaped(script) ? binary : legacy)(script, id, index)
-    if (!candidate) continue
-    const group = groups.get(candidate.assetId) ?? []
-    group.push(candidate)
-    groups.set(candidate.assetId, group)
-  }
+  const balances = inputBalances(inputs, prior)
+  const groups = outputGroups(tx)
   const receipt: ColorAdmission['receipt'] = {}
   const outputs: ColorOutput[] = []
   const expected = new Set([...balances.keys()].map(asset => 'tm_color_' + asset))
@@ -152,13 +178,7 @@ export function admitColor(
     entry.outputsToAdmit.push(...admitted.map(c => c.index))
     receipt[topic] = entry
   }
-  if (
-    !expected.size ||
-    topics.length !== expected.size ||
-    new Set(topics).size !== topics.length ||
-    topics.some(t => !expected.has(t))
-  )
-    throw new Error('Mismatched color topics')
+  checkTopics(topics, expected)
   for (const t of topics) receipt[t] ??= { outputsToAdmit: [], coinsToRetain: [] }
   return { inputs, outputs, receipt }
 }
@@ -169,8 +189,14 @@ export interface ColorQuery {
   outpoints: string[]
 }
 
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Validate the BRC-207 service and query together before consulting the index. */
 export function readColorQuestion(question: unknown): ColorQuery {
-  const { service, query } = question as { service: unknown; query: Record<string, unknown> }
+  if (!record(question) || !record(question.query)) throw new Error('Invalid color question')
+  const { service, query } = question
   const { assetId, type, topic, version, outpoints } = query
   if (
     typeof assetId !== 'string' ||
@@ -184,7 +210,7 @@ export function readColorQuestion(question: unknown): ColorQuery {
     new Set(outpoints).size !== outpoints.length
   )
     throw new Error('Invalid color question')
-  return { assetId, history: type === 'color-admission', outpoints }
+  return { assetId, history: type === 'color-admission', outpoints: [...outpoints] }
 }
 
 /** Read one consistent snapshot. Bind each proof to the exact indexed outpoint. */
@@ -199,7 +225,11 @@ export function answerColor(
     const txid = point.slice(0, 64)
     const outputIndex = Number(point.slice(65))
     const tx = Transaction.fromBEEF(row.beef, txid)
-    if (tx.id('hex') !== txid || !tx.outputs[outputIndex]) throw new Error('Corrupt color index')
+    const output = tx.outputs[outputIndex]
+    if (tx.id('hex') !== txid || !output) throw new Error('Corrupt color index')
+    const candidate = readCandidate(output.lockingScript, txid, outputIndex)
+    if (candidate?.assetId !== query.assetId) throw new Error('Corrupt color index')
+    if (candidate.role === 'burn' && !query.history) continue
     outputs.push({ txid, outputIndex, beef: row.beef })
   }
   return { type: 'output-list', outputs }

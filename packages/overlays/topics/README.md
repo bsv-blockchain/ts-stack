@@ -395,7 +395,7 @@ application-wallet wire or data migration is required.
 ## Generic 1Color provider
 
 Use `admitColor` with authenticated BEEF and a transactional outpoint index.
-Unlike Mandala this does not require an issuer registry. The host must verify
+The generic helpers work without an issuer registry. The host must verify
 scripts, chain and source bytes before calling it. Pass only admitted unspent
 coins keyed by canonical txid.vout. Atomically reserve every input, write
 the returned outputs and save the receipt by transaction ID. Enforce unique
@@ -407,6 +407,9 @@ can consume value without admitting replacements. Never count burns as live.
 Use `readColorQuestion` to parse a BRC-207 lookup. Load one consistent
 snapshot including original source BEEF and mark consumed outputs and burns
 spent. `answerColor` returns an output-list for admission or spendability.
+Missing or spent outputs are omitted from a spendability response. Historical
+queries can still return them if they were admitted. A proof that names a
+different asset or a missing transaction output indicates a corrupt index.
 Limit request and response sizes in the host. The host owns discovery, chain
 monitoring, reconciliation of competing spends, rollback and replay after
 reorgs. These helpers do not broadcast or supply network observations.

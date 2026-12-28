@@ -102,3 +102,188 @@ test('queries bind service, topic, outpoints and spent visibility', () => {
   question.query.outpoints.push(p)
   expect(() => readColorQuestion(question)).toThrow()
 })
+
+// Replay the token amounts and input positions from the desktop TTN run with
+// synthetic outpoints. No account data, private receipts or network access.
+test('an invoice payment spends a marker, a 71-unit coin and fee funding exactly once', () => {
+  const deploy = make(codec.lock(null, 100n, owner))
+  const [coin] = admitColor(deploy, ['tm_color'], new Map()).outputs
+  const asset = coin.assetId
+  const service = 'ls_color_' + asset
+  const name = 'tm_color_' + asset
+  const value = (n: bigint) => codec.lock(asset, n, owner)
+  const split = new Transaction()
+  split.addInput({
+    sourceTransaction: deploy,
+    sourceOutputIndex: 0,
+    unlockingScript: new UnlockingScript()
+  })
+  for (const n of [29n, 71n]) split.addOutput({ satoshis: 1, lockingScript: value(n) })
+  const start = deploy.id('hex') + '.0'
+  const transfer = admitColor(split, [name], new Map([[start, coin]]))
+  expect(transfer.inputs).toEqual([start])
+  const spent = split.id('hex') + '.1'
+  const payment = make(value(29n), value(42n), new P2PKH().lock(owner))
+  payment.addInput({
+    sourceTransaction: split,
+    sourceOutputIndex: 1,
+    unlockingScript: new UnlockingScript()
+  })
+  const funding = '02'.repeat(32)
+  payment.addInput({
+    sourceTXID: funding,
+    sourceOutputIndex: 1,
+    unlockingScript: new UnlockingScript()
+  })
+  const result = admitColor(payment, [name], new Map([[spent, transfer.outputs[1]]]))
+  expect(result.inputs).toEqual([point, spent, funding + '.1'])
+  expect(result.receipt).toEqual({ [name]: { outputsToAdmit: [0, 1], coinsToRetain: [] } })
+  expect(result.outputs.map(o => o.amount)).toEqual([29n, 42n])
+  const paid = payment.id('hex') + '.0'
+  const change = payment.id('hex') + '.1'
+  const rows = new Map([
+    [start, { assetId: asset, spent: true, beef: deploy.toAtomicBEEF(true) }],
+    [spent, { assetId: asset, spent: true, beef: split.toAtomicBEEF(true) }],
+    ...[paid, change].map(
+      p => [p, { assetId: asset, spent: false, beef: payment.toAtomicBEEF(true) }] as const
+    )
+  ] as const)
+  function lookup(type: string) {
+    const query = {
+      type,
+      assetId: asset,
+      topic: name,
+      version: 1,
+      outpoints: [start, spent, paid, change, point]
+    }
+    return answerColor(readColorQuestion({ service, query }), rows).outputs?.map(
+      o => o.txid + '.' + o.outputIndex
+    )
+  }
+  expect(lookup('color-spendability')).toEqual([paid, change])
+  expect(lookup('color-admission')).toEqual([start, spent, paid, change])
+})
+
+test('admission isolates assets, sums inputs and records even a complete implicit burn', () => {
+  const other = 'ab'.repeat(32) + '_0'
+  const name = 'tm_color_' + other
+  const tx = make(lock(105n), codec.lock(other, 11n, owner), lock(2n))
+  const coins = new Map(prior)
+  for (const [n, asset, amount] of [
+    [1, assetId, 7n],
+    [2, other, 10n]
+  ] as const) {
+    tx.addInput({
+      sourceTXID: parent,
+      sourceOutputIndex: n,
+      unlockingScript: new UnlockingScript()
+    })
+    coins.set(parent + '.' + n, { assetId: asset, amount, role: 'value' })
+  }
+  expect(() => admitColor(tx, [topic], coins)).toThrow(/topics/)
+  expect(() => admitColor(tx, [topic, topic], coins)).toThrow(/topics/)
+  const result = admitColor(tx, [name, topic], coins)
+  expect(result.receipt[topic].outputsToAdmit).toEqual([0, 2])
+  expect(result.receipt[name].outputsToAdmit).toEqual([])
+  expect(result.inputs).toHaveLength(3)
+  const burn = admitColor(make(new P2PKH().lock(owner)), [topic], prior)
+  expect(burn.receipt[topic]).toEqual({ outputsToAdmit: [], coinsToRetain: [] })
+  expect(burn.inputs).toEqual([point])
+})
+
+test('authority permits minting, never an unfunded legacy transfer or replaying a burn', () => {
+  const auth = make(json('deploy+auth', {}))
+  expect(admitColor(auth, ['tm_color'], new Map()).outputs[0]).toMatchObject({
+    role: 'authority',
+    amount: 0n
+  })
+  const tx = make(
+    json('auth', { id: assetId }),
+    json('mint', { id: assetId, amt: '5' }),
+    json('transfer', { id: assetId, amt: '1' })
+  )
+  const coins = new Map<string, ColorCoin>([[point, { assetId, amount: 0n, role: 'authority' }]])
+  expect(admitColor(tx, [topic], coins).outputs.map(o => o.index)).toEqual([0, 1])
+  expect(admitColor(tx, [topic], prior).outputs.map(o => o.index)).toEqual([2])
+  coins.set(point, { assetId, amount: 100n, role: 'burn' })
+  expect(() => admitColor(tx, [topic], coins)).toThrow(/topics/)
+})
+
+test('ignores malformed prefixes, unknown operations and out-of-range amounts alongside valid outputs', () => {
+  const oversized = '18446744073709551616'
+  const bad = new LockingScript([{ op: 1, data: [1] }, ...lock(5n).chunks.slice(1)])
+  const tx = make(
+    bad,
+    json('send', { id: assetId, amt: '1' }),
+    json('transfer', { id: 'bad', amt: '1' }),
+    json('transfer', { id: assetId, amt: oversized }),
+    json('transfer', { id: assetId, amt: '000100' })
+  )
+  expect(admitColor(tx, [topic], prior).outputs).toEqual([
+    { index: 4, role: 'value', amount: 100n, assetId }
+  ])
+  const max = make(json('deploy+mint', { amt: '18446744073709551615' }))
+  expect(admitColor(max, ['tm_color'], new Map()).outputs[0].amount).toBe(0xffffffffffffffffn)
+})
+
+const query = { type: 'color-spendability', version: 1, assetId, topic, outpoints: [point] }
+const service = 'ls_color_' + assetId
+test.each([
+  null,
+  {},
+  { service, query: null },
+  ...[
+    { version: 2 },
+    { topic: 'tm_color' },
+    { type: 'color' },
+    { assetId: parent + '_00' },
+    { outpoints: null },
+    { outpoints: [parent + '.01'] },
+    { outpoints: [parent + '.4294967296'] },
+    { outpoints: [0] }
+  ].map(patch => ({ service, query: { ...query, ...patch } }))
+])('rejects malformed lookup %#', question => {
+  expect(() => readColorQuestion(question)).toThrow(/Invalid color question/)
+})
+
+test('a missing row is a negative answer and mismatched asset evidence fails closed', () => {
+  const tx = make(lock(5n), new P2PKH().lock(owner))
+  const beef = tx.toAtomicBEEF(true)
+  const other = '03'.repeat(32) + '_0'
+  const out = tx.id('hex') + '.0'
+  const check = (vout: number, asset: string, rowAsset: string) => {
+    const p = tx.id('hex') + '.' + vout
+    return answerColor(
+      { assetId: asset, history: false, outpoints: [p] },
+      new Map([[p, { assetId: rowAsset, spent: false, beef }]])
+    )
+  }
+  expect(answerColor({ assetId, history: true, outpoints: [out] }, new Map()).outputs).toEqual([])
+  expect(check(0, assetId, other).outputs).toEqual([])
+  expect(() => check(2, assetId, assetId)).toThrow(/Corrupt/)
+  expect(() => check(0, other, other)).toThrow(/Corrupt/)
+  expect(() => check(1, assetId, assetId)).toThrow(/Corrupt/)
+})
+
+test('burns are historical only even if the index has no later spend', () => {
+  const tx = make(json('burn', { id: assetId, amt: '100' }))
+  const burn = tx.id('hex') + '.0'
+  const rows = new Map([[burn, { assetId, spent: false, beef: tx.toAtomicBEEF(true) }]])
+  const lookup = { assetId, history: false, outpoints: [burn] }
+  expect(answerColor(lookup, rows).outputs).toEqual([])
+  expect(answerColor({ ...lookup, history: true }, rows).outputs).toHaveLength(1)
+})
+
+test('admission rejects absent inputs and unknown assets cannot add a topic', () => {
+  expect(() => admitColor(new Transaction(), ['tm_color'], new Map())).toThrow(/inputs/)
+  expect(() => admitColor(make(lock(7n)), [topic], new Map())).toThrow(/topics/)
+  const tx = make(lock(2n), codec.lock('fe'.repeat(32) + '_0', 1n, owner))
+  expect(admitColor(tx, [topic], prior).outputs.map(o => o.index)).toEqual([0])
+})
+
+test('questions snapshot canonical outpoints without retaining the caller array', () => {
+  const outpoints = [parent + '.4294967295']
+  const parsed = readColorQuestion({ service, query: { ...query, outpoints } })
+  outpoints.push(point)
+  expect(parsed.outpoints).toEqual([parent + '.4294967295'])
+})
