@@ -594,6 +594,36 @@ describe('BRC-177 noSend expiry reference implementation', () => {
     }
   })
 
+  test('proven-ancestor policy queues both original and retried reclaim bytes without a direct handoff', async () => {
+    const ctx = await createHarness()
+    try {
+      const created = await ctx.wallet.createAction(protectedArgs(3600))
+      const target = verifyOne(await ctx.active.findTransactions({ partial: { txid: created.txid } }))
+      await ctx.active.updateTransaction(target.transactionId, { noSendExpiryDeadline: 0 })
+      ctx.monitor.options.requireProvenAncestors = true
+      const direct = jest.spyOn(ctx.active, 'attemptToPostReqsToNetwork')
+      const job = new TaskNoSendExpiry(ctx.monitor)
+      expect(await job.runTask()).toContain('activated=1')
+      const partial = { txid: target.noSendExpiryReclaimTxid }
+      const pending = verifyOne(await ctx.active.findProvenTxReqs({ partial }))
+      expect(pending.status).toBe('unsent')
+      const reclaim = verifyOne(await ctx.active.findTransactions({ partial }))
+      await ctx.active.updateTransactionStatus('failed', reclaim.transactionId)
+      await ctx.active.updateProvenTxReq(pending.provenTxReqId, {
+        status: 'invalid',
+        updated_at: new Date(Date.now() - 31_000)
+      })
+      expect(await job.runTask()).toContain('retried=1')
+      expect(direct).not.toHaveBeenCalled()
+      const retried = verifyOne(await ctx.active.findProvenTxReqs({ partial }))
+      expect(retried.status).toBe('unsent')
+      expect(retried.rawTx).toEqual(pending.rawTx)
+      expect(await services.storage.getTransaction(partial.txid!)).toBeUndefined()
+    } finally {
+      await ctx.destroy()
+    }
+  })
+
   test('a terminally rejected reclaim retries once after backoff when chain evidence is safe', async () => {
     const ctx = await createHarness()
     try {
