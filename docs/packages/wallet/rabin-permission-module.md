@@ -5,8 +5,8 @@ kind: package
 domain: wallet
 npm: '@bsv/rabin-permission-module'
 version: '0.1.0'
-last_updated: '2026-10-20'
-last_verified: '2026-10-20'
+last_updated: '2026-12-28'
+last_verified: '2026-12-28'
 review_cadence_days: 30
 status: experimental
 tags: ['permissions', 'brc98', 'rabin', 'cryptography']
@@ -104,6 +104,11 @@ Call `rabin.dispose()` when the wallet locks.
   authorization callback; level 2 grants are scoped to the counterparty.
   Every privileged call requires authorization, scoped to the exact reason.
   `seekPermission: false` fails unless an applicable grant is already cached.
+- Grants are protocol-level, as BRC-206 specifies: approving a `key` request
+  also allows `sign` on any message under the same protocol until the grant
+  expires, and approving a `sign` request covers every message, not only the
+  digest shown. The authorization request's `grant` field describes this, and
+  `grant.summary` is wallet-written text for the prompt.
 - Keys are derived and generated only after authorization. Generation takes
   about 0.4 s (2048), 1.2–1.8 s (3072) and 3.5 s (4096) median, with
   outliers several times longer. It runs in slices of a few milliseconds

@@ -441,7 +441,16 @@ describe('RabinPermissionModule authorization', () => {
       operation: 'sign',
       bits: 2048,
       messageLength: 3,
-      messageSha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+      messageSha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      grant: {
+        operations: ['key', 'sign'],
+        counterparty: 'any',
+        expiresIn: 5 * 60 * 1000,
+        summary:
+          'Approving lets this app get Rabin public keys and Rabin signatures over any message ' +
+          'under this logical protocol, with any key ID and key size, for 5 minutes. ' +
+          'It covers the protocol, not only this request.'
+      }
     })
     expect(authorize.mock.calls[1][0]).toMatchObject({ originator: 'other.example' })
   }, 30_000)
@@ -462,6 +471,120 @@ describe('RabinPermissionModule authorization', () => {
       securityLevel: 2
     })
     expect(authorize.mock.calls[0][0]).not.toHaveProperty('messageSha256')
+  })
+
+  it('tells the handler that a key approval also allows signing any message under the protocol', async () => {
+    const authorize = jest.fn(async (_request: RabinAuthorizationRequest) => true)
+    const instance = new RabinPermissionModule({
+      keyDeriver: new CachedKeyDeriver(new PrivateKey(33)),
+      authorize
+    })
+    const key = await execute(
+      instance,
+      encryptArgs('key', { protocolID: [1, 'p rabin key 2048 example oracle'] })
+    )
+    // BRC-206 grants are protocol-level: the key approval serves this signature without a prompt.
+    const message = [0x64, 0x65, 0x66]
+    const signed = await execute(instance, levelArgs(1, { plaintext: message }))
+    const { sig, padding } = decodeSignResult(signed.ciphertext)
+    expect(verify(message, sig, padding, decodeKeyResult(key.ciphertext))).toBe(true)
+
+    expect(authorize).toHaveBeenCalledTimes(1)
+    const [request] = authorize.mock.calls[0]
+    expect(request.operation).toBe('key')
+    expect(request.grant.operations).toEqual(['key', 'sign'])
+    expect(request.grant.summary).toContain('Rabin signatures over any message')
+    expect(request.grant.summary).toContain('not only this request')
+  }, 30_000)
+
+  it('lets a sign approval cover other messages in its scope only', async () => {
+    const authorize = jest.fn(async (_request: RabinAuthorizationRequest) => true)
+    const instance = new RabinPermissionModule({
+      keyDeriver: new CachedKeyDeriver(new PrivateKey(34)),
+      authorize
+    })
+    const b = vectors.parameters.walletBIdentity
+    const c = new PrivateKey(98).toPublicKey().toString()
+    await execute(instance, levelArgs(2, { counterparty: b }))
+    await execute(instance, levelArgs(2, { counterparty: b, plaintext: [0x7a] }))
+    await execute(
+      instance,
+      encryptArgs('key', { protocolID: [2, 'p rabin key 2048 example oracle'], counterparty: b })
+    )
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(authorize.mock.calls[0][0]).toMatchObject({
+      operation: 'sign',
+      messageSha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      grant: { operations: ['key', 'sign'], counterparty: b }
+    })
+    expect(authorize.mock.calls[0][0].grant.summary).toContain(
+      'under this logical protocol with this counterparty,'
+    )
+
+    authorize.mockResolvedValue(false)
+    await expect(execute(instance, levelArgs(2, { counterparty: c }))).rejects.toThrow('denied')
+    await expect(
+      execute(
+        instance,
+        levelArgs(2, { counterparty: b, protocolID: [2, 'p rabin sign 2048 other oracle'] })
+      )
+    ).rejects.toThrow('denied')
+    await expect(
+      execute(instance, levelArgs(2, { counterparty: b }), 'encrypt', 'other.example')
+    ).rejects.toThrow('denied')
+    await expect(execute(instance, levelArgs(1, { counterparty: b }))).rejects.toThrow('denied')
+    expect(authorize).toHaveBeenCalledTimes(5)
+  }, 30_000)
+
+  it('summarises the grant scope and duration in wallet-written words', async () => {
+    const summaryFor = async (
+      args: ReturnType<typeof levelArgs>,
+      authorizationTTL: number
+    ): Promise<RabinAuthorizationRequest['grant']> => {
+      const authorize = jest.fn(async (_request: RabinAuthorizationRequest) => false)
+      const instance = new RabinPermissionModule({
+        keyDeriver: new CachedKeyDeriver(new PrivateKey(35)),
+        privilegedKeyDeriver: async () => new CachedKeyDeriver(new PrivateKey(36)),
+        authorize,
+        authorizationTTL
+      })
+      await expect(execute(instance, args)).rejects.toThrow('denied')
+      return authorize.mock.calls[0][0].grant
+    }
+    const privileged = { privileged: true, privilegedReason: 'Oracle signing' }
+    const sentence = (scope: string, duration: string) =>
+      'Approving lets this app get Rabin public keys and Rabin signatures over any message ' +
+      `${scope}, with any key ID and key size, for ${duration}. ` +
+      'It covers the protocol, not only this request.'
+
+    expect(await summaryFor(levelArgs(1), 60 * 60 * 1000)).toEqual({
+      operations: ['key', 'sign'],
+      counterparty: 'any',
+      expiresIn: 60 * 60 * 1000,
+      summary: sentence('under this logical protocol', '1 hour')
+    })
+    const levelTwo = await summaryFor(levelArgs(2, privileged), 1000)
+    expect(levelTwo.counterparty).toBe('self')
+    expect(levelTwo.summary).toBe(
+      sentence(
+        'under this logical protocol with this counterparty from your privileged keys for this reason',
+        '1 second'
+      )
+    )
+    const levelZero = await summaryFor(levelArgs(0, privileged), 90_000)
+    expect(levelZero.counterparty).toBe('any')
+    expect(levelZero.summary).toBe(
+      sentence(
+        'under this logical protocol from your privileged keys for this reason',
+        '90 seconds'
+      )
+    )
+    expect((await summaryFor(levelArgs(1), 2 * 60 * 60 * 1000)).summary).toContain('for 2 hours.')
+    expect((await summaryFor(levelArgs(1), 1)).summary).toContain('for 1 millisecond.')
+    expect((await summaryFor(levelArgs(1), 1500)).summary).toContain('for 1500 milliseconds.')
+    for (const text of ['example oracle', 'feed 1', 'Oracle signing']) {
+      expect(levelTwo.summary).not.toContain(text)
+    }
   })
 
   it('scopes level 2 grants by counterparty and clears them on dispose', async () => {

@@ -25,6 +25,22 @@ export type RabinPrivilegedKeyDeriver = (
   reason: string
 ) => RabinKeyDeriver | Promise<RabinKeyDeriver>
 
+/**
+ * What approving a request allows. BRC-206 grants are protocol-level: until the grant expires, the
+ * originator's `key` and `sign` requests in the same scope are served without another prompt,
+ * whatever their key ID, key size or message.
+ */
+export interface RabinAuthorizationGrant {
+  /** Always both: approving a `key` request also allows `sign`, and the reverse. */
+  operations: readonly RabinOperation[]
+  /** The only counterparty covered at security level 2; `'any'` at levels 0 and 1. */
+  counterparty: RabinCounterparty | 'any'
+  /** Milliseconds the grant lasts once approved: the module's `authorizationTTL`. */
+  expiresIn: number
+  /** Wallet-written description for the trusted UI; it contains no application-chosen text. */
+  summary: string
+}
+
 /** What trusted authorization UI or policy sees before any key material is derived. */
 export interface RabinAuthorizationRequest {
   originator: string
@@ -38,8 +54,10 @@ export interface RabinAuthorizationRequest {
   bits: RabinBits
   /** `sign` only. */
   messageLength?: number
-  /** `sign` only: lowercase hex SHA-256 of the message. */
+  /** `sign` only: lowercase hex SHA-256 of the message. Approval is not limited to this message. */
   messageSha256?: string
+  /** What approval covers beyond this request. */
+  grant: RabinAuthorizationGrant
 }
 
 export type RabinAuthorizationHandler = (

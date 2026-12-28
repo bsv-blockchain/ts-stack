@@ -12,6 +12,7 @@ export {
 } from './encoding.js'
 export { PADDING_LIMIT, digestValue, verify } from './rabin.js'
 export type {
+  RabinAuthorizationGrant,
   RabinAuthorizationHandler,
   RabinAuthorizationRequest,
   RabinBits,

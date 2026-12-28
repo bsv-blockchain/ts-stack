@@ -81,7 +81,8 @@ const rabin = createRabinModule({
       operation: request.operation,
       bits: request.bits,
       keyID: request.keyID,
-      messageSha256: request.messageSha256
+      messageSha256: request.messageSha256,
+      approvalCovers: request.grant.summary
     })
   },
   privilegedKeyDeriver: async reason => {
@@ -106,14 +107,27 @@ keys.
 Security level 0 ordinary requests do not prompt. Levels 1 and 2 require the
 authorization callback; a grant is scoped to the originator, logical protocol,
 and ordinary-versus-privileged root, and at level 2 also to the counterparty.
-The key ID, operation, key size, and message do not change the grant scope;
-they are passed to the callback for display. Every privileged request requires
-authorization regardless of security level, and privileged grants are scoped to
+As BRC-206 specifies, the key ID, operation, key size, and message do not change
+the grant scope; they are passed to the callback for display. Every privileged
+request requires authorization regardless of security level, and privileged
+grants are scoped to
 the exact `privilegedReason`. Without a `privilegedKeyDeriver`, privileged
 requests fail before any prompt. `seekPermission: false` fails unless an
 applicable grant is already cached. Concurrent requests with the same scope
 share one prompt. Grants are capped at 1,024 entries and pending prompts at 64
 overall and 4 per originator.
+
+Because grants are protocol-level, approving a `key` request also lets the app
+sign any message in the same scope until the grant expires, and approving a
+`sign` request covers every message, not only the one whose digest was shown.
+The request's `grant` field states this: `grant.operations` is always
+`['key', 'sign']`, `grant.counterparty` is the level-2 counterparty or `'any'`,
+`grant.expiresIn` is `authorizationTTL`, and `grant.summary` is a sentence in
+the wallet's own words, without app-chosen text, for the prompt to show:
+
+```text
+Approving lets this app get Rabin public keys and Rabin signatures over any message under this logical protocol, with any key ID and key size, for 5 minutes. It covers the protocol, not only this request.
+```
 
 ## Scheduling, caching and resource use
 

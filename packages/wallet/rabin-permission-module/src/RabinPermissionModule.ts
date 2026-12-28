@@ -15,6 +15,7 @@ import { generateKeySteps, signSteps, type RabinKey } from './rabin.js'
 import { drivers, monotonicNow } from './scheduling.js'
 import type {
   ParsedRabinRequest,
+  RabinAuthorizationGrant,
   RabinAuthorizationRequest,
   RabinBits,
   RabinCounterparty,
@@ -38,6 +39,12 @@ const BITS_BY_TOKEN: Readonly<Record<string, RabinBits>> = Object.freeze({
 })
 const DEFAULT_AUTHORIZATION_TTL = 5 * 60 * 1000
 const MAX_AUTHORIZATION_TTL = 24 * 60 * 60 * 1000
+const DURATION_UNITS: ReadonlyArray<readonly [number, string]> = [
+  [60 * 60 * 1000, 'hour'],
+  [60 * 1000, 'minute'],
+  [1000, 'second'],
+  [1, 'millisecond']
+]
 const DEFAULT_MAX_CACHED_KEYS = 32
 const MAX_MAX_CACHED_KEYS = 1024
 const DEFAULT_MAX_CACHED_KEYS_PER_ORIGINATOR = 8
@@ -236,7 +243,11 @@ function parsePrivileged(
   return { privileged: true, privilegedReason }
 }
 
-/** The grant a request needs: BRC-43 scope by level, plus the root and the exact privileged reason. */
+/**
+ * The grant a request needs: BRC-43 scope by level, plus the root and the exact privileged reason.
+ * BRC-206 makes grants protocol-level, so the operation, key ID, key size and message are not part
+ * of it; `authorizationGrant` tells the handler so.
+ */
 function grantScope(parsed: ParsedRabinRequest, originator: string): string {
   const securityLevel = parsed.derivationProtocolID[0]
   return JSON.stringify([
@@ -249,10 +260,40 @@ function grantScope(parsed: ParsedRabinRequest, originator: string): string {
   ])
 }
 
+function describeDuration(milliseconds: number): string {
+  const [size, unit] = DURATION_UNITS.find(([size]) => milliseconds % size === 0)!
+  const count = milliseconds / size
+  return `${count} ${unit}${count === 1 ? '' : 's'}`
+}
+
+/**
+ * What approval covers, as `grantScope` keys it. The summary names the scope without repeating the
+ * application's logical protocol ID, key ID or reason, which the UI shows set apart.
+ */
+function authorizationGrant(
+  parsed: ParsedRabinRequest,
+  authorizationTTL: number
+): RabinAuthorizationGrant {
+  const counterpartyBound = parsed.derivationProtocolID[0] === 2
+  const scope = ['under this logical protocol']
+  if (counterpartyBound) scope.push('with this counterparty')
+  if (parsed.privileged) scope.push('from your privileged keys for this reason')
+  return {
+    operations: ['key', 'sign'],
+    counterparty: counterpartyBound ? parsed.counterparty : 'any',
+    expiresIn: authorizationTTL,
+    summary:
+      'Approving lets this app get Rabin public keys and Rabin signatures over any message ' +
+      `${scope.join(' ')}, with any key ID and key size, for ${describeDuration(authorizationTTL)}. ` +
+      'It covers the protocol, not only this request.'
+  }
+}
+
 /** What the authorization handler sees, including the message digest for `sign`. */
 function authorizationRequest(
   parsed: ParsedRabinRequest,
-  originator: string
+  originator: string,
+  authorizationTTL: number
 ): RabinAuthorizationRequest {
   const request: RabinAuthorizationRequest = {
     originator,
@@ -263,7 +304,8 @@ function authorizationRequest(
     privileged: parsed.privileged,
     privilegedReason: parsed.privilegedReason,
     operation: parsed.operation,
-    bits: parsed.bits
+    bits: parsed.bits,
+    grant: authorizationGrant(parsed, authorizationTTL)
   }
   if (parsed.operation === 'sign') {
     request.messageLength = parsed.message.length
@@ -579,7 +621,9 @@ export class RabinPermissionModule implements PermissionsModule {
     }
     let pending: Promise<boolean>
     try {
-      pending = Promise.resolve(this.#authorize!(authorizationRequest(parsed, originator)))
+      pending = Promise.resolve(
+        this.#authorize!(authorizationRequest(parsed, originator, this.#authorizationTTL))
+      )
     } catch (error) {
       pending = Promise.reject(error)
     }
