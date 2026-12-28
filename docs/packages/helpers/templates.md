@@ -3,7 +3,7 @@ id: pkg-templates
 title: '@bsv/templates'
 kind: package
 domain: helpers
-version: '2.4.0'
+version: '2.5.0'
 source_repo: 'bsv-blockchain/ts-stack'
 last_updated: '2026-12-18'
 last_verified: '2026-12-18'
