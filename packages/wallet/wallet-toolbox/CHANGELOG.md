@@ -340,6 +340,10 @@ attention to changes that materially alter behavior or extend functionality.
 
   Migration: No application changes are required. If you keep a patch against the mobile build, regenerate it once after you update. Later releases keep its context.
 
+- Requires mysql2 3.25.0 or newer, the first release that fixes the SQL injection in GHSA-f763-mv98-7rv9 under the server's NO_BACKSLASH_ESCAPES SQL mode.
+
+  Migration: No API change. If your install selects mysql2 3.26.0 or newer and connects to MySQL 8 without TLS, set serverPublicKey or allowPublicKeyRetrieval on the connection. The earlier range also allowed those releases.
+
 ## wallet-toolbox 2.19.1
 
 - Wallet Storage now scopes large shared proof and request scans to the profile being archived. Unrelated profiles no longer consume the page budget for a new journal backup.
