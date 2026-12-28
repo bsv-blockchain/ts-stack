@@ -344,6 +344,27 @@ attention to changes that materially alter behavior or extend functionality.
 
   Migration: No API change. If your install selects mysql2 3.26.0 or newer and connects to MySQL 8 without TLS, set serverPublicKey or allowPublicKeyRetrieval on the connection. The earlier range also allowed those releases.
 
+- Restore locking scripts on funding outputs read without scripts, whether the script is stored on the output row or in the source transaction. Restore outputs in sequence so remote and single-connection storage keep their previous request pacing.
+
+  Migration: No migration is required. Funding results now include the existing locking script for the selected output.
+
+- PeerPay can check a recipient inbox before funding and exchange payment notices with wallets using either derivation layout. Relay fees, payment reloads and acknowledgements stay on the selected route. Use listIncomingPaymentsPage to read one authenticated relay page without settling payments or authorizing relay spend. Zero-budget sends and quotes block relay payments even on older SDKs. Live acknowledgements match the original send by ID. A legacy storage switch copies wallet data separately from conditional primary changes on each store.
+
+  Migration: No consumer migration is required. Use preflightPayment before funding and retain its returned host for delivery and recovery. Reopen both stores after an interrupted primary switch. Custom providers need `compareAndSetActive` to change a primary selection during a legacy switch.
+
+- Review exact costs before granting or renewing saved access. Cancel a pending
+  prompt by ID before saving starts. Temporary grants settle their prompts when
+  access begins. After submission, ending the app session preserves the host's
+  save result. Durable spending approvals check the current limit across managers
+  using the same wallet. IndexedDB checks existing version 7 layouts and upgrades
+  before writing defaults. Certificate reads split batches
+  that exceed the packed storage budget. Monitors can require validated ancestor
+  proofs and a confirmed reservation for every member of a scheduled group.
+  The wallet also rejects malformed sync receipts and checks external inputs at
+  the reservation limit.
+
+  Migration: No consumer migration is required. Keep existing IndexedDB names and storage endpoints. Use the optional review callbacks together and reconcile a pending reference before another attempt. Enable requireProvenAncestors only on a monitor with the waiting-send task active and a provider that supports primary write fences. IndexedDB defers strict scheduled sends.
+
 ## wallet-toolbox 2.19.1
 
 - Wallet Storage now scopes large shared proof and request scans to the profile being archived. Unrelated profiles no longer consume the page budget for a new journal backup.
