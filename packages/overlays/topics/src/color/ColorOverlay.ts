@@ -32,8 +32,9 @@ function legacy(script: LockingScript, txid: string, index: number): Candidate |
   if (!deploy && !canonical(id, '_')) return
   const digits = amt.replace(/^0+/, '') || '0'
   if (digits.length > 20 || BigInt(digits) > 0xffffffffffffffffn) return
-  const role =
-    op === 'auth' || op === 'deploy+auth' ? 'authority' : op === 'burn' ? 'burn' : 'value'
+  let role: ColorCoin['role'] = 'value'
+  if (op === 'auth' || op === 'deploy+auth') role = 'authority'
+  if (op === 'burn') role = 'burn'
   return {
     index,
     assetId: deploy ? txid + '_' + index : id,
@@ -221,7 +222,7 @@ export function answerColor(
   const outputs: LookupAnswer['outputs'] = []
   for (const point of query.outpoints) {
     const row = rows.get(point)
-    if (!row || row.assetId !== query.assetId || (!query.history && row.spent)) continue
+    if (row?.assetId !== query.assetId || (!query.history && row.spent)) continue
     const txid = point.slice(0, 64)
     const outputIndex = Number(point.slice(65))
     const tx = Transaction.fromBEEF(row.beef, txid)
