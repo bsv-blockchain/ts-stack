@@ -129,6 +129,15 @@ the wallet's own words, without app-chosen text, for the prompt to show:
 Approving lets this app get Rabin public keys and Rabin signatures over any message under this logical protocol, with any key ID and key size, for 5 minutes. It covers the protocol, not only this request.
 ```
 
+**Level 0 is an open signing oracle.** As with BRC-43 level-0 ECDSA signing,
+any app can obtain the key and signatures over arbitrary messages for any
+ordinary level-0 `p rabin` protocol, and the user sees nothing. BRC-206 allows
+this because a Rabin signature has no authority until the user funds a contract
+that names the key's `n`, which is a separately authorized `createAction`. Do
+not use level 0 for a key whose signatures carry value on chain, such as an
+oracle or game key that unlocks funds; use level 1 or 2 so that the user
+approves each app.
+
 ## Scheduling, caching and resource use
 
 Key generation is deterministic: HKDF-SHA256 expands the 32-byte derived

@@ -100,10 +100,14 @@ Call `rabin.dispose()` when the wallet locks.
   are rejected.
 - Signatures are canonical (smallest padding, CRT of the principal roots), so a
   repeated request never reveals a second square root.
-- Security level 0 ordinary calls do not prompt. Levels 1 and 2 require the
-  authorization callback; level 2 grants are scoped to the counterparty.
-  Every privileged call requires authorization, scoped to the exact reason.
-  `seekPermission: false` fails unless an applicable grant is already cached.
+- Security level 0 ordinary calls do not prompt, so level 0 is an open signing
+  oracle: any app can get the key and signatures over arbitrary messages for
+  any level-0 `p rabin` protocol without the user seeing anything. Do not use
+  level 0 for a key whose signatures carry value on chain; use level 1 or 2.
+- Levels 1 and 2 require the authorization callback; level 2 grants are scoped
+  to the counterparty. Every privileged call requires authorization, scoped to
+  the exact reason. `seekPermission: false` fails unless an applicable grant is
+  already cached.
 - Grants are protocol-level, as BRC-206 specifies: approving a `key` request
   also allows `sign` on any message under the same protocol until the grant
   expires, and approving a `sign` request covers every message, not only the
