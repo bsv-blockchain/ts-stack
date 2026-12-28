@@ -211,6 +211,12 @@ outside 0..255`. The 4096-byte ceiling (`STRICT_CBOR_MAX_BYTES`) and the
 
 ---
 
+## [2.5.0] - 2026-12-24
+
+- Adds the subpath @bsv/templates/WotsPlusRfc8391.ts: WotsPlusRfc8391, the canonical wots-plus-rfc8391 script template from bsv-blockchain/script-templates (hybrid ECDSA + RFC 8391 WOTS+, WOTSP-SHA2_256). The 39,619-byte lock commits to HASH160 of a compressed secp256k1 public key and SHA-256 of a 104-byte WOTS+ public key; a spend needs an ECDSA signature (SIGHASH_ALL | FORKID) and a WOTS+ signature over SHA-256 of that exact ECDSA signature. The bytes equal the template's template.hex (SHA-256 4abc163a…1747), and the package passes every conformance vector of the template, including the interpreter spends and the BRC-269 type 0x02 addresses. The subpath also exports the RFC 8391 WOTS+ key generation, signing and verification. PostQuantumWallet is unchanged and marked deprecated for new outputs.
+
+  Migration: No consumer migration is required: additive only. Existing exports, subpaths and locking scripts, including PostQuantumWallet, are unchanged. New outputs should use WotsPlusRfc8391.
+
 ## [2.4.0] - 2026-12-10
 
 - Adds the subpath @bsv/templates/PostQuantumWallet.ts: a hybrid ECDSA + WOTS+ locking script from the Runar PostQuantumWallet contract, stored precompiled so that lock() runs synchronously and no compiler runs at use time. The lock commits to HASH160 of a compressed secp256k1 public key and HASH160 of a 64-byte WOTS+ public key. A spend needs an ECDSA signature over the transaction (SIGHASH_ALL | FORKID) and a one-time WOTS+ signature (w = 16, n = 32, 2,144 bytes) over those exact signature bytes, so a quantum attacker who recovers the ECDSA key cannot change the transaction. unlock() accepts a private key or an external digest signer, verifies the ECDSA signature before the WOTS+ signer runs, and gives the WOTS+ signer one transaction digest only. sighashPreimage, ecdsaChecksigSignature and unlockingScript build the same spend one input at a time. The subpath also exports wotsPlusPublicKey, wotsPlusSign and wotsPlusVerify. Locking scripts are byte-identical to the Runar compiler output at the pinned commit. The root entry and every existing export are unchanged; there is no new runtime dependency.
