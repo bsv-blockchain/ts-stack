@@ -247,6 +247,20 @@ function validateInstructionIndexes(value: unknown, label: string): number[] {
   return result
 }
 
+function validateInstructionAncillaryFields(rawInstructions: Record<string, unknown>): void {
+  const hasAncillaryTxids = rawInstructions.ancillaryTxids !== undefined
+  const hasAncillaryTxIDs = rawInstructions.ancillaryTxIDs !== undefined
+  if (hasAncillaryTxids && hasAncillaryTxIDs) {
+    throw new Error('SHIP response contains unexpected instruction fields.')
+  }
+  if (hasAncillaryTxids) {
+    validateAncillaryTxids(rawInstructions.ancillaryTxids, 'ancillaryTxids')
+  }
+  if (hasAncillaryTxIDs) {
+    validateAncillaryTxids(rawInstructions.ancillaryTxIDs, 'ancillaryTxIDs')
+  }
+}
+
 function validateAncillaryTxids(value: unknown, label: string): void {
   if (value === null) return
   if (!Array.isArray(value) || value.length > MAX_SHIP_INSTRUCTION_INDEXES) {
@@ -298,17 +312,7 @@ export function validateSTEAK(value: unknown, topics: string[]): STEAK {
     if (instructionKeys.some(key => !SHIP_INSTRUCTION_FIELDS.has(key))) {
       throw new Error('SHIP response contains unexpected instruction fields.')
     }
-    const hasAncillaryTxids = rawInstructions.ancillaryTxids !== undefined
-    const hasAncillaryTxIDs = rawInstructions.ancillaryTxIDs !== undefined
-    if (hasAncillaryTxids && hasAncillaryTxIDs) {
-      throw new Error('SHIP response contains unexpected instruction fields.')
-    }
-    if (hasAncillaryTxids) {
-      validateAncillaryTxids(rawInstructions.ancillaryTxids, 'ancillaryTxids')
-    }
-    if (hasAncillaryTxIDs) {
-      validateAncillaryTxids(rawInstructions.ancillaryTxIDs, 'ancillaryTxIDs')
-    }
+    validateInstructionAncillaryFields(rawInstructions)
     result[topic] = {
       outputsToAdmit: validateInstructionIndexes(rawInstructions.outputsToAdmit, 'outputsToAdmit'),
       coinsToRetain: validateInstructionIndexes(rawInstructions.coinsToRetain, 'coinsToRetain'),
