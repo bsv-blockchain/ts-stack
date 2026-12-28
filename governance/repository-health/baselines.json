@@ -309,7 +309,7 @@
     "@bsv/templates": "2.5.0",
     "@bsv/authsocket": "2.1.12",
     "@bsv/authsocket-client": "2.1.11",
-    "@bsv/message-box-client": "2.9.0",
+    "@bsv/message-box-client": "2.10.0",
     "@bsv/paymail": "2.5.2",
     "@bsv/webrtpay": "0.2.4",
     "@bsv/402-pay": "0.3.7",

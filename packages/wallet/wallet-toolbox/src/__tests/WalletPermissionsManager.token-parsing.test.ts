@@ -113,7 +113,7 @@ describe('WalletPermissionsManager permission-token parsing', () => {
       ['originator example.com', 'basket basket'],
       ['basket basket']
     ])
-    expect(listOutputs.mock.calls[2][0].limit).toBe(10000)
+    expect(listOutputs.mock.calls[2][0].limit).toBe(256)
   })
 
   test('parses a matching certificate permission token', async () => {

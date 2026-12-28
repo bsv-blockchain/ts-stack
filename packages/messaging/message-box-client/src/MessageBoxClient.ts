@@ -22,6 +22,7 @@
  * @license Open BSV License
  */
 
+import { transportWallet } from './Utils/transportWallet.js'
 import { MAX_MESSAGE_BODY_BYTES } from './messageBodySize.js'
 import { AuthFetch } from '@bsv/sdk/auth/clients/AuthFetch'
 import { PublicKey, Random } from '@bsv/sdk/primitives'
@@ -55,6 +56,7 @@ import {
   AdvertisementToken,
   EncryptedMessage,
   ListMessagesParams,
+  type IncomingPaymentPageOptions,
   MessageBoxClientOptions,
   Payment,
   PeerMessage,
@@ -89,6 +91,9 @@ const MAX_MESSAGE_ID_BYTES = 256
 const MAX_MESSAGE_CIPHERTEXT_BYTES = MAX_MESSAGE_BODY_BYTES + 256
 const MAX_MESSAGE_RECIPIENTS = 100
 const MAX_ACKNOWLEDGMENT_IDS = 1_000
+// AuthSocket has no off(). Use HTTP for further rooms instead of retaining
+// an unlimited number of listeners for the lifetime of one socket.
+const MAX_LIVE_ACK_ROOMS = 1_024
 const MAX_MESSAGE_FEE = 2_147_483_647
 const MAX_PAYMENT_BEEF_BYTES = 32 * 1024 * 1024
 const MAX_PAYMENT_OUTPUTS = MAX_MESSAGE_RECIPIENTS + 1
@@ -126,6 +131,10 @@ const PERMANENT_JOIN_REFUSALS = new Set([
 
 /** The live socket, as the authsocket wrapper builds it. */
 type LiveSocket = ReturnType<typeof AuthSocketClient>
+interface LiveAckRoom {
+  pending: Map<string, (success?: SendMessageResponse) => void>
+  anonymousErrorIsAmbiguous: boolean
+}
 /** The server's answer to an accepted join. */
 interface JoinedRoomPayload {
   roomId?: string
@@ -293,6 +302,36 @@ function containsControlCharacter(value: string): boolean {
     if (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)) return true
   }
   return false
+}
+
+function checkInboxSignal(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('Inbox read cancelled')
+}
+
+function validateInboxProgress(
+  data: OwnDataRecord,
+  messages: PeerMessage[],
+  offset: number,
+  limit: number,
+  messageId?: string
+): number {
+  const nextOffset = offset + messages.length
+  if (
+    data.status !== 'success' ||
+    data.offset !== offset ||
+    data.limit !== limit ||
+    data.nextOffset !== nextOffset ||
+    messages.length > limit ||
+    typeof data.hasMore !== 'boolean' ||
+    (data.hasMore && messages.length === 0)
+  )
+    throw new Error('Invalid or unsupported inbox page')
+  if (
+    messageId !== undefined &&
+    (data.hasMore || messages.length > 1 || messages.some(row => row?.messageId !== messageId))
+  )
+    throw new Error('Expected at most one indexed message from the authenticated inbox')
+  return nextOffset
 }
 
 function exactBoundedText(
@@ -967,10 +1006,19 @@ interface MessageBoxMultiQuoteAccumulator {
  * await client.sendMessage({ recipient, messageBox: 'payment_inbox', body: 'Hello world' })
  */
 export class MessageBoxClient {
+  private unpaidTransport?: AuthFetch
+  private readonly sourceHosts = new WeakMap<PeerMessage, string>()
+
+  /** Relay observed by this client. Never trust a host supplied by a message body. */
+  protected sourceOfMessage(message: PeerMessage): string | undefined {
+    return this.sourceHosts.get(message)
+  }
+
   private host: string
   public readonly authFetch: AuthFetch
   private readonly walletClient: WalletInterface
   private socket?: LiveSocket
+  private socketHost?: string
   private myIdentityKey?: string
   private readonly joinedRooms: Set<string> = new Set()
   private readonly lookupResolver: LookupResolver
@@ -1009,14 +1057,8 @@ export class MessageBoxClient {
   /** Live-status subscribers. Isolated from each other when notified. */
   private readonly liveStatusListeners = new Set<(status: LiveStatus) => void>()
   private lastLiveStatus: LiveStatus = { state: 'closed', rooms: [] }
-  /**
-   * Sends waiting on an acknowledgement, oldest first, by ack event. A refusal
-   * carries no messageId, so the ack can only go to the oldest send in flight;
-   * that is what a listener per send did, since the settled ones returned at
-   * once and the first unsettled one took it.
-   */
-  private readonly pendingAcks: Map<string, Array<(response?: SendMessageResponse) => void>> =
-    new Map()
+  /** One listener per room on this socket. Only unsettled sends retain a callback. */
+  private readonly ackRooms = new Map<string, LiveAckRoom>()
   /**
    * A wait timed out with the socket still down. Covers bounded
    * `reconnectionAttempts` running out, which the wrapper gives no way to
@@ -1289,13 +1331,30 @@ export class MessageBoxClient {
     }
   }
 
+  // SDK peers predating allowPayments can still handle HTTP 402 automatically.
+  // Keep the wallet restriction on every unpaid request, including quotes and sends.
+  private get unpaidFetch(): AuthFetch {
+    this.unpaidTransport ??= new AuthFetch(
+      transportWallet(this.walletClient),
+      undefined,
+      undefined,
+      this.originator
+    )
+    return this.unpaidTransport
+  }
+
   /** Require a mutually authenticated response and pin its server identity per origin. */
   private async authenticatedFetch(
     url: string,
     config: Parameters<AuthFetch['fetch']>[1]
   ): Promise<Response> {
     const origin = new URL(url).origin
-    const response = await this.authFetch.fetch(url, config)
+    const expectedIdentityKey = this.expectedServerIdentity(origin)
+    const transport = config?.allowPayments === false ? this.unpaidFetch : this.authFetch
+    const response = await transport.fetch(
+      url,
+      expectedIdentityKey == null ? config : { ...config, expectedIdentityKey }
+    )
     const responseIdentityKey = response.headers?.get('x-bsv-auth-identity-key')
     if (responseIdentityKey == null) {
       throw new Error(
@@ -1386,6 +1445,14 @@ export class MessageBoxClient {
 
     Logger.log('[MB CLIENT] Setting up WebSocket connection...')
 
+    if (
+      this.socket != null &&
+      this.socketHost != null &&
+      overrideHost != null &&
+      normalizeMessageBoxHost(overrideHost) !== this.socketHost
+    ) {
+      throw new Error('Use a separate live connection for a different Message Box host.')
+    }
     if (this.socketAuthenticated && this.socket?.connected === true) {
       return
     }
@@ -1440,11 +1507,10 @@ export class MessageBoxClient {
       ...(expectedServerIdentityKey === undefined ? {} : { expectedServerIdentityKey })
     })
     this.socket = socket
-    // A new socket carries none of the old one's listeners. Sends that were
-    // waiting on the old one fall back when they time out, as they did when
-    // their listener went with it.
+    this.socketHost = targetHost
+    // A new socket carries none of the old one's listeners.
     this.dispatchedEvents.clear()
-    this.pendingAcks.clear()
+    this.ackRooms.clear()
     this.clearJoins()
     for (const { event } of this.roomHandlers) this.dispatchLive(socket, event)
     this.attachSocketHandlers(socket, targetHost, targetOrigin)
@@ -1512,6 +1578,7 @@ export class MessageBoxClient {
     if (this.socket !== socket) return
     Logger.error('[MB CLIENT ERROR] WebSocket authentication failed')
     this.socketAuthenticated = false
+    this.fallbackPendingAcks()
     this.settleAuthWait?.(new Error('[MB CLIENT ERROR] WebSocket authentication failed!'))
   }
 
@@ -1522,6 +1589,7 @@ export class MessageBoxClient {
     this.joinedRooms.clear()
     this.clearJoins()
     this.socketAuthenticated = false
+    this.fallbackPendingAcks()
 
     const retriedBySocketIo =
       this.socketReconnects &&
@@ -1720,9 +1788,14 @@ export class MessageBoxClient {
    *
    * @param identityKey  the recipient’s public key
    * @param host?        if passed, only look for adverts anointed at that host
+   * @param options      require a successful lookup before changing the selected host
    * @returns            0-length array if nothing valid was found
    */
-  async queryAdvertisements(identityKey?: string, host?: string): Promise<AdvertisementToken[]> {
+  async queryAdvertisements(
+    identityKey?: string,
+    host?: string,
+    options?: { requireComplete?: boolean }
+  ): Promise<AdvertisementToken[]> {
     const hosts: AdvertisementToken[] = []
     const requestedIdentityKey = canonicalIdentityKey(
       identityKey ?? (await this.getIdentityKey()),
@@ -1740,109 +1813,135 @@ export class MessageBoxClient {
         query.host = normalizedFilterHost
       }
 
-      const result = await this.lookupResolver.query({
-        service: 'ls_messagebox',
-        query
-      })
-      if (result == null || typeof result !== 'object' || Array.isArray(result)) {
-        throw new Error('Message Box advertisement lookup returned an invalid result.')
-      }
-      const resultDescriptors = Object.getOwnPropertyDescriptors(result)
-      if (
-        Object.getOwnPropertySymbols(result).length !== 0 ||
-        Object.values(resultDescriptors).some(
-          property => property.get != null || property.set != null
-        ) ||
-        resultDescriptors.type?.value !== 'output-list' ||
-        !Array.isArray(resultDescriptors.outputs?.value)
-      ) {
-        throw new Error('Message Box advertisement lookup returned an invalid output list.')
-      }
-      const outputs = resultDescriptors.outputs.value as unknown[]
-      if (outputs.length > MAX_ADVERTISEMENT_OUTPUTS) {
-        throw new Error('Message Box advertisement lookup returned too many outputs.')
-      }
-
+      const outputs = await this.lookupAdvertisementOutputs(query)
       const anyoneWallet = new ProtoWallet('anyone')
       let totalBeefBytes = 0
-
       for (let i = 0; i < outputs.length; i++) {
         try {
-          if (!Object.prototype.hasOwnProperty.call(outputs, i))
-            throw new Error('Sparse output list')
-          const output = outputs[i]
-          if (output == null || typeof output !== 'object' || Array.isArray(output)) {
-            throw new Error('Invalid advertisement output')
-          }
-          const outputDescriptors = Object.getOwnPropertyDescriptors(output)
-          if (
-            Object.getOwnPropertySymbols(output).length !== 0 ||
-            Object.values(outputDescriptors).some(
-              property => property.get != null || property.set != null
-            )
-          ) {
-            throw new Error('Invalid advertisement output')
-          }
-          const outputIndex = outputDescriptors.outputIndex?.value
-          if (!Number.isSafeInteger(outputIndex) || outputIndex < 0 || outputIndex > 0xffffffff) {
-            throw new Error('Invalid advertisement output index')
-          }
-          const normalizedBeef = normalizeBRC100ByteArray(outputDescriptors.beef?.value)
-          if (normalizedBeef == null || normalizedBeef.length === 0) {
-            throw new Error('Invalid advertisement BEEF')
-          }
+          const { outputIndex, normalizedBeef } = this.advertisementOutput(outputs, i)
           totalBeefBytes += normalizedBeef.length
-          if (totalBeefBytes > MAX_ADVERTISEMENT_BEEF_BYTES) {
-            return []
-          }
-          const beef = Array.from(normalizedBeef)
-          const tx = Transaction.fromBEEF(beef)
-          const script = tx.outputs[outputIndex]?.lockingScript
-          if (script == null) throw new Error('Advertisement output index is out of range')
-          const token = decodeCanonicalPushDrop(script, {
-            fieldCount: 3,
-            maximumFieldBytes: 2048,
-            maximumPayloadBytes: 2161
-          })
-          const [identityKeyBuf, hostBuf, signature] = token.fields
-          if (
-            identityKeyBuf.length !== 33 ||
-            toHex(identityKeyBuf) !== requestedIdentityKey ||
-            hostBuf.length === 0 ||
-            hostBuf.length > 2048 ||
-            signature.length === 0 ||
-            signature.length > 80
-          ) {
-            throw new Error('Advertisement fields are invalid')
-          }
-          const advertisedHost = toUTF8Strict(hostBuf)
-          const verified = await anyoneWallet.verifySignature({
-            data: [...identityKeyBuf, ...hostBuf],
-            signature,
-            counterparty: requestedIdentityKey,
-            protocolID: [1, 'messagebox advertisement'],
-            keyID: '1'
-          })
-          if (verified.valid !== true) throw new Error('Advertisement signature is invalid')
-
-          hosts.push({
-            host: advertisedHost,
-            txid: tx.id('hex'),
-            outputIndex,
-            lockingScript: script,
-            beef
-          })
+          if (totalBeefBytes > MAX_ADVERTISEMENT_BEEF_BYTES) break
+          hosts.push(
+            await this.verifyAdvertisement(
+              anyoneWallet,
+              requestedIdentityKey,
+              normalizedBeef,
+              outputIndex
+            )
+          )
         } catch {
-          // skip any malformed / non-PushDrop outputs
+          // Public lookup results can contain unrelated or malformed outputs.
         }
       }
+      if (totalBeefBytes > MAX_ADVERTISEMENT_BEEF_BYTES) {
+        throw new Error('Message Box advertisement lookup exceeded its size limit.')
+      }
     } catch {
+      if (options?.requireComplete === true) {
+        throw new Error('Cannot verify existing Message Box advertisements. Try again later.')
+      }
       Logger.error('[MB CLIENT ERROR] Advertisement lookup failed')
+      return []
     }
     return hosts.flatMap(item => {
       const normalizedHost = normalizeOverlayMessageBoxHost(item.host)
       return normalizedHost == null ? [] : [{ ...item, host: normalizedHost }]
     })
+  }
+
+  private async lookupAdvertisementOutputs(query: Record<string, string>): Promise<unknown[]> {
+    const result = await this.lookupResolver.query({
+      service: 'ls_messagebox',
+      query
+    })
+    if (result == null || typeof result !== 'object' || Array.isArray(result)) {
+      throw new Error('Message Box advertisement lookup returned an invalid result.')
+    }
+    const resultDescriptors = Object.getOwnPropertyDescriptors(result)
+    if (
+      Object.getOwnPropertySymbols(result).length !== 0 ||
+      Object.values(resultDescriptors).some(
+        property => property.get != null || property.set != null
+      ) ||
+      resultDescriptors.type?.value !== 'output-list' ||
+      !Array.isArray(resultDescriptors.outputs?.value)
+    ) {
+      throw new Error('Message Box advertisement lookup returned an invalid output list.')
+    }
+    const outputs = resultDescriptors.outputs.value as unknown[]
+    if (outputs.length > MAX_ADVERTISEMENT_OUTPUTS) {
+      throw new Error('Message Box advertisement lookup returned too many outputs.')
+    }
+
+    return outputs
+  }
+
+  private advertisementOutput(
+    outputs: unknown[],
+    i: number
+  ): { outputIndex: number; normalizedBeef: Uint8Array | number[] } {
+    if (!Object.hasOwn(outputs, i)) throw new Error('Sparse output list')
+    const output = outputs[i]
+    if (output == null || typeof output !== 'object' || Array.isArray(output)) {
+      throw new Error('Invalid advertisement output')
+    }
+    const outputDescriptors = Object.getOwnPropertyDescriptors(output)
+    if (
+      Object.getOwnPropertySymbols(output).length !== 0 ||
+      Object.values(outputDescriptors).some(
+        property => property.get != null || property.set != null
+      )
+    ) {
+      throw new Error('Invalid advertisement output')
+    }
+    const outputIndex = outputDescriptors.outputIndex?.value
+    if (!Number.isSafeInteger(outputIndex) || outputIndex < 0 || outputIndex > 0xffffffff) {
+      throw new Error('Invalid advertisement output index')
+    }
+    const normalizedBeef = normalizeBRC100ByteArray(outputDescriptors.beef?.value)
+    if (normalizedBeef == null || normalizedBeef.length === 0) {
+      throw new Error('Invalid advertisement BEEF')
+    }
+    return { outputIndex, normalizedBeef }
+  }
+
+  private async verifyAdvertisement(
+    anyoneWallet: ProtoWallet,
+    requestedIdentityKey: string,
+    normalizedBeef: Uint8Array | number[],
+    outputIndex: number
+  ): Promise<AdvertisementToken> {
+    const beef = Array.from(normalizedBeef)
+    const tx = Transaction.fromBEEF(beef)
+    const script = tx.outputs[outputIndex]?.lockingScript
+    if (script == null) throw new Error('Advertisement output index is out of range')
+    const token = decodeCanonicalPushDrop(script, {
+      fieldCount: 3,
+      maximumFieldBytes: 2048,
+      maximumPayloadBytes: 2161
+    })
+    const [identityKeyBuf, hostBuf, signature] = token.fields
+    if (
+      identityKeyBuf.length !== 33 ||
+      toHex(identityKeyBuf) !== requestedIdentityKey ||
+      hostBuf.length === 0 ||
+      hostBuf.length > 2048 ||
+      signature.length === 0 ||
+      signature.length > 80
+    ) {
+      throw new Error('Advertisement fields are invalid')
+    }
+    const advertisedHost = toUTF8Strict(hostBuf)
+    const verified = await anyoneWallet.verifySignature({
+      data: [...identityKeyBuf, ...hostBuf],
+      signature,
+      counterparty: requestedIdentityKey,
+      protocolID: [1, 'messagebox advertisement'],
+      keyID: '1'
+    })
+    if (verified.valid !== true) throw new Error('Advertisement signature is invalid')
+
+    return { host: advertisedHost, txid: tx.id('hex'), outputIndex, lockingScript: script, beef }
   }
 
   /**
@@ -1995,6 +2094,7 @@ export class MessageBoxClient {
         Logger.log('[MB CLIENT] Received a WebSocket room message')
         // Read after the decrypt so a subscription that went away while it ran
         // is not delivered to.
+        if (this.socketHost != null) this.sourceHosts.set(message, this.socketHost)
         await this.readLiveBody(message)
         // Isolated: subscribers share one listener now, so a throw must not
         // cost the rest of the room its message.
@@ -2010,23 +2110,56 @@ export class MessageBoxClient {
     })
   }
 
-  /** Attaches this socket's only acknowledgement listener for a room. */
-  private dispatchAcks(socket: LiveSocket, event: string): void {
-    if (this.dispatchedEvents.has(event)) return
-    this.dispatchedEvents.add(event)
-    socket.on(event, (response?: SendMessageResponse) => {
-      if (this.socket !== socket) return
-      this.pendingAcks.get(event)?.[0]?.(response)
-    })
+  private canSendLive(socket: LiveSocket, host: string): boolean {
+    return (
+      this.socket === socket &&
+      this.socketHost === host &&
+      this.socketAuthenticated &&
+      socket.connected
+    )
   }
 
-  /** Takes a settled or abandoned send out of its room's queue. */
-  private dropPendingAck(event: string, handler: (response?: SendMessageResponse) => void): void {
-    const waiting = this.pendingAcks.get(event)
-    if (waiting == null) return
-    const index = waiting.indexOf(handler)
-    if (index >= 0) waiting.splice(index, 1)
-    if (waiting.length === 0) this.pendingAcks.delete(event)
+  private dispatchAcks(
+    socket: LiveSocket,
+    event: string,
+    recipient: PubKeyHex
+  ): LiveAckRoom | undefined {
+    const existing = this.ackRooms.get(event)
+    if (existing != null) return existing
+    if (this.ackRooms.size >= MAX_LIVE_ACK_ROOMS) return undefined
+
+    const room: LiveAckRoom = { pending: new Map(), anonymousErrorIsAmbiguous: false }
+    socket.on(event, (response?: unknown) => {
+      if (this.socket !== socket || !this.socketAuthenticated || !socket.connected) return
+      try {
+        const ack = ownDataRecord(response, 'WebSocket acknowledgement')
+        if (typeof ack.messageId === 'string') {
+          const settle = room.pending.get(ack.messageId)
+          if (settle == null) return
+          if (ack.status === 'success') settle(validateSendResponse(ack, recipient, ack.messageId))
+          else if (ack.status === 'error') settle()
+          return
+        }
+        // Legacy errors omit the ID. Never guess between multiple sends, or
+        // attribute a late or repeated error to a later send on this socket.
+        if ('messageId' in ack || ack.status !== 'error' || room.anonymousErrorIsAmbiguous) return
+        room.anonymousErrorIsAmbiguous = true
+        if (room.pending.size === 1) room.pending.values().next().value?.()
+      } catch {
+        // A malformed reply cannot confirm delivery. The send still has its timeout.
+        Logger.warn('[MB CLIENT WARNING] Invalid WebSocket acknowledgement')
+      }
+    })
+    this.ackRooms.set(event, room)
+    return room
+  }
+
+  private fallbackPendingAcks(): void {
+    for (const room of this.ackRooms.values()) {
+      if (room.pending.size === 0) continue
+      room.anonymousErrorIsAmbiguous = true
+      for (const settle of room.pending.values()) settle()
+    }
   }
 
   /** Decrypts or parses a live message in place, exactly once per arrival. */
@@ -2135,21 +2268,33 @@ export class MessageBoxClient {
       maximumPayment: snapshot.maximumPayment
     })
 
+    // WebSocket delivery cannot carry fee evidence. Keep the quote, budget and
+    // destination on the same authenticated HTTP path.
+    if (snapshot.checkPermissions) return await this.sendMessage(fallbackMessage(), overrideHost)
+
+    // An existing connection can have its own host override. Keep that choice
+    // even if another caller replaces the connection while this send awaits.
+    const selectedSocket = this.socketAuthenticated ? this.socket : undefined
+    const currentHost = this.socket == null ? undefined : this.socketHost
+    const selectedHost = normalizeMessageBoxHost(overrideHost ?? currentHost ?? this.host)
+    // Keep discovery for default connections, but retain a connection-level override.
+    const fallbackHost = overrideHost ?? (currentHost === this.host ? undefined : currentHost)
+
     // Ensure room is joined before sending. The message is already validated,
     // so a failure here is the socket's, e.g. one closed by a server restart.
     try {
-      await this.joinRoom(snapshot.messageBox, overrideHost)
+      await this.joinRoom(snapshot.messageBox, selectedHost)
     } catch (error) {
       // A conflicting pin is a misconfiguration; HTTP would only hide it.
       if (error instanceof SocketIdentityPinConflictError) throw error
       Logger.warn('[MB CLIENT WARNING] WebSocket unavailable, falling back to HTTP')
-      return await this.sendMessage(fallbackMessage(), overrideHost)
+      return await this.sendMessage(fallbackMessage(), fallbackHost)
     }
 
-    // Fallback to HTTP if WebSocket is not connected
-    if (!this.socket?.connected) {
-      Logger.warn('[MB CLIENT WARNING] WebSocket not connected, falling back to HTTP')
-      return await this.sendMessage(fallbackMessage(), overrideHost)
+    const socket = selectedSocket ?? this.socket
+    if (socket == null || !this.canSendLive(socket, selectedHost)) {
+      Logger.warn('[MB CLIENT WARNING] WebSocket unavailable, falling back to HTTP')
+      return await this.sendMessage(fallbackMessage(), selectedHost)
     }
 
     const finalMessageId = await this.generateMessageId(snapshot)
@@ -2159,65 +2304,46 @@ export class MessageBoxClient {
 
     const outgoingBody = await this.encodeMessageBody(snapshot)
 
-    return await new Promise((resolve, reject) => {
-      const ackEvent = `sendMessageAck-${roomId}`
-      let handled = false
-      let timeoutId: ReturnType<typeof setTimeout> | undefined
+    // Both wallet calls can outlive the connection. Check before touching
+    // the acknowledgement queue, then register and emit on the same socket.
+    if (!this.canSendLive(socket, selectedHost)) {
+      return await this.sendMessage(fallbackMessage(finalMessageId), selectedHost)
+    }
 
-      const ackHandler = (response?: SendMessageResponse): void => {
-        if (handled) return
-        handled = true
-        if (timeoutId != null) {
-          clearTimeout(timeoutId)
-          timeoutId = undefined
-        }
+    const room = this.dispatchAcks(socket, `sendMessageAck-${roomId}`, snapshot.recipient)
+    const fallback = () => this.sendMessage(fallbackMessage(finalMessageId), selectedHost)
+    // Overlapping attempts with the same deduplication key cannot be
+    // distinguished on this socket. Never replace the original waiter.
+    if (room == null || room.pending.has(finalMessageId)) return await fallback()
 
-        this.dropPendingAck(ackEvent, ackHandler)
-
-        Logger.log('[MB CLIENT] Received a WebSocket acknowledgment')
-
-        if (response?.status !== 'success') {
-          Logger.warn(
-            '[MB CLIENT] WebSocket message failed or returned unexpected response. Falling back to HTTP.'
-          )
-          this.sendMessage(fallbackMessage(finalMessageId), overrideHost)
-            .then(resolve)
-            .catch(reject)
-        } else {
-          Logger.log('[MB CLIENT] Message sent successfully via WebSocket')
-          resolve(response)
-        }
+    return await new Promise<SendMessageResponse>((resolve, reject) => {
+      const settle = (success?: SendMessageResponse): void => {
+        if (room.pending.get(finalMessageId) !== settle) return
+        room.pending.delete(finalMessageId)
+        clearTimeout(timer)
+        if (success != null) resolve(success)
+        else fallback().then(resolve, reject)
       }
-
-      // One listener per room, with this send queued behind any already waiting.
-      const waiting = this.pendingAcks.get(ackEvent) ?? []
-      waiting.push(ackHandler)
-      this.pendingAcks.set(ackEvent, waiting)
-      if (this.socket != null) this.dispatchAcks(this.socket, ackEvent)
-
-      // Emit message to room
-      this.socket?.emit('sendMessage', {
-        roomId,
-        message: {
-          messageId: finalMessageId,
-          recipient: snapshot.recipient,
-          body: outgoingBody
-        }
-      })
-
-      // Timeout: Fallback to HTTP if no acknowledgment received
-      timeoutId = setTimeout(() => {
-        if (!handled) {
-          handled = true
-          timeoutId = undefined
-          // Dropped from the queue, or it would take an ack meant for a later send.
-          this.dropPendingAck(ackEvent, ackHandler)
-          Logger.warn('[CLIENT] WebSocket acknowledgment timed out, falling back to HTTP')
-          this.sendMessage(fallbackMessage(finalMessageId), overrideHost)
-            .then(resolve)
-            .catch(reject)
-        }
-      }, 10000)
+      const abandon = (): void => {
+        if (room.pending.get(finalMessageId) !== settle) return
+        room.anonymousErrorIsAmbiguous = true
+        settle()
+      }
+      // Register the timeout before emit so a synchronous reply can clear it.
+      const timer = setTimeout(abandon, 10_000)
+      room.pending.set(finalMessageId, settle)
+      try {
+        socket.emit('sendMessage', {
+          roomId,
+          message: {
+            messageId: finalMessageId,
+            recipient: snapshot.recipient,
+            body: outgoingBody
+          }
+        })
+      } catch {
+        abandon()
+      }
     })
   }
 
@@ -2305,7 +2431,8 @@ export class MessageBoxClient {
     this.requestedRooms.clear()
     this.roomHandlers = []
     this.dispatchedEvents.clear()
-    this.pendingAcks.clear()
+    this.fallbackPendingAcks()
+    this.ackRooms.clear()
     // A rebuild in flight would undo the close.
     clearTimeout(this.rebuildTimer)
     clearTimeout(this.rebuildHoldTimer)
@@ -2349,7 +2476,10 @@ export class MessageBoxClient {
     const snapshot = snapshotSendMessageParams(message)
     await this.assertInitialized()
 
-    const paymentData = await this.resolveMessagePayment(snapshot, overrideHost)
+    const finalHost = normalizeMessageBoxHost(
+      overrideHost ?? (await this.resolveHostForRecipient(snapshot.recipient))
+    )
+    const paymentData = await this.resolveMessagePayment(snapshot, finalHost)
     const messageId = await this.generateMessageId(snapshot)
     const finalBody = await this.encodeMessageBody(snapshot)
 
@@ -2364,10 +2494,6 @@ export class MessageBoxClient {
     }
 
     try {
-      const finalHost = normalizeMessageBoxHost(
-        overrideHost ?? (await this.resolveHostForRecipient(snapshot.recipient))
-      )
-
       const sendUrl = messageBoxEndpoint(finalHost, '/sendMessage')
       Logger.log('[MB CLIENT] Sending authenticated HTTP request')
       Logger.log('[MB CLIENT] Sending one authenticated Message Box request.')
@@ -2375,6 +2501,7 @@ export class MessageBoxClient {
       await this.ensureIdentityKey()
 
       const response = await this.authenticatedFetch(sendUrl, {
+        ...(snapshot.maximumPayment === 0 && { allowPayments: false }),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: stringifyBRC100(requestBody)
@@ -2701,7 +2828,7 @@ export class MessageBoxClient {
 
     // pick the host to POST to
     const finalHost = normalizeMessageBoxHost(
-      overrideHost ?? (await this.resolveHostForRecipient(allowedRecipients[0]))
+      overrideHost ?? Object.keys(deliveryAgentIdentityKeyByHost ?? {})[0] ?? this.host
     )
     const singleDeliveryKey = selectDeliveryAgentIdentityKey(
       deliveryAgentIdentityKeyByHost,
@@ -2777,6 +2904,7 @@ export class MessageBoxClient {
 
     try {
       const response = await this.authenticatedFetch(sendUrl, {
+        ...(snapshot.maximumPayment === 0 && { allowPayments: false }),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: stringifyBRC100(requestBody)
@@ -2814,6 +2942,37 @@ export class MessageBoxClient {
     }
   }
 
+  private async advertisementOutpoints(): Promise<Set<string>> {
+    const spendable = new Set<string>()
+    const seen = new Set<string>()
+    const limit = 1000
+    let total: number | undefined
+    for (let offset = 0; offset < 10000;) {
+      const page = await this.walletClient.listOutputs(
+        { basket: 'overlay advertisements', limit, offset },
+        this.originator
+      )
+      total ??= page.totalOutputs
+      if (total !== page.totalOutputs || page.outputs.length > limit) break
+      for (const output of page.outputs) {
+        seen.add(output.outpoint)
+        if (output.spendable) spendable.add(output.outpoint)
+      }
+      offset += page.outputs.length
+      if (seen.size !== offset) break
+      if (offset === total || (total == null && page.outputs.length < limit)) return spendable
+      if (page.outputs.length === 0) break
+    }
+    throw new Error('Cannot verify all existing Message Box advertisements.')
+  }
+
+  private async spendableAdvertisements(identityKey: string): Promise<AdvertisementToken[]> {
+    const tokens = await this.queryAdvertisements(identityKey, undefined, { requireComplete: true })
+    const available = await this.advertisementOutpoints()
+    // One revocation input per outpoint, even if several lookups returned the same proof.
+    return tokens.filter(token => available.delete(`${token.txid}.${token.outputIndex}`))
+  }
+
   /**
    * @method anointHost
    * @async
@@ -2842,30 +3001,10 @@ export class MessageBoxClient {
     host = normalizeMessageBoxHost(host)
 
     const identityKey = await this.getIdentityKey()
-    const overlayTokens = await this.queryAdvertisements(identityKey)
-    Logger.log('[MB CLIENT] Resolved existing overlay advertisements')
-
-    // Fetch ALL spendable wallet basket outputs and cross-reference with overlay tokens.
-    // Only overlay tokens the wallet considers spendable are safe to spend as inputs.
-    // This prevents stale overlay tokens (spent externally) from breaking the combined tx.
-    const basketResult = await this.walletClient.listOutputs(
-      {
-        basket: 'overlay advertisements',
-        limit: 10000
-      },
-      this.originator
-    )
-    const spendableOutpoints = new Set(
-      basketResult.outputs.filter(o => o.spendable).map(o => o.outpoint)
-    )
-    const tokensToSpend = overlayTokens.filter(t =>
-      spendableOutpoints.has(`${t.txid}.${t.outputIndex}`)
-    )
-    const skipped = overlayTokens.length - tokensToSpend.length
-    if (skipped > 0) {
-      Logger.log('[MB CLIENT] Skipping non-spendable overlay advertisements')
+    const tokensToSpend = await this.spendableAdvertisements(identityKey)
+    if (tokensToSpend.length === 1 && tokensToSpend[0].host === host) {
+      return { txid: tokensToSpend[0].txid }
     }
-    Logger.log('[MB CLIENT] Preparing spendable overlay advertisements for revocation')
 
     const fields: number[][] = [toArray(identityKey, 'hex'), toArray(host, 'utf8')]
     const pushdrop = new PushDrop(this.walletClient, this.originator)
@@ -3121,7 +3260,7 @@ export class MessageBoxClient {
     const fetchFromHost = async (host: string): Promise<PeerMessage[]> => {
       try {
         Logger.log('[MB CLIENT] Listing messages from a configured host')
-        return await this.fetchMessagePages(host, canonicalMessageBox, {
+        const rows = await this.fetchMessagePages(host, canonicalMessageBox, {
           offset,
           skip,
           limit,
@@ -3129,6 +3268,8 @@ export class MessageBoxClient {
           maxPages,
           messageId
         })
+        for (const row of rows) this.sourceHosts.set(row, host)
+        return rows
       } catch (err) {
         Logger.log('[MB CLIENT DEBUG] Message listing failed for a configured host')
         throw err // re-throw to be caught in the settled promise
@@ -3255,6 +3396,7 @@ export class MessageBoxClient {
     })
 
     await this.mapWithConcurrency(messages, 4, async message => {
+      this.sourceHosts.set(message, finalHost)
       try {
         const parsedBody: unknown =
           typeof message.body === 'string' ? this.tryParse(message.body) : message.body
@@ -3305,6 +3447,62 @@ export class MessageBoxClient {
       return null
     })
     return messages
+  }
+
+  /** One bounded relay page. Retain raw progress even when a message cannot be read. */
+  protected async readInboxPage(
+    box: string,
+    { host = this.host, offset = 0, limit = 100, messageId, signal }: IncomingPaymentPageOptions
+  ) {
+    const relay = normalizeMessageBoxHost(host)
+    const messageBox = exactBoundedText(box, 'Message box', MAX_MESSAGE_BOX_BYTES, {
+      forbidControls: true
+    })
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000)
+      throw new RangeError('Inbox offset must be an integer from 0 to 100000')
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000)
+      throw new RangeError('Inbox limit must be an integer from 1 to 1000')
+    if (messageId !== undefined) {
+      exactBoundedText(messageId, 'Message ID', MAX_MESSAGE_ID_BYTES, { forbidControls: true })
+      if (offset !== 0) throw new RangeError('An indexed lookup starts at offset zero')
+    }
+    checkInboxSignal(signal)
+    const { data, pageMessages } = await this.fetchMessagePage(
+      relay,
+      messageBox,
+      offset,
+      limit,
+      messageId,
+      { signal }
+    )
+    checkInboxSignal(signal)
+    const nextOffset = validateInboxProgress(data, pageMessages, offset, limit, messageId)
+    const messages = await this.mapWithConcurrency(pageMessages, 4, async row => {
+      checkInboxSignal(signal)
+      return await this.readInboxMessage(row, relay)
+    })
+    checkInboxSignal(signal)
+    return { host: relay, offset, nextOffset, hasMore: data.hasMore === true, messages }
+  }
+
+  private async readInboxMessage(row: PeerMessage, host: string): Promise<PeerMessage | null> {
+    try {
+      const message = ownDataRecord(row, 'Inbox message') as unknown as PeerMessage
+      exactBoundedText(message.messageId, 'Message ID', MAX_MESSAGE_ID_BYTES, {
+        forbidControls: true
+      })
+      canonicalIdentityKey(message.sender, 'Inbox sender')
+      if (typeof message.body === 'string' && utf8Length(message.body) > MAX_MESSAGE_BODY_BYTES)
+        return null
+      const parsed = this.parseMessageEnvelope(message)
+      // Acknowledge only an ordinary notice. Additional payment data needs separate custody.
+      if (parsed.paymentData !== undefined || message.payment !== undefined) return null
+      await this.decryptMessageBody(parsed)
+      this.sourceHosts.set(message, host)
+      return message
+    } catch {
+      return null
+    }
   }
 
   private async fetchMessagePages(
@@ -3402,7 +3600,8 @@ export class MessageBoxClient {
     messageBox: string,
     offset: number,
     limit: number | undefined,
-    messageId?: string
+    messageId?: string,
+    inbox?: { signal?: AbortSignal }
   ): Promise<{ data: any; pageMessages: PeerMessage[] }> {
     const body: Record<string, unknown> = { messageBox, offset }
     if (limit != null) body.limit = limit
@@ -3410,7 +3609,8 @@ export class MessageBoxClient {
     const response = await this.authenticatedFetch(messageBoxEndpoint(host, '/listMessages'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: stringifyBRC100(body)
+      body: stringifyBRC100(body),
+      ...(inbox && { signal: inbox.signal, allowPayments: false, requireMutualAuth: true })
     })
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
 
@@ -3592,7 +3792,18 @@ export class MessageBoxClient {
    * @example
    * await client.acknowledgeMessage({ messageIds: ['msg123', 'msg456'] })
    */
-  async acknowledgeMessage({ messageIds, host }: AcknowledgeMessageParams): Promise<string> {
+  async acknowledgeMessage(params: AcknowledgeMessageParams): Promise<string> {
+    return await this.acknowledge(params)
+  }
+
+  protected async acknowledgeInboxMessage(messageId: string, host: string): Promise<string> {
+    return await this.acknowledge({ messageIds: [messageId], host }, true)
+  }
+
+  private async acknowledge(
+    { messageIds, host }: AcknowledgeMessageParams,
+    inbox = false
+  ): Promise<string> {
     if (!Array.isArray(messageIds) || messageIds.length === 0) {
       throw new Error('Message IDs array cannot be empty')
     }
@@ -3623,7 +3834,8 @@ export class MessageBoxClient {
         const res = await this.authenticatedFetch(messageBoxEndpoint(host, '/acknowledgeMessage'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: stringifyBRC100({ messageIds: [...new Set(canonicalMessageIds)] })
+          body: stringifyBRC100({ messageIds: [...new Set(canonicalMessageIds)] }),
+          ...(inbox && { allowPayments: false, requireMutualAuth: true })
         })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const data = await res.json()
@@ -3833,7 +4045,11 @@ export class MessageBoxClient {
     Logger.log('[MB CLIENT] Getting messageBox quote (single)...')
     const quoteUrl = `${messageBoxEndpoint(finalHost, '/permissions/quote')}?${queryParams.toString()}`
     Logger.log('[MB CLIENT] Sending authenticated quote request')
-    const response = await this.authenticatedFetch(quoteUrl, { method: 'GET' })
+    const response = await this.authenticatedFetch(quoteUrl, {
+      method: 'GET',
+      allowPayments: false,
+      requireMutualAuth: true
+    })
     if (!response.ok) {
       throw new Error(`Message Box quote request failed with HTTP ${response.status}.`)
     }
@@ -3944,7 +4160,11 @@ export class MessageBoxClient {
     const url = `${messageBoxEndpoint(host, '/permissions/quote')}?${qp.toString()}`
     Logger.log('[MB CLIENT] Sending authenticated multi-quote request')
 
-    const response = await this.authenticatedFetch(url, { method: 'GET' })
+    const response = await this.authenticatedFetch(url, {
+      method: 'GET',
+      allowPayments: false,
+      requireMutualAuth: true
+    })
     if (!response.ok) {
       throw new Error(`Message Box quote request failed with HTTP ${response.status}.`)
     }

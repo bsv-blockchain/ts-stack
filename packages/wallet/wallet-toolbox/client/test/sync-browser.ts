@@ -38,6 +38,7 @@ async function benchmark() {
   const user = await seedSyncBenchmark(source, identityKey)
   const reports = []
   let reads = 0
+  let rowsRead = 0
   let maxRows = 0
   const read = source.getSyncChunk.bind(source)
   source.getSyncChunk = async args => {
@@ -45,10 +46,10 @@ async function benchmark() {
     await new Promise(resolve => setTimeout(resolve, fixedReadMs))
     const chunk = await read(args)
     reads++
-    maxRows = Math.max(
-      maxRows,
-      Object.values(chunk).reduce<number>((sum, value) => sum + (Array.isArray(value) ? value.length : 0), 0)
-    )
+    const rows = Object.values(chunk).reduce<number>((sum, value) => sum + (Array.isArray(value) ? value.length : 0), 0)
+    check(rows <= args.maxItems, 'source exceeded requested page size')
+    rowsRead += rows
+    maxRows = Math.max(maxRows, rows)
     return chunk
   }
   try {
@@ -68,6 +69,7 @@ async function benchmark() {
       let expectedTick = performance.now() + 5
       const progress: SyncSessionProgress[] = []
       const startReads = reads
+      const startRows = rowsRead
       const heap = () =>
         (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0
       const startHeap = heap()
@@ -149,18 +151,31 @@ async function benchmark() {
           check(percentile(eventLoopDelay, 0.95) < 1500, 'event loop p95 exceeded 1.5 seconds')
           check(percentile(foreground, 0.95) < 1500, 'foreground p95 exceeded 1.5 seconds')
         }
+        // The inclusive timestamp boundary can cover the entire fixture. Adaptive
+        // page sizes vary with read and commit latency, so count the actual rows.
+        const fullRows = rowsRead - startRows
+        const beforeQuiet = rowsRead
         const quiet = await manager.syncFromReaderResumable(identityKey, source, { maxRoughSize: pageBytes })
         check(
-          quiet.inserts === 0 && quiet.updates === 0 && quiet.pages <= copied.pages + 1,
-          'unchanged boundary replay mutated rows or exceeded a full pass'
+          quiet.status === 'completed' && quiet.inserts === 0 && quiet.updates === 0,
+          'unchanged replay was not quiet'
         )
+        check(rowsRead - beforeQuiet <= fullRows, 'unchanged boundary replay exceeded one full pass')
         const [changed] = await source.findTxLabels({ partial: { userId: user.userId, label: 'label 1' } })
-        await source.updateTxLabel(changed.txLabelId, { isDeleted: true, updated_at: new Date() })
+        const deletedAt = new Date()
+        await source.updateTxLabel(changed.txLabelId, { isDeleted: true, updated_at: deletedAt })
+        const beforeIncremental = rowsRead
         const incremental = await manager.syncFromReaderResumable(identityKey, source, { maxRoughSize: pageBytes })
         check(
-          incremental.updates === 1 && incremental.pages <= copied.pages + 1,
-          'incremental tombstone did not propagate'
+          incremental.status === 'completed' && incremental.inserts === 0 && incremental.updates === 1,
+          'incremental sync did not report exactly one update'
         )
+        const [stored] = await destination.findTxLabels({ partial: { userId, label: changed.label } })
+        check(
+          stored?.isDeleted === true && stored.updated_at.getTime() === deletedAt.getTime(),
+          'incremental tombstone did not persist at the destination'
+        )
+        check(rowsRead - beforeIncremental <= fullRows, 'incremental replay exceeded one full pass')
         const settled = await manager.syncFromReaderResumable(identityKey, source, { maxRoughSize: pageBytes })
         check(
           settled.inserts === 0 && settled.updates === 0 && settled.pages <= 2,

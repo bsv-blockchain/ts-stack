@@ -147,9 +147,40 @@ test('actual database guards reject legacy DATA or control reactivation after en
     await expect(f.peer.setActive({ ...f.auth, isActive: true }, 'source')).rejects.toThrow(
       'Coordinated primary control'
     )
+    await expect(f.peer.compareAndSetActive(f.auth, 'target', 'source')).rejects.toThrow('Coordinated primary control')
     expect((await f.independent.status(f.auth))?.phase).toBe('retired')
     // No-op replication of the actual selection remains compatible.
     await expect(f.peer.updateUser(f.user.userId, { activeStorage: 'target' })).resolves.toBe(1)
+  } finally {
+    await f.close()
+  }
+})
+
+test('only one independent legacy writer can repair the same observed primary', async () => {
+  const f = await fixture()
+  try {
+    const results = await Promise.all([
+      f.storage.compareAndSetActive(f.auth, 'source', 'first'),
+      f.peer.compareAndSetActive(f.auth, 'source', 'second')
+    ])
+    expect(results.filter(Boolean)).toHaveLength(1)
+    const winner = results[0] ? 'first' : 'second'
+    expect((await f.storage.findUserByIdentityKey(identityKey))?.activeStorage).toBe(winner)
+    await expect(f.peer.compareAndSetActive(f.auth, 'source', 'late')).resolves.toBe(false)
+    expect((await f.peer.findUserByIdentityKey(identityKey))?.activeStorage).toBe(winner)
+  } finally {
+    await f.close()
+  }
+})
+
+test('legacy primary repair requires the original user ID and wallet identity together', async () => {
+  const f = await fixture()
+  try {
+    const { user: other } = await f.storage.findOrInsertUser('03' + '22'.repeat(32))
+    const mismatched = { identityKey, userId: other.userId }
+    await expect(f.peer.compareAndSetActive(mismatched, 'source', 'target')).resolves.toBe(false)
+    expect((await f.storage.findUserByIdentityKey(identityKey))?.activeStorage).toBe('source')
+    expect((await f.storage.findUserByIdentityKey(other.identityKey))?.activeStorage).toBe('source')
   } finally {
     await f.close()
   }

@@ -413,7 +413,7 @@ describe('MessageBoxClient', () => {
         'sendMessageAck-0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798-test_inbox'
       ]?.({
         status: 'success',
-        messageId: 'mocked123'
+        messageId: validHmacHex
       })
     }, 100)
 
@@ -435,7 +435,7 @@ describe('MessageBoxClient', () => {
     // Check the resolved result
     expect(result).toEqual({
       status: 'success',
-      messageId: 'mocked123'
+      messageId: validHmacHex
     })
   }, 15000)
 
@@ -1056,7 +1056,9 @@ describe('MessageBoxClient', () => {
     await client.anointHost('https://fresh.host')
 
     expect(querySpy).toHaveBeenCalledWith(
-      '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
+      '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+      undefined,
+      { requireComplete: true }
     )
   })
 
@@ -1173,7 +1175,7 @@ describe('MessageBoxClient', () => {
 
     it('gets a single-recipient quote from the override host', async () => {
       const client = makeClient()
-      const fetchSpy = jest.spyOn(client.authFetch, 'fetch').mockResolvedValue(
+      const fetchSpy = jest.spyOn(AuthFetch.prototype, 'fetch').mockResolvedValue(
         makeQuoteResponse({
           status: 'success',
           quote: {
@@ -1200,13 +1202,13 @@ describe('MessageBoxClient', () => {
 
       expect(fetchSpy).toHaveBeenCalledWith(
         `https://quote.box/permissions/quote?recipient=${recipientA}&messageBox=inbox`,
-        { method: 'GET' }
+        { method: 'GET', allowPayments: false, requireMutualAuth: true }
       )
     })
 
     it('throws when a single-recipient quote response has no authenticated server key', async () => {
       const client = makeClient()
-      jest.spyOn(client.authFetch, 'fetch').mockResolvedValue(
+      jest.spyOn(AuthFetch.prototype, 'fetch').mockResolvedValue(
         makeQuoteResponse(
           {
             status: 'success',
@@ -1229,7 +1231,7 @@ describe('MessageBoxClient', () => {
 
     it('aggregates a multi-recipient quote payload', async () => {
       const client = makeClient()
-      jest.spyOn(client.authFetch, 'fetch').mockResolvedValue(
+      jest.spyOn(AuthFetch.prototype, 'fetch').mockResolvedValue(
         makeQuoteResponse({
           quotesByRecipient: [
             {
@@ -1290,7 +1292,7 @@ describe('MessageBoxClient', () => {
 
     it('expands a single quote payload across all recipients in a host group', async () => {
       const client = makeClient()
-      jest.spyOn(client.authFetch, 'fetch').mockImplementation(async () =>
+      jest.spyOn(AuthFetch.prototype, 'fetch').mockImplementation(async () =>
         makeQuoteResponse({
           quote: {
             deliveryFee: 5,

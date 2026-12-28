@@ -134,11 +134,35 @@ choose `default`, `multiuser`, `alltoother`, or `none` with
 existing official-image behavior. The historical `MONITOR_START_TASKS` and
 `MONITOR_STARTUP_TASK_MODE` names remain accepted for migration compatibility.
 
+For a monitor that should only send selected signed requests and proved raw
+ancestors, set `WALLET_STORAGE_MONITOR_REQUIRE_PROVEN_ANCESTORS=true`. This is
+off by default. The `api` role ignores the setting. The `all` and `monitor`
+roles refuse startup when enabled without Toolbox support
+(`Monitor.supportsProvenAncestorPolicy === true`). The 2.19.1 release does
+not support this option. Check the image's locked dependency before enabling
+it. After building, run `node --test scripts/scheduledPolicy.test.mjs`.
+
+The strict policy reserves each group atomically. All requests in a group
+must share an active owner. If membership or a request changes before
+reservation, the complete group stays queued with no new submission marker.
+The monitor checks stored parent evidence against the original bytes and
+active chain. Missing or unverifiable evidence defers the complete group
+while other requests continue. A pre-signed expiry reclaim enters the same
+queue. Enable the SendWaiting task or run it explicitly for manual task
+profiles. This setting does not change foreground API submission, mint a
+replacement transaction, increase retry limits, or permit an inactive wallet
+to submit. Any additional host policy can still decline a group.
+
 When both `WALLET_STORAGE_ARCADE_URL` (or `ARCADE_URL`) and
 `WALLET_STORAGE_ARCADE_CALLBACK_TOKEN` (or `ARCADE_CALLBACK_TOKEN`) are set,
 the monitor subscribes to Arcade's SSE status stream with the same callback
 token used for transaction broadcasts. Keep the token in the deployment
 secret manager; startup and connection logs do not print it.
+
+On SIGTERM or SIGINT the service stops scheduling work and drains active
+tasks, listeners and snapshot operations. It releases the monitor's SSE
+and header subscriptions before closing storage. After building, run
+`node --test scripts/shutdown.test.mjs` to check shutdown and cleanup errors.
 
 ### Monitor operator service
 

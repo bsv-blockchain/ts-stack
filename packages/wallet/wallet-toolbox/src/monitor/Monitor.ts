@@ -1,5 +1,4 @@
 import { awaitFromSync, awaitVoidFromSync } from '../utility/promiseFromSync'
-import { wait } from '../utility/utilityHelpers'
 
 import { WalletMonitorTask } from './tasks/WalletMonitorTask'
 import { WalletStorageManager } from '../storage/WalletStorageManager'
@@ -34,7 +33,7 @@ import { BlockHeader, WalletServices } from '../sdk/WalletServices.interfaces'
 import { Services } from '../services/Services'
 import { ChaintracksClientApi } from '../services/chaintracker/chaintracks/Api/ChaintracksClientApi'
 import { safeDiagnostic } from '../services/chaintracker/chaintracks/util/safeDiagnostic'
-import { copyValidatedMonitorHeader, validateMonitorOptions } from './monitorValidation'
+import { copyValidatedMonitorHeader, requireMonitorInteger, validateMonitorOptions } from './monitorValidation'
 import { transactionDisputeFromReq } from './transactionDispute'
 
 export type MonitorStorage = WalletStorageManager
@@ -53,6 +52,11 @@ export interface MonitorOptions {
 
   /** Maximum deactivated block headers retained for reproof. Default: 4096. */
   maxQueuedDeactivatedHeaders?: number
+
+  /** Require authenticated stored proofs for missing raw ancestors before a scheduled handoff.
+   * Also require a captured active owner and reservation for every request. Off by default.
+   * A supplied allowScheduledBroadcast callback can still defer the complete group. */
+  requireProvenAncestors?: boolean
 
   /** Synchronous, hold-only policy for scheduled groups. Only an explicit true allows submission. */
   allowScheduledBroadcast?: (group: ScheduledBroadcast) => boolean
@@ -145,6 +149,9 @@ export interface MonitorOptions {
  * and potentially that reorgs update proofs that were already received.
  */
 export class Monitor {
+  /** Hosts can check support before opting in, including when deployed with an older Toolbox. */
+  static readonly supportsProvenAncestorPolicy = true
+
   static createDefaultWalletMonitorOptions(
     chain: Chain,
     storage: MonitorStorage,
@@ -453,10 +460,16 @@ export class Monitor {
   }
 
   async runOnce(): Promise<void> {
+    // A direct runOnce is independent of the background scheduler. A scheduled
+    // pass finishes the active operation but must not start another after stop.
+    const scheduled = this._tasksRunning
+    const stopped = () => scheduled && !this._tasksRunning
     await this.ensureEventSubscriptions()
+    if (stopped()) return
     await this.setupTasksOnce()
-    if (!this.storage.getActive().isStorageProvider()) return
-    for (const task of await this.tasksReadyToRun()) {
+    if (stopped() || !this.storage.getActive().isStorageProvider()) return
+    for (const task of await this.tasksReadyToRun(stopped)) {
+      if (stopped()) return
       await this.runScheduledTask(task)
     }
   }
@@ -521,10 +534,11 @@ export class Monitor {
     this._runAsyncSetup = this._tasks.some(task => !this.setupTasksComplete.has(task))
   }
 
-  private async tasksReadyToRun(): Promise<WalletMonitorTask[]> {
+  private async tasksReadyToRun(stopped: () => boolean): Promise<WalletMonitorTask[]> {
     const tasks: WalletMonitorTask[] = []
     const now = Date.now()
     for (const task of this._tasks) {
+      if (stopped()) break
       try {
         if (task.trigger(now).run) tasks.push(task)
       } catch (error_: unknown) {
@@ -568,8 +582,22 @@ export class Monitor {
   _tasksRunningPromise?: PromiseLike<void>
   resolveCompletion: ((value: void | PromiseLike<void>) => void) | undefined = undefined
 
+  private wakeScheduler?: () => void
+
+  private async waitForNextPass(): Promise<void> {
+    const delay = requireMonitorInteger(this.options.taskRunWaitMsecs, 'taskRunWaitMsecs', 0, 2 * Monitor.oneMinute)
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, delay)
+      this.wakeScheduler = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+    this.wakeScheduler = undefined
+  }
+
   async startTasks(): Promise<void> {
-    if (this._tasksRunning) throw new WERR_BAD_REQUEST('monitor tasks are already runnining.')
+    if (this.resolveCompletion != null) throw new WERR_BAD_REQUEST('monitor tasks are already running or draining.')
 
     this._tasksRunning = true
     this._tasksRunningPromise = new Promise(resolve => {
@@ -579,15 +607,17 @@ export class Monitor {
     try {
       while (this._tasksRunning) {
         await this.runOnce()
-        await wait(this.options.taskRunWaitMsecs)
+        if (this._tasksRunning) await this.waitForNextPass()
       }
     } finally {
-      this._tasksRunning = false
-      if (this.resolveCompletion != null) {
-        this.resolveCompletion()
-        this.resolveCompletion = undefined
-      }
+      this.finishTasks()
     }
+  }
+
+  private finishTasks(): void {
+    this._tasksRunning = false
+    this.resolveCompletion?.()
+    this.resolveCompletion = undefined
   }
 
   async logEvent(event: string, details?: string): Promise<void> {
@@ -610,6 +640,7 @@ export class Monitor {
 
   stopTasks(): void {
     this._tasksRunning = false
+    this.wakeScheduler?.()
   }
 
   private emitLog(message: string): void {

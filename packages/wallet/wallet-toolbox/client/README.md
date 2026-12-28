@@ -1,5 +1,16 @@
 # @bsv/wallet-toolbox-client
 
+## Switching the primary store
+
+Keep both stores connected until `await manager.setActive(storageIdentityKey)`
+completes. On the legacy sync path, the manager checks the actual selection on
+each provider. A newer destination timestamp can preserve an old selection
+even after a successful copy. The manager corrects that selection only when it
+still matches the previously observed value and reloads the stores before
+reporting success. On failure, keep the original store and wallet data, reload
+the providers and reconcile their selections before resuming writes. Confirm
+the same account, balance and history after reopening.
+
 ## Key-linkage permission
 
 `WalletPermissionsManager` can gate `revealCounterpartyKeyLinkage` and
@@ -76,6 +87,13 @@ rolling back, stop new operations, reconcile pending updates with the original
 qualified artifact, retain their checkpoints and export a current legacy-compatible
 snapshot. Do not discard a checkpoint or restore a spent predecessor as current.
 Source merge, package publication and application release remain separate actions.
+
+## Saving access and handling cancelled prompts
+
+Pass the event's opaque `requestID` to `isPermissionRequestActive` or
+`cancelPermissionRequest`. Never derive it from a cache key. Follow the
+[reviewed grant example](../README.md#reviewing-a-saved-permission) for
+the two approval callbacks, renewal limits and recovery after a lost response.
 
 ## Certificate pagination
 
@@ -434,6 +452,16 @@ negotiated independently; importing their types does not enable a backend.
 `syncToWriterResumable` and `syncFromReaderResumable` yield between bounded
 commits when both adapters support the operation and preserve the exclusive
 fallback for older providers.
+
+`SetupClient.createStorageIdb` passes `databaseName` to migration as the storage
+label. Use `dbName` to select a separate IndexedDB database for each wallet.
+Omit it to retain the existing per-chain default. When upgrading, keep the
+existing database name exactly. Changing it opens a different database and
+can make a funded wallet appear empty. Migrate and verify the destination
+before switching names. Packed storage appends `-packed-v1` to the base name.
+An isolated restore uses its fixed profile namespace and rejects a custom name.
+The packed and restore suffixes are reserved. Use a different base name for each
+chain. Opening an existing store on another chain fails before updating defaults.
 
 The browser `StorageIdb` has an explicit packed version-one adapter. Passing
 `packed` in `StorageIdbOptions` selects a separate schema-version-7 namespace;
