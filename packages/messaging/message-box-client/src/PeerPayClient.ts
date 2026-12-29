@@ -1048,7 +1048,7 @@ export class PeerPayClient extends MessageBoxClient {
   private selectedNotice(payment: IncomingPayment): PaymentSource {
     const source = this.paymentSources.get(payment)
     if (
-      !source ||
+      !source?.messageId ||
       source.messageId !== payment.messageId ||
       source.sender !== payment.sender ||
       source.fingerprint !== paymentFingerprint(incomingToken(payment.token))
