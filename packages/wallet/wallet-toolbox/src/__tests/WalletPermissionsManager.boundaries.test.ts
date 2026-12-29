@@ -285,6 +285,61 @@ describe('WalletPermissionsManager hostile boundary coverage', () => {
     await expect(manager.listSpendingAuthorizations({ originator: 'example.com' })).resolves.toEqual([])
   })
 
+  test('finds a standing limit on another port even when a review supplied only the canonical tag', async () => {
+    const listOutputs = jest.fn(async ({ tags }: { tags: string[] }) => ({
+      outputs: tags.length ? [] : [{ outpoint: `${TXID}.0`, satoshis: 1 }]
+    }))
+    const decrypt = jest.fn(async ({ ciphertext }: { ciphertext: number[] }) => ({ plaintext: ciphertext }))
+    const manager = managerWith({ listOutputs, decrypt }) as any
+    jest.spyOn(manager, 'authenticatedPermissionTokenSource').mockResolvedValue({
+      tx: tokenTransaction(),
+      txid: TXID,
+      outputIndex: 0,
+      fields: [utf8('Example.COM:8080'), utf8('500')]
+    })
+
+    await expect(manager.findSpendingToken('example.com', ['example.com'])).resolves.toMatchObject({
+      originator: 'example.com',
+      rawOriginator: 'Example.COM:8080',
+      authorizedAmount: 500
+    })
+    expect(listOutputs.mock.calls.map(([args]) => args.tags)).toEqual([['originator example.com'], []])
+  })
+
+  test('lists and revokes every authenticated spending grant for the host once across tags and pages', async () => {
+    const domains = ['example.com', 'Example.COM:8080', 'other.example', 'example.com:443']
+    const rows = domains.map((_, index) => ({ outpoint: `${TXID}.${index}`, satoshis: 1 }))
+    const listOutputs = jest.fn(async ({ tags, offset = 0 }: { tags: string[]; offset?: number }) => {
+      const matches = tags.length ? rows.slice(0, 1) : rows
+      return { totalOutputs: matches.length, outputs: matches.slice(offset, offset + 2) }
+    })
+    const decrypt = jest.fn(async ({ ciphertext }: { ciphertext: number[] }) => ({ plaintext: ciphertext }))
+    const manager = managerWith({ listOutputs, decrypt }) as any
+    const tx = tokenTransaction()
+    tx.outputs = rows.map(() => tx.outputs[0])
+    jest.spyOn(manager, 'authenticatedPermissionTokenSource').mockImplementation(async (_page, output) => {
+      const outputIndex = rows.indexOf(output as (typeof rows)[number])
+      return { tx, txid: TXID, outputIndex, fields: [utf8(domains[outputIndex]), utf8('500')] }
+    })
+    const revoke = jest.spyOn(manager, 'revokePermissionTokensBestEffort').mockImplementation(async tokens => tokens)
+    const originator = 'example.com:9999'
+    const grants = await manager.listSpendingAuthorizations({ originator })
+    expect(grants).toEqual(
+      [0, 1, 3].map(outputIndex => expect.objectContaining({ outputIndex, originator: domains[outputIndex] }))
+    )
+    expect(listOutputs.mock.calls.map(([args]) => args.tags)).toEqual([
+      ['originator example.com:9999'],
+      ['originator example.com'],
+      [],
+      []
+    ])
+    await expect(
+      manager.revokeAllForOriginator(originator, { protocol: false, basket: false, certificate: false })
+    ).resolves.toEqual(grants)
+    expect(revoke).toHaveBeenCalledTimes(1)
+    expect(revoke).toHaveBeenCalledWith(grants)
+  })
+
   test('finds only an authenticated spending token for the normalized origin', async () => {
     const outputs = [
       { outpoint: `${'01'.repeat(32)}.0`, satoshis: 1 },

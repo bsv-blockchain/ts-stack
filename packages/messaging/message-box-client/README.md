@@ -136,6 +136,11 @@ await messages.sendLiveMessage({
 
 `sendLiveMessage()` uses an authenticated WebSocket and falls back to the HTTP
 send route when the socket is unavailable or does not acknowledge delivery.
+A success must echo the sent message ID. A legacy error without an ID triggers
+immediate fallback only when it identifies a single outstanding send unambiguously.
+Otherwise each unconfirmed send waits up to ten seconds before retrying over
+HTTP with its original ID and relay. After 1,024 acknowledgement rooms on one
+socket, sends to additional rooms use HTTP until the socket is replaced.
 A conflicting WebSocket identity pin is a misconfiguration, not an unavailable
 socket, so it still throws.
 It captures and validates the same immutable recipient, message-box, body,
@@ -401,9 +406,13 @@ internalization and the source message remains available for retry or recovery.
 Incoming-payment reads are capped at 1,000 messages and validate canonical
 sender keys, transaction bytes, derivation metadata, positive integer amounts,
 output indexes, and message IDs. Live callbacks apply the same validation.
-`acceptPayment` and `rejectPayment` use the caller's message ID only, reload the
-authenticated inbox, require one unique match, and use the fresh record for all
-wallet, acknowledgement, and refund decisions.
+Use `acceptPayment` or `rejectPayment` on the payment object returned by the
+same client. It remembers the actual relay, sender and token independently of
+the caller, reloads the message by ID on that relay and checks the match before
+wallet work. Only that relay receives the acknowledgement. A JSON copy loses
+this local association. After a restart, call `findIncomingPaymentsByMessageId(id, host)`
+with the retained host and pass the freshly returned payment. Legacy ID-only
+calls reload from the configured inbox. Never take a relay from a message body.
 Payment-request lists and live callbacks likewise require a canonical
 body/envelope identity match, bounded fields, an unexpired request, and an
 affirmative 32-byte HMAC proof. Replayed request IDs from one sender fail
@@ -412,6 +421,92 @@ authenticated inbox, and reject concurrent processing of that ID by the same
 client instance. Response reads are bounded and preserve the authenticated
 `sender` and `messageId`; always bind both `requestId` and `sender` to the
 original request recipient.
+
+### Load payments one page at a time
+
+Use `listIncomingPaymentsPage()` to show progress on a single relay. It
+defaults to the configured host and reads up to 100 stored messages. Pass a
+trusted host explicitly to read a different relay. Each request accepts
+`limit` from 1 to 1,000 and `offset` from 0 to 100,000. A relay must support
+the [page contract](../../../specs/messaging/message-box-http.yaml).
+The existing `listIncomingPayments()` remains available for older services.
+
+```ts
+const controller = new AbortController()
+const options = { limit: 25, signal: controller.signal }
+let page = await payments.listIncomingPaymentsPage(options)
+const pending = [...page.payments]
+let skipped = page.skipped
+while (page.hasMore && page.nextOffset < 100) {
+  // Render progress between requests. Cancel on a wallet or profile change.
+  page = await payments.listIncomingPaymentsPage({
+    ...options,
+    host: page.host,
+    offset: page.nextOffset
+  })
+  pending.push(...page.payments)
+  skipped += page.skipped
+}
+// Show that more messages remain when page.hasMore or skipped > 0.
+```
+
+The cursor advances by stored rows, including unreadable notices and
+envelopes carrying an additional payment. These are counted in `skipped`
+and left on the relay. A page with no usable payments may still have more
+rows. Restart at offset zero after acknowledgements or other inbox changes.
+Offsets refer to a live queue. A failed or cancelled read leaves the
+previously displayed results unconfirmed.
+
+Listing does not settle payments. The page, indexed recheck and acknowledgement
+use a mutually authenticated transport that cannot pay HTTP challenges. Pass
+the original payment object to the same client's `acceptPayment` or
+`rejectPayment`. The client checks its sender and content against a fresh
+indexed lookup on the source relay before settlement. Rejection can initiate
+a refund under the existing rules.
+
+After a restart, use `listIncomingPaymentsPage({ host, messageId })` with
+the saved relay and ID. Review the returned payment against the saved details
+and check local credit history before taking any action. A fresh lookup
+alone cannot prove whether a previous attempt succeeded.
+
+### Before sending money
+
+Use `preflightPayment(recipient)` before creating a transaction. It requires
+one distinct signed advertisement and a mutually authenticated zero-fee
+quote. If both parties already agreed on a relay, pass its URL as the second
+argument. The returned URL is the route to retain. A missing or ambiguous
+route, refusal, fee or unavailable quote stops this check before funding.
+Quotes and sends with `maximumPayment: 0` use a wallet that refuses payment
+actions even when an older SDK handles a relay fee challenge automatically.
+If the live connection changes during encoding, the client retries over HTTP
+on the original relay with the same message ID.
+An advertisement does not prove a peer can parse a payment or spend an output.
+For older services the existing send helpers still accept an explicit URL and
+retain their discovery fallback. Configure `networkPreset` for the right chain.
+TerraTestNet requires an explicit `messageBoxHost`.
+
+```ts
+const host = await payments.preflightPayment(recipient)
+await payments.sendPayment({ recipient, amount: 25 }, host)
+```
+
+A successful send means the relay accepted the message. Live payment delivery
+can fall back to HTTP once. If that reply is lost, the client reports the
+error without submitting the payment notice a second time. If the outcome is
+uncertain, check the original payment before attempting any further action.
+Use the journal below for restart-safe delivery. Preserve default encryption.
+
+For custom transports, `encodePeerPayBody(token)` produces a single JSON notice
+with the same derivation prefix and suffix under `customInstructions` and at
+the top level. `decodePeerPayBody(body)` accepts either complete form or both
+when identical. This codec handles the inner body only. Validate the authenticated
+sender, transaction, recipient output and amount separately. Each send still
+requires a stable message ID and a mutually supported encrypted envelope.
+
+A repeated `anointHost` for a single matching advertisement reuses the outpoint
+when the wallet also reports it as spendable. A wallet-only basket record does
+not establish discovery. Verify the advertised identity and URL from another
+client before reporting the inbox as ready.
 
 ### Restart-safe delivery and signed credit receipts (opt-in)
 
@@ -434,7 +529,7 @@ const intent: PeerPayIntent = {
   sender,
   recipient,
   amount: 250,
-  host: 'https://relay.example.org'
+  host: await payments.preflightPayment(recipient, 'https://relay.example.org')
 }
 
 // Only on initial approval, with the application's durable PeerPayJournal.

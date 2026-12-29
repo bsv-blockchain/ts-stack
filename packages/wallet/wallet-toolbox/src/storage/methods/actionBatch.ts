@@ -58,6 +58,7 @@ import {
   validateCompactManifest
 } from './actionBatchBlobs'
 import { validateManifestActions } from './actionBatchValidation'
+import { restoreOutputScript } from './restoreOutputScript'
 import type { ValidatedBatchAction } from './actionBatchValidation'
 
 export const ACTION_BATCH_LEASE_MS = 15 * 60 * 1000
@@ -399,7 +400,9 @@ async function makeFundingResult(
   const beef = new Beef()
   const result: ActionBatchFundingOutput[] = []
   for (const output of outputs) {
-    await storage.validateOutputScript(output)
+    // Funding candidates come from a `noScript` scan. Restore each before
+    // copying it, without bursting a remote or single-connection store.
+    await restoreOutputScript(storage, output)
     const copy: ActionBatchFundingOutput = { ...output }
     if (args.isSignAction && args.includeAllSourceTransactions) {
       copy.sourceTransaction = await storage.getRawTxOfKnownValidTransaction(output.txid)
@@ -593,7 +596,9 @@ export async function extendActionBatch(
   }
   const remainingCapacity =
     maxReservedOutputs < 0 ? Number.MAX_SAFE_INTEGER : maxReservedOutputs - alreadyReserved.length
-  if (remainingCapacity <= 0 && (args.requestedOutputs > 0 || args.explicitOutpoints.length > 0)) {
+  // A resolved external input still needs the provider's explicit-input check.
+  // Only local outputs count towards reservation capacity (checked below).
+  if (remainingCapacity <= 0 && args.requestedOutputs > 0) {
     throw new WERR_INVALID_OPERATION(`action batch already holds the maximum of ${maxReservedOutputs} outputs`)
   }
   const explicitByOutpoint = await storage.findOutputsByOutpoints(userId, args.explicitOutpoints)

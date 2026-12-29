@@ -304,6 +304,24 @@ This document captures the history of significant changes to the wallet-toolbox 
 The git commit history contains the details but is unable to draw
 attention to changes that materially alter behavior or extend functionality.
 
+## wallet-toolbox 3.1.0
+
+- Wallet permission modules can register request-local cleanup for rejected fee funding. A 1Color transfer can use its inputs again after a definite pre-sign funding rejection. Other transfers and uncertain results keep their reservations.
+
+  Migration: No migration is required. Update both packages to use the recovery behavior. Existing modules and older hosts can continue using the previous hooks.
+
+## wallet-toolbox 3.0.2
+
+- Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.
+
+  Migration: No consumer migration is required.
+
+## wallet-toolbox 3.0.1
+
+- Reduces wallet monitor stalls when a proof check replays a long transaction history. Merging a proof observation preserves concurrent notes, duplicate handling and ordering.
+
+  Migration: No consumer migration is required.
+
 ## wallet-toolbox 3.0.0
 
 - @bsv/sdk: KeyDeriverApi.derivePrivateKeys stays synchronous and returns PrivateKey[]. An optional derivePrivateKeysAsync lane is added for a native or off-thread batch deriver. CachedKeyDeriver.derivePrivateKeysAsync caches keys only after that promise fulfills; a rejection is not cached. The concrete KeyDeriver.derivePrivateKeys stays synchronous. @bsv/wallet-toolbox: the admin-originator hooks work on the default auto action-batch path. validateResolvedActionInput runs for explicit inputs in auto as well as legacy, so a non-admin spend of a protected output is refused in both modes. An admin or hooked child that spends an output still staged in an open batch commits that signed batch before legacy createAction records the spend. If the batch still has an unsigned plan, that child is refused with WERR_INVALID_OPERATION and the workspace is left in place. A joined action declares BEEF-only explicit inputs to extendActionBatch with no new funding reservation, so a storage server that has validateResolvedActionInput refuses them instead of planning the spend without the hook. createAction and listActions validate the raw originator the same way signAction and abortAction do; a scheme, path, or query is rejected, and admin comparison uses the hostname only after that check. After sendWith, the parent output is spent by the child in both legacy and auto. Admin actions keep the minimal funding plan on the batch planner and on legacy createAction, so an exact input set does not gain funding inputs. setAdminOriginator stores the lowercase hostname, ignoring scheme, port, and case. Call originators must already be a hostname with an optional port; port and case still match, and any other host fails closed. AdminValidCreateActionArgs and ValidateResolvedActionInput are exported from the package root. Wallet does not authenticate the originator string: a host that exposes Wallet without WalletPermissionsManager must supply a trustworthy originator, and a storage server must not authorize from the client-asserted isAdminOriginator flag. No wire, BEEF or BRC-100 change.
@@ -343,6 +361,27 @@ attention to changes that materially alter behavior or extend functionality.
 - Requires mysql2 3.25.0 or newer, the first release that fixes the SQL injection in GHSA-f763-mv98-7rv9 under the server's NO_BACKSLASH_ESCAPES SQL mode.
 
   Migration: No API change. If your install selects mysql2 3.26.0 or newer and connects to MySQL 8 without TLS, set serverPublicKey or allowPublicKeyRetrieval on the connection. The earlier range also allowed those releases.
+
+- Restore locking scripts on funding outputs read without scripts, whether the script is stored on the output row or in the source transaction. Restore outputs in sequence so remote and single-connection storage keep their previous request pacing.
+
+  Migration: No migration is required. Funding results now include the existing locking script for the selected output.
+
+- PeerPay can check a recipient inbox before funding and exchange payment notices with wallets using either derivation layout. Relay fees, payment reloads and acknowledgements stay on the selected route. Use listIncomingPaymentsPage to read one authenticated relay page without settling payments or authorizing relay spend. Zero-budget sends and quotes block relay payments even on older SDKs. Live acknowledgements match the original send by ID. A legacy storage switch copies wallet data separately from conditional primary changes on each store.
+
+  Migration: No consumer migration is required. Use preflightPayment before funding and retain its returned host for delivery and recovery. Reopen both stores after an interrupted primary switch. Custom providers need `compareAndSetActive` to change a primary selection during a legacy switch.
+
+- Review exact costs before granting or renewing saved access. Cancel a pending
+  prompt by ID before saving starts. Temporary grants settle their prompts when
+  access begins. After submission, ending the app session preserves the host's
+  save result. Durable spending approvals check the current limit across managers
+  using the same wallet. IndexedDB checks existing version 7 layouts and upgrades
+  before writing defaults. Certificate reads split batches
+  that exceed the packed storage budget. Monitors can require validated ancestor
+  proofs and a confirmed reservation for every member of a scheduled group.
+  The wallet also rejects malformed sync receipts and checks external inputs at
+  the reservation limit.
+
+  Migration: No consumer migration is required. Keep existing IndexedDB names and storage endpoints. Use the optional review callbacks together and reconcile a pending reference before another attempt. Enable requireProvenAncestors only on a monitor with the waiting-send task active and a provider that supports primary write fences. IndexedDB defers strict scheduled sends.
 
 ## wallet-toolbox 2.19.1
 

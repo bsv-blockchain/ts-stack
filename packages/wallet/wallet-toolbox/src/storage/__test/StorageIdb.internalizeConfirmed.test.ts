@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { Beef, MerklePath, Script, Transaction } from '@bsv/sdk'
+import { Beef, MerklePath, Script, Transaction, Validation } from '@bsv/sdk'
 import { deleteDB } from 'idb'
 import 'fake-indexeddb/auto'
 import { StorageIdb } from '../StorageIdb'
 import { StorageProvider } from '../StorageProvider'
+import { specOpWalletBalance } from '../../sdk/types'
 import { WalletServices } from '../../sdk/WalletServices.interfaces'
 import { TableProvenTx } from '../schema/tables/TableProvenTx'
 import { TableTransaction } from '../schema/tables/TableTransaction'
@@ -119,6 +120,42 @@ describe('StorageIdb confirmed internalizeAction', () => {
       }
     )
   }
+
+  test.each(['inline', 'offset'])('lists the %s script of a received basket output only on request', async source => {
+    const payment = confirmedPayment()
+    installServices({ header: async () => headerForRoot(payment.merkleRoot) })
+    await internalize(payment.atomicBeef)
+
+    if (source === 'offset') {
+      const [output] = await storage.findOutputs({ partial: { txid: payment.txid } })
+      const rawTx = Transaction.fromAtomicBEEF(payment.atomicBeef).toBinary()
+      const [{ offset, length }] = Transaction.parseScriptOffsets(rawTx).outputs
+      await storage.updateOutput(output.outputId, {
+        lockingScript: undefined,
+        scriptOffset: offset,
+        scriptLength: length
+      })
+    }
+
+    const { user } = await storage.findOrInsertUser(`02${'11'.repeat(32)}`)
+    const auth = { userId: user.userId, identityKey: user.identityKey }
+    const list = (include?: 'locking scripts') =>
+      storage.listOutputs(auth, Validation.validateListOutputsArgs({ basket: BASKET, include }))
+
+    const fetchScript = jest.spyOn(storage, 'getRawTxOfKnownValidTransaction')
+    const plain = await list()
+    expect(plain.outputs).toHaveLength(1)
+    expect(plain.outputs[0]).not.toHaveProperty('lockingScript')
+    const scripted = await list('locking scripts')
+    expect(scripted.outputs).toEqual([{ ...plain.outputs[0], outpoint: `${payment.txid}.0`, lockingScript: '51' }])
+    expect(await list()).toEqual(plain)
+    const balance = await storage.listOutputs(
+      auth,
+      Validation.validateListOutputsArgs({ basket: BASKET, tags: [specOpWalletBalance], include: 'locking scripts' })
+    )
+    expect(balance).toEqual({ totalOutputs: 500, outputs: [] })
+    expect(fetchScript).toHaveBeenCalledTimes(source === 'offset' ? 1 : 0)
+  })
 
   test('stores a confirmed transaction when the header lookup yields the event loop', async () => {
     const payment = confirmedPayment()

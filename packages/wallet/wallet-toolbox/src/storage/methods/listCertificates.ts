@@ -4,6 +4,7 @@ import { ListCertificatesResult, OriginatorDomainNameStringUnder250Bytes } from 
 import { StorageProvider } from '../StorageProvider'
 import { TableCertificate } from '../schema/tables/TableCertificate'
 import { AuthId, FindCertificatesArgs } from '../../sdk/WalletStorage.interfaces'
+import { WERR_UNAUTHORIZED } from '../../sdk/WERR_errors'
 import { Paged } from '../../sdk/types'
 
 export async function listCertificates(
@@ -14,8 +15,9 @@ export async function listCertificates(
 ): Promise<ListCertificatesResult> {
   const paged: Paged = { limit: vargs.limit, offset: vargs.offset }
 
+  const { userId } = auth
   const partial: Partial<TableCertificate> = {
-    userId: auth.userId,
+    userId,
     isDeleted: false
   }
 
@@ -35,18 +37,26 @@ export async function listCertificates(
       certifiers: vargs.certifiers,
       types: vargs.types,
       paged,
+      includeFields: true,
       trx
     }
     const certs = await storage.findCertificates(findCertsArgs)
+    // A provider can prefetch fields by certificate ID alone. Bind both
+    // return paths to the captured wallet before exposing values or keys.
+    if (certs.some(cert => userId == null || cert.userId !== userId)) throw new WERR_UNAUTHORIZED()
+    if (userId == null) return { totalCertificates: 0, certificates: [] }
+    // Providers predating includeFields may only return certificate metadata.
     const certsWithFields = await Promise.all(
       certs.map(cert =>
         mapAwaitFromSync(
           () =>
+            cert.fields ??
             storage.findCertificateFields({
-              partial: { certificateId: cert.certificateId, userId: auth.userId },
+              partial: { certificateId: cert.certificateId, userId },
               trx
             }),
-          fields => {
+          rows => {
+            const fields = rows.filter(row => row.userId === userId && row.certificateId === cert.certificateId)
             return {
               ...cert,
               fields: Object.fromEntries(fields.map(f => [f.fieldName, f.fieldValue])),

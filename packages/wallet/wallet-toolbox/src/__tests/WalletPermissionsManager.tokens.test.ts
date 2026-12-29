@@ -245,7 +245,7 @@ describe('WalletPermissionsManager - On-Chain Token Creation, Renewal & Revocati
       const key = (manager as any).buildRequestKey(request)
       ;(manager as any).activeRequests.set(key, {
         request,
-        pending: [{ resolve () {}, reject () {} }]
+        pending: [{ resolve() {}, reject() {} }]
       })
 
       underlying.createAction.mockClear()
@@ -281,7 +281,7 @@ describe('WalletPermissionsManager - On-Chain Token Creation, Renewal & Revocati
       const key = (manager as any).buildRequestKey(request)
       ;(manager as any).activeRequests.set(key, {
         request,
-        pending: [{ resolve () {}, reject () {} }]
+        pending: [{ resolve() {}, reject() {} }]
       })
 
       underlying.createAction.mockClear()
@@ -314,7 +314,7 @@ describe('WalletPermissionsManager - On-Chain Token Creation, Renewal & Revocati
       const key = (manager as any).buildRequestKey(request)
       ;(manager as any).activeRequests.set(key, {
         request,
-        pending: [{ resolve () {}, reject () {} }]
+        pending: [{ resolve() {}, reject() {} }]
       })
 
       underlying.createAction.mockClear()
@@ -378,7 +378,7 @@ describe('WalletPermissionsManager - On-Chain Token Creation, Renewal & Revocati
       const key = (manager as any).buildRequestKey(request)
       ;(manager as any).activeRequests.set(key, {
         request,
-        pending: [{ resolve () {}, reject () {} }]
+        pending: [{ resolve() {}, reject() {} }]
       })
 
       // Clear the mock calls, then renew with ephemeral=false
@@ -428,11 +428,19 @@ describe('WalletPermissionsManager - On-Chain Token Creation, Renewal & Revocati
       const key = (manager as any).buildRequestKey(request)
       ;(manager as any).activeRequests.set(key, {
         request,
-        pending: [{ resolve () {}, reject () {} }]
+        pending: [{ resolve() {}, reject() {} }]
       })
 
       underlying.createAction.mockClear()
 
+      // The mock wallet starts empty. A renewal requires the old outpoint to
+      // still be current when the host approves the new monthly limit.
+      const lookup = jest
+        .spyOn(
+          manager as unknown as { findSpendingToken: (site: string) => Promise<PermissionToken> },
+          'findSpendingToken'
+        )
+        .mockResolvedValueOnce(oldToken)
       // Renew with new monthly limit 50000
       await manager.grantPermission({
         requestID: key,
@@ -440,7 +448,8 @@ describe('WalletPermissionsManager - On-Chain Token Creation, Renewal & Revocati
         ephemeral: false
       })
 
-      // check
+      expect(lookup).toHaveBeenCalledTimes(1)
+      expect(lookup.mock.calls[0][0]).toBe('spenderx.com')
       const { inputs, outputs } = underlying.createAction.mock.calls[0][0]
       expect(inputs).toHaveLength(1)
       expect(inputs[0].outpoint).toBe(`${tokenSourceTxid}.0`)

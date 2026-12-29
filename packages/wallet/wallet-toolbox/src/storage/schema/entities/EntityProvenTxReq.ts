@@ -1,5 +1,4 @@
 import { terminalNoteWhen } from '../../../utility/terminalReqNotes'
-import { awaitVoidFromSync } from '../../../utility/promiseFromSync'
 import { ProvenTxReqStatus, ProvenTxReqTerminalStatus, ReqHistoryNote } from '../../../sdk/types'
 import { TrxToken } from '../../../sdk/WalletStorage.interfaces'
 import { WERR_INTERNAL, WERR_INVALID_PARAMETER } from '../../../sdk/WERR_errors'
@@ -35,6 +34,35 @@ export function planProvenTxReqMergeMetadata<Binary, Text = string>(
     batch,
     updated_at: new Date(Math.max(incoming.updated_at.getTime(), current.updated_at.getTime()))
   }
+}
+
+// Existing notes match a more detailed observation, but not the reverse.
+function matchesHistoryNote(existing: ReqHistoryNote, observed: ReqHistoryNote): boolean {
+  return Object.entries(existing).every(([key, value]) => value === observed[key])
+}
+
+function compareHistoryNotes(a: ReqHistoryNote, b: ReqHistoryNote): number {
+  const left = `${a.when} ${a.what}`
+  const right = `${b.when} ${b.what}`
+  if (left === right) return 0
+  return left < right ? -1 : 1
+}
+
+// A timestamped note can only match the same timestamp. Older notes
+// without that field can match any time, so check those separately.
+function indexHistoryNotes(notes: ReqHistoryNote[]) {
+  const byTime = new Map<string | undefined, ReqHistoryNote[]>()
+  const add = (note: ReqHistoryNote): void => {
+    const group = byTime.get(note.when)
+    if (group) group.push(note)
+    else byTime.set(note.when, [note])
+  }
+  const has = (note: ReqHistoryNote): boolean => {
+    const matches = (local: ReqHistoryNote): boolean => matchesHistoryNote(local, note)
+    return byTime.get(note.when)?.some(matches) === true || byTime.get(undefined)?.some(matches) === true
+  }
+  for (const note of notes) add(note)
+  return { add, has }
 }
 
 export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
@@ -280,29 +308,9 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
       // Remove any existing notes with same 'what' value and either no 'when' or an earlier 'when'
       this.history.notes = this.history.notes.filter(n => n.what !== note.what || (n.when && n.when > note.when!))
     }
-    let addNote = true
-    for (const n of this.history.notes) {
-      let isEqual = true
-      for (const [k, v] of Object.entries(n)) {
-        if (v !== note[k]) {
-          isEqual = false
-          break
-        }
-      }
-      if (isEqual) addNote = false
-      if (!addNote) break
-    }
-    if (addNote) {
-      this.history.notes.push(note)
-      const k = (n: ReqHistoryNote): string => {
-        return `${n.when} ${n.what}`
-      }
-      this.history.notes.sort((a, b) => {
-        if (k(a) < k(b)) return -1
-        if (k(a) > k(b)) return 1
-        return 0
-      })
-    }
+    if (this.history.notes.some(n => matchesHistoryNote(n, note))) return
+    this.history.notes.push(note)
+    this.history.notes.sort(compareHistoryNotes)
   }
 
   /**
@@ -336,6 +344,14 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
    * @param trx
    */
   async updateStorageDynamicProperties(storage: WalletStorageManager | StorageProvider, trx?: TrxToken) {
+    await this.updateStorageDynamicPropertiesWithCount(storage, trx)
+  }
+
+  /** @internal Keep the affected row count for callers reserving a group under one writer. */
+  async updateStorageDynamicPropertiesWithCount(
+    storage: WalletStorageManager | StorageProvider,
+    trx?: TrxToken
+  ): Promise<number> {
     this.updated_at = new Date()
     this.updateApi()
     const update: Partial<TableProvenTxReqDynamics> = {
@@ -351,12 +367,10 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
       rebroadcastAttempts: this.rebroadcastAttempts
     }
     if (storage.isStorageProvider()) {
-      const sp = storage as StorageProvider
-      await sp.updateProvenTxReqDynamics(this.id, update, trx)
-    } else {
-      const wsm = storage as WalletStorageManager
-      await wsm.runAsStorageProvider(sp => awaitVoidFromSync(() => sp.updateProvenTxReqDynamics(this.id, update, trx)))
+      return await (storage as StorageProvider).updateProvenTxReqDynamics(this.id, update, trx)
     }
+    const wsm = storage as WalletStorageManager
+    return await wsm.runAsStorageProvider(sp => sp.updateProvenTxReqDynamics(this.id, update, trx))
   }
 
   async insertOrMerge(storage: EntityStorage, trx?: TrxToken): Promise<EntityProvenTxReq> {
@@ -653,12 +667,29 @@ export class EntityProvenTxReq extends EntityBase<TableProvenTxReq> {
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   mergeHistory(ei: TableProvenTxReq, syncMap?: SyncMap, noDupes?: boolean): void {
-    const eie = new EntityProvenTxReq(ei)
-    if (eie.history.notes != null) {
-      for (const note of eie.history.notes) {
-        this.addHistoryNote(note)
-      }
+    const incoming = new EntityProvenTxReq(ei).history.notes
+    if (incoming == null) return
+    if (!Array.isArray(incoming) || incoming.some(note => note == null || typeof note !== 'object')) {
+      throw new TypeError('Transaction history notes must be an array of objects')
     }
+    if (incoming.length === 0) return
+
+    const notes = (this.history.notes ??= [])
+    let index: ReturnType<typeof indexHistoryNotes> | undefined
+    const originalLength = notes.length
+    for (const [position, note] of incoming.entries()) {
+      if (!note.when) note.when = new Date().toISOString()
+      // Even many notes sharing a timestamp can usually be replayed in place.
+      // Build the lookup only when an observation differs from its snapshot.
+      if (position < originalLength && matchesHistoryNote(notes[position], note)) continue
+      index ??= indexHistoryNotes(notes)
+      if (index.has(note)) continue
+      notes.push(note)
+      index.add(note)
+    }
+    // One stable sort keeps insertion order for ties, and a pure replay must
+    // leave even unsorted retained histories byte-for-byte unchanged.
+    if (notes.length !== originalLength) notes.sort(compareHistoryNotes)
   }
 
   static isTerminalStatus(status: ProvenTxReqStatus): boolean {

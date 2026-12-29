@@ -9,6 +9,7 @@ export {
   assertUnlocks,
   authorityOperation,
   deployOperation,
+  readColorCustody,
   readSentToken,
   requiredOperations,
   sighashScopes,

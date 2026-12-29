@@ -8,7 +8,10 @@ import { Beef, MerklePath, PrivateKey, Script, Transaction, Validation } from '@
 import { StorageIdb } from '../StorageIdb'
 import { StorageProvider } from '../StorageProvider'
 import { WalletStorageManager } from '../WalletStorageManager'
-import { repairBeefProofs } from './repairBeefProofs'
+import { repairBeefProofs, repairScheduledProofs, ScheduledProofUnavailable } from './repairBeefProofs'
+import { allowScheduledGroup } from '../../monitor/tasks/scheduledBroadcast'
+import { TaskSendWaiting } from '../../monitor/tasks/TaskSendWaiting'
+import type { Monitor } from '../../monitor/Monitor'
 import { validateSyncProof } from './validateSyncProof'
 import { WERR_INVALID_MERKLE_ROOT } from '../../sdk/WERR_errors'
 import { WalletErrorFromJson } from '../../sdk/WalletErrorFromJson'
@@ -69,6 +72,73 @@ function fixture() {
   return { beef, record, services, current, root, header, getMerklePath, isValidRootForHeight, getHeaderForHeight }
 }
 
+function scheduledFixture() {
+  const f = fixture()
+  const parent = {
+    ...f.record,
+    merklePath: f.current.toBinary(),
+    merkleRoot: f.root,
+    blockHash: asString(doubleSha256BE(f.header)),
+    height: 101
+  }
+  const tx = new Transaction()
+  tx.addInput({ sourceTXID: parent.txid, sourceOutputIndex: 0, unlockingScript: Script.fromHex('') })
+  tx.addOutput({ satoshis: 4999, lockingScript: Script.fromHex('51') })
+  const txid = tx.id('hex')
+  const rawTx = tx.toBinary()
+  const envelope = new Beef()
+  envelope.mergeRawTx(parent.rawTx)
+  const inputBEEF = envelope.toBinary()
+  envelope.mergeRawTx(rawTx)
+  return { ...f, parent, txid, rawTx, inputBEEF, envelope }
+}
+
+test('a separately proved raw transaction is accepted with verified active evidence', async () => {
+  const f = scheduledFixture()
+  const other = new Transaction()
+  other.addOutput({ satoshis: 20, lockingScript: Script.fromHex('51') })
+  const id = other.id('hex')
+  const req = EntityProvenTxReq.fromTxid(id, other.toBinary())
+  const graph = new Beef()
+  graph.mergeRawTx(other.toBinary())
+  graph.mergeRawTx(f.parent.rawTx)
+  graph.mergeBump(f.current)
+  const provider = { getServices: () => f.services, findProvenTxs: async () => [] } as unknown as StorageProvider
+  const verified = await repairScheduledProofs(provider, graph, [id])
+  expect(f.isValidRootForHeight).toHaveBeenCalledWith(f.root, 101)
+  expect(allowScheduledGroup([req], verified, [id], undefined, true)).toBe(true)
+  f.isValidRootForHeight.mockResolvedValue(false)
+  await expect(repairScheduledProofs(provider, graph, [id])).rejects.toBeInstanceOf(ScheduledProofUnavailable)
+})
+
+test.each([
+  'absent',
+  'duplicate',
+  'different txid',
+  'different bytes',
+  'wrong index',
+  'wrong header',
+  'obsolete',
+  'offline'
+])('scheduled parent remains unproved with %s evidence', async reason => {
+  const f = scheduledFixture()
+  const record = { ...f.parent }
+  if (reason === 'different txid') record.txid = f.txid
+  if (reason === 'different bytes') record.rawTx = f.rawTx
+  if (reason === 'wrong index') record.index++
+  if (reason === 'wrong header') f.getHeaderForHeight.mockResolvedValue(Array(80).fill(0))
+  if (reason === 'obsolete') f.isValidRootForHeight.mockResolvedValue(false)
+  if (reason === 'offline') f.getHeaderForHeight.mockRejectedValue(new Error('offline'))
+  const provider = {
+    getServices: () => f.services,
+    findProvenTxs: async () => (reason === 'absent' ? [] : reason === 'duplicate' ? [record, record] : [record])
+  } as unknown as StorageProvider
+  await expect(repairScheduledProofs(provider, f.envelope, [f.txid])).rejects.toBeInstanceOf(ScheduledProofUnavailable)
+  expect(f.envelope.bumps).toHaveLength(0)
+  expect(f.envelope.findTxid(f.txid)?.rawTx).toEqual(f.rawTx)
+  expect(f.getMerklePath).not.toHaveBeenCalled()
+})
+
 async function seedFunding(storage: StorageProvider, f: ReturnType<typeof fixture>, identityKey: string) {
   const { user } = await storage.findOrInsertUser(identityKey)
   const basket = await storage.findOrInsertOutputBasket(user.userId, 'default')
@@ -120,6 +190,67 @@ describe.each(['IndexedDB', 'SQLite'])('canonical BEEF recovery on %s', backend 
   afterEach(async () => {
     jest.restoreAllMocks()
     await cleanup()
+  })
+
+  test('a scheduled raw parent gains verified proof only at handoff, after owner checks and before reservation', async () => {
+    const f = scheduledFixture()
+    const identity = PrivateKey.fromRandom().toPublicKey().toString()
+    const manager = new WalletStorageManager(identity, storage)
+    await manager.makeAvailable()
+    manager.setServices(f.services)
+    const { user } = await storage.findOrInsertUser(identity)
+    const { tx } = await _tu.insertTestTransaction(storage, user, false, {
+      txid: f.txid,
+      rawTx: f.rawTx,
+      inputBEEF: f.inputBEEF,
+      status: 'unprocessed'
+    })
+    const req = EntityProvenTxReq.fromTxid(f.txid, f.rawTx, f.inputBEEF)
+    req.addNotifyTransactionId(tx.transactionId)
+    req.status = 'unsent'
+    req.id = await storage.insertProvenTxReq(req.toApi())
+    const saved = () => EntityProvenTxReq.fromStorageId(storage, req.id)
+    const sent = jest.fn(async (beef: Beef, ids: string[]) => {
+      const reserved = await saved()
+      expect(reserved.submissionAttempted).toBe(true)
+      expect(reserved.status).toBe('sending')
+      expect(ids).toEqual([f.txid])
+      expect(beef.findTxid(f.txid)?.rawTx).toEqual(f.rawTx)
+      expect(beef.findTxid(f.parent.txid)?.rawTx).toEqual(f.parent.rawTx)
+      expect(beef.bumps[0].computeRoot(f.parent.txid)).toBe(f.root)
+      return [{ name: 'synthetic', status: 'success', txidResults: [{ txid: f.txid, status: 'success' }] }]
+    })
+    Object.assign(f.services, { postBeef: sent })
+    const allow = jest.fn(() => true)
+    const task = new TaskSendWaiting({
+      storage: manager,
+      options: { requireProvenAncestors: true, allowScheduledBroadcast: allow }
+    } as unknown as Monitor)
+    const send = async () => task.processUnsent([(await saved()).toApi()])
+    if (backend === 'IndexedDB') {
+      // No durable scheduled-owner fences on this provider. Never weaken
+      // the policy to get a successful submission.
+      expect(await send()).toContain('deferred: no captured wallet owner')
+      expect(sent).not.toHaveBeenCalled()
+      await storage.insertProvenTx(f.parent)
+      const recovered = await repairScheduledProofs(storage, f.envelope, [f.txid])
+      expect(recovered.bumps[0].computeRoot(f.parent.txid)).toBe(f.root)
+      return
+    }
+    expect(await send()).toContain('deferred: parent proof unavailable')
+    expect((await saved()).status).toBe('unsent')
+    expect((await saved()).submissionAttempted).toBe(false)
+    expect(sent).not.toHaveBeenCalled()
+    await storage.insertProvenTx(f.parent)
+    allow.mockReturnValueOnce(false)
+    expect(await send()).toContain('incomplete or held broadcast group')
+    expect(sent).not.toHaveBeenCalled()
+    expect((await saved()).submissionAttempted).toBe(false)
+    expect(await send()).toContain('post.status success')
+    expect(sent).toHaveBeenCalledTimes(1)
+    expect((await saved()).status).toBe('unmined')
+    expect(Array.from((await saved()).inputBEEF!)).toEqual(f.inputBEEF)
+    expect(f.getMerklePath).not.toHaveBeenCalled()
   })
 
   test('repairs stale selected or embedded ancestry, persists atomically and reuses the correction', async () => {

@@ -209,9 +209,11 @@ describe('automatic recovery of an ambiguous faucet grant', () => {
         keyDeriver: keyDeriver as any,
         storage: {
           _authId: { identityKey: keyDeriver.identityKey, userId: 1 },
+          setWalletChain: (chain: string) => expect(chain).toBe('test'),
           getSettings: () => ({
             storageIdentityKey: keyDeriver.identityKey,
-            storageName: 'synthetic'
+            storageName: 'synthetic',
+            chain: 'test'
           }),
           processAction: process
         } as any,
