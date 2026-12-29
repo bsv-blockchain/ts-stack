@@ -801,6 +801,44 @@ describe('BSV Overlay Services Engine', () => {
       })
     })
 
+    it('rejects an unbound ancestor and only releases a verified parent reference', async () => {
+      const current = makePreviousOutput()
+      const parent = { txid: 'aa'.repeat(32), outputIndex: 0 }
+      const storage = mockStorageEngine
+      const engine = new Engine({ Hello: mockTopicManager }, {}, storage, mockChainTracker)
+      const release = () => (engine as any).releaseAncestorReference(current, parent)
+      storage.findOutput = async () => null
+      await expect(release()).resolves.toBeUndefined()
+      storage.findOutput = async () => ({ ...current, ...parent, topic: 'Other' })
+      await expect(release()).rejects.toThrow('unbound historical ancestor')
+      storage.findOutput = async () => ({ ...current, ...parent, consumedBy: [] })
+      await expect(release()).resolves.toBeUndefined()
+      expect(storage.updateConsumedBy).not.toHaveBeenCalled()
+    })
+
+    it('shares header resolution across topics, stopping at an unavailable height', async () => {
+      const engine = new Engine(
+        { Hello: mockTopicManager },
+        {},
+        mockStorageEngine,
+        mockChainTracker
+      )
+      mockStorageEngine.withSubmissionTransaction = async write => await write()
+      const record = { blockHeight: 5, blockHash: '11'.repeat(32) }
+      const topics = [{ topic: 'Hello' }, { topic: 'Other' }]
+      await expect((engine as any).prepareGapHeaders(topics, record)).resolves.toEqual(new Map())
+      mockStorageEngine.findTopicAnchorTip = async topic => ({
+        topic,
+        blockHeight: 2,
+        tac: 'aa'.repeat(32)
+      })
+      engine.topicAnchorHeaderResolver = jest.fn(async () => undefined)
+      await expect((engine as any).prepareGapHeaders(topics, record)).resolves.toEqual(
+        new Map([[3, undefined]])
+      )
+      expect(engine.topicAnchorHeaderResolver).toHaveBeenCalledTimes(1)
+    })
+
     it('retains immediate notifications for irreversible legacy CRUD operations', async () => {
       const events: string[] = []
       const service = {

@@ -1,7 +1,10 @@
 import { Script, Transaction } from '@bsv/sdk'
 import { knex as createKnex, type Knex } from 'knex'
 import { up as createTransactions } from '../storage/knex/migrations/2024-07-17-001-transactions.js'
-import { up as createAnchors } from '../storage/knex/migrations/2026-05-29-001-brc136-basm.js'
+import {
+  up as createAnchors,
+  down as removeAnchors
+} from '../storage/knex/migrations/2026-05-29-001-brc136-basm.js'
 import type { Output } from '../Output.js'
 import { BASM_ZERO_HASH } from '../BASM.js'
 import { KnexStorage } from '../storage/knex/KnexStorage.js'
@@ -157,6 +160,124 @@ describe('KnexStorage security and bounded-query behavior', () => {
     ).rejects.toBe(failure)
     expect(callsFor(tx.queries, 'outputs', 'forUpdate')).toHaveLength(1)
     expect(tx.queries).toHaveLength(1)
+  })
+
+  it('routes claim, consumer links, confirmation metadata and removal through the same transaction', async () => {
+    const base = mockKnex({})
+    const tx = mockKnex({
+      applied_transactions: [undefined, { txid }, undefined, undefined],
+      outputs: [undefined, undefined, undefined, undefined, { count: '0' }]
+    })
+    base.knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    const storage = new KnexStorage(base.knex)
+    const proof = {
+      txid,
+      topic,
+      blockHeight: 123,
+      blockHash: '22'.repeat(32),
+      blockIndex: 1,
+      merkleRoot: '33'.repeat(32)
+    }
+    const consumer = { txid: '44'.repeat(32), outputIndex: 1 }
+    await storage.withSubmissionTransaction(async () => {
+      await expect(storage.claimAppliedTransaction({ ...proof, proven: true })).resolves.toBe(true)
+      await expect(storage.doesAppliedTransactionExist({ txid, topic })).resolves.toBe(true)
+      await storage.updateConsumedBy(txid, 0, topic, [consumer])
+      await storage.updateOutputBlockHeight(txid, 0, topic, proof.blockHeight)
+      await storage.upsertTransactionRecord({ ...proof, rawTx: [81] })
+      await storage.updateAppliedTransactionProof(proof)
+      await storage.deleteOutput(txid, 0, topic)
+      await storage.deleteAppliedTransaction(txid, topic)
+    })
+    expect(base.queries).toHaveLength(0)
+    expect(callsFor(tx.queries, 'applied_transactions', 'insert')).toEqual([
+      [expect.objectContaining({ ...proof, proven: true })]
+    ])
+    expect(callsFor(tx.queries, 'outputs', 'update')).toEqual([
+      ['consumedBy', JSON.stringify([consumer])],
+      ['blockHeight', 123],
+      [{ blockHeight: 123 }]
+    ])
+    expect(callsFor(tx.queries, 'transactions', 'insert')).toEqual([
+      [expect.objectContaining({ txid, rawTx: Buffer.from([81]) })]
+    ])
+    expect(callsFor(tx.queries, 'transactions', 'del')).toHaveLength(1)
+    expect(callsFor(tx.queries, 'applied_transactions', 'del')).toHaveLength(1)
+  })
+
+  it('binds proof, anchor and cursor reads to the submitting connection and releases it afterward', async () => {
+    const host = 'https://example.com'
+    const anchor = {
+      topic,
+      blockHeight: 42,
+      blockHash: '11'.repeat(32),
+      basmRoot: '22'.repeat(32),
+      admittedCount: 1,
+      tac: '33'.repeat(32)
+    }
+    const base = mockKnex({ host_sync_state: [{ since: 1 }] })
+    const tx = mockKnex({
+      topic_block_anchors: [undefined, anchor, anchor],
+      transactions: [
+        [{ txid, rawTx: Buffer.from([81]) }],
+        [{ txid, merklePath: Buffer.from([32]), blockHeight: '42', blockIndex: 0 }]
+      ],
+      host_sync_state: [undefined, { since: 42 }],
+      outputs: [{ ...outputRow, score: undefined }]
+    })
+    base.knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    const storage = new KnexStorage(base.knex)
+    await storage.withSubmissionTransaction(async () => {
+      await storage.upsertTopicBlockAnchor(anchor)
+      await expect(storage.findTopicBlockAnchor(topic, 42, anchor.blockHash)).resolves.toEqual(
+        anchor
+      )
+      await expect(storage.findTopicAnchorTip(topic)).resolves.toEqual(anchor)
+      await expect(storage.findRawTransactions([txid])).resolves.toEqual([{ txid, rawTx: '51' }])
+      await expect(storage.findTransactionMerklePaths([txid])).resolves.toEqual([
+        expect.objectContaining({ txid, merklePath: '20', blockHeight: 42, blockIndex: 0 })
+      ])
+      await storage.updateLastInteraction(host, topic, 42)
+      await expect(storage.getLastInteraction(host, topic)).resolves.toBe(42)
+      expect((await storage.findOutput(txid, 0, topic))?.score).toBeUndefined()
+      expect(base.queries).toHaveLength(0)
+    })
+    await expect(storage.getLastInteraction(host, topic)).resolves.toBe(1)
+    expect(callsFor(tx.queries, 'topic_block_anchors', 'onConflict')).toEqual([
+      [['topic', 'blockHeight']]
+    ])
+    expect(callsFor(tx.queries, 'host_sync_state', 'where')).toEqual([[{ host, topic }]])
+  })
+
+  it('reverses the proof migration without dropping BEEF or unrelated columns', async () => {
+    const dropped: string[] = []
+    const indexes: string[] = []
+    const recording = {
+      schema: {
+        dropTableIfExists: async (name: string) => {
+          dropped.push(name)
+        },
+        hasColumn: async () => true,
+        table: async (name: string, fn: (table: unknown) => void) =>
+          fn({
+            dropIndex: (_columns: string[], index: string) => {
+              indexes.push(index)
+            },
+            dropColumn: (column: string) => {
+              dropped.push(name + '.' + column)
+            }
+          })
+      }
+    } as unknown as Knex
+    await removeAnchors(recording)
+    expect(indexes).toEqual([
+      'idx_applied_transactions_topic_height',
+      'idx_applied_transactions_unproven'
+    ])
+    expect(dropped).toContain('transactions.merklePath')
+    expect(dropped).toContain('applied_transactions.firstSeenHeight')
+    expect(dropped).not.toContain('transactions.beef')
+    expect(dropped).not.toContain('transactions')
   })
 
   it('maps SQL null confirmation heights to absent metadata on every output read', async () => {
