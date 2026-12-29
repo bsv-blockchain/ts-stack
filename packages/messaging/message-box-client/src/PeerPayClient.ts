@@ -1278,8 +1278,7 @@ export class PeerPayClient extends MessageBoxClient {
     const current = matches.length === 1 ? matches[0] : undefined
     const observed = current && this.paymentSources.get(current)
     if (
-      !current ||
-      current.messageId !== messageId ||
+      current?.messageId !== messageId ||
       (source && source.host !== observed?.host) ||
       (source?.messageId ?? payment.messageId) !== messageId ||
       (source?.sender ?? payment.sender) !== current.sender ||
