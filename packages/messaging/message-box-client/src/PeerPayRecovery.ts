@@ -575,7 +575,8 @@ export class PeerPayRecovery {
     credit: PeerPayCredit,
     id: string,
     messageBox: string,
-    journal?: PeerPayReceiptJournal
+    journal?: PeerPayReceiptJournal,
+    delivery?: { client: MessageBoxClient; verify: () => Promise<void> }
   ): Promise<PeerPayReceipt | undefined> {
     await this.identity(credit.recipient)
     const request = receiptRequest(credit, id)
@@ -591,6 +592,7 @@ export class PeerPayRecovery {
         !(await this.verifyReceiptSignature(request, credit.sender, prior.signature, true))
       )
         throw new Error('Mismatched PeerPay delivery evidence')
+      await delivery?.verify()
       return
     }
     if (journal) await this.identity(credit.recipient)
@@ -600,7 +602,8 @@ export class PeerPayRecovery {
     )
     const { signature } = validateWalletResult('createSignature', result)
     await this.identity(credit.recipient)
-    await this.transport.sendMessage(
+    await delivery?.verify()
+    const response = await (delivery?.client ?? this.transport).sendMessage(
       {
         messageId,
         recipient: credit.sender,
@@ -610,9 +613,33 @@ export class PeerPayRecovery {
       },
       this.host
     )
+    if (delivery && (response.status !== 'success' || response.messageId !== messageId))
+      throw new Error('Unconfirmed receipt delivery')
     // A duplicate or a lost response is inconclusive. Never record an
     // unsent signature as delivery evidence or acknowledge on that basis.
     return { ...key, signature: Array.from(signature) }
+  }
+
+  async sendReceipt(
+    credit: PeerPayCredit,
+    id: string,
+    messageBox: string,
+    receipts: PeerPayReceiptJournal | undefined,
+    client: MessageBoxClient,
+    verify: () => Promise<void>
+  ): Promise<boolean> {
+    try {
+      const delivered = await this.ensureReceipt(credit, id, messageBox, receipts, {
+        client,
+        verify
+      })
+      if (delivered) await receipts?.save(delivered)
+      await this.identity(credit.recipient)
+      return true
+    } catch {
+      // Confirmed credit survives an interrupted receipt or journal write.
+      return false
+    }
   }
 
   /** Independently derive the recipient output before comparing wallet credit. */

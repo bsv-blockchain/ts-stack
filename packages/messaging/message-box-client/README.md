@@ -672,6 +672,47 @@ is cancelled only while the original wallet and network are still selected.
   `acknowledged` is false, keep the confirmed credit and reconcile the inbox
   before retrying. Never request another payment.
 
+**Import, receipt and cleanup as separate steps.** For a wallet that reads
+its own durable history, keep the original `IncomingPayment` selected on this
+client. Use the separate steps only on an explicit decision. Listing and
+refreshing an inbox should never initiate an import or receipt.
+
+```ts
+// Only after the user chose Accept and wallet history proves no prior credit.
+await receiver.acceptPaymentWithoutAcknowledgement(selected)
+
+// If the import reply was lost, reconcile the same wallet output first.
+// With an existing confirmed credit, start here and skip the import.
+const result = await receiver.sendCreditedPaymentReceipt(
+  selected,
+  'main',
+  readCredits,
+  receiptJournal
+)
+if (result.receiptSent) {
+  // Only if the original relay supports conditional acknowledgement.
+  await receiver.acknowledgeCreditedPayment(selected, 'main', readCredits)
+}
+```
+
+These methods require a payment listed by this client and an authenticated
+relay with indexed pagination. The receipt method requires a v1 intent ID.
+It checks the selected sender, amount, output, derivation and original relay
+before submitting a signed receipt. Return one matching credit from the
+active wallet, including an already spent output. Verify the wallet owner
+and derivation against the credited record. Credit does not require mining.
+After a restart, re-list the original on its saved relay and compare it with
+the retained decision before continuing. Keep the journal across restarts.
+
+Sending a receipt never imports, refunds, funds a relay payment or removes
+the notice. Its `acknowledged` result is always false. Missing or conflicting
+evidence stops the operation. When `receiptSent` is false, retain the credit
+and reconcile delivery, including any interrupted journal write. Never
+fall back to an ID-only acknowledgement. A relay without a revision can
+still receive a receipt but cannot perform this conditional cleanup.
+Existing `acceptPayment` and `acceptPaymentWithReceipt` callers keep their
+original behavior.
+
 **Retrying receipt delivery and inbox cleanup.** The optional fifth argument
 implements `PeerPayReceiptJournal`. Use durable, protected storage on the
 recipient. Key records by the normalized relay host, payment message box,

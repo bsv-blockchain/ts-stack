@@ -1045,6 +1045,77 @@ export class PeerPayClient extends MessageBoxClient {
       : await recovery.transport.acknowledgeOriginal(messageId, recovery.host, revision)
   }
 
+  private selectedNotice(payment: IncomingPayment): PaymentSource {
+    const source = this.paymentSources.get(payment)
+    if (
+      !source ||
+      source.messageId !== payment.messageId ||
+      source.sender !== payment.sender ||
+      source.fingerprint !== paymentFingerprint(incomingToken(payment.token))
+    ) {
+      throw new Error('Re-list the original payment and verify the sender and output.')
+    }
+    return source
+  }
+
+  /**
+   * Import the selected payment only. Leave the notice for independent wallet
+   * read-back, receipt delivery and conditional cleanup. Never retry an uncertain
+   * import without first reconciling the original wallet output.
+   */
+  async acceptPaymentWithoutAcknowledgement(
+    payment: IncomingPayment
+  ): Promise<{ payment: IncomingPayment; paymentResult: unknown }> {
+    const { messageId } = this.selectedNotice(payment)
+    return await this.withPaymentMutation(
+      messageId,
+      async () =>
+        await this.internalizePayment(await this.verifiedIncomingPayment(payment, messageId, true))
+    )
+  }
+
+  /**
+   * Send or verify a v1 receipt for one independently confirmed credit. Neither
+   * imports nor acknowledges the payment. A lost response leaves delivery unproven.
+   */
+  async sendCreditedPaymentReceipt(
+    payment: IncomingPayment,
+    network: PeerPayNetwork,
+    readCredits: PeerPayCreditReader,
+    receipts?: PeerPayReceiptJournal
+  ): Promise<PeerPayAcceptance> {
+    const { messageId, host } = this.selectedNotice(payment)
+    validatePeerPayId(messageId)
+    return await this.withPaymentMutation(messageId, async () => {
+      const recovery = new PeerPayRecovery(
+        this.peerPayWalletClient,
+        this.originator,
+        network,
+        host,
+        this.chainReader
+      )
+      const recipient = await recovery.identity()
+      const incoming = await this.verifiedIncomingPayment(payment, messageId, true)
+      const credit = await recovery.incomingCredit(incoming, this.messageBox, recipient)
+      await recovery.requireCredit(credit, readCredits)
+      // Recheck the exact revision after wallet/journal I/O and retain this
+      // client's authenticated server pin for the unpaid receipt submission.
+      const receiptSent = await recovery.sendReceipt(
+        credit,
+        messageId,
+        this.messageBox,
+        receipts,
+        this,
+        async () => {
+          this.selectedNotice(payment)
+          await this.verifiedIncomingPayment(incoming, messageId, true)
+          await recovery.identity(recipient)
+        }
+      )
+      return { credit, receiptSent, acknowledged: false }
+    })
+  }
+
   /**
    * Remove an already credited payment from its original relay. Re-list on this
    * client after a restart. Requires a revision-capable relay and one independently

@@ -1687,3 +1687,247 @@ test('a refused cold decision cannot attach itself to the next payment listed un
   expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
   expect(acknowledge).toHaveBeenCalledTimes(1)
 })
+
+async function receiptOnlyFixture() {
+  const fixture = setup()
+  const { sendOriginal, inbox, receiver, payee, receiptJournal } = fixture
+  const { txid } = await sendOriginal()
+  const row = inbox.get('payment_inbox')![0]
+  const credit: PeerPayCredit = {
+    sender,
+    recipient,
+    amount: intent.amount,
+    outputIndex: 0,
+    network: 'main',
+    txid
+  }
+  const page = jest.spyOn(AuthFetch.prototype, 'fetch').mockImplementation(async (url, options) => {
+    expect(url).toBe(host + '/listMessages')
+    expect(options).toMatchObject({ allowPayments: false, requireMutualAuth: true })
+    const { limit, messageId } = JSON.parse(String(options?.body))
+    expect(messageId).toBe(id)
+    const messages = (inbox.get('payment_inbox') ?? []).map(message => ({
+      ...message,
+      body: JSON.stringify(message.body)
+    }))
+    return Response.json(
+      {
+        status: 'success',
+        limit,
+        offset: 0,
+        nextOffset: messages.length,
+        hasMore: false,
+        messages
+      },
+      { headers: { 'x-bsv-auth-identity-key': sender } }
+    )
+  })
+  const [selected] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  const sign = jest.spyOn(payee, 'createSignature')
+  const read = jest.fn(async () => [credit])
+  const issue = () => receiver.sendCreditedPaymentReceipt(selected, 'main', read, receiptJournal)
+  return { ...fixture, page, credit, selected, row, issue, read, sign }
+}
+
+test('separate a single import, durable credit, v1 receipt and later cleanup', async () => {
+  const {
+    receiver,
+    selected,
+    payee,
+    acknowledge,
+    send,
+    issue,
+    journal,
+    makeClient,
+    receipts,
+    read,
+    credit,
+    sign
+  } = await receiptOnlyFixture()
+  await expect(receiver.acceptPaymentWithoutAcknowledgement(selected)).resolves.toMatchObject({
+    paymentResult: { accepted: true }
+  })
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(sign).not.toHaveBeenCalled()
+  expect(await issue()).toEqual({ credit, receiptSent: true, acknowledged: false })
+  expect(read).toHaveBeenCalledWith(credit)
+  expect(await makeClient().verifyPaymentReceipt(intent, journal)).toBe(true)
+  expect(receipts.size).toBe(1)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(payee.createAction).not.toHaveBeenCalled()
+})
+
+test('a lost receipt response leaves a confirmed wallet credit and its original notice untouched', async () => {
+  const {
+    issue,
+    makeClient,
+    journal,
+    loseNextReply,
+    receipts,
+    receiptJournal,
+    send,
+    payee,
+    credit,
+    acknowledge,
+    inbox
+  } = await receiptOnlyFixture()
+  loseNextReply('wallet-payment-receipts-v1')
+  for (let i = 0; i < 2; i++) {
+    expect(await issue()).toEqual({ credit, receiptSent: false, acknowledged: false })
+    expect(receipts.size).toBe(0)
+  }
+  const verified = await makeClient().readVerifiedPaymentReceipt(intent, journal)
+  expect(verified).toBeDefined()
+  await receiptJournal.save(verified!)
+  const restarted = new PeerPayClient({ walletClient: payee })
+  const [fresh] = (await restarted.listIncomingPaymentsPage({ host, messageId: id })).payments
+  expect(
+    await restarted.sendCreditedPaymentReceipt(fresh, 'main', async () => [credit], receiptJournal)
+  ).toEqual({ credit, receiptSent: true, acknowledged: false })
+  expect(send).toHaveBeenCalledTimes(3)
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(inbox.has('payment_inbox')).toBe(true)
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(payee.createAction).not.toHaveBeenCalled()
+})
+
+test.each([
+  'copied',
+  'cold',
+  'amount',
+  'output',
+  'sender',
+  'derivation',
+  'vanished',
+  'replaced',
+  'duplicate',
+  'revision'
+])('separate import and receipt refuse a %s selection', async fault => {
+  const { selected, receiver, credit, row, inbox, send, payee, acknowledge, sign } =
+    await receiptOnlyFixture()
+  let reviewed = selected
+  if (fault === 'copied') reviewed = JSON.parse(JSON.stringify(selected))
+  if (fault === 'cold') reviewed = idOnly
+  if (fault === 'amount') reviewed.token.amount += 1
+  if (fault === 'output') reviewed.token.outputIndex = 1
+  if (fault === 'sender') reviewed.sender = recipient
+  if (fault === 'derivation') reviewed.token.customInstructions.derivationPrefix = 'dGVzdA=='
+  if (fault === 'vanished') inbox.delete('payment_inbox')
+  if (fault === 'replaced') row.body = { ...selected.token, note: 'different' }
+  if (fault === 'duplicate') inbox.set('payment_inbox', [row, row])
+  if (fault === 'revision') {
+    Object.assign(row, { ackRevision: 'ca'.repeat(32) })
+    ;[reviewed] = (await receiver.listIncomingPaymentsPage({ host, messageId: id })).payments
+    Object.assign(row, { ackRevision: 'db'.repeat(32) })
+  }
+  const read = jest.fn(async () => [credit])
+  await expect(receiver.acceptPaymentWithoutAcknowledgement(reviewed)).rejects.toThrow()
+  await expect(receiver.sendCreditedPaymentReceipt(reviewed, 'main', read)).rejects.toThrow()
+  expect(read).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(sign).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+test('a receipt requires a unique accepted outpoint for the active sender, recipient and chain', async () => {
+  const { selected, receiver, credit, send, payee, sign, acknowledge } = await receiptOnlyFixture()
+  for (const evidence of [
+    [],
+    [credit, credit],
+    [{ ...credit, txid: '00'.repeat(32) }],
+    [{ ...credit, sender: recipient }],
+    [{ ...credit, recipient: sender }],
+    [{ ...credit, outputIndex: 1 }],
+    [{ ...credit, amount: 23 }],
+    [{ ...credit, network: 'test' as const }]
+  ]) {
+    await expect(
+      receiver.sendCreditedPaymentReceipt(selected, 'main', async () => evidence)
+    ).rejects.toThrow('credit')
+  }
+  await expect(
+    receiver.sendCreditedPaymentReceipt(selected, 'ttn', async () => [credit])
+  ).rejects.toThrow('currentNetwork')
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(sign).not.toHaveBeenCalled()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test.each(['vanished', 'replaced', 'switched'])(
+  'a notice %s during credit readback cannot receive a receipt',
+  async fault => {
+    const { issue, credit, row, selected, read, inbox, payee, send, acknowledge, receipts } =
+      await receiptOnlyFixture()
+    read.mockImplementationOnce(async () => {
+      if (fault === 'vanished') inbox.delete('payment_inbox')
+      if (fault === 'replaced') row.body = { ...selected.token, amount: 26 }
+      if (fault === 'switched') payee.getNetwork.mockResolvedValue({ network: 'testnet' })
+      return [credit]
+    })
+    if (fault === 'switched') await expect(issue()).rejects.toThrow('network')
+    else expect(await issue()).toEqual({ credit, receiptSent: false, acknowledged: false })
+    expect(receipts.size).toBe(0)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(payee.internalizeAction).not.toHaveBeenCalled()
+    expect(acknowledge).not.toHaveBeenCalled()
+  }
+)
+
+test('lost import response can be followed by a receipt and conditional cleanup without another import', async () => {
+  const { receiver, payee, row, send, acknowledge, credit, receiptJournal, page, read } =
+    await receiptOnlyFixture()
+  const ackRevision = '31'.repeat(32)
+  Object.assign(row, { ackRevision })
+  const [payment] = (await receiver.listIncomingPaymentsPage({ host, messageId: id })).payments
+  payee.internalizeAction.mockRejectedValueOnce(new Error('reply lost after wallet committed'))
+  await expect(receiver.acceptPaymentWithoutAcknowledgement(payment)).rejects.toThrow()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+  const deliver = () => receiver.sendCreditedPaymentReceipt(payment, 'main', read, receiptJournal)
+  for (let i = 0; i < 2; i++)
+    expect(await deliver()).toEqual({ credit, receiptSent: true, acknowledged: false })
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+  const list = page.getMockImplementation()!
+  page.mockImplementation(async (url, options) => {
+    if (url === host + '/listMessages') return await list(url, options)
+    expect(url).toBe(host + '/acknowledgeMessage')
+    expect(JSON.parse(String(options?.body))).toEqual({
+      expectedMessage: { messageId: id, ackRevision }
+    })
+    return Response.json({ status: 'success' }, { headers: { 'x-bsv-auth-identity-key': sender } })
+  })
+  await receiver.acknowledgeCreditedPayment(payment, 'main', read)
+  expect(page.mock.calls.filter(([url]) => url === host + '/acknowledgeMessage')).toHaveLength(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+})
+
+test.each(['wrong ID', 'refused', 'journal unavailable', 'wrong sender evidence'])(
+  'receipt-only delivery stays unconfirmed after %s',
+  async fault => {
+    const { issue, send, credit, receiptJournal, receipts, payee, acknowledge } =
+      await receiptOnlyFixture()
+    if (fault === 'wrong ID')
+      send.mockResolvedValueOnce({ status: 'success', messageId: 'another' })
+    if (fault === 'refused') send.mockResolvedValueOnce({ status: 'error', messageId: id })
+    if (fault === 'journal unavailable')
+      jest.spyOn(receiptJournal, 'save').mockRejectedValueOnce(new Error('unavailable'))
+    if (fault === 'wrong sender evidence')
+      jest
+        .spyOn(receiptJournal, 'load')
+        .mockImplementationOnce(async key => ({ ...key, signature: [1, 2, 3] }))
+    expect(await issue()).toEqual({ credit, receiptSent: false, acknowledged: false })
+    expect(receipts.size).toBe(0)
+    expect(send).toHaveBeenCalledTimes(fault === 'wrong sender evidence' ? 1 : 2)
+    expect(payee.internalizeAction).not.toHaveBeenCalled()
+    expect(acknowledge).not.toHaveBeenCalled()
+  }
+)
