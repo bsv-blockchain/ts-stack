@@ -509,8 +509,10 @@ when the wallet also reports it as spendable. If a reply is lost, call
 missing from discovery, the client asks the wallet for the original transaction
 and verifies its outpoint, identity, signature, amount and host. It can submit
 that same transaction again without creating a new action. Recovery requires
-a matching discovery result. A missing proof, conflicting route or ambiguous
-basket leaves the request unconfirmed. Check again after the original appears.
+all verified routes to agree on the same host, transaction and output index,
+even after a restart. Repeated proofs of the same output are fine. A missing
+proof, conflicting route or ambiguous basket leaves the request unconfirmed.
+Check again after the original appears.
 Verify the advertised identity and URL from another client before reporting
 the inbox as ready. Serialize requests across separate wallet connections.
 

@@ -172,6 +172,21 @@ interface BatchSendSnapshot {
   maximumPayment?: number
 }
 
+function confirmedAdvertisement(
+  routes: AdvertisementToken[],
+  host: string,
+  txid: string,
+  index: number
+): { txid: string } {
+  if (
+    routes.length === 0 ||
+    routes.some(route => route.host !== host || route.txid !== txid || route.outputIndex !== index)
+  ) {
+    throw new Error(UNCONFIRMED_ADVERTISEMENT)
+  }
+  return { txid }
+}
+
 function isPlainObjectPrototype(prototype: object | null): boolean {
   return prototype === null || Object.getPrototypeOf(prototype) === null
 }
@@ -3011,15 +3026,7 @@ export class MessageBoxClient {
     if (result.status !== 'success' || result.txid !== txid)
       throw new Error(UNCONFIRMED_ADVERTISEMENT)
     const routes = await this.queryAdvertisements(identity, undefined, { requireComplete: true })
-    if (
-      routes.length === 0 ||
-      routes.some(
-        route => route.host !== host || route.txid !== txid || route.outputIndex !== index
-      )
-    ) {
-      throw new Error(UNCONFIRMED_ADVERTISEMENT)
-    }
-    return { txid }
+    return confirmedAdvertisement(routes, host, txid, index)
   }
 
   /**
@@ -3076,7 +3083,9 @@ export class MessageBoxClient {
     }
 
     if (tokensToSpend.length === 1 && tokensToSpend[0].host === host) {
-      return { txid: tokensToSpend[0].txid }
+      // A sender sees every verified route, even one this wallet cannot spend.
+      const { txid, outputIndex } = tokensToSpend[0]
+      return confirmedAdvertisement(tokens, host, txid, outputIndex)
     }
     return await this.fundAdvertisement(host, identityKey, tokensToSpend)
   }

@@ -2,6 +2,8 @@ import {
   LockingScript,
   PrivateKey,
   ProtoWallet,
+  PushDrop,
+  Utils,
   TopicBroadcaster,
   Transaction,
   type WalletInterface
@@ -35,11 +37,11 @@ function setup(loseWalletReply = false) {
     }
   })
   wallet.listOutputs = list
-  function open() {
+  function open(routes?: { beef: number[]; outputIndex: number }[]) {
     const client = new MessageBoxClient({ walletClient: wallet })
     jest.spyOn(client['lookupResolver'], 'query').mockImplementation(async () => ({
       type: 'output-list' as const,
-      outputs: visible && tx ? [{ beef: tx.toBEEF(), outputIndex: 0 }] : []
+      outputs: routes ?? (visible && tx ? [{ beef: tx.toBEEF(), outputIndex: 0 }] : [])
     }))
     return client
   }
@@ -50,6 +52,7 @@ function setup(loseWalletReply = false) {
       return { status: 'success', txid: value.id('hex'), message: 'OK' }
     })
   return {
+    wallet,
     create,
     list,
     publish,
@@ -218,27 +221,36 @@ describe('Message Box advertisement recovery', () => {
     expect(create).toHaveBeenCalledTimes(1)
     expect(publish).toHaveBeenCalledTimes(1)
   })
-  it('keeps recovery pending when there is a conflicting route alongside the matching recovered outpoint', async () => {
-    const { create, open, publish, original } = setup()
-    await expect(open().anointHost(host)).rejects.toThrow('Lost reply')
-    const txid = original().id('hex')
-    publish.mockResolvedValueOnce({ status: 'success', txid, message: 'OK' })
-    const record = {
-      host,
-      txid,
-      outputIndex: 0,
-      lockingScript: original().outputs[0].lockingScript,
-      beef: original().toBEEF()
-    }
+  it('keeps conflicting signed routes pending across restart until discovery converges', async () => {
+    const { create, wallet, open, publish, original } = setup(true)
     const client = open()
-    jest
-      .spyOn(client, 'queryAdvertisements')
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
-        record,
-        { ...record, host: 'https://alternate.example', txid: 'bb'.repeat(32) }
-      ])
-    await expect(client.anointHost(host)).rejects.toThrow(/confirm/)
+    const identity = await client.getIdentityKey()
+    await expect(client.anointHost(host)).rejects.toThrow('Lost wallet result')
+    const txid = original().id('hex')
+    const alternateHost = 'https://alternate.example'
+    const alternate = new Transaction()
+    const lockingScript = await new PushDrop(wallet).lock(
+      [Utils.toArray(identity, 'hex'), Utils.toArray(alternateHost, 'utf8')],
+      [1, 'messagebox advertisement'],
+      '1',
+      'anyone',
+      true
+    )
+    alternate.addOutput({ lockingScript, satoshis: 1 })
+    const first = { beef: alternate.toBEEF(), outputIndex: 0 }
+    const expected = { beef: original().toBEEF(), outputIndex: 0 }
+    const routes: (typeof expected)[] = []
+    publish.mockImplementationOnce(async tx => {
+      routes.push(first, expected)
+      return { status: 'success', txid: tx.id('hex'), message: 'OK' }
+    })
+    await expect(open(routes).anointHost(host)).rejects.toThrow(/confirm/)
+    const restarted = open(routes)
+    await expect(restarted.resolveHostForRecipient(identity)).resolves.toBe(alternateHost)
+    await expect(restarted.anointHost(host)).rejects.toThrow(/confirm/)
+    await expect(open([expected, first]).anointHost(host)).rejects.toThrow(/confirm/)
+    await expect(open([expected, expected]).anointHost(host)).resolves.toEqual({ txid })
     expect(create).toHaveBeenCalledTimes(1)
+    expect(publish).toHaveBeenCalledTimes(1)
   })
 })
