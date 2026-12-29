@@ -1,3 +1,8 @@
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { PassThrough, Readable } = require('node:stream')
+
 process.env.SERVER_PRIVATE_KEY = '11'.repeat(32)
 process.env.BSV_NETWORK = 'testnet'
 process.env.WALLET_STORAGE_URL = 'http://localhost:3000'
@@ -67,6 +72,7 @@ const valid = {
 
 beforeEach(() => {
   jest.restoreAllMocks()
+  jest.clearAllMocks()
   jest.spyOn(SHIPBroadcaster.prototype, 'broadcast').mockImplementation(async tx => ({
     status: 'success',
     txid: tx.id('hex'),
@@ -109,4 +115,74 @@ test('rejects malformed advertisement fields before asking the wallet to create 
   await expect(createUHRPAdvertisementWithResult({ ...valid, hash: [1, 2, 3] })).rejects.toThrow(
     'Invalid UHRP advertisement'
   )
+})
+
+test('commits a staged CHIRP root, serves its signed location and reuses the advertisement on retry', async () => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chirp-advertisement-'))
+  process.env.CHIRP_DATA_DIR = dataRoot
+  process.env.HOSTING_DOMAIN = 'https://files.example'
+  try {
+    const { getChirpStore } = require('../out/src/chirp/store')
+    const { chirpPostAuthRoutes, chirpPreAuthRoutes } = require('../out/src/chirp/routes')
+    const { encodeRootNode } = require('../out/src/chirp/core/codec')
+    const { objectIdentifierForBytes, sha256 } = require('../out/src/chirp/core/hash')
+    const { verifyAdvertisementMetadata } = require('../out/src/utils/advertisementMetadata')
+    const identityKey = valid.uploaderIdentityKey
+    const store = getChirpStore()
+    const blob = Buffer.from('CHIRP advertisement')
+    const logicalLength = BigInt(blob.length)
+    const root = encodeRootNode({
+      chunkingProfile: 1,
+      logicalLength,
+      contentHash: sha256(blob),
+      children: [{ childKind: 0, logicalLength, objectHash: sha256(blob) }],
+      extensions: []
+    })
+    const rootIdentifier = objectIdentifierForBytes(root)
+    const { uploadId } = await store.createSession(identityKey, '3600', String(logicalLength))
+    for (const bytes of [blob, root]) {
+      await expect(
+        store.stageObject(
+          uploadId,
+          identityKey,
+          objectIdentifierForBytes(bytes),
+          Readable.from([bytes]),
+          bytes.length,
+          4_194_304
+        )
+      ).resolves.toBe('created')
+    }
+
+    const commit = chirpPostAuthRoutes.find(route => route.path.endsWith('/commit')).func
+    const req = { auth: { identityKey }, body: { rootIdentifier }, params: { uploadId } }
+    const hostedFileLocation = `https://files.example/chirp/v1/${rootIdentifier}/objects/${rootIdentifier}`
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() }
+      await commit(req, res)
+      expect(res.status).toHaveBeenCalledWith(201)
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ hostedFileLocation }))
+    }
+    expect(mockWallet.createAction).toHaveBeenCalledTimes(1)
+    expect(SHIPBroadcaster.prototype.broadcast).toHaveBeenCalledTimes(1)
+    const [output] = mockWallet.createAction.mock.calls[0][0].outputs
+    await expect(
+      verifyAdvertisementMetadata(output.customInstructions, Script.fromHex(output.lockingScript))
+    ).resolves.toMatchObject({ hostedFileLocation, objectIdentifier: rootIdentifier })
+
+    const get = chirpPreAuthRoutes.find(
+      route => route.type === 'get' && route.path.includes('/objects/')
+    ).func
+    const response = new PassThrough()
+    response.status = jest.fn()
+    response.setHeader = jest.fn()
+    const chunks = []
+    response.on('data', chunk => chunks.push(chunk))
+    await get({ params: { rootIdentifier, objectIdentifier: rootIdentifier } }, response)
+    expect(response.status).toHaveBeenCalledWith(200)
+    expect(Buffer.concat(chunks)).toEqual(Buffer.from(root))
+  } finally {
+    fs.rmSync(dataRoot, { recursive: true, force: true })
+    delete process.env.CHIRP_DATA_DIR
+    delete process.env.HOSTING_DOMAIN
+  }
 })
