@@ -21,12 +21,16 @@ export function hasFinalDispute(req: { txid: string; history?: unknown }): boole
   return transactionDisputeFromReq({ txid: req.txid, status: 'invalid', history: req.history })?.final === true
 }
 
+/** Input disputes remain eligible for proof recovery even after a final verdict. */
+export function isInputDispute(dispute: TransactionDispute | undefined): dispute is TransactionDispute {
+  return dispute?.reason === 'doubleSpend' || dispute?.reason === 'missingInputs'
+}
+
 /**
  * True for a dispute that a final verdict can end: an open dispute over an
  * input. A transaction that failed because of an ancestor, and one that the
  * network rejected for another reason, has no competing transaction.
  */
 export function isOpenInputDispute(dispute: TransactionDispute | undefined): dispute is TransactionDispute {
-  if (dispute == null || dispute.final === true) return false
-  return dispute.reason === 'doubleSpend' || dispute.reason === 'missingInputs'
+  return isInputDispute(dispute) && dispute.final !== true
 }

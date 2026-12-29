@@ -18,8 +18,9 @@ import {
   optionalMonitorInteger,
   requireMonitorInteger
 } from '../monitorValidation'
-import { isOpenInputDispute } from '../disputeFinality'
+import { isInputDispute, isOpenInputDispute } from '../disputeFinality'
 import { transactionDisputeFromReq } from '../transactionDispute'
+import { TaskUnFail } from './TaskUnFail'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 
 /**
@@ -130,8 +131,10 @@ async function firstInSeries<I, O>(
  * finality, not proof.
  *
  * Each run reads one page of rejected requests and examines a bounded number
- * of open disputes. The task records its offset in its monitor event, so the
- * runs go round all rejected requests.
+ * of input disputes. The double spend review only visits `doubleSpend`. For
+ * `invalid` disputes, including a final request whose first proof failed,
+ * this task retries the wallet's proof when a service reports it mined.
+ * The saved offset lets subsequent runs visit all rejected requests.
  */
 export class TaskFinalizeDisputes extends WalletMonitorTask {
   static readonly taskName = 'FinalizeDisputes'
@@ -148,7 +151,7 @@ export class TaskFinalizeDisputes extends WalletMonitorTask {
   /**
    * @param triggerMsecs time between runs; 0 runs the task only on `checkNow`
    * @param scanLimit rejected requests read from storage in one run
-   * @param checkLimit open disputes examined with the services in one run
+   * @param checkLimit input disputes examined with the services in one run
    */
   constructor(
     monitor: Monitor,
@@ -179,18 +182,18 @@ export class TaskFinalizeDisputes extends WalletMonitorTask {
       status: ['doubleSpend', 'invalid'],
       paged: { limit: this.scanLimit, offset }
     })
-    const { open, scanned } = this.selectOpenDisputes(rows)
+    const { disputes, scanned } = this.selectDisputes(rows)
     // Go on from the first request that this run did not examine. The end of
     // the rejected requests sends the next run back to their start.
     const more = scanned < rows.length || rows.length >= this.scanLimit
     const resumeOffset = more ? offset + scanned : 0
-    if (open.length === 0 && resumeOffset === offset) return ''
+    if (disputes.length === 0 && resumeOffset === offset) return ''
 
-    const results = await this.finalize(open)
+    const results = await this.finalize(disputes)
     return JSON.stringify({
       resumeOffset,
       scanned,
-      checked: open.length,
+      checked: disputes.length,
       // The monitor stores at most 8192 characters of this text as the event
       // of the task. Keep it under that limit, so that the next run can read
       // the offset.
@@ -220,35 +223,38 @@ export class TaskFinalizeDisputes extends WalletMonitorTask {
     }
   }
 
-  /**
-   * The open disputes over an input among `rows`, at most `checkLimit` of
-   * them, and how many rows the selection passed.
-   */
-  private selectOpenDisputes(rows: TableProvenTxReq[]): { open: TableProvenTxReq[]; scanned: number } {
-    const open: TableProvenTxReq[] = []
+  /** Open input disputes and invalid requests eligible for proof recovery share one budget. */
+  private selectDisputes(rows: TableProvenTxReq[]): { disputes: TableProvenTxReq[]; scanned: number } {
+    const disputes: TableProvenTxReq[] = []
     let scanned = 0
     for (const row of rows) {
-      if (open.length >= this.checkLimit) break
+      if (disputes.length >= this.checkLimit) break
       scanned++
-      if (isOpenInputDispute(transactionDisputeFromReq(row))) open.push(row)
+      const dispute = transactionDisputeFromReq(row)
+      if (!isInputDispute(dispute)) continue
+      if (dispute.final !== true || row.status === 'invalid') disputes.push(row)
     }
-    return { open, scanned }
+    return { disputes, scanned }
   }
 
-  private async finalize(open: TableProvenTxReq[]): Promise<Array<{ log: string; final?: string }>> {
-    if (open.length === 0) return []
+  private async finalize(disputes: TableProvenTxReq[]): Promise<Array<{ log: string; final?: string }>> {
+    if (disputes.length === 0) return []
     let tipHeight: number
     let ownMined: Set<string>
     try {
       tipHeight = await this.monitor.chaintracks.currentHeight()
-      ownMined = await this.minedTxids(open.map(row => row.txid))
+      ownMined = await this.minedTxids(disputes.map(row => row.txid))
     } catch (error) {
       return [{ log: `no verdict in this run: ${WalletError.fromUnknown(error).code}` }]
     }
-    return await inSeries(open, async row => {
-      // A mined transaction of the wallet is not a lost one. The double
-      // spend review restores it with a proof.
-      if (ownMined.has(row.txid)) return { log: `${row.txid} is mined; left to the double spend review` }
+    return await inSeries(disputes, async row => {
+      if (ownMined.has(row.txid)) {
+        // A status is only a hint. Authenticate the proof under a fresh
+        // write fence without moving an invalid request out of dispute.
+        if (row.status === 'invalid') return await new TaskUnFail(this.monitor).unfail([row])
+        return { log: `${row.txid} is mined; left to the double spend review` }
+      }
+      if (transactionDisputeFromReq(row)?.final === true) return { log: `${row.txid} remains final` }
       return await this.finalizeOne(row, tipHeight)
     })
   }
@@ -270,7 +276,7 @@ export class TaskFinalizeDisputes extends WalletMonitorTask {
       if (winner == null) return { log: `${row.txid} stays open` }
       const written = await this.writeFinalVerdict(row, winner.txid, writes)
       if (written == null) return { log: `${row.txid} changed before the write; no verdict` }
-      // The verdict is durable, and no later run examines the request: report it now.
+      // Only the run that wrote this verdict reports it.
       this.monitor.reportDisputedReq(written)
       const depth = tipHeight - winner.height + 1
       return { final: row.txid, log: `${row.txid} final: ${winner.txid} at height ${winner.height}, depth ${depth}` }

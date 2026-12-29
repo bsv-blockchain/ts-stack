@@ -110,6 +110,26 @@ describe('TaskFinalizeDisputes', () => {
     expect(fake.monitor.reportDisputedReq).not.toHaveBeenCalled()
   })
 
+  test('final proof retries share the check limit without reconsidering the winner or unrelated invalid rows', async () => {
+    const retry = row(2, true)
+    retry.status = 'invalid'
+    const history = JSON.parse(retry.history)
+    Object.assign(history.notes[0], { final: true, winnerTxid: 'ab'.repeat(32) })
+    retry.history = JSON.stringify(history)
+    const fake = fakeMonitor([row(1, false), retry, row(3, true)])
+    const task = new TaskFinalizeDisputes(fake.monitor, 0, 100, 1)
+    const findWinner = jest.spyOn(task as any, 'findWinner')
+
+    expect(await fake.run(task)).toMatchObject({ checked: 1, scanned: 2, resumeOffset: 2, finals: [] })
+    expect(fake.services.getStatusForTxids).toHaveBeenLastCalledWith([retry.txid])
+    expect(findWinner).not.toHaveBeenCalled()
+    expect(fake.services.getMerklePath).not.toHaveBeenCalled()
+    expect(await fake.run(task)).toMatchObject({ checked: 1, scanned: 1, resumeOffset: 0 })
+    expect(fake.services.getStatusForTxids).toHaveBeenLastCalledWith([row(3, true).txid])
+    expect(findWinner).toHaveBeenCalledTimes(1)
+    expect(fake.monitor.reportDisputedReq).not.toHaveBeenCalled()
+  })
+
   test.each([
     ['an error answer', async () => ({ name: 'test', status: 'error', results: [] })],
     [

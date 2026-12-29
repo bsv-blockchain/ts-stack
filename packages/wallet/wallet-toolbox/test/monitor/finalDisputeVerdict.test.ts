@@ -1,6 +1,7 @@
 import { Beef, LockingScript, MerklePath, Script, Transaction } from '@bsv/sdk'
 import { _tu, setLogging, TestSetup1, TestWallet } from '../utils/TestUtilsWalletStorage'
 import { Monitor } from '../../src/monitor/Monitor'
+import { TaskCheckForProofs } from '../../src/monitor/tasks/TaskCheckForProofs'
 import { TaskFinalizeDisputes } from '../../src/monitor/tasks/TaskFinalizeDisputes'
 import { TaskReviewDoubleSpends } from '../../src/monitor/tasks/TaskReviewDoubleSpends'
 import { TaskUnFail } from '../../src/monitor/tasks/TaskUnFail'
@@ -128,6 +129,7 @@ interface Seeded {
 }
 
 interface SeedOptions {
+  source?: TransactionDispute['source']
   status?: 'doubleSpend' | 'invalid'
   reason?: TransactionDispute['reason']
   competingTxs?: string[]
@@ -167,7 +169,7 @@ async function seedDispute(ctx: Ctx, user: TableUser, options: SeedOptions = {})
         what: TRANSACTION_DISPUTE_NOTE,
         disputed: true,
         reason: options.reason ?? 'doubleSpend',
-        source: 'arcSSE',
+        source: options.source ?? 'arcSSE',
         statusCode: 466,
         ...(competingTxs.length > 0 ? { competingTxs: competingTxs.join(',') } : {})
       }
@@ -465,13 +467,17 @@ describe('the final verdict of a transaction dispute', () => {
   )
 
   test.each(WRITE_MODES)(
-    'after a final verdict, only a proof of the wallet transaction restores it (%s)',
+    'polling alone restores a final request when a valid proof becomes available after a failed review (%s)',
     async (_name, fenced) => {
       await setup(fenced)
-      const seeded = await seedDispute(ctx, user)
-      const chain = newChain(2000, [seeded.S, seeded.T, seeded.W])
+      const seeded = await seedDispute(ctx, user, { source: 'reconcile' })
+      const post = jest.spyOn(ctx.monitor.services, 'postBeef').mockResolvedValue([])
+      const chain = newChain(1598, [seeded.S, seeded.T, seeded.W])
       chain.mined.set(seeded.winner, 1500)
       useChain(ctx, chain)
+      await new TaskFinalizeDisputes(ctx.monitor).runTask()
+      expect(toldFor(told, seeded.txid)).toHaveLength(0)
+      chain.tip++
       await new TaskFinalizeDisputes(ctx.monitor).runTask()
       expect(toldFor(told, seeded.txid)).toHaveLength(1)
       const review = new TaskReviewDoubleSpends(ctx.monitor, 0, 100, 0, 0)
@@ -498,21 +504,102 @@ describe('the final verdict of a transaction dispute', () => {
       expect(req.status).toBe('invalid')
       expect(transactionDisputeFromReq(req)).toMatchObject({ final: true, winnerTxid: seeded.winner })
       expect(toldFor(told, seeded.txid)).toHaveLength(1)
+      const rejectedHistory = req.history
+      // A status that no longer mentions our txid must leave the verdict alone.
+      chain.ownMined.clear()
+      expect(JSON.parse(await new TaskFinalizeDisputes(ctx.monitor).runTask()).finals).toEqual([])
+      chain.ownMined.add(seeded.txid)
       await new TaskFinalizeDisputes(ctx.monitor).runTask()
+      expect((await readReq(ctx, seeded)).history).toEqual(rejectedHistory)
       expect(toldFor(told, seeded.txid)).toHaveLength(1)
 
-      // 100 blocks is practical finality, not proof. A valid proof of the
-      // wallet's transaction wins over the final verdict.
-      chain.mined.set(seeded.txid, 1990)
-      await ctx.activeStorage.updateProvenTxReq(seeded.reqId, { status: 'unfail' })
-      await new TaskUnFail(ctx.monitor).runTask()
+      // A stale root cannot replace the verdict or trigger another alert.
+      chain.mined.set(seeded.txid, 1590)
+      chain.validRoots = false
+      await new TaskFinalizeDisputes(ctx.monitor).runTask()
+      expect((await readReq(ctx, seeded)).status).toBe('invalid')
+      expect(toldFor(told, seeded.txid)).toHaveLength(1)
+      expect((await readReq(ctx, seeded)).history).toEqual(rejectedHistory)
+      // A valid proof of the wallet's transaction wins without a push or
+      // an operator changing the status to initiate another review.
+      chain.validRoots = true
+      await new TaskFinalizeDisputes(ctx.monitor).runTask()
       req = await readReq(ctx, seeded)
       expect(req.status).toBe('unmined')
+      const [tx] = await ctx.activeStorage.findTransactions({ partial: { txid: seeded.txid } })
+      expect(tx.status).toBe('unproven')
       expect(hasFinalDispute(req)).toBe(false)
       expect(transactionDisputeFromReq(req)).toBeUndefined()
+
+      // Complete normal proof polling and verify the customer's action,
+      // not just the monitor's request, reaches its terminal state once.
+      const proven = jest.spyOn(ctx.monitor, 'callOnProvenTransaction')
+      ctx.monitor.lastNewHeader = proofHeader('ab'.repeat(32), chain.tip)
+      const check = new TaskCheckForProofs(ctx.monitor)
+      await check.runTask()
+      await new TaskFinalizeDisputes(ctx.monitor).runTask()
+      await check.runTask()
+      expect((await readReq(ctx, seeded)).status).toBe('completed')
+      const [completed] = await ctx.activeStorage.findTransactions({ partial: { txid: seeded.txid } })
+      expect(completed.status).toBe('completed')
+      expect(post).not.toHaveBeenCalled()
+      expect(proven).toHaveBeenCalledTimes(1)
+      expect(proven).toHaveBeenCalledWith(expect.objectContaining({ txid: seeded.txid, blockHeight: 1590 }))
       expect(toldFor(told, seeded.txid)).toHaveLength(1)
     }
   )
+
+  test.each(WRITE_MODES)(
+    'a failed proof lookup for an invalid request does not starve a later dispute (%s)',
+    async (_name, fenced) => {
+      await setup(fenced)
+      const first = await seedDispute(ctx, user, { tag: 0x53, status: 'invalid', reason: 'missingInputs' })
+      const second = await seedDispute(ctx, user, { tag: 0x54 })
+      const chain = newChain(2000, [first.S, first.T, first.W, second.S, second.T, second.W])
+      chain.ownMined.add(first.txid)
+      chain.mined.set(first.txid, 1999).set(second.winner, 1500)
+      const { getMerklePath } = useChain(ctx, chain)
+      getMerklePath.mockRejectedValueOnce(new Error('offline'))
+      const previous = await readReq(ctx, first)
+      const task = new TaskFinalizeDisputes(ctx.monitor)
+      expect(JSON.parse(await task.runTask()).finals).toEqual([second.txid])
+      expect(await readReq(ctx, first)).toMatchObject({ status: 'invalid', history: previous.history })
+      expect(toldFor(told, first.txid)).toEqual([])
+      await task.runTask()
+      expect((await readReq(ctx, first)).status).toBe('unmined')
+      expect(toldFor(told, second.txid)).toHaveLength(1)
+    }
+  )
+
+  test('defers valid proof recovery if the captured primary changes and returns during the lookup', async () => {
+    await setup(true)
+    const seeded = await seedDispute(ctx, user, { status: 'invalid', reason: 'missingInputs', source: 'reconcile' })
+    const chain = newChain(2000, [seeded.S, seeded.T, seeded.W])
+    chain.mined.set(seeded.winner, 1500)
+    const { getMerklePath } = useChain(ctx, chain)
+    const task = new TaskFinalizeDisputes(ctx.monitor)
+    await task.runTask()
+    const rejected = await readReq(ctx, seeded)
+    expect(hasFinalDispute(rejected)).toBe(true)
+
+    chain.ownMined.add(seeded.txid)
+    chain.mined.set(seeded.txid, 1999)
+    const proof = getMerklePath.getMockImplementation()!
+    getMerklePath.mockImplementationOnce(async (txid: string) => {
+      const identity = ctx.activeStorage.getSettings().storageIdentityKey
+      await ctx.activeStorage.updateUser(user.userId, { activeStorage: 'away' })
+      await ctx.activeStorage.updateUser(user.userId, { activeStorage: identity })
+      return await proof(txid)
+    })
+
+    expect(JSON.parse(await task.runTask()).log).toContain('deferred to its current primary')
+    expect(await readReq(ctx, seeded)).toMatchObject({ status: 'invalid', history: rejected.history })
+    const [tx] = await ctx.activeStorage.findTransactions({ partial: { txid: seeded.txid } })
+    expect(tx.status).toBe('failed')
+    await task.runTask()
+    expect((await readReq(ctx, seeded)).status).toBe('unmined')
+    expect(toldFor(told, seeded.txid)).toHaveLength(1)
+  })
 
   test.each(WRITE_MODES)(
     'reports each verdict once when the run fails after a durable write (%s)',
