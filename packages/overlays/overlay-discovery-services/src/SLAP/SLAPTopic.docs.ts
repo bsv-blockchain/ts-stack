@@ -60,6 +60,10 @@ If any step fails, the SLAP output is rejected.
 
 ---
 
+## Funding
+
+Fund each SLAP advertisement output with exactly 1 satoshi. The topic manager checks the script, but the SDK LookupResolver skips outputs of other values.
+
 ## Further Reading
 
 - **SLAPLookupService**: For how to query these records afterward.
