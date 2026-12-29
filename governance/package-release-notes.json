@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-28",
+  "lastReviewed": "2026-12-29",
   "owner": "ts-stack-maintainers",
   "entries": [
     {
@@ -83,9 +83,9 @@
     {
       "name": "@bsv/color-permission-module",
       "publishedVersion": "0.3.1",
-      "releaseType": "none",
-      "summary": "Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.",
-      "migration": "Existing 2.x hosts can keep their client. Before upgrading a wallet to 3.x, check its storage URL against the Wallet Toolbox migration guidance for its chain."
+      "releaseType": "minor",
+      "summary": "`internalizeAction` accepts a mined receipt. A received transaction whose merkle path the wallet's block header for that height confirms (`getHeaderForHeight`) is judged by its outputs: their assets must be supported and the received output must be admitted and unspent in its overlay, or decided by `admitReceipt`. Its inputs, whose sources a proven subject's Atomic BEEF does not carry, are no longer checked against sources. A merkle path the header does not confirm is refused. Verify per-asset admission and spendability before crediting owned 1Color deployments. Wallet hosts can inspect pending deployments and retry the original signed transaction after an interruption. Allow admitted 1Color issuance outputs to fund an EPIC payment directly. Expose readColorCustody for wallet hosts to read encrypted or plain token custody. Retain the original issuance key for custody and verify the asset, spendability and payment change independently.",
+      "migration": "No consumer migration is required. When a received transaction carries a merkle path, the module now asks the underlying wallet for that block's header (and, for a coinbase, the chain height); a wallet that cannot answer refuses that receipt. Handle pending admission as an already signed action. Use the host's pendingDeployments and retryDeployment methods to reconcile it without another issuance. Supply a durable store for recovery across restarts. No API changes are required. Update the 1Color permission module alongside EPIC when supplying the wallet host."
     },
     {
       "name": "@bsv/did",
@@ -167,9 +167,9 @@
     {
       "name": "@bsv/overlay-topics",
       "publishedVersion": "2.0.5",
-      "releaseType": "none",
-      "summary": "Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.",
-      "migration": "No application migration is required. Deployments should rebuild from the updated lockfile to receive the patched driver; the public API and storage format are unchanged."
+      "releaseType": "minor",
+      "summary": "Adds generic 1Color transaction admission, deployment discovery and current and historical output queries for BRC-207 providers.",
+      "migration": "No consumer migration is required. The new functions are opt-in."
     },
     {
       "name": "@bsv/paymail",
@@ -237,22 +237,22 @@
     {
       "name": "@bsv/wallet-toolbox",
       "publishedVersion": "3.0.1",
-      "releaseType": "none",
-      "summary": "Reduces wallet monitor stalls when a proof check replays a long transaction history. Merging a proof observation preserves concurrent notes, duplicate handling and ordering.",
+      "releaseType": "patch",
+      "summary": "Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.",
       "migration": "No consumer migration is required."
     },
     {
       "name": "@bsv/wallet-toolbox-client",
       "publishedVersion": "3.0.1",
-      "releaseType": "none",
-      "summary": "Reduces wallet monitor stalls when a proof check replays a long transaction history. Merging a proof observation preserves concurrent notes, duplicate handling and ordering.",
+      "releaseType": "patch",
+      "summary": "Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.",
       "migration": "No consumer migration is required."
     },
     {
       "name": "@bsv/wallet-toolbox-mobile",
       "publishedVersion": "3.0.1",
-      "releaseType": "none",
-      "summary": "Reduces wallet monitor stalls when a proof check replays a long transaction history. Merging a proof observation preserves concurrent notes, duplicate handling and ordering.",
+      "releaseType": "patch",
+      "summary": "Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.",
       "migration": "No consumer migration is required."
     },
     {
@@ -321,9 +321,9 @@
     {
       "name": "@bsv/epic",
       "publishedVersion": "0.1.1",
-      "summary": "The test toolchains use patched Vitest 4.1.12 or 5.1.2 with matching coverage packages. This changes development dependencies only.",
-      "migration": "No application changes are required. Contributors should reinstall the frozen workspace dependencies before running the test suites.",
-      "releaseType": "none"
+      "summary": "Allow admitted 1Color issuance outputs to fund an EPIC payment directly. Expose readColorCustody for wallet hosts to read encrypted or plain token custody. Retain the original issuance key for custody and verify the asset, spendability and payment change independently.",
+      "migration": "No API changes are required. Update the 1Color permission module alongside EPIC when supplying the wallet host.",
+      "releaseType": "patch"
     }
   ]
 }
