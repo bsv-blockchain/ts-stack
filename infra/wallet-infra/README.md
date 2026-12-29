@@ -228,6 +228,17 @@ Omit it to retain the network default. The same client verifies headers and
 consumes reorganization events. After building, run
 `node --test scripts/configuredChaintracks.test.mjs`.
 
+`WALLET_STORAGE_REQUIRE_NETWORK_ACCEPTANCE=true` enables Wallet Toolbox's
+network verdict check on Arcade, TAAL ARC and GorillaPool ARC. The default
+is off. Strict mode keeps explorer reads but removes explorer broadcasts and
+requires at least one configured Arcade or ARC provider at startup.
+When enabled, intake alone leaves the original transaction awaiting
+a network verdict. Monitor the original transaction ID and keep its inputs
+reserved while the result is uncertain. Do not create a replacement payment.
+Verify that every configured provider supplies transaction status and IDs
+before enabling this option. Disabling the flag restores the previous policy
+for future submissions.
+
 `WALLET_STORAGE_RECOVER_INPUT_PROOFS=true` opts into bounded proof recovery
 on supported Toolbox versions. The default is off. Upgrade the storage provider
 before enabling it. Recovery reads do not authorize broadcast.

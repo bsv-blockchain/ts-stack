@@ -725,6 +725,21 @@ describe('OverlayExpress', () => {
     })
   })
 
+  it('rejects strict admission without an eligible broadcaster or with ignored failures', () => {
+    const build = () => (overlayExpress as any).buildBroadcaster()
+    expect(() => overlayExpress.configureEngineParams({ requireNetworkAcceptance: 1 as any })).toThrow()
+    overlayExpress.configureEngineParams({ requireNetworkAcceptance: true })
+    expect(build).toThrow('configured Arcade or ARC')
+    overlayExpress.configureArcApiKey('example')
+    expect(build().broadcast).toBeDefined()
+    overlayExpress.configureNetwork('ttn')
+    expect(build).toThrow('configured Arcade or ARC')
+    overlayExpress.configureArcade('https://arcade.example')
+    expect(build().broadcast).toBeDefined()
+    overlayExpress.configureEngineParams({ throwOnBroadcastFailure: false })
+    expect(build).toThrow('throwOnBroadcastFailure')
+  })
+
   describe('configureArcApiKey', () => {
     it('should set ARC API key', () => {
       overlayExpress.configureArcApiKey('test-api-key')
@@ -1987,6 +2002,26 @@ describe('OverlayExpress', () => {
       expect(response.json).toHaveBeenCalledWith(callbackSteak)
     })
 
+    it.each(['broadcast-refused', 'broadcast-unavailable', 'other'])(
+      'exposes only an allowed submit failure code for %s',
+      async submitCode => {
+        mockEngine.submit.mockRejectedValueOnce(Object.assign(new Error('provider detail'), {
+          more: { submitCode, provider: 'private provider' }
+        }))
+        const { postSpy } = await startAndCaptureRoutes()
+        const response = await invokeCapturedRoute(postSpy, '/submit', {
+          headers: { 'x-topics': 'tm_callback' },
+          body: Buffer.from([1, 2, 3])
+        })
+        expect(response.status).toHaveBeenCalledWith(400)
+        expect(response.json).toHaveBeenCalledWith({
+          status: 'error',
+          message: 'Request could not be processed',
+          ...(submitCode === 'other' ? {} : { code: submitCode })
+        })
+      }
+    )
+
     it('returns a clean 400 for an empty /submit body', async () => {
       const postSpy = jest.spyOn(instance.app, 'post')
       jest.spyOn(instance.app, 'listen').mockImplementation((port: any, callback: any) => {
@@ -2511,6 +2546,21 @@ describe('OverlayExpress', () => {
         const [txid, , blockHeight] = mockEngine.handleNewMerkleProof.mock.calls[0]
         expect(txid).toBe('11'.repeat(32))
         expect(blockHeight).toBe(800000)
+      })
+
+      it.each([476, 466])('checks the strict callback verdict %i before eviction', async status => {
+        instance.configureEngineParams({ requireNetworkAcceptance: true })
+        instance.configureArcApiKey('test-arc-key')
+        instance.configureArcCallbackToken('test-callback-token-0123456789abcdef')
+        const handler = await captureArcIngestHandler()
+        const res = mockRes()
+        handler({
+          headers: { authorization: 'Bearer test-callback-token-0123456789abcdef' },
+          body: { txid: '11'.repeat(32), status, txStatus: 'REJECTED' }
+        }, res)
+        await flush()
+        expect(res.status).toHaveBeenCalledWith(status === 476 ? 202 : 200)
+        expect(mockEngine.evictAppliedTransaction).toHaveBeenCalledTimes(status === 476 ? 0 : 1)
       })
 
       it('evicts a transaction when a provider reports a terminal double-spend status', async () => {

@@ -18,6 +18,7 @@ import {
 } from '@bsv/wallet-toolbox'
 import { scheduledPolicy } from './scheduledPolicy.js'
 import { shutdownWallet } from './shutdown.js'
+import { createBroadcastServices } from './configuredBroadcast.js'
 import { configuredChaintracks } from './configuredChaintracks.js'
 import { EventSource } from 'eventsource'
 import knexPkg from 'knex'
@@ -444,7 +445,10 @@ async function createServicesAndMonitorOptions(
       }
     }
   }
-  const services = new Services(configuredServiceOptions(chain))
+  const services = createBroadcastServices(
+    configuredServiceOptions(chain),
+    readBoolean('WALLET_STORAGE_REQUIRE_NETWORK_ACCEPTANCE', false)
+  )
   const monitorOptions = Monitor.createDefaultWalletMonitorOptions(
     chain,
     storage,
