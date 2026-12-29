@@ -159,8 +159,7 @@ async function defaultAddressResolver(hostname: string): Promise<ResolvedAddress
   return await dns.lookup(hostname, { all: true, verbatim: true })
 }
 
-function checkedRequestTimeout(value: number | undefined): number {
-  const timeoutMs = value === undefined ? REQUEST_TIMEOUT_MS : value
+function checkedRequestTimeout(timeoutMs: number = REQUEST_TIMEOUT_MS): number {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {
     throw new RangeError('requestTimeoutMs must be an integer between 1 and 2147483647')
   }
