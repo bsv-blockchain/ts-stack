@@ -4,7 +4,7 @@ title: '@bsv/overlay-topics'
 kind: package
 domain: overlays
 npm: '@bsv/overlay-topics'
-version: '2.0.5'
+version: '2.1.0'
 last_updated: '2026-11-13'
 last_verified: '2026-11-13'
 review_cadence_days: 30

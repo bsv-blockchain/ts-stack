@@ -38,8 +38,11 @@ import {
   deployAsset,
   FakeProvider,
   FakeWallet,
+  headerWithRoot,
   holdTokens,
   legacyDeploy,
+  MINED_HEIGHT,
+  mined,
   remittanceString,
   SUFFIX_TAG_FORM,
   suffixHashTag,
@@ -174,6 +177,98 @@ describe('ColorPermissionModule', () => {
       )
     })
 
+    /** A payment with a second, sats input whose locking script is `satsScript`. */
+    async function swapWithSatsInput(satsScript = new LockingScript([{ op: OP.OP_TRUE }])) {
+      const paid = await tokenPayment(new FakeWallet(), wallet, assetId, 25n)
+      const satsSource = new Transaction()
+      satsSource.addOutput({ lockingScript: satsScript, satoshis: 500 })
+      paid.tx.addInput({
+        sourceTransaction: satsSource,
+        sourceOutputIndex: 0,
+        unlockingScript: new UnlockingScript()
+      })
+      return paid
+    }
+
+    it('accepts a mined receipt with no input sources once its output is admitted', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx, wallet)
+      expect(received.inputs.every(input => input.sourceTransaction === undefined)).toBe(true)
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).resolves.toEqual(
+        expect.objectContaining({ args: expect.anything() })
+      )
+    })
+
+    it('refuses a mined receipt whose output the overlay has not admitted', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx, wallet)
+      provider.admit(assetId, tx, 0)
+      provider.spend(`${tx.id('hex')}.0`)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        'not admitted and unspent'
+      )
+    })
+
+    it('refuses a mined receipt whose merkle path the block header does not confirm', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx)
+      wallet.headers.set(MINED_HEIGHT, headerWithRoot('22'.repeat(32)))
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        `BRC-207: the received transaction's merkle path is not confirmed by the block header at height ${MINED_HEIGHT}`
+      )
+    })
+
+    it('refuses a mined receipt when the wallet has no header for its block', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx)
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        'no header at height'
+      )
+    })
+
+    it('accepts a mined receipt with a satoshi output beside its token output', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      tx.addOutput({ lockingScript: new LockingScript([{ op: OP.OP_TRUE }]), satoshis: 1 })
+      const received = mined(tx, wallet)
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).resolves.toEqual(
+        expect.objectContaining({ args: expect.anything() })
+      )
+    })
+
+    it('accepts a receipt in the coinbase position once it is 100 blocks deep', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx, wallet, { coinbase: true })
+      wallet.height = MINED_HEIGHT + 100
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).resolves.toEqual(
+        expect.objectContaining({ args: expect.anything() })
+      )
+    })
+
+    it('refuses a receipt in the coinbase position under 100 blocks deep', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput()
+      const received = mined(tx, wallet, { coinbase: true })
+      wallet.height = MINED_HEIGHT + 99
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        `BRC-207: the received transaction's merkle path is not confirmed by the block header at height ${MINED_HEIGHT}`
+      )
+    })
+
+    it('still checks the unlocking scripts of an unmined receipt', async () => {
+      const { tx, customInstructions } = await swapWithSatsInput(
+        new LockingScript([{ op: OP.OP_FALSE }])
+      )
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, tx)).rejects.toThrow(
+        'Script evaluation error'
+      )
+    })
+
     it('accepts an admitted output spending inputs it cannot read as BRC-162', async () => {
       const legacyId = legacyDeploy(provider, 1)
       const { tx, customInstructions } = await tokenPayment(new FakeWallet(), wallet, legacyId, 25n)
@@ -248,6 +343,20 @@ describe('ColorPermissionModule', () => {
       await expect(
         receipt(customInstructions, assetBasket(profiled.assetId, 'value'), tx)
       ).rejects.toThrow('requires processing profiles')
+    })
+
+    it('refuses a mined receipt another of whose outputs is of an unsupported asset', async () => {
+      const text = (value: string): number[] => [0x60 + value.length, ...toArray(value, 'utf8')]
+      const requiresProfile = [0xa1, ...text('req'), 0xa1, ...text('x:y'), 0xf6]
+      const profiled = await deployAsset(new FakeWallet(), provider, 10n, requiresProfile)
+      const { tx, customInstructions } = await tokenPayment(new FakeWallet(), wallet, assetId, 25n)
+      const other = await tokenPayment(new FakeWallet(), new FakeWallet(), profiled.assetId, 5n)
+      tx.addOutput(other.tx.outputs[0])
+      const received = mined(tx, wallet)
+      provider.admit(assetId, tx, 0)
+      await expect(receipt(customInstructions, undefined, received)).rejects.toThrow(
+        'requires processing profiles'
+      )
     })
   })
 
@@ -777,6 +886,33 @@ describe('ColorPermissionModule', () => {
       expect(validInput(Transaction.fromAtomicBEEF(signed.tx!), 0)).toBe(true)
       expect(prompts.map(prompt => prompt.request.type)).toEqual(['color_send'])
       expect([...internals().bound.keys()]).toEqual([firstReference])
+    })
+
+    it('does not release a later reservation when the first funding rejection arrives twice', async () => {
+      const [held] = await holdTokens(wallet, provider, assetId, [100n])
+      const args: CreateActionArgs = {
+        description: 'Send tokens',
+        labels: transferPlan(assetId),
+        outputs: [await recipientOutput(wallet, new FakeWallet(), assetId, 100n)],
+        options: { randomizeOutputs: false }
+      }
+      const prepare = () => module.onRequest({ method: 'createAction', args, originator: APP })
+      const first = await prepare()
+      first.onFundingRejected!()
+      expect(internals().staged.size).toBe(0)
+      const second = await prepare()
+      first.onFundingRejected!()
+      expect([...internals().staged.keys()]).toEqual([outpointOf(held)])
+      await expect(prepare()).rejects.toThrow()
+      second.onFundingRejected!()
+      expect(internals().staged.size).toBe(0)
+      // A subclass using the original two-argument hook can still prepare and bind it.
+      const legacy = module as unknown as {
+        createAction(args: CreateActionArgs, originator: string): Promise<CreateActionArgs>
+      }
+      const created = await respond(await legacy.createAction(args, APP))
+      expect(internals().staged.size).toBe(0)
+      expect(internals().bound.has(created.signableTransaction!.reference)).toBe(true)
     })
 
     it('binds nothing for a result without a signable transaction and unstages its inputs', async () => {

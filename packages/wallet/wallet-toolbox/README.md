@@ -92,6 +92,13 @@ No API, wire or schema migration is required.
 
 ## Permission-module spending authorization
 
+A module may return a synchronous `onFundingRejected` callback alongside
+`args` from its `createAction` request hook. Keep the callback local to
+that request. The manager calls it only when unsigned preparation returns
+a typed insufficient-funds error with no transaction or action result.
+A lost reply, signed submission or uncertain outcome still requires
+reconciliation. No automatic retry or change to the wire protocol occurs.
+
 Spending authorization accounts for the inputs and outputs that permission
 modules pass to the wallet, including token funding and change. Caller input
 descriptions remain attached to their outpoints when a module reorders inputs.
@@ -197,6 +204,11 @@ proceed. The host's
 `allowScheduledBroadcast` callback can still decline a group. A scheduled
 expiry reclaim uses this same queue. The option defaults to false and leaves
 foreground sends unchanged. See the [service configuration](../../../infra/wallet-infra/README.md).
+
+Proof checks merge observations into the latest stored request. Replaying a
+long history compares matching notes in place and indexes differences by
+timestamp. A concurrent note is preserved even if it arrived after the proof
+lookup started. The polling schedule and retry limits are unchanged.
 
 To shut down a running monitor, call `stopTasks()`, await the promise returned
 by `startTasks()`, then await `destroy()` before closing storage. Stopping
@@ -956,7 +968,10 @@ retained privately, outside this repository.
 
 `listOutputs` reports `totalOutputs` as the full matching result count on every
 page for both Knex and IndexedDB storage, including short final pages and pages
-requested at or past the end of the result set.
+requested at or past the end of the result set. To read the locking script of a
+received basket output, pass `include: 'locking scripts'`. IndexedDB preserves
+scripts stored directly on the output as well as scripts read from the source
+transaction. Ordinary listings omit scripts by default.
 
 ### Resumable pulls and foreground access
 

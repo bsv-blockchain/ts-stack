@@ -222,3 +222,7 @@ export {
   REGISTRY_LOOKUP
 } from './mandala-registry/RegistryLookupService.js'
 export { RegistryStorage, registryMembership } from './mandala-registry/RegistryStorage.js'
+
+// Generic 1Color admission and historical/current BRC-207 lookup
+export { admitColor, answerColor, readColorQuestion } from './color/ColorOverlay.js'
+export type { ColorAdmission, ColorCoin, ColorOutput, ColorQuery } from './color/ColorOverlay.js'

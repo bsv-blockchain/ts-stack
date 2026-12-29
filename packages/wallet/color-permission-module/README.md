@@ -4,6 +4,15 @@
 BRC-162 fungible tokens. It runs inside a `WalletPermissionsManager` and handles
 every `p color` protocol, basket and action label.
 
+## Funding a transfer
+
+A rejected fee preparation can leave the wallet holding all its tokens.
+When the manager reports a definite pre-sign funding rejection, the module
+releases only that request’s input selections. Fund the fee balance if needed,
+then review the transfer again. A timeout or lost reply still requires
+checking the original action first. Upgrade both the module and Wallet
+Toolbox for this behavior. Older hosts do not signal the rejection.
+
 ## Installation
 
 The module needs the wallet that the permissions manager wraps, an overlay
@@ -28,9 +37,14 @@ const wallet = new WalletPermissionsManager(setup.wallet, adminOriginator, {
 `wallet` must be the underlying wallet, not the permissions manager. The module
 derives `p color` keys, signs token inputs and reads its baskets through it.
 Inventory listing uses the wallet-toolbox `specOpBasketPrefixOutputs` storage
-operation. The module uses its named wallet-client export so browser bundlers
-can omit the unrelated SDK namespace helpers; the operation and all token
-validation behavior remain unchanged.
+operation. Toolbox 2.15 exposes the identifier through its SDK namespace.
+The module checks the wire identifier against that exact type at build time,
+so older clients can load it and browser bundles can omit unused SDK helpers.
+
+Wallet hosts can call `await readColorCustody(wallet, customInstructions, originator)`
+on a stored output to read encrypted or legacy plain custody. Use the underlying
+wallet and the original originator. Verify the asset selector, derived key and
+current spendability separately. Keep the tuple private.
 
 `provider` implements `ColorOverlayProvider`. The wallet implementer decides
 which overlays it trusts:
@@ -107,7 +121,7 @@ built-in BRC-177 flag 3. The manager adds no flag to a legacy version string.
   to approve it (`color_send`: every asset leg, satoshi totals and fee, the
   signatures it releases), signs the token inputs with any `sighashTypes`
   override and submits the processed transaction to each asset topic, trying up
-  to three times. As in BTMS, an accepted submission completes the action, and
+  to three times for ordinary transfers. An accepted transfer completes the action, and
   a held output the overlay does not report is resubmitted from the wallet's
   copy of its transaction when it is next selected.
 - **Mint, burn and authority operations**: the plan declares exactly the
@@ -117,10 +131,10 @@ built-in BRC-177 flag 3. The manager adds no flag to a legacy version string.
   burns use only the caller's value inputs and get no change.
 - **Deploy**: a BRC-162 deploy at output 0 with `ISSUE` in `plan.assets` and
   its remittance in `plan.ownedOutputs`.
-  Once signed, an owned deploy is filed in its asset's value or authority
-  basket (keeping its `ISSUE` key) through the wallet's `internalizeAction`,
-  then submitted to `tm_color`; `tm_color_<assetId>` must admit it before it
-  can be spent. A deploy cannot be a `noSend` action.
+  The module saves the signed deployment before submitting to `tm_color`.
+  It checks the per-asset admission record and, for an owned output, verifies
+  spendability before adding it to the wallet with its original `ISSUE` key.
+  A deploy cannot be a `noSend` action. See [deployment recovery](#deployment-recovery).
 - **Handoff**: the same call with a BRC-177 `p nosend expiry` label and
   `noSend`. For assets without a `plain-nosend` profile this is the only
   `noSend` token action, since a plain `noSend` sent later with `sendWith`
@@ -132,7 +146,11 @@ built-in BRC-177 flag 3. The manager adds no flag to a legacy version string.
   value or authority basket and the BRC-207 receipt instructions. For assets
   without required profiles, the caller must already have submitted the
   transaction; the received output must be admitted and unspent, and every
-  input must unlock its source. The module relies on that admission for the
+  input must unlock its source, unless the transaction is proven: one whose
+  merkle path the wallet's block header for that height confirms
+  (`getHeaderForHeight`) is judged by its outputs, whose assets must be
+  supported, and its inputs are not checked. A merkle path the header does not
+  confirm is refused. The module relies on that admission for the
   transaction's token amounts rather than re-evaluating them. A receipt carries
   BRC-207 custody instructions only (`version`, `assetId`, `derivationPrefix`,
   `derivationSuffix`, `senderIdentityKey`, at most 1000 bytes). For an asset
@@ -154,11 +172,36 @@ built-in BRC-177 flag 3. The manager adds no flag to a legacy version string.
   (an input of a pending action). Overlay spendability is checked only when
   spending.
 
+## Deployment recovery
+
+A discovery receipt alone does not credit a balance. If the wallet reports
+pending admission, show the signed action as pending and offer to check again.
+Never create or sign another issuance to recover the first one.
+
+Pass a durable `ColorModuleStore` as `store` to recover after restart. The
+module encrypts the signed bytes, original basket instructions and submission
+data through the wallet before saving. Without a store, recovery lasts only
+for the current module instance. If storage fails, keep that session open
+and restore storage before retrying. Protect the store like other wallet data.
+
+```ts
+// In the trusted wallet host, after the user chooses a pending transaction.
+const pending = await color.pendingDeployments()
+if (pending.includes(selectedTxid)) await color.retryDeployment(selectedTxid)
+```
+
+These host methods are not BRC-100 operations. Retry checks per-asset evidence
+first and, if needed, submits the original bytes once per route. It preserves
+other asset submissions in a mixed transaction. Concurrent retries on one
+instance share a request. Serialize recovery across processes at the host.
+A cleanup error after credit does not undo the credit. Pending records are
+removed after success. For an unresolved record, reconcile the exact output
+with wallet history before taking any other action.
+
 ## Required profiles
 
 A deploy may require BRC-207 processing profiles in its `req` map. Without
-registered handlers the module refuses every such asset, exactly as 0.1.0 did,
-and never touches a store. A host that supports profiles registers one handler
+registered handlers the module refuses every such asset. A host that supports profiles registers one handler
 per profile id and injects a durable store:
 
 ```ts
@@ -177,8 +220,8 @@ const color = createColorModule({
 
 Each `profiles` key must equal its handler's `id`, and `store` is required when
 `profiles` is non-empty; the constructor throws a `TypeError` otherwise. Every
-store key the module writes starts with `color.v1.`: the deploy cache and the
-settled records `markSettled` writes. The layout under that prefix is internal
+store key the module writes starts with `color.v1.`, including pending issuances,
+the deploy cache and the settled records `markSettled` writes. The layout under that prefix is internal
 to the module, and hosts never read or write it.
 
 The registry fails closed: an asset is supported only when every profile in its
