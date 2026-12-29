@@ -3,8 +3,8 @@ id: release-operations
 title: 'Release and Operations Guide'
 kind: reference
 version: '1.2.0'
-last_updated: '2026-10-02'
-last_verified: '2026-10-02'
+last_updated: '2026-12-29'
+last_verified: '2026-12-29'
 review_cadence_days: 30
 status: stable
 tags: [reference, releases, operations, rollback, npm, containers]
@@ -125,16 +125,16 @@ attestation results, and registry digests in the release evidence.
 ## 4. Post-publication reconciliation
 
 A successful cascade waits until every published version resolves from the
-registry, then creates one generated commit on
-`automation/sync-published-versions` directly on top of the released
-`github.sha`. That commit synchronizes workspace floors, updates every
+registry, then prepares `automation/sync-published-versions` from the released
+`github.sha`. The first commit, when needed, synchronizes workspace floors, updates every
 just-published first-party package found anywhere in each infrastructure lock
 (including transitive entries such as middleware reached through
 `wallet-toolbox`), and patch-bumps every infrastructure component whose
-manifest or lock changed. The same run then calls `infra-release.yaml` to build,
-scan, attest, sign, and push the images from that exact commit (section 5). It
-also opens the sync PR so `main` records the same bytes. Review that PR like
-source code:
+manifest or lock changed. The image source is pinned to that commit or to the
+released SHA when no dependency files changed. The same branch then records
+the verified npm baselines and generated migration table in a separate commit.
+The image workflow always receives the pinned source, even when the PR contains
+only metadata. Review the generated PR like source code:
 
 1. verify every first-party range corresponds to a published version;
 2. inspect `pnpm-lock.yaml` and every changed infrastructure lock;
@@ -361,10 +361,13 @@ checks. To preview the plan locally, run `pnpm changes:status`.
 
 After a protected cascade publishes, independently verify every public version,
 integrity, actual tarball digest and source-bound attestations. Reconcile the
-generated sync PR against its original immutable image-source commit, then set
-only the verified release entries in `governance/package-release-notes.json` to
-the public `publishedVersion` with `releaseType: none`. Run `pnpm docs:packages`,
-review the generated package facts and merge the validated reconciliation PR.
+generated sync PR against its pinned image source. Confirm that the metadata
+commit updates only the manifest packages to the verified `publishedVersion`
+with `releaseType: none`. Check `pnpm docs:packages:check`, then merge the
+reviewed PR before the next version PR. If the generation check finds that a
+target already exists on npm, reconcile the publication and regenerate the
+version PR. For a single-package publication, reconcile the verified record
+in a separate PR because workspace synchronization is cascade-only.
 Do not advance a baseline for a held, failed or partially published candidate.
 Later metadata commits do not change the pinned image source or its provenance.
 

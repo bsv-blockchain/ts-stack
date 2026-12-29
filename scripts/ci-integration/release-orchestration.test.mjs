@@ -126,3 +126,65 @@ test('a release.yaml call accepts only the qualified commit or its infra-sync ch
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('the metadata commit reaches the review branch but never becomes the image source', async () => {
+  const release = await workflow('release.yaml')
+  const step = release.jobs['sync-versions'].steps.find(x => x.id === 'sync')
+  const marker = 'git config user.name'
+  assert.ok(step.run.includes(marker))
+  const commitScript = step.run.slice(step.run.indexOf(marker))
+  for (const withInfra of [false, true]) {
+    const work = mkdtempSync(join(tmpdir(), 'release-commits-'))
+    try {
+      git(work, 'init', '-q', '-b', 'main')
+      git(work, 'config', 'user.email', 'test@example.com')
+      git(work, 'config', 'user.name', 'test')
+      const notes = 'governance/package-release-notes.json'
+      const table = 'docs/reference/package-api-migrations.md'
+      const lock = 'infra/wab/package-lock.json'
+      const paths = [
+        notes,
+        table,
+        lock,
+        'infra/wab/package.json',
+        'packages/a/package.json',
+        'pnpm-lock.yaml',
+        'docs/reference/stack-facts.md'
+      ]
+      for (const file of paths) {
+        mkdirSync(dirname(join(work, file)), { recursive: true })
+        writeFileSync(join(work, file), 'old\n')
+      }
+      git(work, 'add', '.')
+      git(work, 'commit', '-q', '-m', 'Release')
+      const source = git(work, 'rev-parse', 'HEAD')
+      writeFileSync(join(work, notes), 'new\n')
+      writeFileSync(join(work, table), 'new\n')
+      if (withInfra) writeFileSync(join(work, lock), 'new\n')
+      const output = join(work, 'output')
+      execFileSync('/bin/bash', ['-e', '-c', commitScript], {
+        cwd: work,
+        env: {
+          PATH: process.env.PATH,
+          HOME: work,
+          GITHUB_SHA: source,
+          GITHUB_OUTPUT: output,
+          SYNC_BRANCH: 'automation/sync-published-versions'
+        }
+      })
+      const receipt = Object.fromEntries(
+        readFileSync(output, 'utf8')
+          .trim()
+          .split('\n')
+          .map(line => line.split('='))
+      )
+      assert.equal(receipt.changed, 'true')
+      const image = receipt['image-sha']
+      assert.equal(image, git(work, 'rev-parse', 'HEAD^'))
+      assert.equal(git(work, 'diff', '--name-only', source, image), withInfra ? lock : '')
+      assert.deepEqual(git(work, 'diff', '--name-only', image, 'HEAD').split('\n'), [table, notes])
+    } finally {
+      rmSync(work, { force: true, recursive: true })
+    }
+  }
+})
