@@ -961,7 +961,10 @@ retained privately, outside this repository.
 
 `listOutputs` reports `totalOutputs` as the full matching result count on every
 page for both Knex and IndexedDB storage, including short final pages and pages
-requested at or past the end of the result set.
+requested at or past the end of the result set. To read the locking script of a
+received basket output, pass `include: 'locking scripts'`. IndexedDB preserves
+scripts stored directly on the output as well as scripts read from the source
+transaction. Ordinary listings omit scripts by default.
 
 ### Resumable pulls and foreground access
 
