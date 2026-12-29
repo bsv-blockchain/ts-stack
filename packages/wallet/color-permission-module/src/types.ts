@@ -59,6 +59,6 @@ export interface ColorPermissionModuleOptions {
   requestTokenAccess: ColorTokenAccessHandler
   /** Required-profile handlers by profile id; each key must equal its handler's `id`. */
   profiles?: Record<string, RequiredProfileHandler>
-  /** Durable store for profile assets; required when `profiles` is non-empty. */
+  /** Persist pending deployments across restarts. Required when `profiles` is non-empty. */
   store?: ColorModuleStore
 }

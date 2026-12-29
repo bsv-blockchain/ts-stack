@@ -107,7 +107,7 @@ built-in BRC-177 flag 3. The manager adds no flag to a legacy version string.
   to approve it (`color_send`: every asset leg, satoshi totals and fee, the
   signatures it releases), signs the token inputs with any `sighashTypes`
   override and submits the processed transaction to each asset topic, trying up
-  to three times. As in BTMS, an accepted submission completes the action, and
+  to three times for ordinary transfers. An accepted transfer completes the action, and
   a held output the overlay does not report is resubmitted from the wallet's
   copy of its transaction when it is next selected.
 - **Mint, burn and authority operations**: the plan declares exactly the
@@ -117,10 +117,10 @@ built-in BRC-177 flag 3. The manager adds no flag to a legacy version string.
   burns use only the caller's value inputs and get no change.
 - **Deploy**: a BRC-162 deploy at output 0 with `ISSUE` in `plan.assets` and
   its remittance in `plan.ownedOutputs`.
-  Once signed, an owned deploy is filed in its asset's value or authority
-  basket (keeping its `ISSUE` key) through the wallet's `internalizeAction`,
-  then submitted to `tm_color`; `tm_color_<assetId>` must admit it before it
-  can be spent. A deploy cannot be a `noSend` action.
+  The module saves the signed deployment before submitting to `tm_color`.
+  It checks the per-asset admission record and, for an owned output, verifies
+  spendability before adding it to the wallet with its original `ISSUE` key.
+  A deploy cannot be a `noSend` action. See [deployment recovery](#deployment-recovery).
 - **Handoff**: the same call with a BRC-177 `p nosend expiry` label and
   `noSend`. For assets without a `plain-nosend` profile this is the only
   `noSend` token action, since a plain `noSend` sent later with `sendWith`
@@ -154,11 +154,36 @@ built-in BRC-177 flag 3. The manager adds no flag to a legacy version string.
   (an input of a pending action). Overlay spendability is checked only when
   spending.
 
+## Deployment recovery
+
+A discovery receipt alone does not credit a balance. If the wallet reports
+pending admission, show the signed action as pending and offer to check again.
+Never create or sign another issuance to recover the first one.
+
+Pass a durable `ColorModuleStore` as `store` to recover after restart. The
+module encrypts the signed bytes, original basket instructions and submission
+data through the wallet before saving. Without a store, recovery lasts only
+for the current module instance. If storage fails, keep that session open
+and restore storage before retrying. Protect the store like other wallet data.
+
+```ts
+// In the trusted wallet host, after the user chooses a pending transaction.
+const pending = await color.pendingDeployments()
+if (pending.includes(selectedTxid)) await color.retryDeployment(selectedTxid)
+```
+
+These host methods are not BRC-100 operations. Retry checks per-asset evidence
+first and, if needed, submits the original bytes once per route. It preserves
+other asset submissions in a mixed transaction. Concurrent retries on one
+instance share a request. Serialize recovery across processes at the host.
+A cleanup error after credit does not undo the credit. Pending records are
+removed after success. For an unresolved record, reconcile the exact output
+with wallet history before taking any other action.
+
 ## Required profiles
 
 A deploy may require BRC-207 processing profiles in its `req` map. Without
-registered handlers the module refuses every such asset, exactly as 0.1.0 did,
-and never touches a store. A host that supports profiles registers one handler
+registered handlers the module refuses every such asset. A host that supports profiles registers one handler
 per profile id and injects a durable store:
 
 ```ts
@@ -177,8 +202,8 @@ const color = createColorModule({
 
 Each `profiles` key must equal its handler's `id`, and `store` is required when
 `profiles` is non-empty; the constructor throws a `TypeError` otherwise. Every
-store key the module writes starts with `color.v1.`: the deploy cache and the
-settled records `markSettled` writes. The layout under that prefix is internal
+store key the module writes starts with `color.v1.`, including pending issuances,
+the deploy cache and the settled records `markSettled` writes. The layout under that prefix is internal
 to the module, and hosts never read or write it.
 
 The registry fails closed: an asset is supported only when every profile in its
