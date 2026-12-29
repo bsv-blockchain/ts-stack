@@ -4,13 +4,10 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
   Container,
-  Divider,
   LinearProgress,
   List,
   ListItem,
-  ListItemText,
   Paper,
   Snackbar,
   Stack,
@@ -23,6 +20,7 @@ import {
   OutlinedInput
 } from '@mui/material'
 import InputAdornment from '@mui/material/InputAdornment'
+import { Transaction } from '@bsv/sdk'
 import { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
 import { WalletContext } from '../../../WalletContext'
 import { toast } from 'react-toastify'
@@ -129,28 +127,37 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
   }
 
   return (
-    <Paper elevation={2} sx={{ p: 2, width: '100%' }}>
-      <Typography variant="h6" sx={{ mb: 1 }}>
-        Transfer
+    <Paper elevation={2} sx={{ p: 2 }}>
+      <Typography variant="h6" component="h2" sx={{ mb: 1 }}>
+        Send to a profile
       </Typography>
       <Stack spacing={2}>
         <Stack spacing={2}>
           <FormControl fullWidth>
             <Select
-              label="Destination Profile"
+              inputProps={{ 'aria-label': 'Destination profile' }}
               disabled={sending}
-              value={recipient || ''} // recipient is the identityKey string
+              value={recipient}
               displayEmpty
               onChange={e => setRecipient(e.target.value as string)}
               renderValue={val => {
-                if (!val) return ''
-                const p = profiles.find(p => p.identityKey === val) // <- fix
-                return p ? `${p.name} — ${p.identityKey.slice(0, 10)}` : ''
+                if (!val) return 'Profile'
+                const p = profiles.find(p => p.identityKey === val)
+                return p ? `${p.name} — ${p.identityKey.slice(0, 10)}` : val
               }}
-              input={<OutlinedInput notched={false} />}
+              input={
+                <OutlinedInput
+                  notched={false}
+                  sx={{ '& .MuiSelect-select': { whiteSpace: 'normal', overflowWrap: 'anywhere' } }}
+                />
+              }
             >
               {otherProfiles.map(p => (
-                <MenuItem key={p.identityKey} value={p.identityKey}>
+                <MenuItem
+                  key={p.identityKey}
+                  value={p.identityKey}
+                  sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                >
                   {p.name} — {p.identityKey.slice(0, 10)}
                 </MenuItem>
               ))}
@@ -172,7 +179,7 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
         </Stack>
 
         <Box>
-          <Button variant="contained" disabled={!canSend} onClick={send}>
+          <Button variant="contained" disabled={!canSend} onClick={send} sx={{ minHeight: 44 }}>
             {sending ? 'Sending…' : 'Send'}
           </Button>
         </Box>
@@ -184,112 +191,138 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
 /* --------------------------- Inline: Payment List -------------------------- */
 type PaymentListProps = {
   payments: IncomingPayment[]
-  onRefresh: () => void
+  loading: boolean
+  unavailable: boolean
+  onRefresh: () => Promise<void>
   peerPay: PeerPayClient
 }
 
-function PaymentList({ payments, onRefresh, peerPay }: Readonly<PaymentListProps>) {
-  // Track loading per messageId so buttons aren't linked
-  const [loadingById, setLoadingById] = useState<Record<string, boolean>>({})
-
-  const setLoadingFor = (id: string, on: boolean) => {
-    setLoadingById(prev => {
-      if (on) return { ...prev, [id]: true }
-      const next = { ...prev }
-      delete next[id]
-      return next
-    })
+function paymentOutput({ token }: IncomingPayment): string | undefined {
+  try {
+    // A refreshed proof or relay ID can still refer to the same wallet credit.
+    const tx = Transaction.fromAtomicBEEF(token.transaction)
+    const index = token.outputIndex ?? 0
+    if (tx.outputs[index]?.satoshis !== token.amount) return undefined
+    return tx.id('hex') + '.' + index
+  } catch {
+    return undefined
   }
+}
 
-  const acceptWithRetry = async (p: IncomingPayment) => {
-    const id = String(p.messageId)
-    setLoadingFor(id, true)
-    try {
-      await peerPay.acceptPayment(p)
-      return true
-    } catch (error) {
-      toast.error('[PaymentList] acceptPayment raw failed → refetching by id', error as any)
-      try {
-        const list = await peerPay.listIncomingPayments(MESSAGEBOX_HOST)
-        const fresh = list.find(x => String(x.messageId) === id)
-        if (!fresh) throw new Error('Payment not found on refresh')
-        await peerPay.acceptPayment(fresh)
-        return true
-      } catch (error_) {
-        toast.error('[PaymentList] acceptPayment refresh retry failed', error_ as any)
-        return false
-      } finally {
-        setLoadingFor(id, false)
-      }
-    } finally {
-      // Ensure we clear loading even on the success path
-      setLoadingFor(id, false)
-    }
-  }
+function shortKey(key: string) {
+  return key.slice(0, 8) + '…' + key.slice(-6)
+}
 
-  const accept = async (p: IncomingPayment) => {
+function PaymentList({
+  payments,
+  loading,
+  unavailable,
+  onRefresh,
+  peerPay
+}: Readonly<PaymentListProps>) {
+  const busy = useRef(false)
+  const [receiving, setReceiving] = useState<IncomingPayment>()
+  const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
+  const [result, setResult] = useState<{ received: boolean; amount: number }>()
+  const rows = useMemo(
+    () => payments.map(payment => ({ payment, output: paymentOutput(payment) })),
+    [payments]
+  )
+  const pending = rows.filter(({ output }) => !output || !confirmed.has(output))
+
+  const accept = async (payment: IncomingPayment, output: string) => {
+    if (busy.current || confirmed.has(output)) return
+    busy.current = true
+    setReceiving(payment)
+    setResult(undefined)
+    const amount = payment.token.amount
     try {
-      const ok = await acceptWithRetry(p)
-      if (!ok) throw new Error('Accept failed')
-    } catch (e) {
-      toast.error('[PaymentList] acceptPayment error (final):', e as any)
-      alert((e as Error)?.message ?? 'Failed to accept payment')
+      // Only this original object carries the client's source binding.
+      const receipt = await peerPay.acceptPayment(payment)
+      if (receipt?.paymentResult?.accepted !== true) throw new Error('Unconfirmed receipt')
+      setConfirmed(previous => new Set(previous).add(output))
+      setResult({ received: true, amount })
+    } catch {
+      setResult({ received: false, amount })
     } finally {
-      onRefresh()
+      await onRefresh()
+      busy.current = false
+      setReceiving(undefined)
     }
   }
 
   return (
-    <Paper elevation={2} sx={{ p: 2, width: '100%' }}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={1}>
-        <Typography variant="h6">Pending Transfer</Typography>
-        <Button onClick={onRefresh}>Refresh</Button>
-      </Box>
-
-      {payments.length === 0 ? (
+    <Paper elevation={2} sx={{ p: 2 }}>
+      <Stack
+        direction="row"
+        justifyContent="space-between"
+        alignItems="center"
+        flexWrap="wrap"
+        mb={1}
+      >
+        <Typography variant="h6" component="h2">
+          Pending transfers
+        </Typography>
+        <Button onClick={onRefresh} disabled={loading || !!receiving} sx={{ minHeight: 44 }}>
+          Refresh
+        </Button>
+      </Stack>
+      {result && (
+        <Alert
+          severity={result.received ? 'success' : 'warning'}
+          role={result.received ? 'status' : 'alert'}
+          sx={{ mb: 1, overflowWrap: 'anywhere' }}
+        >
+          {result.received
+            ? 'Received ' + result.amount.toLocaleString() + ' sats.'
+            : 'Couldn’t confirm ' +
+              result.amount.toLocaleString() +
+              ' sats. Check your wallet, then review the sender and amount.'}
+        </Alert>
+      )}
+      {loading && <LinearProgress aria-label="Updating pending transfers" />}
+      {unavailable && !loading && (
+        <Typography role="alert">Couldn’t load transfers. Select Refresh to try again.</Typography>
+      )}
+      {!loading && !unavailable && pending.length === 0 && (
         <Typography color="text.secondary">No pending transfers.</Typography>
-      ) : (
-        <List sx={{ width: '100%' }}>
-          {payments.map(p => {
-            const id = String(p.messageId)
-            const isLoading = !!loadingById[id]
+      )}
+      {pending.length > 0 && (
+        <List disablePadding>
+          {pending.map(({ payment, output }) => {
+            const amount = payment.token.amount.toLocaleString() + ' sats'
+            const sender = shortKey(payment.sender)
+            const active = receiving === payment
             return (
-              <React.Fragment key={id}>
-                <ListItem
-                  secondaryAction={
-                    <Stack direction="row" spacing={1}>
-                      <Button
-                        size="small"
-                        variant="contained"
-                        startIcon={
-                          isLoading ? <CircularProgress size={16} sx={{ color: 'black' }} /> : null
-                        }
-                        disabled={isLoading}
-                        onClick={() => accept(p)}
-                      >
-                        {isLoading ? 'Receiving' : 'receive'}
-                      </Button>
-                    </Stack>
-                  }
-                >
-                  <ListItemText
-                    primary={
-                      <Stack direction="row" spacing={1} alignItems="center">
-                        <Chip size="small" label={`${p.token.amount} sats`} />
-                        <Typography fontFamily="monospace" fontSize="0.9rem">
-                          {id.slice(0, 10)}…
-                        </Typography>
-                      </Stack>
-                    }
-                    secondary={
-                      <Typography variant="body2" color="text.secondary">
-                        From: {p.sender?.slice?.(0, 14) ?? 'unknown'}…
-                      </Typography>
-                    }
-                  />
-                </ListItem>
-                <Divider component="li" />
-              </React.Fragment>
+              <ListItem
+                key={JSON.stringify([payment.messageId, output])}
+                disableGutters
+                divider
+                sx={{ gap: 1, flexWrap: 'wrap' }}
+              >
+                <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                  <Typography fontWeight={600}>{amount}</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    From {sender}
+                  </Typography>
+                </Box>
+                {output ? (
+                  <Button
+                    variant="contained"
+                    sx={{ ml: 'auto', minHeight: 44 }}
+                    aria-label={(active ? 'Receiving ' : 'Receive ') + amount + ' from ' + sender}
+                    startIcon={active ? <CircularProgress size={16} color="inherit" /> : undefined}
+                    disabled={loading || !!receiving || unavailable}
+                    onClick={() => accept(payment, output)}
+                  >
+                    {active ? 'Receiving…' : 'Receive'}
+                  </Button>
+                ) : (
+                  <Typography role="alert">
+                    Can’t verify this transfer. Refresh to check again.
+                  </Typography>
+                )}
+              </ListItem>
             )
           })}
         </List>
@@ -314,11 +347,14 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
   }, [managers.permissionsManager, adminOriginator])
 
   const [payments, setPayments] = useState<IncomingPayment[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [unavailable, setUnavailable] = useState(false)
+  const revision = useRef(0)
+  const duringRefresh = useRef<Map<string, IncomingPayment>>()
   const [snack, setSnack] = useState<{
     open: boolean
     msg: string
-    severity: 'success' | 'info' | 'warning' | 'error'
+    severity: 'info' | 'warning'
   }>({
     open: false,
     msg: '',
@@ -327,23 +363,33 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
 
   const fetchPayments = useCallback(async () => {
     if (!peerPay) return
+    const current = ++revision.current
+    duringRefresh.current = new Map()
+    setLoading(true)
     try {
-      setLoading(true)
       const list = await peerPay.listIncomingPayments(MESSAGEBOX_HOST)
-      setPayments(list)
-    } catch (e) {
-      setSnack({
-        open: true,
-        msg: (e as Error)?.message ?? 'Failed to load payments',
-        severity: 'error'
-      })
+      if (current !== revision.current) return
+      const latest = new Map(list.map(p => [p.messageId, p]))
+      for (const [key, payment] of duringRefresh.current) latest.set(key, payment)
+      setPayments([...latest.values()])
+      setUnavailable(false)
+    } catch {
+      if (current !== revision.current) return
+      setPayments([])
+      setUnavailable(true)
     } finally {
-      setLoading(false)
+      if (current === revision.current) {
+        duringRefresh.current = undefined
+        setLoading(false)
+      }
     }
   }, [peerPay])
 
   useEffect(() => {
     void fetchPayments()
+    return () => {
+      revision.current++
+    }
   }, [fetchPayments])
 
   useEffect(() => {
@@ -352,12 +398,17 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
     void (async () => {
       try {
         await peerPay.initializeConnection()
+        if (!mounted) return
         await peerPay.listenForLivePayments({
           overrideHost: MESSAGEBOX_HOST,
           onPayment: payment => {
             if (!mounted) return
-            setPayments(prev => [...prev, payment])
-            setSnack({ open: true, msg: 'New incoming payment', severity: 'success' })
+            duringRefresh.current?.set(payment.messageId, payment)
+            setPayments(previous => [
+              ...previous.filter(p => p.messageId !== payment.messageId),
+              payment
+            ])
+            setSnack({ open: true, msg: 'Review incoming transfers.', severity: 'info' })
           }
         })
       } catch {
@@ -371,6 +422,9 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
     })()
     return () => {
       mounted = false
+      void peerPay.disconnectWebSocket().catch(() => {
+        // The screen has already closed. No wallet action is pending here.
+      })
     }
   }, [peerPay])
 
@@ -379,8 +433,8 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
   return (
     <Container maxWidth="sm">
       <Box sx={{ minHeight: '100vh', py: 5 }}>
-        <Typography variant="h5" sx={{ mb: 2 }}>
-          Wallet Transfer
+        <Typography variant="h5" component="h1" sx={{ mb: 2 }}>
+          Transfers
         </Typography>
 
         <Stack spacing={2}>
@@ -390,9 +444,13 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
             defaultRecipient={defaultRecipient}
           />
 
-          {loading && <LinearProgress />}
-
-          <PaymentList payments={payments} onRefresh={fetchPayments} peerPay={peerPay} />
+          <PaymentList
+            payments={payments}
+            loading={loading}
+            unavailable={unavailable}
+            onRefresh={fetchPayments}
+            peerPay={peerPay}
+          />
         </Stack>
 
         <Snackbar

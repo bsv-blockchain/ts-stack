@@ -24,6 +24,18 @@ export function WalletScreen(props: React.ComponentProps<typeof UserInterface>) 
 Run `pnpm typecheck`, `pnpm test`, `pnpm pack:check`, and `pnpm test:browser` from this workspace
 to exercise the declarations, package entrypoints, and browser builds.
 
+## Receiving a transfer
+
+Choose **Transfer**, check the sender and amount under **Pending transfers**, then
+select **Receive**. Each selection applies only to that payment. If the wallet
+cannot confirm it, check the wallet before deciding whether to receive a
+payment on the refreshed list. **Refresh** never retries the receive action.
+
+A receipt stays visible if the next list request fails. While this screen is
+open, a confirmed output stays off the pending list even if the relay returns
+it again. After a restart or profile change, use the wallet’s transaction history
+to verify the original output. The screen does not persist a credit ledger.
+
 ## License
 
 The license for the code in this repository is the Apache License 2.0.

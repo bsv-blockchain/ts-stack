@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { LockingScript, Transaction } from '@bsv/sdk'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import PasswordHandler from '../src/components/PasswordHandler'
 import FundingHandler from '../src/components/FundingHandler'
 import PeerPayRoute from '../src/pages/Dashboard/Transfer'
@@ -10,7 +11,10 @@ const fixture = vi.hoisted(() => ({
     | undefined,
   requestFunding: undefined as
     ((outputs: unknown[], wallet: object, originator: string) => Promise<void>) | undefined,
-  send: vi.fn()
+  send: vi.fn(),
+  list: vi.fn(),
+  accept: vi.fn(),
+  listen: vi.fn()
 }))
 
 vi.mock('../src/WalletContext', async () => {
@@ -46,7 +50,11 @@ vi.mock('../src/UserContext', async () => {
 vi.mock('@bsv/message-box-client', () => ({
   PeerPayClient: class {
     sendLivePayment = fixture.send
-    listIncomingPayments = async () => []
+    listIncomingPayments = fixture.list
+    acceptPayment = fixture.accept
+    initializeConnection = async () => {}
+    disconnectWebSocket = async () => {}
+    listenForLivePayments = fixture.listen
   }
 }))
 
@@ -58,6 +66,11 @@ vi.mock('@bsv/amountinator', () => ({
   }
 }))
 
+beforeEach(() => {
+  fixture.list.mockReset().mockResolvedValue([])
+  fixture.accept.mockReset()
+  fixture.listen.mockReset()
+})
 afterEach(cleanup)
 
 test('queues password requests and ignores a canceled verification that finishes late', async () => {
@@ -121,4 +134,99 @@ test('keeps one payment in flight and requires a new amount after success', asyn
   expect(send.disabled).toBe(true)
   fireEvent.click(send)
   expect(fixture.send).toHaveBeenCalledTimes(1)
+})
+
+function notice(amount: number, sender = '02' + 'ab'.repeat(32)) {
+  const payment = new Transaction()
+  payment.addOutput({ satoshis: amount, lockingScript: LockingScript.fromHex('51') })
+  return {
+    messageId: 'shared',
+    sender,
+    token: { amount, transaction: payment.toAtomicBEEF(true), outputIndex: 0 }
+  }
+}
+
+test('requires a new decision when the selected payment is replaced during receipt', async () => {
+  const first = notice(29)
+  const replacement = notice(71, '03' + 'cd'.repeat(32))
+  fixture.list.mockResolvedValueOnce([first]).mockResolvedValue([replacement])
+  fixture.accept.mockRejectedValueOnce(new Error('Selected payment changed'))
+  render(<PeerPayRoute />)
+  fireEvent.click(await screen.findByRole('button', { name: /receive/i }))
+  await screen.findByText('71 sats')
+  expect(fixture.accept).toHaveBeenCalledTimes(1)
+  expect(fixture.accept.mock.calls[0][0]).toBe(first)
+  expect(screen.getByRole('alert').textContent).toMatch(/check your wallet/i)
+  expect(screen.queryByText('29 sats')).toBeNull()
+  fixture.accept.mockResolvedValueOnce({ paymentResult: { accepted: true } })
+  fireEvent.click(screen.getByRole('button', { name: /receive 71 sats/i }))
+  await screen.findByText('Received 71 sats.')
+  expect(fixture.accept.mock.calls[1][0]).toBe(replacement)
+})
+
+test('keeps a wallet-confirmed transfer received when the relay is offline or redelivers it', async () => {
+  const first = notice(29)
+  const sameOutput = { ...notice(29), messageId: 'new-notice' }
+  fixture.list
+    .mockResolvedValueOnce([first])
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue([sameOutput])
+  const receipt = Promise.withResolvers<{ paymentResult: { accepted: boolean } }>()
+  fixture.accept.mockReturnValueOnce(receipt.promise)
+  render(<PeerPayRoute />)
+  const receive = await screen.findByRole('button', { name: /receive 29 sats/i })
+  fireEvent.click(receive)
+  fireEvent.click(receive)
+  expect(fixture.accept).toHaveBeenCalledTimes(1)
+  expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => receipt.resolve({ paymentResult: { accepted: true } }))
+  expect(screen.getByRole('status').textContent).toContain('Received 29 sats.')
+  expect(screen.getByRole('alert').textContent).toMatch(/couldn’t load/i)
+  expect(screen.queryByText('No pending transfers.')).toBeNull()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })))
+  expect(screen.getByText('No pending transfers.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /receive/i })).toBeNull()
+  expect(fixture.accept).toHaveBeenCalledTimes(1)
+})
+
+test('does not infer receipt from an empty inbox after a missing wallet confirmation', async () => {
+  fixture.list.mockResolvedValueOnce([notice(29)])
+  fixture.accept.mockResolvedValueOnce({ paymentResult: { accepted: false } })
+  render(<PeerPayRoute />)
+  fireEvent.click(await screen.findByRole('button', { name: /receive 29 sats/i }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/check your wallet/i)
+  expect(screen.queryByText('Received 29 sats.')).toBeNull()
+  expect(fixture.accept).toHaveBeenCalledTimes(1)
+})
+
+test('ignores an old pending list after a newer update arrives', async () => {
+  const first = notice(29)
+  const replacement = notice(71)
+  const delayed = Promise.withResolvers<(typeof first)[]>()
+  fixture.list.mockReturnValueOnce(delayed.promise).mockResolvedValue([replacement])
+  render(<PeerPayRoute />)
+  await waitFor(() => expect(fixture.listen).toHaveBeenCalledTimes(1))
+  await act(async () => fixture.listen.mock.calls[0][0].onPayment(replacement))
+  await act(async () => delayed.resolve([first]))
+  expect(screen.queryByText('29 sats')).toBeNull()
+  expect(screen.getByRole('button', { name: /receive 71 sats/i })).toBeTruthy()
+  expect(fixture.accept).not.toHaveBeenCalled()
+})
+
+test('keeps an unreadable transfer unavailable while another can still be reviewed', async () => {
+  const broken = notice(29)
+  broken.token.transaction = [1, 2]
+  const mismatched = notice(71)
+  mismatched.token.amount = 31
+  fixture.list.mockResolvedValueOnce([
+    broken,
+    { ...mismatched, messageId: 'wrong' },
+    { ...notice(71), messageId: 'second' }
+  ])
+  render(<PeerPayRoute />)
+  expect(await screen.findAllByText(/verify this transfer/i)).toHaveLength(2)
+  expect(screen.queryByRole('button', { name: /receive 31 sats/i })).toBeNull()
+  expect(screen.queryByRole('button', { name: /receive 29 sats/i })).toBeNull()
+  expect(screen.getByRole('button', { name: /receive 71 sats/i })).toBeTruthy()
+  expect(fixture.accept).not.toHaveBeenCalled()
 })
