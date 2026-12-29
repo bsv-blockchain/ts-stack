@@ -1,7 +1,7 @@
 {
   "name": "@bsv/messagebox-server",
   "private": true,
-  "version": "1.1.66",
+  "version": "1.1.67",
   "overrides": {
     "engine.io-client": {
       "ws": "8.23.1"
@@ -76,7 +76,7 @@
     "@bsv/authsocket": "^2.1.12",
     "@bsv/payment-express-middleware": "^2.3.0",
     "@bsv/sdk": "^4.4.0",
-    "@bsv/wallet-toolbox": "^3.0.1",
+    "@bsv/wallet-toolbox": "^3.0.2",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.222.0",
     "@opentelemetry/auto-instrumentations-node": "^0.80.0",
