@@ -1409,3 +1409,281 @@ test('conditional protection is scoped to the active notice and expires after th
   await expect(sendAck({ messageIds: [id], host, ackRevision })).rejects.toThrow('Conditional')
   expect(fetch).toHaveBeenCalledTimes(1)
 })
+
+const idOnly = { messageId: id } as Parameters<PeerPayClient['acceptPayment']>[0]
+
+async function configuredInbox() {
+  const fixture = setup()
+  const original = await fixture.sendOriginal()
+  const client = new PeerPayClient({ walletClient: fixture.payee, messageBoxHost: host })
+  const rows = fixture.inbox.get('payment_inbox')!
+  return { ...fixture, client, original, rows }
+}
+
+describe('legacy JavaScript payment selection', () => {
+  for (const operation of ['acceptPayment', 'rejectPayment'] as const) {
+    test.each(['list', 'indexed', 'live', 'page'])(
+      operation + ' verifies the original after %s delivery',
+      async path => {
+        const { payee, row, fetch, acknowledge } = await creditedDelivery()
+        const client = new PeerPayClient({ walletClient: payee, messageBoxHost: host })
+        jest.mocked(MessageBoxClient.prototype.listMessagesLite).mockRestore()
+        acknowledge.mockRestore()
+        const request = fetch.getMockImplementation()!
+        fetch.mockImplementation(async (...args) => {
+          const response = await request(...args)
+          const payload = JSON.parse(await response.text())
+          jest.spyOn(response, 'json').mockResolvedValue(payload)
+          return response
+        })
+        if (path === 'list') await client.listIncomingPayments(host)
+        if (path === 'indexed') await client.findIncomingPaymentsByMessageId(id)
+        if (path === 'page') await client.listIncomingPaymentsPage()
+        if (path === 'live') {
+          const listen = jest.spyOn(client, 'listenForLiveMessages').mockResolvedValue()
+          const onPayment = jest.fn()
+          await client.listenForLivePayments({ onPayment })
+          listen.mock.calls[0][0].onMessage({
+            messageId: id,
+            sender,
+            body: row.body,
+            created_at: '',
+            updated_at: ''
+          })
+          expect(onPayment).toHaveBeenCalledTimes(1)
+        }
+        expect(payee.getNetwork).not.toHaveBeenCalled()
+        fetch.mockClear()
+        await client[operation]({ ...idOnly })
+        expect(payee.internalizeAction).toHaveBeenCalledTimes(operation === 'acceptPayment' ? 1 : 0)
+        expect(payee.createAction).not.toHaveBeenCalled()
+        expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+          host + '/listMessages',
+          host + '/acknowledgeMessage'
+        ])
+        expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+          messageId: id,
+          limit: 2,
+          includeAckRevision: true
+        })
+        expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
+          expectedMessage: { messageId: id, ackRevision: row.ackRevision }
+        })
+        await client.findIncomingPaymentsByMessageId(id)
+        await expect(client[operation](idOnly)).rejects.toThrow('Re-list')
+      }
+    )
+
+    test(operation + ' refuses to follow a reassigned relay ID', async () => {
+      const { client, original, makeClient, journal, payee, rows, acknowledge } =
+        await configuredInbox()
+      await client.findIncomingPaymentsByMessageId(id, host)
+      const second = await makeClient().prepareRecoverablePayment(
+        { ...intent, id: id.slice(0, -1) + '0' },
+        journal
+      )
+      expect(second.txid).not.toBe(original.txid)
+      rows[0].body = { ...second.token }
+      await expect(client[operation](idOnly)).rejects.toThrow()
+      const [fresh] = await client.findIncomingPaymentsByMessageId(id, host)
+      await expect(client[operation](idOnly)).rejects.toThrow('Re-list')
+      expect(acknowledge).not.toHaveBeenCalled()
+      expect(payee.internalizeAction).not.toHaveBeenCalled()
+      expect(payee.createAction).not.toHaveBeenCalled()
+      await client.acceptPayment(fresh)
+      expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+      expect(payee.getNetwork).not.toHaveBeenCalled()
+    })
+  }
+})
+
+test.each(['wrong relay', 'changed relay', 'another relay', 'duplicate', 'malformed', 'revision'])(
+  'ID selection remains unavailable after an ambiguous listing (%s)',
+  async fault => {
+    const { client, rows, payee, acknowledge } = await configuredInbox()
+    const other = 'https://elsewhere.example.org'
+    const list = jest.spyOn(client, 'listMessages').mockResolvedValue(rows)
+    if (fault !== 'wrong relay') await client.listIncomingPayments(host)
+    if (fault === 'wrong relay' || fault === 'another relay')
+      await client.listIncomingPayments(other)
+    if (fault === 'changed relay') await client.init(other)
+    if (fault === 'duplicate' || fault === 'malformed') {
+      list.mockResolvedValueOnce([
+        rows[0],
+        { ...rows[0], body: fault === 'duplicate' ? rows[0].body : '' }
+      ])
+      await client.listIncomingPayments(host)
+    }
+    if (fault === 'revision') {
+      list.mockResolvedValueOnce([{ ...rows[0], ackRevision: 'c1'.repeat(32) } as PeerMessage])
+      await client.listIncomingPayments(host)
+    }
+    await client.listIncomingPayments(host)
+    await expect(client.rejectPayment(idOnly)).rejects.toThrow('Re-list')
+    expect(payee.internalizeAction).not.toHaveBeenCalled()
+    expect(acknowledge).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  ['wallet', 'mainnet'],
+  ['network', 'mainnet'],
+  ['ambiguous testnet', 'testnet'],
+  ['ttn', 'testnet'],
+  ['unknown', 'local']
+] as const)(
+  'an ID-only small rejection must still prove wallet and network (%s)',
+  async (fault, networkPreset) => {
+    const { payee, acknowledge } = await configuredInbox()
+    const client = new PeerPayClient({
+      walletClient: payee,
+      messageBoxHost: host,
+      networkPreset,
+      currentNetwork: fault === 'ttn' ? async () => 'ttn' : undefined
+    })
+    await client.findIncomingPaymentsByMessageId(id, host)
+    if (fault === 'wallet') {
+      const changed = wallet(new PrivateKey(108))
+      jest.spyOn(payee, 'getPublicKey').mockImplementation(changed.getPublicKey.bind(changed))
+    } else payee.getNetwork.mockResolvedValue({ network: 'testnet' })
+    await expect(client.rejectPayment(idOnly)).rejects.toThrow()
+    expect(acknowledge).not.toHaveBeenCalled()
+    expect(payee.internalizeAction).not.toHaveBeenCalled()
+    expect(payee.createAction).not.toHaveBeenCalled()
+  }
+)
+
+test('unbound, partial and copied selections never use an observed ID as a substitute', async () => {
+  const { client, payee, acknowledge, rows } = await configuredInbox()
+  jest.spyOn(client, 'listMessagesLite').mockResolvedValue(rows)
+  const [notice] = await client.findIncomingPaymentsByMessageId(id, host)
+  const restarted = new PeerPayClient({ walletClient: payee, messageBoxHost: host })
+  await expect(restarted.rejectPayment(idOnly)).rejects.toThrow('Re-list')
+  const copy = JSON.parse(JSON.stringify(notice))
+  copy.token.amount += 1
+  await expect(client.acceptPayment(copy)).rejects.toThrow('authenticated inbox')
+  for (const invalid of [
+    { ...idOnly, sender },
+    { ...idOnly, token: undefined },
+    { ...idOnly, host },
+    Object.create(idOnly)
+  ]) {
+    const second = new PeerPayClient({ walletClient: payee, messageBoxHost: host })
+    await second.findIncomingPaymentsByMessageId(id, host)
+    await expect(second.rejectPayment(invalid)).rejects.toThrow('Re-list')
+  }
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(payee.getNetwork).not.toHaveBeenCalled()
+})
+
+test('overflow never evicts or reassigns an earlier ID and exposes no payment records', async () => {
+  const { client, rows, payee, acknowledge } = await configuredInbox()
+  const name = 'private-selection-sample'
+  const listed = jest
+    .spyOn(client, 'listMessages')
+    .mockResolvedValueOnce(
+      Array.from({ length: 1000 }, (_, i) => ({ ...rows[0], messageId: i ? name + i : id }))
+    )
+  await client.listIncomingPayments(host)
+  const overflow = { ...rows[0], messageId: name }
+  listed.mockResolvedValue([overflow])
+  await client.listIncomingPayments(host)
+  await expect(client.rejectPayment({ messageId: name } as typeof idOnly)).rejects.toThrow(
+    'Re-list'
+  )
+  expect(JSON.stringify(Object.keys(client))).not.toContain('legacySelections')
+  expect(JSON.stringify(client)).not.toContain(name)
+  await client.rejectPayment(idOnly)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+  listed.mockResolvedValue(rows)
+  await client.listIncomingPayments(host)
+  await expect(client.rejectPayment(idOnly)).rejects.toThrow('Re-list')
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+})
+
+test('a legacy decision still respects an exact old relay reread after import', async () => {
+  const { client, rows, payee, acknowledge, original } = await configuredInbox()
+  const [first] = await client.findIncomingPaymentsByMessageId(id, host)
+  payee.internalizeAction.mockImplementation(async () => {
+    rows[0].body = { ...original.token, note: 'replacement delivery' }
+    return { accepted: true }
+  })
+  await expect(client.acceptPayment(idOnly)).resolves.toMatchObject({ payment: first })
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  await expect(client.acceptPayment(idOnly)).rejects.toThrow('Re-list')
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  'missing delivery',
+  'no longer configured',
+  'duplicate at lookup',
+  'profile changed during verification'
+])('an ID lookup with %s cannot silently authorize another attempt', async fault => {
+  const { client, payee, acknowledge, rows } = await configuredInbox()
+  const lookup = jest.spyOn(client, 'listMessagesLite').mockResolvedValue(rows)
+  await client.findIncomingPaymentsByMessageId(id, host)
+  if (fault === 'missing delivery') lookup.mockResolvedValueOnce([])
+  if (fault === 'no longer configured') await client.init('https://elsewhere.example.org')
+  if (fault === 'duplicate at lookup') lookup.mockResolvedValueOnce([...rows, ...rows])
+  if (fault === 'profile changed during verification') {
+    const read = payee.getPublicKey.bind(payee)
+    let identities = 0
+    jest.spyOn(payee, 'getPublicKey').mockImplementation(async args => {
+      if (args.identityKey && ++identities === 2) return { publicKey: sender }
+      return await read(args)
+    })
+  }
+  await expect(client.acceptPayment(idOnly)).rejects.toThrow()
+  await client.findIncomingPaymentsByMessageId(id, host)
+  await expect(client.rejectPayment(idOnly)).rejects.toThrow('Re-list')
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+})
+
+test('a matching test chain preserves the non-paged acknowledgement interceptor', async () => {
+  const { payee, rows, acknowledge } = await configuredInbox()
+  const client = new PeerPayClient({
+    walletClient: payee,
+    messageBoxHost: host,
+    networkPreset: 'teratestnet',
+    currentNetwork: async () => 'ttn'
+  })
+  payee.getNetwork.mockResolvedValue({ network: 'testnet' })
+  const ackRevision = 'ce'.repeat(32)
+  Object.assign(rows[0], { ackRevision })
+  await client.findIncomingPaymentsByMessageId(id, host)
+  acknowledge.mockRejectedValueOnce(new Error('Credit not recorded'))
+  await client.acceptPayment(idOnly)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+  expect(acknowledge).toHaveBeenCalledWith({ messageIds: [id], host, ackRevision })
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  await expect(client.acceptPayment(idOnly)).rejects.toThrow('Re-list')
+})
+
+test('a conflicting observation during recipient verification prevents wallet work', async () => {
+  const { client, payee, acknowledge, rows } = await configuredInbox()
+  await client.findIncomingPaymentsByMessageId(id, host)
+  jest.spyOn(client, 'listMessages').mockResolvedValue(rows)
+  payee.getNetwork.mockImplementationOnce(async () => {
+    await client.listIncomingPayments('https://elsewhere.example.org')
+    return { network: 'mainnet' }
+  })
+  await expect(client.acceptPayment(idOnly)).rejects.toThrow('Re-list')
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test('a refused cold decision cannot attach itself to the next payment listed under that ID', async () => {
+  const { client, payee, acknowledge } = await configuredInbox()
+  await expect(client.rejectPayment(idOnly)).rejects.toThrow('Re-list')
+  const [payment] = await client.findIncomingPaymentsByMessageId(id, host)
+  await expect(client.rejectPayment(idOnly)).rejects.toThrow('Re-list')
+  expect(acknowledge).not.toHaveBeenCalled()
+  await client.acceptPayment(payment)
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+})

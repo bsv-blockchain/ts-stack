@@ -413,13 +413,28 @@ wallet work. Only that relay receives the acknowledgement. A JSON copy loses
 this local association. After a restart, call `findIncomingPaymentsByMessageId(id, host)`
 with the retained host and compare the result against the retained sender,
 recipient, amount and transaction outpoint before passing it to that client.
-Earlier versions documented ID-only calls for JavaScript. These now fail
-closed because a relay can reuse an ID after deletion. Never take a relay
-from a message body. A different relay can also reuse the same ID, so keep
-the source with each notice. Omission of the default output index, object key
+Never take a relay from a message body. A different relay can reuse the same
+ID, so keep the source with each notice. Omission of the default output index, object key
 order and complete legacy BEEF encoding do not change the selected payment.
 For durable credits use the network, recipient
 and transaction outpoint (transaction ID and output index).
+
+Existing JavaScript callers can still pass `{ messageId }` to `acceptPayment`
+or `rejectPayment` after the same client receives a unique payment on its
+configured relay through `listIncomingPayments`, `findIncomingPaymentsByMessageId`,
+`listIncomingPaymentsPage` or `listenForLivePayments`. This shortcut checks
+the original notice again and verifies the receiving wallet's BRC-29 output
+and configured network, even for a small rejection. It uses the recovery
+verifier's 4 MiB limit. Test networks require a matching `networkPreset`
+and `currentNetwork` reader. Local networks require the full payment.
+
+The shortcut is for one decision, never for recovery. The client keeps private
+metadata for at most 1,000 distinct IDs in memory. It never recycles a slot.
+After an attempt, restart, conflicting notice, change of relay or mixed paged
+and non-paged reads of the same ID, verify the original and pass the full
+payment instead. Do the same for IDs beyond the limit. A relay can assign an
+old ID to another payment, so never reconstruct a prior decision from an ID
+alone. Full payment calls and listings require no additional wallet reads.
 
 On receipt, PeerPay upgrades legacy plain BEEF v1 and v2 only for one complete
 transaction graph rooted at the final transaction. Explicit Atomic BEEF keeps

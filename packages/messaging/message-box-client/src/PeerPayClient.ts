@@ -628,6 +628,15 @@ export interface IncomingPayment {
   outputIndex?: number
 }
 
+interface PaymentSource {
+  host: string
+  messageId: string
+  sender: string
+  fingerprint: string
+  paged: boolean
+  revision?: string
+}
+
 export interface IncomingPaymentPage {
   /** Canonical source for this page and any indexed recovery on a new client. */
   host: string
@@ -643,17 +652,11 @@ export interface IncomingPaymentPage {
  * PeerPayClient enables peer-to-peer Bitcoin payments using MessageBox.
  */
 export class PeerPayClient extends MessageBoxClient {
-  private readonly paymentSources = new WeakMap<
-    IncomingPayment | PaymentToken,
-    {
-      host: string
-      messageId: string
-      sender: string
-      fingerprint: string
-      paged: boolean
-      revision?: string
-    }
-  >()
+  private readonly paymentSources = new WeakMap<IncomingPayment | PaymentToken, PaymentSource>()
+  // Never evict a previous decision and then silently bind its ID to another delivery.
+  // Retain only bounded source metadata, never a payment, note or transaction.
+  readonly #legacySelections = new Map<string, PaymentSource | null>()
+  private readonly inboxNetwork?: PeerPayNetwork
   private readonly chainReader?: () => Promise<PeerPayNetwork>
   private readonly peerPayWalletClient: WalletInterface
   private _authFetchInstance?: AuthFetch
@@ -673,6 +676,9 @@ export class PeerPayClient extends MessageBoxClient {
       serverIdentityKeysByHost: config.serverIdentityKeysByHost
     })
 
+    this.inboxNetwork = (
+      { mainnet: 'main', testnet: 'test', teratestnet: 'ttn', local: undefined } as const
+    )[config.networkPreset ?? 'mainnet']
     this.chainReader = config.currentNetwork
     this.messageBox = config.messageBox ?? STANDARD_PAYMENT_MESSAGEBOX
     this.peerPayWalletClient = walletClient
@@ -1104,6 +1110,51 @@ export class PeerPayClient extends MessageBoxClient {
     return messageBox === this.messageBox
   }
 
+  private rememberSelection(messageId: string, source: PaymentSource | null): void {
+    const prior = this.#legacySelections.get(messageId)
+    if (prior === undefined) {
+      if (this.#legacySelections.size < MAX_INCOMING_PAYMENTS) {
+        this.#legacySelections.set(
+          messageId,
+          source?.host === this.configuredInboxHost ? { ...source } : null
+        )
+      }
+      return
+    }
+    if (prior === null) return
+    if (
+      source?.host !== prior.host ||
+      prior.host !== this.configuredInboxHost ||
+      prior.sender !== source.sender ||
+      prior.fingerprint !== source.fingerprint ||
+      prior.paged !== source.paged ||
+      (prior.revision !== undefined && prior.revision !== source.revision)
+    ) {
+      this.#legacySelections.set(messageId, null)
+      return
+    }
+    // An unversioned live notification can gain a revision on its first authenticated read.
+    prior.revision ??= source.revision
+  }
+
+  private listedPayments(
+    messages: Array<PeerMessage | null>,
+    host?: string,
+    paged = false
+  ): IncomingPayment[] {
+    const seen = new Set<string>()
+    const payments: IncomingPayment[] = []
+    for (const message of messages) {
+      if (!message) continue
+      const payment = this.listedPayment(message, host, paged)
+      if (!payment) continue
+      if (seen.has(payment.messageId)) this.rememberSelection(payment.messageId, null)
+      seen.add(payment.messageId)
+      payments.push(payment)
+    }
+    return payments
+  }
+
   private listedPayment(
     message: PeerMessage,
     overrideHost?: string,
@@ -1120,8 +1171,13 @@ export class PeerPayClient extends MessageBoxClient {
         revision: acknowledgementRevision(message),
         paged
       }
+      this.rememberSelection(payment.messageId, message.payment === undefined ? source : null)
       this.paymentSources.set(payment, source)
       this.paymentSources.set(payment.token, source)
+    } else {
+      const id = dataRecord(message)?.messageId
+      if (typeof id === 'string' && id.length <= MAX_MESSAGE_ID_BYTES)
+        this.rememberSelection(id, null)
     }
     return payment
   }
@@ -1225,6 +1281,7 @@ export class PeerPayClient extends MessageBoxClient {
    * This function processes a received payment by submitting it for internalization
    * using the wallet client's `internalizeAction` method. The payment details
    * are extracted from the `IncomingPayment` object.
+   * JavaScript ID-only selection requires an unambiguous notice retained by this client.
    *
    * @param {IncomingPayment} payment - The payment object containing transaction details.
    * @returns {Promise<any>} Resolves with the payment result if successful.
@@ -1255,7 +1312,51 @@ export class PeerPayClient extends MessageBoxClient {
       return await operation()
     } finally {
       this.activePaymentRequestMutations.delete(messageId)
+      // Even an unbound decision may be retried after a different delivery takes its ID.
+      this.rememberSelection(messageId, null)
     }
+  }
+
+  private async checkLegacyRecipient(
+    payment: IncomingPayment,
+    source: PaymentSource
+  ): Promise<void> {
+    if (!this.inboxNetwork) throw new Error('Re-list this payment and verify the network.')
+    const recovery = new PeerPayRecovery(
+      this.peerPayWalletClient,
+      this.originator,
+      this.inboxNetwork,
+      source.host,
+      this.chainReader
+    )
+    const recipient = await recovery.identity()
+    // A small rejection can skip settlement. Verify even that output belongs to this wallet.
+    await recovery.incomingCredit(payment, this.messageBox, recipient)
+    await recovery.identity(recipient)
+    if (
+      source.host !== this.configuredInboxHost ||
+      this.#legacySelections.get(source.messageId) !== source
+    ) {
+      throw new Error('Re-list the payment on its original relay.')
+    }
+  }
+
+  private paymentSelection(payment: IncomingPayment, messageId: string) {
+    const fields = dataRecord(payment)
+    const original = this.paymentSources.get(payment)
+    const legacy =
+      !original && fields?.messageId === messageId && Object.keys(fields).length === 1
+        ? this.#legacySelections.get(messageId)
+        : undefined
+    if (!legacy && (fields?.token == null || fields.sender == null)) {
+      throw new Error(
+        'Re-list the payment on its original relay and verify the sender and output. A message ID alone cannot identify a payment.'
+      )
+    }
+    if (legacy && legacy.host !== this.configuredInboxHost)
+      throw new Error('Re-list the payment on the configured relay.')
+    const source = legacy ?? original ?? this.paymentSources.get(fields?.token as PaymentToken)
+    return { source, legacy, token: fields?.token }
   }
 
   private async verifiedIncomingPayment(
@@ -1263,14 +1364,7 @@ export class PeerPayClient extends MessageBoxClient {
     messageId: string,
     requirePage = false
   ) {
-    const fields = dataRecord(payment)
-    if (fields?.token == null || fields.sender == null) {
-      throw new Error(
-        'Re-list the payment on its original relay and verify the sender and output. A message ID alone cannot identify a payment.'
-      )
-    }
-    const source =
-      this.paymentSources.get(payment) ?? this.paymentSources.get(fields.token as PaymentToken)
+    const { source, legacy, token } = this.paymentSelection(payment, messageId)
     const matches =
       source && (source.paged || requirePage)
         ? (await this.listIncomingPaymentsPage({ host: source.host, messageId, limit: 2 })).payments
@@ -1283,11 +1377,12 @@ export class PeerPayClient extends MessageBoxClient {
       (source?.messageId ?? payment.messageId) !== messageId ||
       (source?.sender ?? payment.sender) !== current.sender ||
       (source?.revision !== undefined && source.revision !== observed?.revision) ||
-      (source?.fingerprint ?? paymentFingerprint(incomingToken(fields.token))) !==
+      (source?.fingerprint ?? paymentFingerprint(incomingToken(token))) !==
         paymentFingerprint(incomingToken(current.token))
     ) {
       throw new Error('Incoming payment is not present exactly once in the authenticated inbox')
     }
+    if (legacy) await this.checkLegacyRecipient(current, legacy)
     return current
   }
 
@@ -1325,12 +1420,9 @@ export class PeerPayClient extends MessageBoxClient {
     options: IncomingPaymentPageOptions = {}
   ): Promise<IncomingPaymentPage> {
     const { messages, ...page } = await this.readInboxPage(this.messageBox, options)
-    const payments: IncomingPayment[] = []
-    for (const message of messages) {
-      if (message == null) continue
-      const payment = this.listedPayment(message, page.host, true)
-      if (payment != null) payments.push(payment)
-    }
+    const payments = this.listedPayments(messages, page.host, true)
+    if (options.messageId && payments.length === 0 && this.#legacySelections.has(options.messageId))
+      this.rememberSelection(options.messageId, null)
     return { ...page, skipped: messages.length - payments.length, payments }
   }
 
@@ -1352,8 +1444,11 @@ export class PeerPayClient extends MessageBoxClient {
       messages.length !== 1 ||
       messages[0].messageId !== requestedMessageId ||
       messages[0].payment !== undefined
-    )
+    ) {
+      if (messages.length > 0 || this.#legacySelections.has(requestedMessageId))
+        this.rememberSelection(requestedMessageId, null)
       return []
+    }
     const payment = this.listedPayment(messages[0], overrideHost)
     return payment == null ? [] : [payment]
   }
@@ -1418,6 +1513,7 @@ export class PeerPayClient extends MessageBoxClient {
    * only after the refund send succeeds. Internalization failure prevents the refund.
    * This ordering is not a durable refund journal; reconcile uncertain send outcomes
    * before retrying, because the current protocol provides no exactly-once refund guarantee.
+   * JavaScript ID-only selection requires an unambiguous notice retained by this client.
    *
    * @param {IncomingPayment} payment - The payment object containing transaction details.
    * @returns {Promise<void>} Resolves when the payment is either acknowledged or refunded.
@@ -1505,10 +1601,7 @@ export class PeerPayClient extends MessageBoxClient {
     if (!Array.isArray(messages) || messages.length > MAX_INCOMING_PAYMENTS) {
       throw new Error('Incoming payment collection exceeds the configured limit')
     }
-    return messages.flatMap(message => {
-      const payment = this.listedPayment(message, overrideHost)
-      return payment == null ? [] : [payment]
-    })
+    return this.listedPayments(messages, overrideHost)
   }
 
   /**
