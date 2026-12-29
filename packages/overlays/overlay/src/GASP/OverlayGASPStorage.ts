@@ -429,7 +429,8 @@ export class OverlayGASPStorage implements GASPStorage {
   private async admitHistoricalBEEF(
     beef: number[],
     coins: Set<string>,
-    spentOutpoints: Set<string>
+    spentOutpoints: Set<string>,
+    known: ReadonlyMap<string, KnownInput>
   ): Promise<void> {
     const tx = Transaction.fromBEEF(beef)
     const previousCoins = this.previousCoinIndexes(tx, coins)
@@ -461,7 +462,9 @@ export class OverlayGASPStorage implements GASPStorage {
       coins.delete(outpoint)
     }
     for (const outputIndex of admittanceInstructions.outputsToAdmit) {
-      coins.add(`${tx.id('hex').toLowerCase()}.${outputIndex}`)
+      // Replaying a parent for a missing sibling must not revive an already spent coin.
+      const outpoint = `${tx.id('hex').toLowerCase()}.${outputIndex}`
+      if (!known.get(outpoint)?.spent) coins.add(outpoint)
     }
   }
 
@@ -511,7 +514,7 @@ export class OverlayGASPStorage implements GASPStorage {
       // Submit all historical BEEFs in order through the topic manager, tracking what would be retained until we submit the root node last.
       // If, at the end, the root node is admitted, we have a valid overlay-specific graph.
       for (const beef of beefs) {
-        await this.admitHistoricalBEEF(beef, coins, spentOutpoints)
+        await this.admitHistoricalBEEF(beef, coins, spentOutpoints, known)
       }
       // After sending through all the graph's BEEFs...
       // If the root node is now a coin, we have acceptance by the overlay.
@@ -667,25 +670,41 @@ export class OverlayGASPStorage implements GASPStorage {
         const txid = input.sourceTXID ?? ''
         const key = `${txid}.${input.sourceOutputIndex}`
         if (known.has(key) || this.graphNode(node.graphID, key) !== undefined) continue
-        const output = await this.engine.storage.findOutput(
-          txid,
-          input.sourceOutputIndex,
-          this.topic,
-          undefined,
-          true
-        )
-        if (output?.beef === undefined) continue
-        let transaction: Transaction
-        try {
-          // fromBEEF returns exactly the transaction named by txid, or throws.
-          transaction = Transaction.fromBEEF(output.beef, txid)
-        } catch {
-          continue // a stored BEEF without the named transaction is not a known input
-        }
-        known.set(key, { transaction, spent: output.spent !== false })
+        const stored = await this.readKnownInput(txid, input.sourceOutputIndex)
+        if (stored !== undefined) known.set(key, stored)
       }
     }
     return known
+  }
+
+  private async readKnownInput(txid: string, outputIndex: number): Promise<KnownInput | undefined> {
+    const output = await this.engine.storage.findOutput(
+      txid,
+      outputIndex,
+      this.topic,
+      undefined,
+      true
+    )
+    if (output?.beef === undefined) return undefined
+    if (
+      typeof output.txid !== 'string' ||
+      output.txid.toLowerCase() !== txid ||
+      output.outputIndex !== outputIndex ||
+      output.topic !== this.topic ||
+      typeof output.spent !== 'boolean'
+    ) {
+      throw new TypeError('Stored GASP input does not match the requested outpoint and topic')
+    }
+    let transaction: Transaction
+    try {
+      transaction = Transaction.fromBEEF(output.beef, txid)
+    } catch {
+      return undefined // A BEEF without the named transaction is not a known input.
+    }
+    if (outputIndex >= transaction.outputs.length) {
+      throw new TypeError('Stored GASP input does not exist in the named transaction')
+    }
+    return { transaction, spent: output.spent }
   }
 
   /**
