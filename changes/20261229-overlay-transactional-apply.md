@@ -6,7 +6,8 @@ release:
 KnexStorage now applies a submission's local writes in one SQL transaction.
 Lookup callbacks run after successful apply. The optional
 `onLookupNotificationFailed` hook identifies the service and output to repair
-without submitting another transaction.
+without submitting another transaction. Fresh PostgreSQL installations use
+compatible binary columns and bigint output scores are read without rounding.
 
 ## Migration
 

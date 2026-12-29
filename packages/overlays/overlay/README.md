@@ -324,6 +324,11 @@ current spent state when updating or answering a query. History services
 may still need spent records. Use the optional admission contract for durable
 projection intents.
 
+Fresh PostgreSQL databases use `bytea` for transaction and proof bytes.
+Installed databases keep their migration history. No schema rewrite is required.
+The driver may return bigint scores as text. Only exact non-negative safe integer
+scores are accepted so that a synchronization cursor cannot silently round.
+
 Run every `KnexStorageMigrations` migration before serving traffic. The topical
 uniqueness migration deliberately stops when duplicate `(txid, outputIndex,
 topic)` output rows or `(txid, topic)` applied-transaction rows already exist;

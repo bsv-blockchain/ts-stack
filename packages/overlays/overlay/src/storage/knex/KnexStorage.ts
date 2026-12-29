@@ -32,6 +32,17 @@ const OUTPUT_SELECT_FIELDS = [
   'outputs.score'
 ] as const
 
+// A bigint score can arrive as decimal text. Reject unsafe values before
+// they can lose precision and move a synchronization cursor.
+function parseOutputScore(value: string | number | undefined): number | undefined {
+  if (value === undefined) return undefined
+  const score = typeof value === 'string' ? Number(value) : value
+  if (!Number.isSafeInteger(score) || score < 0 || String(score) !== String(value)) {
+    throw new RangeError('Output score must be a non-negative safe integer')
+  }
+  return score
+}
+
 export class KnexStorage implements Storage {
   knex: Knex
 
@@ -73,6 +84,7 @@ export class KnexStorage implements Storage {
       blockHeight: row.blockHeight === null ? undefined : row.blockHeight,
       // Postgres returns a bigint column as a string.
       satoshis: typeof row.satoshis === 'string' ? Number(row.satoshis) : row.satoshis,
+      score: parseOutputScore(row.score),
       outputScript: Array.from(row.outputScript),
       beef: (() => {
         if (!includeBEEF) return undefined

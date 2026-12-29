@@ -1,5 +1,7 @@
 import { Script, Transaction } from '@bsv/sdk'
-import type { Knex } from 'knex'
+import { knex as createKnex, type Knex } from 'knex'
+import { up as createTransactions } from '../storage/knex/migrations/2024-07-17-001-transactions.js'
+import { up as createAnchors } from '../storage/knex/migrations/2026-05-29-001-brc136-basm.js'
 import type { Output } from '../Output.js'
 import { BASM_ZERO_HASH } from '../BASM.js'
 import { KnexStorage } from '../storage/knex/KnexStorage.js'
@@ -171,8 +173,51 @@ describe('KnexStorage security and bounded-query behavior', () => {
     expect(outputRow.blockHeight).toBeNull()
   })
 
-  it('reads a bigint satoshis value returned as a string as a number on every output read', async () => {
-    const row = { ...outputRow, satoshis: '2100000000000000' }
+  it.each([
+    ['pg', 'bytea', 'bytea'],
+    ['postgres', 'bytea', 'bytea'],
+    ['postgresql', 'bytea', 'bytea'],
+    ['mysql2', 'longblob', 'longblob'],
+    ['better-sqlite3', 'longblob', 'blob']
+  ])('generates compatible BEEF and proof storage for %s', async (client, beefType, proofType) => {
+    const dialect = createKnex({ client, useNullAsDefault: true })
+    const sql: string[] = []
+    const capture = (builder: Knex.SchemaBuilder) => {
+      for (const row of builder.toSQL()) sql.push(row.sql.replaceAll(/["`]/g, ''))
+    }
+    const recording = {
+      client: dialect.client,
+      raw: async () => undefined,
+      schema: {
+        createTable: async (table: string, fn: (table: Knex.CreateTableBuilder) => void) =>
+          capture(dialect.schema.createTable(table, fn)),
+        table: async (table: string, fn: (table: Knex.AlterTableBuilder) => void) => {
+          if (table === 'transactions') capture(dialect.schema.table(table, fn))
+        },
+        hasColumn: async () => false,
+        hasTable: async () => true
+      }
+    } as unknown as Knex
+    await createTransactions(recording)
+    await createAnchors(recording)
+    const schema = sql.join(' ')
+    expect(schema).toContain('beef ' + beefType)
+    expect(schema).toContain('rawTx ' + proofType)
+    expect(schema).toContain('merklePath ' + proofType)
+  })
+
+  it.each(['9007199254740992', '-1', '1.1', '1e3', ' ', '01', Number.MAX_SAFE_INTEGER + 1])(
+    'rejects unsafe or malformed output score %p',
+    async score => {
+      const { knex } = mockKnex({ outputs: [{ ...outputRow, score }] })
+      await expect(new KnexStorage(knex).findOutput(txid, 0)).rejects.toThrow(
+        'score must be a non-negative safe integer'
+      )
+    }
+  )
+
+  it('reads bigint satoshis and scores as exact numbers on every output read', async () => {
+    const row = { ...outputRow, satoshis: '2100000000000000', score: '9007199254740991' }
     const { knex } = mockKnex({ outputs: [row, [row], [row], [row]] })
     const storage = new KnexStorage(knex)
     const single = await storage.findOutput(txid, 0)
@@ -181,6 +226,7 @@ describe('KnexStorage security and bounded-query behavior', () => {
     const topicOutputs = await storage.findUTXOsForTopic(topic)
     for (const output of [single, ...batch, ...transaction, ...topicOutputs]) {
       expect(output?.satoshis).toBe(2_100_000_000_000_000)
+      expect(output?.score).toBe(Number.MAX_SAFE_INTEGER)
     }
   })
 
