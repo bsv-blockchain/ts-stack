@@ -3,6 +3,7 @@ import { EntityProvenTxReq } from '../../storage/schema/entities/EntityProvenTxR
 import { WalletError } from '../../sdk/WalletError'
 import { TableProvenTxReq } from '../../storage/schema/tables'
 import { Monitor } from '../Monitor'
+import { hasFinalDispute } from '../disputeFinality'
 import {
   MAX_MONITOR_INTERVAL_MSECS,
   MAX_MONITOR_OFFSET,
@@ -12,9 +13,18 @@ import {
 } from '../monitorValidation'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 
+/**
+ * True when the review must not restore the request on a `known` answer.
+ *
+ * A final verdict counts: the wallet proved that a transaction which spends
+ * one of the same inputs is mined deep. Only a `mined` answer for the
+ * request's own transaction starts its recovery then, and `TaskUnFail`
+ * restores it only with a valid proof.
+ */
 function hasDurableInputConflict(req: TableProvenTxReq): boolean {
   try {
     const history = JSON.parse(req.history) as { notes?: Array<Record<string, unknown>> }
+    if (hasFinalDispute({ txid: req.txid, history })) return true
     return history.notes?.some(note => note.inputConflict === true || note.what === 'arcSSEInputQuarantine') === true
   } catch {
     // Malformed legacy history must never weaken a terminal decision.
