@@ -304,6 +304,12 @@ This document captures the history of significant changes to the wallet-toolbox 
 The git commit history contains the details but is unable to draw
 attention to changes that materially alter behavior or extend functionality.
 
+## wallet-toolbox 3.1.0
+
+- Wallet permission modules can register request-local cleanup for rejected fee funding. A 1Color transfer can use its inputs again after a definite pre-sign funding rejection. Other transfers and uncertain results keep their reservations.
+
+  Migration: No migration is required. Update both packages to use the recovery behavior. Existing modules and older hosts can continue using the previous hooks.
+
 ## wallet-toolbox 3.0.2
 
 - Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.
