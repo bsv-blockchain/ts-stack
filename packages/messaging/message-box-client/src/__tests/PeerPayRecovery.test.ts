@@ -1097,6 +1097,7 @@ test('a stale conditional ACK cannot fall back to ID-only after successful walle
   const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
   await sendOriginal()
   const ackRevision = 'ab'.repeat(32)
+  acknowledge.mockRestore()
   Object.assign(inbox.get('payment_inbox')![0], { ackRevision })
   const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
   const fetch = jest
@@ -1273,4 +1274,138 @@ test('a confirmed v1 receipt uses only the authenticated revision for deletion',
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
     expectedMessage: { messageId: id, ackRevision }
   })
+})
+
+test.each(['default index', 'key order', 'nested order', 'plain BEEF'])(
+  'a copied payment with equivalent %s matches the same authenticated output',
+  async variant => {
+    const { sendOriginal, receiver, inbox, payee, acknowledge } = setup()
+    const original = await sendOriginal()
+    const { amount, transaction, customInstructions, outputIndex } = original.token
+    const { derivationSuffix, derivationPrefix } = customInstructions
+    const token = {
+      'default index': { customInstructions, transaction, amount },
+      'key order': { amount, transaction, customInstructions, outputIndex },
+      'nested order': {
+        customInstructions: { derivationSuffix, derivationPrefix },
+        transaction,
+        amount,
+        outputIndex
+      },
+      'plain BEEF': {
+        customInstructions,
+        transaction: Transaction.fromAtomicBEEF(transaction).toBEEF(false),
+        amount,
+        outputIndex
+      }
+    }[variant]!
+    jest.spyOn(receiver, 'listMessagesLite').mockResolvedValue(inbox.get('payment_inbox')!)
+    await receiver.acceptPayment({ messageId: id, sender, token })
+    expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+    expect(acknowledge).toHaveBeenCalledTimes(1)
+  }
+)
+
+test('canonicalization cannot replace sender, instructions, amount or selected output', async () => {
+  const { sendOriginal, receiver, inbox, payee, acknowledge } = setup()
+  const { token } = await sendOriginal()
+  jest.spyOn(receiver, 'listMessagesLite').mockResolvedValue(inbox.get('payment_inbox')!)
+  const incoming = { messageId: id, sender, token }
+  for (const change of [
+    { sender: recipient },
+    { token: { ...token, amount: token.amount + 1 } },
+    { token: { ...token, outputIndex: 1 } },
+    {
+      token: {
+        ...token,
+        customInstructions: { ...token.customInstructions, derivationSuffix: 'YQ==' }
+      }
+    }
+  ]) {
+    await expect(receiver.acceptPayment({ ...incoming, ...change })).rejects.toThrow(
+      'authenticated inbox'
+    )
+  }
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test.each([
+  'forward',
+  'spread',
+  'refuse',
+  'drop revision',
+  'drop host',
+  'change relay',
+  'wrong revision',
+  'different ID',
+  'multiple IDs'
+])(
+  'a conditional nonpaged ACK respects the public wrapper and cannot downgrade on %s',
+  async mode => {
+    const { sendOriginal, inbox, receiver, payee, acknowledge } = setup()
+    await sendOriginal()
+    const ackRevision = '6a'.repeat(32)
+    Object.assign(inbox.get('payment_inbox')![0], { ackRevision })
+    const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+    acknowledge.mockRestore()
+    const fetch = jest
+      .spyOn(AuthFetch.prototype, 'fetch')
+      .mockImplementation(async () =>
+        Response.json({ status: 'success' }, { headers: { 'x-bsv-auth-identity-key': sender } })
+      )
+    const sendAck = receiver.acknowledgeMessage.bind(receiver)
+    const hook = jest.spyOn(receiver, 'acknowledgeMessage').mockImplementation(async args => {
+      if (mode === 'refuse') throw new Error('No durable credit')
+      if (mode === 'drop revision') return await sendAck({ host, messageIds: args.messageIds })
+      if (mode === 'drop host') return await sendAck({ ...args, host: undefined })
+      if (mode === 'change relay')
+        return await sendAck({ ...args, host: 'https://other.example.org' })
+      if (mode === 'wrong revision') return await sendAck({ ...args, ackRevision: '99'.repeat(32) })
+      if (mode === 'different ID') return await sendAck({ ...args, messageIds: ['other'] })
+      if (mode === 'multiple IDs') return await sendAck({ ...args, messageIds: [id, 'extra'] })
+      return await sendAck(mode === 'forward' ? args : { ...args })
+    })
+    await expect(receiver.acceptPayment(notice)).resolves.toMatchObject({ payment: notice })
+    expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+    expect(hook).toHaveBeenCalledTimes(1)
+    expect(hook).toHaveBeenCalledWith({ messageIds: [id], host, ackRevision })
+    if (mode === 'forward' || mode === 'spread') {
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(fetch.mock.calls[0][0]).toBe(host + '/acknowledgeMessage')
+      expect(fetch.mock.calls[0][1]).toMatchObject({
+        allowPayments: false,
+        requireMutualAuth: true
+      })
+      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+        expectedMessage: { messageId: id, ackRevision }
+      })
+    } else {
+      expect(fetch).not.toHaveBeenCalled()
+    }
+  }
+)
+
+test('conditional protection is scoped to the active notice and expires after the hook', async () => {
+  const { sendOriginal, inbox, receiver, acknowledge } = setup()
+  await sendOriginal()
+  const ackRevision = '61'.repeat(32)
+  Object.assign(inbox.get('payment_inbox')![0], { ackRevision })
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  acknowledge.mockRestore()
+  const fetch = jest
+    .spyOn(AuthFetch.prototype, 'fetch')
+    .mockImplementation(async () =>
+      Response.json({ status: 'success' }, { headers: { 'x-bsv-auth-identity-key': sender } })
+    )
+  const sendAck = receiver.acknowledgeMessage.bind(receiver)
+  jest.spyOn(receiver, 'acknowledgeMessage').mockImplementation(async () => {
+    await sendAck({ messageIds: ['other'], host })
+    return await sendAck({ messageIds: [id], host })
+  })
+  await receiver.acceptPayment(notice)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ messageIds: ['other'] })
+  await expect(sendAck({ messageIds: [id], host, ackRevision })).rejects.toThrow('Conditional')
+  expect(fetch).toHaveBeenCalledTimes(1)
 })

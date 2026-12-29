@@ -416,7 +416,9 @@ recipient, amount and transaction outpoint before passing it to that client.
 Earlier versions documented ID-only calls for JavaScript. These now fail
 closed because a relay can reuse an ID after deletion. Never take a relay
 from a message body. A different relay can also reuse the same ID, so keep
-the source with each notice. For durable credits use the network, recipient
+the source with each notice. Omission of the default output index, object key
+order and complete legacy BEEF encoding do not change the selected payment.
+For durable credits use the network, recipient
 and transaction outpoint (transaction ID and output index).
 
 On receipt, PeerPay upgrades legacy plain BEEF v1 and v2 only for one complete
@@ -430,6 +432,12 @@ and failed conditional requests never trigger ID-only fallback. For legacy
 relays, the normal payment methods re-read the original immediately before
 an ID-only acknowledgement. Another device can still replace the row between
 that read and deletion. Upgrade the relay to eliminate this race.
+
+When wrapping `acknowledgeMessage` for payments listed with
+`listIncomingPayments` or live notices, await your storage check, then forward
+the entire argument unchanged, including `host` and any `ackRevision`.
+Dropping the revision fails closed. Do not cache or reuse the arguments.
+Paged and receipt flows use their own unpaid acknowledgement path.
 
 ### Remove an already credited notice
 

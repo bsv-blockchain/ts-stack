@@ -301,7 +301,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: '123',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: toArray('mockedTransaction', 'utf8'),
           amount: 6
         }
@@ -326,7 +326,7 @@ describe('PeerPayClient Unit Tests', () => {
           messageId: 'json-typed-array',
           sender: PAYMENT_SENDER,
           token: {
-            customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+            customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
             transaction,
             amount: 6
           }
@@ -352,13 +352,13 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'malformed-object',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: { 1: 2 } as any,
               amount: 6
             }
           })
         )
-      ).rejects.toThrow('Payment transaction must be a non-empty BRC-100 byte array')
+      ).rejects.toThrow('Incoming payment transaction is invalid')
 
       expect(mockWalletClient.internalizeAction).not.toHaveBeenCalled()
       expect(acknowledge).not.toHaveBeenCalled()
@@ -370,7 +370,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: 'fresh',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: [1, 2, 3],
           amount: 7
         }
@@ -399,7 +399,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: 'ambiguous',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: [1],
           amount: 1
         }
@@ -425,7 +425,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: '123',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: toArray('mockedTransaction', 'utf8'),
           amount: 2000
         }
@@ -452,7 +452,7 @@ describe('PeerPayClient Unit Tests', () => {
           messageId: 'small',
           sender: PAYMENT_SENDER,
           token: {
-            customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+            customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
             transaction: [1, 2, 3],
             amount: 1500
           }
@@ -475,7 +475,7 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'small',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: [1, 2, 3],
               amount: 1500
             }
@@ -493,7 +493,7 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'small',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: [1, 2, 3],
               amount: 1500
             }
@@ -513,7 +513,7 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'large',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: [1, 2, 3],
               amount: 3000
             }
@@ -528,7 +528,7 @@ describe('PeerPayClient Unit Tests', () => {
       messageId: 'ordered',
       sender: PAYMENT_SENDER,
       token: {
-        customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+        customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
         transaction: [1, 2, 3],
         amount: 3000
       }

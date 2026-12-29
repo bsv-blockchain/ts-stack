@@ -210,6 +210,8 @@ export interface SendMessageResponse {
 export interface AcknowledgeMessageParams {
   messageIds: string[]
   host?: string
+  /** Forward unchanged when wrapping a PeerPay acknowledgement. Bound to one relay and ID. */
+  ackRevision?: string
 }
 
 export interface IncomingPaymentPageOptions {

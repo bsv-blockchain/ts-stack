@@ -1018,6 +1018,7 @@ interface MessageBoxMultiQuoteAccumulator {
 export class MessageBoxClient {
   private unpaidTransport?: AuthFetch
   private readonly sourceHosts = new WeakMap<PeerMessage, string>()
+  private readonly pendingPaymentAcks = new Map<string, { host: string; revision: string }>()
 
   /** Relay observed by this client. Never trust a host supplied by a message body. */
   protected sourceOfMessage(message: PeerMessage): string | undefined {
@@ -3814,7 +3815,39 @@ export class MessageBoxClient {
    * await client.acknowledgeMessage({ messageIds: ['msg123', 'msg456'] })
    */
   async acknowledgeMessage(params: AcknowledgeMessageParams): Promise<string> {
-    return await this.acknowledge(params)
+    const { messageIds, host, ackRevision } = params
+    const guarded =
+      this.pendingPaymentAcks.size > 0 &&
+      Array.isArray(messageIds) &&
+      messageIds.some(id => this.pendingPaymentAcks.has(id))
+    if (!guarded && ackRevision === undefined) return await this.acknowledge(params)
+    const [id] = messageIds
+    const expected = this.pendingPaymentAcks.get(id)
+    if (
+      !expected ||
+      messageIds.length !== 1 ||
+      host !== expected.host ||
+      ackRevision !== expected.revision
+    ) {
+      throw new Error('Conditional payment acknowledgement changed')
+    }
+    return await this.acknowledgeInboxMessage(id, expected.host, expected.revision)
+  }
+
+  /** Run legacy payment interceptors without allowing an ID-only downgrade. */
+  protected async acknowledgePaymentNotice(
+    messageId: string,
+    host: string,
+    revision: string
+  ): Promise<string> {
+    if (this.pendingPaymentAcks.has(messageId))
+      throw new Error('Payment acknowledgement in progress')
+    this.pendingPaymentAcks.set(messageId, { host, revision })
+    try {
+      return await this.acknowledgeMessage({ messageIds: [messageId], host, ackRevision: revision })
+    } finally {
+      this.pendingPaymentAcks.delete(messageId)
+    }
   }
 
   protected async acknowledgeInboxMessage(

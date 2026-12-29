@@ -1283,8 +1283,8 @@ export class PeerPayClient extends MessageBoxClient {
       (source?.messageId ?? payment.messageId) !== messageId ||
       (source?.sender ?? payment.sender) !== current.sender ||
       (source?.revision !== undefined && source.revision !== observed?.revision) ||
-      (source?.fingerprint ?? paymentFingerprint(payment.token)) !==
-        paymentFingerprint(current.token)
+      (source?.fingerprint ?? paymentFingerprint(incomingToken(fields.token))) !==
+        paymentFingerprint(incomingToken(current.token))
     ) {
       throw new Error('Incoming payment is not present exactly once in the authenticated inbox')
     }
@@ -1302,8 +1302,11 @@ export class PeerPayClient extends MessageBoxClient {
           ? await this.verifiedIncomingPayment(incoming, messageId)
           : incoming
       const fresh = this.paymentSources.get(checked)
-      if (fresh != null && (fresh.paged || fresh.revision !== undefined)) {
+      if (fresh?.paged) {
         return await this.acknowledgeInboxMessage(messageId, fresh.host, fresh.revision)
+      }
+      if (fresh?.revision !== undefined) {
+        return await this.acknowledgePaymentNotice(messageId, fresh.host, fresh.revision)
       }
       return await this.acknowledgeMessage({
         messageIds: [messageId],
