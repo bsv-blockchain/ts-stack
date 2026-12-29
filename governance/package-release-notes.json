@@ -236,22 +236,22 @@
     },
     {
       "name": "@bsv/wallet-toolbox",
-      "publishedVersion": "3.0.0",
-      "releaseType": "patch",
+      "publishedVersion": "3.0.1",
+      "releaseType": "none",
       "summary": "Reduces wallet monitor stalls when a proof check replays a long transaction history. Merging a proof observation preserves concurrent notes, duplicate handling and ordering.",
       "migration": "No consumer migration is required."
     },
     {
       "name": "@bsv/wallet-toolbox-client",
-      "publishedVersion": "3.0.0",
-      "releaseType": "patch",
+      "publishedVersion": "3.0.1",
+      "releaseType": "none",
       "summary": "Reduces wallet monitor stalls when a proof check replays a long transaction history. Merging a proof observation preserves concurrent notes, duplicate handling and ordering.",
       "migration": "No consumer migration is required."
     },
     {
       "name": "@bsv/wallet-toolbox-mobile",
-      "publishedVersion": "3.0.0",
-      "releaseType": "patch",
+      "publishedVersion": "3.0.1",
+      "releaseType": "none",
       "summary": "Reduces wallet monitor stalls when a proof check replays a long transaction history. Merging a proof observation preserves concurrent notes, duplicate handling and ordering.",
       "migration": "No consumer migration is required."
     },
