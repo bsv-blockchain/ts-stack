@@ -82,8 +82,8 @@
     },
     {
       "name": "@bsv/color-permission-module",
-      "publishedVersion": "0.4.0",
-      "releaseType": "patch",
+      "publishedVersion": "0.4.1",
+      "releaseType": "none",
       "summary": "Wallet permission modules can register request-local cleanup for rejected fee funding. A 1Color transfer can use its inputs again after a definite pre-sign funding rejection. Other transfers and uncertain results keep their reservations.",
       "migration": "No migration is required. Update both packages to use the recovery behavior. Existing modules and older hosts can continue using the previous hooks."
     },
@@ -236,22 +236,22 @@
     },
     {
       "name": "@bsv/wallet-toolbox",
-      "publishedVersion": "3.0.2",
-      "releaseType": "minor",
+      "publishedVersion": "3.1.0",
+      "releaseType": "none",
       "summary": "Wallet permission modules can register request-local cleanup for rejected fee funding. A 1Color transfer can use its inputs again after a definite pre-sign funding rejection. Other transfers and uncertain results keep their reservations.",
       "migration": "No migration is required. Update both packages to use the recovery behavior. Existing modules and older hosts can continue using the previous hooks."
     },
     {
       "name": "@bsv/wallet-toolbox-client",
-      "publishedVersion": "3.0.2",
-      "releaseType": "minor",
+      "publishedVersion": "3.1.0",
+      "releaseType": "none",
       "summary": "Wallet permission modules can register request-local cleanup for rejected fee funding. A 1Color transfer can use its inputs again after a definite pre-sign funding rejection. Other transfers and uncertain results keep their reservations.",
       "migration": "No migration is required. Update both packages to use the recovery behavior. Existing modules and older hosts can continue using the previous hooks."
     },
     {
       "name": "@bsv/wallet-toolbox-mobile",
-      "publishedVersion": "3.0.2",
-      "releaseType": "minor",
+      "publishedVersion": "3.1.0",
+      "releaseType": "none",
       "summary": "Wallet permission modules can register request-local cleanup for rejected fee funding. A 1Color transfer can use its inputs again after a definite pre-sign funding rejection. Other transfers and uncertain results keep their reservations.",
       "migration": "No migration is required. Update both packages to use the recovery behavior. Existing modules and older hosts can continue using the previous hooks."
     },
