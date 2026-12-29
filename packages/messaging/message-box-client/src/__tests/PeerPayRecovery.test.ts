@@ -1128,7 +1128,7 @@ test('distinct relay rows with one ID both remain available to the recipient', a
   const client = new PeerPayClient({ walletClient: payee, messageBoxHost: host })
   jest.spyOn(client, 'queryAdvertisements').mockResolvedValue([{ host: other }] as never)
   const fetch = jest.spyOn(AuthFetch.prototype, 'fetch').mockImplementation(async url => {
-    const { token } = String(url).startsWith(other) ? second : original
+    const { token } = String(url) === other + '/listMessages' ? second : original
     const response = Response.json({}, { headers: { 'x-bsv-auth-identity-key': sender } })
     // Keep the fetched rows in the test realm, just like a browser JSON response.
     jest.spyOn(response, 'json').mockResolvedValue({
