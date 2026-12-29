@@ -28,9 +28,9 @@ const wallet = new WalletPermissionsManager(setup.wallet, adminOriginator, {
 `wallet` must be the underlying wallet, not the permissions manager. The module
 derives `p color` keys, signs token inputs and reads its baskets through it.
 Inventory listing uses the wallet-toolbox `specOpBasketPrefixOutputs` storage
-operation. The module uses its named wallet-client export so browser bundlers
-can omit the unrelated SDK namespace helpers; the operation and all token
-validation behavior remain unchanged.
+operation. Toolbox 2.15 exposes the identifier through its SDK namespace.
+The module checks the wire identifier against that exact type at build time,
+so older clients can load it and browser bundles can omit unused SDK helpers.
 
 `provider` implements `ColorOverlayProvider`. The wallet implementer decides
 which overlays it trusts:

@@ -43,7 +43,7 @@ export class Deployments {
           .map(key => key.slice(prefix.length))
           .filter(id => txidPattern.test(id))
       )
-    ].sort()
+    ].sort((a, b) => a.localeCompare(b))
   }
 
   async retain(record: Deployment): Promise<void> {

@@ -32,7 +32,7 @@ import { OneColor, readOneColorAttributes, reqMatchesDeploy } from '@bsv/templat
 import {
   encryptMetadata,
   maybeDecryptMetadata,
-  specOpBasketPrefixOutputs,
+  type sdk as toolboxSdk,
   utils as toolboxUtils,
   type PermissionsModule,
   type PermissionsModuleAction,
@@ -116,6 +116,11 @@ import {
 } from './profiles.js'
 import { ColorStore } from './store.js'
 import { Deployments, type Deployment } from './deployments.js'
+
+// Toolbox 2.15 provides this operation only through its SDK namespace.
+// Check its exact wire ID at compile time without bundling that namespace.
+const specOpBasketPrefixOutputs: typeof toolboxSdk.specOpBasketPrefixOutputs =
+  'b9184a72141e6a4d3d148c67a6d0ad92864a4d85290579ea5bef8bd62eb01b6f'
 
 const UNLOCKING_SCRIPT_LENGTH = 108
 const TOKEN_CARRIER_SATOSHIS = 1

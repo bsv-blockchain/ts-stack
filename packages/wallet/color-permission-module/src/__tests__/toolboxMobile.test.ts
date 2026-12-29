@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals'
+import { describe, expect, it, jest } from '@jest/globals'
 import * as client from '@bsv/wallet-toolbox-client'
 import * as mobile from '@bsv/wallet-toolbox-mobile'
 
@@ -26,6 +26,21 @@ describe('@bsv/wallet-toolbox-mobile export parity', () => {
     expect(typeof mobile.sdk.specOpBasketPrefixOutputs).toBe('string')
     expect(mobile.sdk.specOpBasketPrefixOutputs).toBe(client.sdk.specOpBasketPrefixOutputs)
     expect(typeof mobile.utils.deserializeBaseBlockHeader).toBe('function')
+  })
+
+  it('loads with the client 2.15 export surface', async () => {
+    jest.unstable_mockModule('@bsv/wallet-toolbox-client', () => ({
+      sdk: client.sdk,
+      utils: client.utils,
+      encryptMetadata: client.encryptMetadata,
+      maybeDecryptMetadata: client.maybeDecryptMetadata
+    }))
+    try {
+      const { ColorPermissionModule } = await import('../index.js')
+      expect(typeof ColorPermissionModule).toBe('function')
+    } finally {
+      jest.unstable_unmockModule('@bsv/wallet-toolbox-client')
+    }
   })
 
   it('exports every toolbox type the module imports', () => {
