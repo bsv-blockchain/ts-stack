@@ -9,6 +9,7 @@ import {
   type AtomicBEEF,
   type BEEF,
   type BasketInsertion,
+  type ChainTracker,
   type CreateActionArgs,
   type CreateActionInput,
   type CreateActionOutput,
@@ -31,7 +32,8 @@ import { OneColor, readOneColorAttributes, reqMatchesDeploy } from '@bsv/templat
 import {
   encryptMetadata,
   maybeDecryptMetadata,
-  specOpBasketPrefixOutputs,
+  type sdk as toolboxSdk,
+  utils as toolboxUtils,
   type PermissionsModule,
   type PermissionsModuleAction,
   type PermissionsModuleNext,
@@ -113,6 +115,12 @@ import {
   type ResolvedAsset
 } from './profiles.js'
 import { ColorStore } from './store.js'
+import { Deployments, type Deployment } from './deployments.js'
+
+// Toolbox 2.15 provides this operation only through its SDK namespace.
+// Check its exact wire ID at compile time without bundling that namespace.
+const specOpBasketPrefixOutputs: typeof toolboxSdk.specOpBasketPrefixOutputs =
+  'b9184a72141e6a4d3d148c67a6d0ad92864a4d85290579ea5bef8bd62eb01b6f'
 
 const UNLOCKING_SCRIPT_LENGTH = 108
 const TOKEN_CARRIER_SATOSHIS = 1
@@ -934,6 +942,15 @@ export function transactionTokens(
   return { consumed, inputs, outputs, deploy }
 }
 
+/** The assets of a transaction's non-deploy BRC-162 outputs, read as `transactionTokens` reads them, without its inputs. */
+function outputAssetIds(tx: Transaction): string[] {
+  const txid = tx.id('hex')
+  return tx.outputs.flatMap((output, vout) => {
+    const token = readTokenOutput(output.lockingScript, { txid, vout })
+    return token === undefined || token.deploy ? [] : [token.assetId]
+  })
+}
+
 export function deployOperation(token: TokenOutput): ColorOperationName {
   return token.amount > 0n ? 'deploy-fixed' : 'deploy-authority'
 }
@@ -1127,7 +1144,8 @@ export class ColorPermissionModule implements PermissionsModule {
   protected readonly requestTokenAccess: ColorTokenAccessHandler
   /** Registered required-profile handlers by profile id; empty when the host registers none. */
   protected readonly profiles: ReadonlyMap<string, RequiredProfileHandler>
-  /** The host's durable store; never used when no profiles are registered. */
+  private readonly deployments: Deployments
+  /** The host's durable store for issuance and registered profiles. */
   protected readonly store?: ColorModuleStore
   /** Typed records over `store`; constructed only when profiles are registered. */
   protected readonly colorStore?: ColorStore
@@ -1164,7 +1182,7 @@ export class ColorPermissionModule implements PermissionsModule {
       throw new TypeError('BRC-207: a store is required when profiles are registered')
     }
     if (
-      this.profiles.size > 0 &&
+      options.store != null &&
       !(['get', 'set', 'delete', 'keys'] as const).every(
         method => typeof options.store?.[method] === 'function'
       )
@@ -1175,6 +1193,7 @@ export class ColorPermissionModule implements PermissionsModule {
     this.provider = options.provider
     this.requestTokenAccess = options.requestTokenAccess
     this.store = options.store ?? undefined
+    this.deployments = new Deployments(this.wallet, () => this.identity(), this.store)
     if (this.profiles.size > 0) {
       this.colorStore = new ColorStore(options.store!)
       this.read = readProfiledTokenOutput
@@ -1286,7 +1305,6 @@ export class ColorPermissionModule implements PermissionsModule {
     if (context.method === 'signAction' && context.action !== undefined) {
       const pending = this.pendingSubmissions.get(context.action.reference)
       this.pendingSubmissions.delete(context.action.reference)
-      await this.fileDeploy(res as SignActionResult, context.action, context.originator)
       // A plain-noSend hand-over is never sent here, whatever noSend the host derived for the
       // action (signAction fixed its send mode): the host submits it. Any other noSend action is a
       // BRC-177 handoff (createAction refuses the rest): its receiver submits it.
@@ -1294,48 +1312,146 @@ export class ColorPermissionModule implements PermissionsModule {
         await this.submitSigned(
           res as SignActionResult,
           context.action.transaction,
-          pending?.offChainValues
+          pending?.offChainValues,
+          context.action,
+          context.originator
         )
     }
     return res
   }
 
-  /**
-   * Files a signed deploy this wallet keeps in its asset's value or authority basket, now that
-   * the asset ID is final. The deploy keeps its `ISSUE` key; its asset overlay must admit it
-   * before it can be spent.
-   */
-  protected async fileDeploy(
-    result: SignActionResult,
-    action: PermissionsModuleAction,
-    originator: string
+  /** Host only. These signed deployments still need reconciliation, never another issuance. */
+  async pendingDeployments(): Promise<string[]> {
+    return await this.deployments.pending()
+  }
+
+  /** Host only. Repeat discovery with the original signed bytes, then verify the new asset. */
+  async retryDeployment(txid: string): Promise<void> {
+    await this.finishDeployment(txid, true)
+  }
+
+  private async finishDeployment(txid: string, retry: boolean): Promise<void> {
+    await this.deployments.resume(txid, async record => {
+      const beef = toArray(record.beef, 'base64')
+      const tx = Transaction.fromAtomicBEEF(beef)
+      const output = tx.outputs[0]
+      const token = tryReadTokenOutput(output.lockingScript, { txid, vout: 0 }, this.read)
+      if (tx.id('hex') !== txid || record.txid !== txid || token?.deploy !== true)
+        throw new Error('BRC-207: invalid pending deployment')
+      const source = {
+        outpoint: outpointString(txid, 0),
+        lockingScript: output.lockingScript,
+        satoshis: output.satoshis!
+      }
+      if (
+        retry &&
+        record.phase === 'crediting' &&
+        (await this.alreadyCredited(record, token, source))
+      )
+        return
+      await this.confirmDeployment(record, beef, token, source, retry)
+      if (record.owned) {
+        await this.deployments.retain({ ...record, phase: 'crediting' })
+        await this.creditDeploy(beef, record, token)
+      }
+    })
+  }
+
+  /** A crash can leave the credit committed while the last journal write is missing. */
+  private async alreadyCredited(
+    record: Deployment,
+    token: TokenOutput,
+    source: SourceOutput
+  ): Promise<boolean> {
+    const basket = assetBasket(token.assetId, token.role)
+    const script = source.lockingScript.toHex()
+    if (record.reference) {
+      // BRC-153 can also find an issuance that has already been spent.
+      const { actions } = await this.wallet.listActions(
+        {
+          labels: ['reference ' + toHex(toArray(record.reference, 'base64'))],
+          includeOutputs: true,
+          includeOutputLockingScripts: true,
+          limit: 2
+        },
+        record.originator
+      )
+      const original = actions.find(
+        action => action.txid === record.txid && action.status !== 'failed'
+      )
+      const credited = original?.outputs?.find(item => item.outputIndex === 0)
+      if (
+        credited?.basket === basket &&
+        credited.satoshis === source.satoshis &&
+        credited.lockingScript === script
+      )
+        return true
+    }
+    const held = await this.listBasket(basket, record.originator, {})
+    return held.some(
+      item =>
+        item.outpoint === source.outpoint &&
+        item.satoshis === source.satoshis &&
+        item.lockingScript === script
+    )
+  }
+
+  private async confirmDeployment(
+    record: Deployment,
+    beef: AtomicBEEF,
+    token: TokenOutput,
+    source: SourceOutput,
+    retry: boolean
   ): Promise<void> {
-    if (result?.tx === undefined) return
-    const tx = Transaction.fromAtomicBEEF(result.tx)
-    const txid = tx.id('hex')
-    const deploy = tryReadTokenOutput(
-      tx.outputs[0]?.lockingScript ?? new LockingScript(),
-      { txid, vout: 0 },
-      this.read
-    )
-    const remittance = ColorPlan.fromLabels(action.createArgs?.labels)?.ownedOutputs.find(
-      owned => owned.outputIndex === 0 && owned.assetId === ISSUE
-    )
-    if (deploy?.deploy !== true || remittance === undefined) return
-    // The underlying wallet merges the insertion into its own signed transaction: the basket and
-    // the custody (encrypted at createAction) are assigned and the transaction's status is kept.
-    // The output's tags, set at createAction, are not part of a merge.
-    const customInstructions = action.createArgs?.outputs?.[0]?.customInstructions
-    await this.wallet.internalizeAction(
+    const { assetId } = token
+    const admitted = async (): Promise<boolean> => {
+      const points = [source.outpoint]
+      const row = readOutputList(await this.provider.admission(assetId, points), points).get(
+        source.outpoint
+      )
+      if (!row) return false
+      if (
+        row.satoshis !== source.satoshis ||
+        row.lockingScript.toHex() !== source.lockingScript.toHex()
+      )
+        throw new Error('BRC-207: deployment evidence does not match its source')
+      return true
+    }
+    try {
+      // Reconcile a lost reply before submitting again. A single-asset answer
+      // cannot stand in for an unfinished submission involving other assets.
+      const canReconcile = retry && (record.phase !== 'prepared' || record.assets.length === 0)
+      if (!canReconcile || !(await admitted())) {
+        await this.submit(record.assets, beef, true, new Map(record.profileData))
+        await this.deployments.retain({ ...record, phase: 'submitted' })
+        if (!(await admitted())) throw new Error('Deployment output is not admitted')
+      }
+      if (record.owned && !(await this.spendable(assetId, [source])).has(source.outpoint))
+        throw new Error('Deployment output is not spendable')
+    } catch (cause) {
+      throw new Error('BRC-207: Deployment processed; per-asset admission remains pending', {
+        cause
+      })
+    }
+  }
+
+  private async creditDeploy(
+    beef: AtomicBEEF,
+    record: Deployment,
+    token: TokenOutput
+  ): Promise<void> {
+    const { customInstructions, originator } = record
+    // Merge the insertion into the signed action without changing its ISSUE key or tags.
+    const result = await this.wallet.internalizeAction(
       {
-        tx: result.tx,
+        tx: beef,
         description: 'File the deployed asset',
         outputs: [
           {
             outputIndex: 0,
             protocol: 'basket insertion',
             insertionRemittance: {
-              basket: assetBasket(deploy.assetId, deploy.role),
+              basket: assetBasket(token.assetId, token.role),
               ...(customInstructions === undefined ? {} : { customInstructions })
             }
           }
@@ -1343,6 +1459,7 @@ export class ColorPermissionModule implements PermissionsModule {
       },
       originator
     )
+    if (result.accepted !== true) throw new Error('BRC-207: deployment credit remains pending')
   }
 
   /* ----------------------------------------------------------------------
@@ -1353,7 +1470,9 @@ export class ColorPermissionModule implements PermissionsModule {
    * Verifies every `p color` receipt and returns the arguments to forward to the wallet, each
    * receipt tagged with a new suffix tag. Without profiles the caller must already have
    * submitted the transaction, and only the suffix tags are added. With profiles, see
-   * `internalizeProfiled`.
+   * `internalizeProfiled`. A transaction `isProven` confirms is judged by its outputs: its inputs,
+   * whose sources a proven subject's Atomic BEEF does not carry (BRC-95), are not checked, nor are
+   * the tokens they consume (BRC-207 Internalization).
    */
   protected async internalizeAction(
     args: InternalizeActionArgs,
@@ -1367,7 +1486,10 @@ export class ColorPermissionModule implements PermissionsModule {
     if (receipts.length === 0) return args
     if (this.profiles.size > 0)
       return await this.internalizeProfiled(args, tx, receipts, originator)
-    await this.assertCompletedTransaction(tx)
+    // A proven transaction's merkle proof is its script evidence (BRC-95, BRC-207 Internalization):
+    // its outputs are read without input sources, and their assets must be supported.
+    if (await this.isProven(tx, originator)) await this.assertSupportedAssets(outputAssetIds(tx))
+    else await this.assertCompletedTransaction(tx)
     const tags = new Map<number, string[]>()
     await eachInOrder(receipts, async ({ outputIndex, remittance }) => {
       await this.verifyReceipt(tx, outputIndex, remittance, originator)
@@ -1405,6 +1527,32 @@ export class ColorPermissionModule implements PermissionsModule {
     await eachInOrder(new Set(assetIds), async assetId => {
       await this.assertSupportedAsset(assetId)
     })
+  }
+
+  /**
+   * Whether a received transaction is proven: its BEEF attaches a merkle path, and the SDK's
+   * `MerklePath.verify` accepts that path for its txid against this wallet's chain. The root the
+   * path gives must be the merkle root of the wallet's block header at the path's height
+   * (`getHeaderForHeight`), and a coinbase must be 100 blocks deep (`getHeight`). The attached
+   * path is the caller's: one the wallet's chain does not confirm refuses the transaction. A
+   * failing wallet call propagates and refuses it too.
+   */
+  protected async isProven(tx: Transaction, originator: string): Promise<boolean> {
+    const path = tx.merklePath
+    if (path === undefined) return false
+    const chain: ChainTracker = {
+      isValidRootForHeight: async (root, height) => {
+        const { header } = await this.wallet.getHeaderForHeight({ height }, originator)
+        return toolboxUtils.deserializeBaseBlockHeader(toArray(header, 'hex')).merkleRoot === root
+      },
+      currentHeight: async () => (await this.wallet.getHeight({}, originator)).height
+    }
+    if (!(await path.verify(tx.id('hex'), chain))) {
+      throw new Error(
+        `BRC-207: the received transaction's merkle path is not confirmed by the block header at height ${path.blockHeight}`
+      )
+    }
+    return true
   }
 
   /** One receipt without profiles (0.1.0): its custody, its output's asset, owner and basket, and overlay admission. */
@@ -1453,8 +1601,9 @@ export class ColorPermissionModule implements PermissionsModule {
    * The receipt path with profiles registered. In order:
    * 1. every receipt's customInstructions is plain custody JSON of at most 1000 bytes; any
    *    `profileData` fails, as in 0.1.0;
-   * 2. every input must unlock, every asset of the transaction resolves against the registered
-   *    profiles, and every token must conform to its deploy;
+   * 2. unless the transaction `isProven`, every input must unlock; every asset of the
+   *    transaction resolves against the registered profiles, and every token must conform to
+   *    its deploy (for a proven transaction, the tokens of its outputs only);
    * 3. basket, role and ownership are checked;
    * 4. per asset, in first-receipt order: when a required profile defines `admitReceipt`, it
    *    decides each receipt (a throw credits nothing); otherwise the receipt must be currently
@@ -1477,9 +1626,10 @@ export class ColorPermissionModule implements PermissionsModule {
         'receipt customInstructions'
       )
     }))
-    for (let index = 0; index < tx.inputs.length; index++) assertUnlocks(tx, index)
+    const proven = await this.isProven(tx, originator)
+    if (!proven) for (let index = 0; index < tx.inputs.length; index++) assertUnlocks(tx, index)
     const txid = tx.id('hex')
-    const { consumed } = transactionTokens(tx, false, this.read)
+    const consumed = proven ? [] : transactionTokens(tx, false, this.read).consumed
     // As in 0.1.0, a new deploy among the outputs is resolved only when it is itself a receipt.
     const outputTokens = tx.outputs.flatMap((output, vout) => {
       const token = this.read(output.lockingScript, { txid, vout })
@@ -3099,18 +3249,39 @@ export class ColorPermissionModule implements PermissionsModule {
   protected async submitSigned(
     result: SignActionResult,
     template: Transaction,
-    offChainValues?: ReadonlyMap<string, number[]>
+    offChainValues?: ReadonlyMap<string, number[]>,
+    action?: PermissionsModuleAction,
+    originator = ''
   ): Promise<void> {
     if (result?.tx === undefined) return
     const tx = Transaction.fromAtomicBEEF(result.tx)
     const { assetIds, deploy } = submissionAssets(tx, template, this.read)
-    if (assetIds.length === 0 && !deploy) return
-    await this.submit(assetIds, result.tx, deploy, offChainValues)
+    if (!deploy) {
+      if (assetIds.length > 0) await this.submit(assetIds, result.tx, false, offChainValues)
+      return
+    }
+    const owned =
+      ColorPlan.fromLabels(action?.createArgs?.labels)?.ownedOutputs.some(
+        item => item.outputIndex === 0 && item.assetId === ISSUE
+      ) === true
+    const txid = tx.id('hex')
+    await this.deployments.retain({
+      txid,
+      beef: toBase64(Array.from(result.tx)),
+      reference: action?.reference,
+      originator,
+      assets: assetIds,
+      profileData: Array.from(offChainValues ?? []),
+      phase: 'prepared',
+      owned,
+      customInstructions: action?.createArgs?.outputs?.[0]?.customInstructions
+    })
+    await this.finishDeployment(txid, false)
   }
 
   /**
    * Submits a transaction to each asset topic, and a deploy to the discovery topic, trying again
-   * up to `SUBMIT_ATTEMPTS` times before reporting the provider's failure. As in BTMS, an accepted submission completes the action: every token input was
+   * up to `SUBMIT_ATTEMPTS` times for ordinary transfers. Deployments get one attempt. As in BTMS, an accepted submission completes the action: every token input was
    * overlay-checked and the plan verified before signing, so an output the overlay then does not
    * admit stays in its basket and is resubmitted when it is next selected.
    *
@@ -3139,7 +3310,10 @@ export class ColorPermissionModule implements PermissionsModule {
       }
       await eachInOrder(calls, async call => {
         let failure: unknown
-        for (let attempt = 0; attempt < SUBMIT_ATTEMPTS; attempt++) {
+        // Discovery can have succeeded even when its acknowledgement was lost.
+        // Reconcile the signed issuance before any further delivery.
+        const attempts = deploy ? 1 : SUBMIT_ATTEMPTS
+        for (let attempt = 0; attempt < attempts; attempt++) {
           try {
             await (call.offChainValues === undefined
               ? provider.submit(call.topics, Array.from(beef))

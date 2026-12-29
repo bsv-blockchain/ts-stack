@@ -13,7 +13,8 @@ import { toArray } from '@bsv/sdk/primitives/utils'
 import { OneColor } from '@bsv/templates'
 import { maybeDecryptMetadata, type PermissionsModuleAction } from '@bsv/wallet-toolbox-client'
 import { ColorPlan, type ColorOperation, type ColorRemittance } from '../ColorPlan.js'
-import type { ColorPermissionModule } from '../ColorPermissionModule.js'
+import { FakeStore } from './profileFixtures.js'
+import { ColorPermissionModule } from '../ColorPermissionModule.js'
 import {
   assetBasket,
   COLOR_KEY_ID,
@@ -606,22 +607,26 @@ describe('ColorPermissionModule token operations', () => {
       })
     })
 
-    it('files a deploy its asset overlay has not admitted yet; the inventory lists it', async () => {
-      provider.seedDeploys = false
-      const deploy = await owned('', ISSUE, 0n, 0)
-      const tx = await run({
+    async function issue(amount: bigint) {
+      const deploy = await owned('', ISSUE, amount, 0)
+      return run({
         labels: labels(
           [ISSUE],
-          [{ assetId: ISSUE, operation: 'deploy-authority' }],
+          [{ assetId: ISSUE, operation: amount === 0n ? 'deploy-authority' : 'deploy-fixed' }],
           [deploy.remittance]
         ),
         outputs: deploy.output,
         options: { randomizeOutputs: false }
       })
-      expect(provider.submissions).toEqual([{ topics: [DISCOVERY_TOPIC], txid: tx.id('hex') }])
-      const [outpoint, stored] = [...wallet.outputs].find(([, output]) => output.vout === 0)!
-      expect(stored.basket).toBe(assetBasket(`${outpoint.slice(0, 64)}_0`, 'authority'))
-      expect(stored.tags).toEqual([expect.stringMatching(/^p color [0-9a-f]{64}$/)])
+    }
+
+    it('keeps an unlisted authority out of inventory and retries the identical signed deploy', async () => {
+      provider.seedDeploys = false
+      await expect(issue(0n)).rejects.toThrow(/per-asset admission remains pending/)
+      const [txid] = await module.pendingDeployments()
+      expect(provider.submissions).toEqual([{ topics: [DISCOVERY_TOPIC], txid }])
+      const outpoint = txid + '.0'
+      expect(wallet.outputs.get(outpoint)?.basket).toBeUndefined()
       const inventory = (await module.handleRequest(
         {
           method: 'listOutputs',
@@ -632,10 +637,183 @@ describe('ColorPermissionModule token operations', () => {
           throw new Error('not forwarded')
         }
       )) as ListOutputsResult
-      expect(inventory.outputs).toEqual([
-        expect.objectContaining({ outpoint, spendable: true, tags: ['color_state_available'] })
-      ])
+      expect(inventory.outputs).toEqual([])
+      await expect(module.retryDeployment(txid)).rejects.toThrow(/pending/)
+      provider.seedDeploys = true
+      await Promise.all([module.retryDeployment(txid), module.retryDeployment(txid)])
+      expect(await module.pendingDeployments()).toEqual([])
+      const filed = wallet.outputs.get(outpoint)!
+      expect(filed.basket).toBe(assetBasket(txid + '_0', 'authority'))
+      expect(filed.tags).toEqual([expect.stringMatching(/^p color [0-9a-f]{64}$/)])
+      expect(provider.submissions.map(r => r.txid)).toEqual([txid, txid, txid])
+      await module.retryDeployment(txid)
+      expect(provider.submissions).toHaveLength(3)
+      expect(prompts.filter(prompt => prompt.type === 'color_send')).toHaveLength(1)
     })
+
+    it('recovers the original owned issuance after restart without reopening credit for another identity', async () => {
+      const store = new FakeStore()
+      const open = (w = wallet) =>
+        new ColorPermissionModule({
+          provider,
+          wallet: w.asWallet(),
+          requestTokenAccess: async () => true,
+          store
+        })
+      module = open()
+      provider.seedDeploys = false
+      await expect(issue(42n)).rejects.toThrow(/pending/)
+      const [txid] = await module.pendingDeployments()
+      module.dispose()
+      const [key] = store.entries.keys()
+      const ciphertext = store.entries.get(key)!
+      expect(ciphertext).not.toContain(APP)
+      expect(await open(new FakeWallet()).pendingDeployments()).toEqual([])
+      module = open()
+      expect(await module.pendingDeployments()).toEqual([txid])
+      await expect(module.retryDeployment('garbage')).rejects.toThrow(/txid/)
+      store.entries.set(key, '{}')
+      await expect(module.retryDeployment(txid)).rejects.toThrow(/invalid/)
+      expect(wallet.outputs.get(txid + '.0')?.basket).toBeUndefined()
+      store.entries.set(key, ciphertext)
+      provider.seedDeploys = true
+      await module.retryDeployment(txid)
+      expect(store.entries.size).toBe(0)
+      expect(wallet.outputs.get(txid + '.0')?.basket).toBe(assetBasket(txid + '_0', 'value'))
+      expect(provider.submissions.map(x => x.txid)).toEqual([txid, txid])
+      expect(wallet.actions.size).toBe(1)
+    })
+
+    it('requires historical admission as well as a spendable output', async () => {
+      const original = provider.admission
+      provider.admission = async () => ({ type: 'output-list', outputs: [] })
+      await expect(issue(10n)).rejects.toThrow(/pending/)
+      const [id] = await module.pendingDeployments()
+      expect(wallet.outputs.get(id + '.0')?.basket).toBeUndefined()
+      provider.admission = original
+      await module.retryDeployment(id)
+      expect(provider.calls.submit).toBe(1)
+      expect(wallet.outputs.get(id + '.0')?.basket).toBe(assetBasket(id + '_0', 'value'))
+    })
+
+    it('checks a lost reply before any redelivery and never credits a spent output', async () => {
+      const original = provider.spendability
+      provider.spendability = async () => {
+        throw new Error('lost reply')
+      }
+      await expect(issue(3n)).rejects.toThrow(/pending/)
+      const [id] = await module.pendingDeployments()
+      provider.spendability = original
+      provider.spend(id + '.0')
+      await expect(module.retryDeployment(id)).rejects.toThrow(/pending/)
+      expect(provider.calls.submit).toBe(1)
+      expect(wallet.outputs.get(id + '.0')?.basket).toBeUndefined()
+    })
+
+    it('recovers from journal write failure and completes cleanup without issuing a second credit', async () => {
+      const store = new FakeStore()
+      const open = () =>
+        new ColorPermissionModule({
+          provider,
+          wallet: wallet.asWallet(),
+          requestTokenAccess: async () => true,
+          store
+        })
+      module = open()
+      const set = store.set
+      const remove = store.delete
+      store.set = async () => {
+        throw new Error('no storage')
+      }
+      await expect(issue(9n)).rejects.toThrow(/session/)
+      const [id] = await module.pendingDeployments()
+      expect(provider.calls.submit).toBe(0)
+      store.set = set
+      store.delete = async () => {
+        throw new Error('delete failed')
+      }
+      await expect(module.retryDeployment(id)).rejects.toThrow(/Cleanup pending/)
+      expect(wallet.outputs.get(id + '.0')?.basket).toBe(assetBasket(id + '_0', 'value'))
+      wallet.internalizeAction = async () => {
+        throw new Error('duplicate credit')
+      }
+      store.delete = remove
+      provider.spend(id + '.0')
+      await open().retryDeployment(id)
+      expect(await open().pendingDeployments()).toEqual([])
+      expect(provider.calls.submit).toBe(1)
+    })
+
+    it('checks remote admission after a lost submission reply before any resend', async () => {
+      const submit = provider.submit
+      provider.submit = async (...args) => {
+        await submit(...args)
+        throw new Error('lost response')
+      }
+      await expect(issue(13n)).rejects.toThrow(/pending/)
+      expect(provider.calls.submit).toBe(1)
+      const [id] = await module.pendingDeployments()
+      await module.retryDeployment(id)
+      expect(provider.calls.submit).toBe(1)
+      expect(wallet.outputs.get(id + '.0')?.basket).toBe(assetBasket(id + '_0', 'value'))
+      expect(wallet.actions.size).toBe(1)
+    })
+
+    it.each([true, false])(
+      'recognizes credit after losing the final journal write (spent %s)',
+      async spent => {
+        const store = new FakeStore()
+        const open = () =>
+          new ColorPermissionModule({
+            provider,
+            wallet: wallet.asWallet(),
+            store,
+            requestTokenAccess: async () => true
+          })
+        module = open()
+        const credit = wallet.internalizeAction.bind(wallet)
+        const set = store.set
+        wallet.internalizeAction = async args => {
+          const result = await credit(args)
+          store.set = async () => {
+            throw new Error('offline')
+          }
+          return result
+        }
+        await expect(issue(7n)).rejects.toThrow(/complete/)
+        store.set = set
+        wallet.internalizeAction = async () => {
+          throw new Error('repeated credit')
+        }
+        const reopened = open()
+        const [id] = await reopened.pendingDeployments()
+        if (spent) {
+          const row = wallet.outputs.get(id + '.0')!
+          row.spent = true
+          provider.spend(id + '.0')
+          const list = wallet.listActions.bind(wallet)
+          wallet.listActions = async args => {
+            expect(args.labels).toEqual([expect.stringMatching(/^reference [0-9a-f]+$/)])
+            const result = await list({ labels: [] })
+            result.actions[0].outputs = [
+              {
+                outputIndex: 0,
+                basket: row.basket!,
+                satoshis: row.tx.outputs[0].satoshis!,
+                lockingScript: row.tx.outputs[0].lockingScript.toHex(),
+                spendable: false,
+                tags: [],
+                outputDescription: 'Deployed asset'
+              }
+            ]
+            return result
+          }
+        }
+        await reopened.retryDeployment(id)
+        expect(provider.calls.submit).toBe(1)
+        expect(await reopened.pendingDeployments()).toEqual([])
+      }
+    )
 
     it('rejects a noSend deploy', async () => {
       const deploy = await owned('', ISSUE, 7n, 0)
