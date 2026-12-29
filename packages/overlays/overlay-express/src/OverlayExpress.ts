@@ -1839,6 +1839,13 @@ export default class OverlayExpress {
       providers.push({ name: 'ARC', broadcaster })
     }
 
+    return this.selectBroadcaster(providers, strict)
+  }
+
+  private selectBroadcaster(
+    providers: NamedBroadcaster[],
+    strict: boolean
+  ): Broadcaster | undefined {
     if (strict && providers.length === 0) {
       throw new TypeError('Network acceptance requires a configured Arcade or ARC provider')
     }
