@@ -1,6 +1,10 @@
 import type { Broadcaster, Transaction } from '@bsv/sdk'
 import { ArcadeProvider } from '../ArcadeProvider.js'
-import { classifyBroadcastFailures } from '../NetworkAcceptance.js'
+import {
+  classifyBroadcastFailures,
+  definitiveRejection,
+  hasNetworkAcceptance
+} from '../NetworkAcceptance.js'
 import { ProviderChainBroadcaster } from '../ProviderChainBroadcaster.js'
 
 const txid = 'ab'.repeat(32)
@@ -235,3 +239,48 @@ it.each([400, 466, 500])(
     }
   }
 )
+
+it('does not evict on malformed callback evidence or a conflicting copy of the original', () => {
+  const competitor = 'cd'.repeat(32)
+  const rejection = { txid, txStatus: 'REJECTED', status: 466 }
+  for (const competingTxs of [
+    { txid: competitor },
+    Array(101).fill(competitor),
+    [undefined],
+    ['invalid'],
+    [competitor, competitor.toUpperCase()],
+    [txid.toUpperCase()]
+  ]) {
+    expect(definitiveRejection({ ...rejection, competingTxs })).toBe(false)
+  }
+  for (const status of [99, 600, 466.5, '466']) {
+    expect(definitiveRejection({ ...rejection, status })).toBe(false)
+  }
+  expect(definitiveRejection({ ...rejection, txid: undefined })).toBe(false)
+  expect(definitiveRejection({ ...rejection, txid: 'bad' })).toBe(false)
+  expect(definitiveRejection({ ...rejection, extraInfo: 1 as unknown as string })).toBe(false)
+  expect(definitiveRejection({ txid, txStatus: 'REJECTED', competingTxs: [competitor] })).toBe(true)
+  expect(definitiveRejection({ txid, txStatus: 'SEEN_IN_ORPHAN_MEMPOOL' })).toBe(true)
+  expect(definitiveRejection({ ...rejection, competingTxs: null })).toBe(true)
+  expect(definitiveRejection({ ...rejection, competingTxs: [] })).toBe(true)
+})
+
+it('accepts a network state only with compatible status evidence', () => {
+  expect(hasNetworkAcceptance('MINED', undefined)).toBe(true)
+  expect(hasNetworkAcceptance('MINED', 200, [])).toBe(true)
+  for (const status of [null, '200', 200.5, 199, 300]) {
+    expect(hasNetworkAcceptance('MINED', status)).toBe(false)
+  }
+  expect(hasNetworkAcceptance('MINED', 200, ['cd'.repeat(32)])).toBe(false)
+  expect(hasNetworkAcceptance(undefined, 200)).toBe(false)
+})
+
+it('keeps a transport outage distinct from a refusal when provider metadata is absent', async () => {
+  const provider: Broadcaster = {
+    broadcast: async () => ({ status: 'error', code: '503', description: 'Unavailable' })
+  }
+  await expect(classifyBroadcastFailures(provider).broadcast(tx)).resolves.toMatchObject({
+    status: 'error',
+    more: { submitCode: 'broadcast-unavailable' }
+  })
+})
