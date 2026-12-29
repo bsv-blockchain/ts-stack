@@ -209,6 +209,12 @@ All notable changes to this project will be documented in this file. The format 
     clean break with no data migration (see the persisted-schema entry under
     Removed (2.0.0 candidate) above).
 
+## [2.1.0] - 2026-12-29
+
+- Adds generic 1Color transaction admission, deployment discovery and current and historical output queries for BRC-207 providers.
+
+  Migration: No consumer migration is required. The new functions are opt-in.
+
 ## [2.0.5] - 2026-12-10
 
 - Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.
