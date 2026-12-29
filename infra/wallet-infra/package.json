@@ -1,7 +1,7 @@
 {
   "name": "@bsv/wallet-infra",
   "private": true,
-  "version": "2.0.66",
+  "version": "2.0.67",
   "overrides": {
     "gaxios": "7.3.0"
   },
@@ -60,7 +60,7 @@
   "dependencies": {
     "@bsv/payment-express-middleware": "^2.3.0",
     "@bsv/sdk": "^4.4.0",
-    "@bsv/wallet-toolbox": "^3.0.1",
+    "@bsv/wallet-toolbox": "^3.0.2",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.222.0",
     "@opentelemetry/auto-instrumentations-node": "^0.80.0",
