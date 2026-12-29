@@ -1,6 +1,7 @@
 import { Storage } from '@google-cloud/storage'
 import { PublicKey } from '@bsv/sdk'
 import { log } from '../logger'
+import { RETENTION_GRACE_SECONDS } from './extendObjectRetention'
 
 const { NODE_ENV, GCP_BUCKET_NAME, GCP_PROJECT_ID, GCP_STORAGE_CREDS } = process.env
 
@@ -65,8 +66,8 @@ const prodUploadFunction = async ({
   const bucket = storage.bucket(GCP_BUCKET_NAME)
   const bucketFile = bucket.file(`cdn/${objectIdentifier}`)
 
-  // Calculate the custom time (e.g., expiry time plus 5 minutes in this example)
-  const customTime = new Date((expiryTime + 300) * 1000).toISOString()
+  // The storage deadline includes one grace interval beyond the paid expiry.
+  const customTime = new Date((expiryTime + RETENTION_GRACE_SECONDS) * 1000).toISOString()
 
   // Generate the signed URL including the metadata headers.
   // The extensionHeaders are part of the signature and must be included by the client in the PUT request.

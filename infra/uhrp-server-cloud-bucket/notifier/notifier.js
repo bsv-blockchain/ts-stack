@@ -18,6 +18,7 @@ const buildAdvertiseRequest = ({
   uhrpUrl,
   uploaderIdentityKey,
   objectIdentifier,
+  objectGeneration,
   expiryTime,
   fileSize
 }) => {
@@ -37,6 +38,7 @@ const buildAdvertiseRequest = ({
       uhrpUrl,
       uploaderIdentityKey,
       objectIdentifier,
+      ...(objectGeneration === undefined ? {} : { objectGeneration }),
       expiryTime,
       fileSize
     },
@@ -87,8 +89,26 @@ exports.notifier = async (file, context) => {
     throw new Error('Invalid finalized UHRP object name')
   }
 
+  const objectGeneration = file.generation
+  if (objectGeneration !== undefined &&
+      (typeof objectGeneration !== 'string' || !/^[1-9]\d{0,19}$/.test(objectGeneration))) {
+    throw new Error('Invalid finalized object generation')
+  }
   const storageFile = storage.bucket(file.bucket).file(file.name)
+  if (objectGeneration !== undefined) {
+    // File's generation option casts to Number, and read streams do not copy
+    // preconditionOpts. Keep the original decimal string for both requests.
+    storageFile.interceptors.push({
+      request: options => ({
+        ...options,
+        qs: { ...options.qs, ifGenerationMatch: objectGeneration }
+      })
+    })
+  }
   const [metadata] = await storageFile.getMetadata()
+  if (objectGeneration !== undefined && metadata.generation !== objectGeneration) {
+    throw new Error('Finalized object generation changed')
+  }
   let uploaderIdentityKey = ''
   if (typeof metadata.metadata === 'object') {
     uploaderIdentityKey = metadata.metadata.uploaderidentitykey
@@ -98,9 +118,21 @@ exports.notifier = async (file, context) => {
     ? Number(file.size)
     : file.size
   if (!Number.isSafeInteger(fileSize) || fileSize < 1) throw new Error('Invalid finalized object size')
+  if (metadata.size !== undefined && String(metadata.size) !== String(fileSize)) {
+    throw new Error('Finalized object size changed')
+  }
   const digest = crypto.createHash('sha256')
-  for await (const chunk of storageFile.createReadStream()) {
+  let bytes = 0
+  for await (const chunk of storageFile.createReadStream({ decompress: false })) {
+    bytes += Buffer.byteLength(chunk)
+    if (bytes > fileSize) throw new Error('Finalized object size changed while reading')
     digest.update(chunk)
+  }
+  if (bytes !== fileSize) throw new Error('Incomplete finalized object read')
+  if (objectGeneration !== undefined) {
+    const [current] = await storageFile.getMetadata()
+    if (current.generation !== objectGeneration || current.metadata?.uploaderidentitykey !== uploaderIdentityKey ||
+        current.size !== metadata.size) throw new Error('Finalized object changed while reading')
   }
   const uhrpUrl = hashToUhrpUrl(digest.digest())
   const request = buildAdvertiseRequest({
@@ -109,6 +141,7 @@ exports.notifier = async (file, context) => {
     uhrpUrl,
     uploaderIdentityKey,
     objectIdentifier,
+    objectGeneration,
     expiryTime,
     fileSize
   })
