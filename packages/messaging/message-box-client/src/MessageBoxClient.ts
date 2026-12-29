@@ -2977,7 +2977,7 @@ export class MessageBoxClient {
     outpoint: string,
     offset: number
   ): Promise<{ txid: string }> {
-    const match = /^([0-9a-f]{64})\.(0|[1-9][0-9]{0,9})$/i.exec(outpoint)
+    const match = /^([0-9a-f]{64})\.(0|[1-9]\d{0,9})$/i.exec(outpoint)
     if (!match) throw new Error(UNCONFIRMED_ADVERTISEMENT)
     const txid = match[1].toLowerCase()
     const index = Number(match[2])
