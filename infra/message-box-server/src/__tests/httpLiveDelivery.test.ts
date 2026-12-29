@@ -225,6 +225,132 @@ describe('HTTP sendMessage live delivery', () => {
     await new Promise(resolve => setTimeout(resolve, QUIET_MS))
   }
 
+  describe('conditional acknowledgement after HTTP delivery', () => {
+    const recipient = new PrivateKey(203).toPublicKey().toString()
+    const messageId = 'delivery-id'
+    const legacyAck = { messageIds: [messageId] }
+    const listing = { messageBox: BOX, includeAckRevision: true, messageId }
+
+    function relay(db: Knex) {
+      const ctx = createMessageBoxContext({
+        knex: db,
+        wallet: serverWallet(),
+        enableWebSockets: false
+      })
+      const sender = request(buildApp(ctx, senderKey))
+      const receiver = request(buildApp(ctx, recipient))
+      return {
+        send: (body: string) =>
+          sender.post('/sendMessage').send({
+            message: { recipient, messageBox: BOX, messageId, body }
+          }),
+        list: (body: object) => receiver.post('/listMessages').send(body),
+        ack: (body: object) => receiver.post('/acknowledgeMessage').send(body),
+        otherAck: (body: object) => sender.post('/acknowledgeMessage').send(body)
+      }
+    }
+
+    it('protects a replacement after another device acknowledged the original', async () => {
+      const host = relay(database)
+      await host.send('first').expect(200)
+      expect((await host.send('second')).status).not.toBe(200)
+      const original = (await host.list(listing).expect(200)).body.messages[0]
+      const legacy = (await host.list({ messageBox: BOX }).expect(200)).body.messages[0]
+      expect(legacy).not.toHaveProperty('ackRevision')
+      expect(legacy.body).toBe(JSON.stringify({ message: 'first' }))
+      await host.ack(legacyAck).expect(200)
+      await host.send('second').expect(200)
+      expect(original.ackRevision).toMatch(/^[0-9a-f]{64}$/)
+
+      const stale = { expectedMessage: { messageId, ackRevision: original.ackRevision } }
+      const conflict = await host.ack(stale).expect(409)
+      expect(conflict.body.code).toBe('ERR_MESSAGE_CHANGED')
+      const current = (await host.list(listing).expect(200)).body.messages[0]
+      expect(current.body).toBe(JSON.stringify({ message: 'second' }))
+      expect(current.ackRevision).not.toEqual(original.ackRevision)
+      const ack = { expectedMessage: { messageId, ackRevision: current.ackRevision } }
+      await host.otherAck(ack).expect(409)
+      await host.ack(ack).expect(200, { status: 'success' })
+      await host.ack(ack).expect(409)
+      expect((await host.list(listing)).body.messages).toEqual([])
+    })
+
+    it('keeps independent relay deliveries with the same id distinct', async () => {
+      const other = knexFactory({
+        client: 'better-sqlite3',
+        connection: { filename: ':memory:' },
+        useNullAsDefault: true
+      })
+      try {
+        await createSchema(other)
+        const a = relay(database)
+        const b = relay(other)
+        await a.send('message a').expect(200)
+        await b.send('message b').expect(200)
+        const { ackRevision } = (await a.list(listing).expect(200)).body.messages[0]
+        const ack = { expectedMessage: { messageId, ackRevision } }
+        await b.ack(ack).expect(409)
+        await a.ack(ack).expect(200)
+        expect((await b.list(listing)).body.messages[0].body).toBe(
+          JSON.stringify({ message: 'message b' })
+        )
+      } finally {
+        await other.destroy()
+      }
+    })
+
+    it('binds the stored sender and box, even for a matching ID and body', async () => {
+      const host = relay(database)
+      await host.send('unchanged').expect(200)
+      const { ackRevision } = (await host.list(listing).expect(200)).body.messages[0]
+      const ack = { expectedMessage: { messageId, ackRevision } }
+      await database('messages').where({ messageId }).update({ sender: recipient })
+      await host.ack(ack).expect(409)
+      await database('messages').where({ messageId }).update({ sender: senderKey, messageBoxId: 2 })
+      await host.ack(ack).expect(409)
+      expect(await database('messages').where({ messageId }).first()).toBeDefined()
+    })
+
+    it('includes revisions in the response budget only when requested', async () => {
+      const host = relay(database)
+      await host.send('budget').expect(200)
+      const body = { messageBox: BOX }
+      const [message] = (await host.list(body).expect(200)).body.messages
+      const original = process.env.MESSAGE_BOX_LIST_MAX_RESPONSE_BYTES
+      try {
+        process.env.MESSAGE_BOX_LIST_MAX_RESPONSE_BYTES = String(
+          257 + Buffer.byteLength(JSON.stringify(message))
+        )
+        await host.list({ ...body, includeAckRevision: false }).expect(200)
+        await host.list(listing).expect(413)
+      } finally {
+        if (original === undefined) delete process.env.MESSAGE_BOX_LIST_MAX_RESPONSE_BYTES
+        else process.env.MESSAGE_BOX_LIST_MAX_RESPONSE_BYTES = original
+      }
+    })
+
+    it('never treats an invalid or mixed conditional request as an id-only acknowledgement', async () => {
+      const host = relay(database)
+      await host.send('preserve').expect(200)
+      await host.list({ ...listing, includeAckRevision: 'yes' }).expect(400)
+      const { ackRevision } = (await host.list(listing).expect(200)).body.messages[0]
+      for (const expectedMessage of [
+        null,
+        {},
+        { messageId },
+        { messageId, ackRevision: 'bogus' },
+        { messageId: ' ', ackRevision }
+      ]) {
+        await host.ack({ expectedMessage }).expect(400)
+      }
+      await host.ack({ ...legacyAck, expectedMessage: { messageId, ackRevision } }).expect(400)
+      await host.ack({ ...legacyAck, expectedMessage: null }).expect(400)
+      expect((await host.list(listing)).body.messages[0].body).toBe(
+        JSON.stringify({ message: 'preserve' })
+      )
+    })
+  })
+
   it('pushes an HTTP-stored message exactly once to a joined recipient', async () => {
     const ctx = newContext(true)
     const app = buildApp(ctx, senderKey)

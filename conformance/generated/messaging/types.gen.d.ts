@@ -130,6 +130,9 @@ export interface paths {
          * @description Permanently deletes the specified messages from the database for the
          *     authenticated recipient. Used after a client has received and handled
          *     messages (e.g., after syncing or display).
+         *     For conditional deletion send expectedMessage alone with the ID and
+         *     revision returned by this relay. Never retry a failed conditional
+         *     acknowledgement as an ID-only acknowledgement.
          */
         post: operations["acknowledgeMessage"];
         delete?: never;
@@ -429,8 +432,11 @@ export interface components {
             /** @default true */
             seekPermission: boolean;
         };
+        /** @description Opaque revision for conditional acknowledgement on the relay that listed the message. */
+        AckRevision: string;
         StoredMessage: {
             messageId?: string;
+            ackRevision?: components["schemas"]["AckRevision"];
             /** @description Stringified message body (JSON objects are JSON.stringify-ed before storage). */
             body?: string;
             sender?: components["schemas"]["PubKeyHex"];
@@ -649,6 +655,13 @@ export interface operations {
                      * @example payment_inbox
                      */
                     messageBox: string;
+                    /** @description Optional message ID filter. */
+                    messageId?: string;
+                    /**
+                     * @description Include ackRevision on each returned message for conditional acknowledgement.
+                     * @default false
+                     */
+                    includeAckRevision?: boolean;
                     /** @default 1000 */
                     limit?: number;
                     /** @default 0 */
@@ -678,8 +691,9 @@ export interface operations {
                 };
             };
             /**
-             * @description Invalid or missing message box name.
-             *     Codes: `ERR_MESSAGEBOX_REQUIRED`, `ERR_INVALID_MESSAGEBOX`
+             * @description Missing or invalid listing option.
+             *     Codes: `ERR_MESSAGEBOX_REQUIRED`, `ERR_INVALID_MESSAGEBOX`, `ERR_INVALID_MESSAGE_ID`,
+             *     `ERR_INVALID_ACK_REVISION_OPTION`, `ERR_INVALID_OFFSET`, `ERR_INVALID_LIMIT`
              */
             400: {
                 headers: {
@@ -691,6 +705,15 @@ export interface operations {
             };
             /** @description Authentication required. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The first message exceeds the configured response budget (`ERR_MESSAGE_RESPONSE_TOO_LARGE`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -726,7 +749,11 @@ export interface operations {
                      *       "3302"
                      *     ]
                      */
-                    messageIds: string[];
+                    messageIds?: string[];
+                    expectedMessage?: {
+                        messageId: string;
+                        ackRevision: components["schemas"]["AckRevision"];
+                    };
                 };
             };
         };
@@ -745,7 +772,7 @@ export interface operations {
             };
             /**
              * @description Missing or invalid input, or no matching messages found.
-             *     Codes: `ERR_MESSAGE_ID_REQUIRED`, `ERR_INVALID_MESSAGE_ID`, `ERR_INVALID_ACKNOWLEDGMENT`
+             *     Codes: `ERR_MESSAGE_ID_REQUIRED`, `ERR_INVALID_MESSAGE_ID`, `ERR_INVALID_ACKNOWLEDGMENT`, `ERR_INVALID_EXPECTED_MESSAGE`
              */
             400: {
                 headers: {
@@ -757,6 +784,15 @@ export interface operations {
             };
             /** @description Authentication required. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The expected message is missing or has changed (`ERR_MESSAGE_CHANGED`). No message was deleted. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -12,6 +12,7 @@
 import { Response } from 'express'
 import { AuthRequest } from '@bsv/auth-express-middleware'
 import { Logger } from '../utils/logger.js'
+import { messageAckRevision } from '../utils/messageAck.js'
 import { runtimeDeps } from '../runtimeDeps.js'
 import { readMessageBoxResourceConfig } from '../config/resources.js'
 import {
@@ -28,7 +29,36 @@ export const MAX_MESSAGE_ID_BYTES = MAX_CANONICAL_MESSAGE_ID_BYTES
  * @description Represents an authenticated request body for acknowledging messages.
  */
 export interface AcknowledgeRequest extends AuthRequest {
-  body: { messageIds?: string[] }
+  body: { messageIds?: string[]; expectedMessage?: ExpectedMessage }
+}
+
+interface ExpectedMessage {
+  messageId: string
+  ackRevision: string
+}
+
+async function acknowledgeIfCurrent(
+  recipient: string,
+  expected: ExpectedMessage
+): Promise<boolean> {
+  const key = { recipient, messageId: expected.messageId }
+  return await runtimeDeps.knex.transaction(async trx => {
+    // Hold the lock through deletion. Comparing against a previous list or
+    // doing a separate unlocked SELECT would allow a replacement in between.
+    const row = await trx('messages')
+      .where(key)
+      .select('messageId', 'messageBoxId', 'body', 'sender', 'created_at', 'updated_at')
+      .forUpdate()
+      .first()
+    if (
+      row == null ||
+      row.messageId !== expected.messageId ||
+      messageAckRevision(recipient, row.messageBoxId, row) !== expected.ackRevision
+    ) {
+      return false
+    }
+    return (await trx('messages').where(key).del()) === 1
+  })
 }
 
 /**
@@ -47,7 +77,20 @@ export interface AcknowledgeRequest extends AuthRequest {
  *         application/json:
  *           schema:
  *             type: object
+ *             oneOf:
+ *               - required: [messageIds]
+ *               - required: [expectedMessage]
  *             properties:
+ *               expectedMessage:
+ *                 type: object
+ *                 required: [messageId, ackRevision]
+ *                 properties:
+ *                   messageId:
+ *                     type: string
+ *                     maxLength: 256
+ *                   ackRevision:
+ *                     type: string
+ *                     pattern: '^[0-9a-f]{64}$'
  *               messageIds:
  *                 type: array
  *                 items:
@@ -67,6 +110,8 @@ export interface AcknowledgeRequest extends AuthRequest {
  *                   example: success
  *       400:
  *         description: Invalid input or message not found
+ *       409:
+ *         description: The expected message is missing or has changed
  *       500:
  *         description: Internal server error
  */
@@ -102,6 +147,7 @@ export default {
    * Returns:
    *   - 200 success if deletion occurs
    *   - 400 if no messages were found or input is invalid
+   *   - 409 if the expected message is missing or changed
    *   - 500 on internal error
    *
    * @param {AcknowledgeRequest} req - Express request object containing auth and message IDs
@@ -110,7 +156,7 @@ export default {
    */
   func: async (req: AcknowledgeRequest, res: Response): Promise<Response> => {
     try {
-      const { messageIds } = req.body
+      const { messageIds, expectedMessage } = req.body
       const identityKey = req.auth?.identityKey
 
       if (identityKey == null || identityKey.trim() === '') {
@@ -123,6 +169,31 @@ export default {
 
       Logger.log('[SERVER] acknowledgeMessage request received.')
       const maxAcknowledgmentIds = readMessageBoxResourceConfig().maxAcknowledgmentIds
+
+      // Never fall back to ID-only deletion for a malformed or mixed request.
+      if (expectedMessage !== undefined) {
+        if (
+          messageIds !== undefined ||
+          expectedMessage == null ||
+          !isCanonicalMessageId(expectedMessage.messageId) ||
+          typeof expectedMessage.ackRevision !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(expectedMessage.ackRevision)
+        ) {
+          return res.status(400).json({
+            status: 'error',
+            code: 'ERR_INVALID_EXPECTED_MESSAGE',
+            description: 'Provide a message ID and revision without messageIds.'
+          })
+        }
+        if (!(await acknowledgeIfCurrent(identityKey, expectedMessage))) {
+          return res.status(409).json({
+            status: 'error',
+            code: 'ERR_MESSAGE_CHANGED',
+            description: 'The expected message is missing or has changed.'
+          })
+        }
+        return res.status(200).json({ status: 'success' })
+      }
 
       // Validate request: must be a non-empty array of strings
       if (messageIds == null || (Array.isArray(messageIds) && messageIds.length === 0)) {

@@ -101,6 +101,24 @@ BRC-103-authenticated routes:
 `ROUTING_PREFIX` prefixes HTTP routes in deployments that mount the service
 below a path.
 
+### Acknowledging a specific delivery
+
+An ID can be reused after deletion and can name different messages on
+different relays. To acknowledge exactly the delivery you processed, send
+`{"messageBox":"inbox","includeAckRevision":true}` to `/listMessages`.
+For each processed message, send only
+`{"expectedMessage":{"messageId":"…","ackRevision":"…"}}` to
+`/acknowledgeMessage` on the same authenticated relay. Use the exact ID and
+opaque revision from the listing. The revision compares the stored message
+and does not authorize access.
+
+A missing or changed delivery returns HTTP 409 without deleting anything.
+Refresh the inbox and check the new delivery independently. Never retry a
+failed conditional acknowledgement with just the ID. Older relays omit the
+revision and reject an `expectedMessage`-only request. Existing
+`{"messageIds":["…"]}` requests still delete by ID unconditionally for the
+authenticated recipient. Do not combine the two forms.
+
 ## Public-service edge policy
 
 Message Box is intended for deployed applications, wallet UIs, mobile
