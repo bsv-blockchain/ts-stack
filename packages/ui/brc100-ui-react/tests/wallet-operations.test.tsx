@@ -11,6 +11,7 @@ const fixture = vi.hoisted(() => ({
     | undefined,
   requestFunding: undefined as
     ((outputs: unknown[], wallet: object, originator: string) => Promise<void>) | undefined,
+  profile: 'profile-a',
   send: vi.fn(),
   list: vi.fn(),
   accept: vi.fn(),
@@ -24,6 +25,9 @@ vi.mock('../src/WalletContext', async () => {
       managers: {
         permissionsManager: {},
         walletManager: { listProfiles: async () => [] }
+      },
+      get activeProfile() {
+        return { identityKey: fixture.profile }
       },
       adminOriginator: 'wallet.test',
       setPasswordRetriever: (update: (current: unknown) => typeof fixture.retrievePassword) => {
@@ -67,6 +71,7 @@ vi.mock('@bsv/amountinator', () => ({
 }))
 
 beforeEach(() => {
+  fixture.profile = 'profile-a'
   fixture.list.mockReset().mockResolvedValue([])
   fixture.accept.mockReset()
   fixture.listen.mockReset()
@@ -199,7 +204,7 @@ test('does not infer receipt from an empty inbox after a missing wallet confirma
   expect(fixture.accept).toHaveBeenCalledTimes(1)
 })
 
-test('ignores an old pending list after a newer update arrives', async () => {
+test('retains both outputs when a live update shares a listed ID and removes duplicate notices', async () => {
   const first = notice(29)
   const replacement = notice(71)
   const delayed = Promise.withResolvers<(typeof first)[]>()
@@ -208,7 +213,8 @@ test('ignores an old pending list after a newer update arrives', async () => {
   await waitFor(() => expect(fixture.listen).toHaveBeenCalledTimes(1))
   await act(async () => fixture.listen.mock.calls[0][0].onPayment(replacement))
   await act(async () => delayed.resolve([first]))
-  expect(screen.queryByText('29 sats')).toBeNull()
+  await act(async () => fixture.listen.mock.calls[0][0].onPayment(replacement))
+  expect(screen.getByRole('button', { name: /receive 29 sats/i })).toBeTruthy()
   expect(screen.getByRole('button', { name: /receive 71 sats/i })).toBeTruthy()
   expect(fixture.accept).not.toHaveBeenCalled()
 })
@@ -229,4 +235,34 @@ test('keeps an unreadable transfer unavailable while another can still be review
   expect(screen.queryByRole('button', { name: /receive 29 sats/i })).toBeNull()
   expect(screen.getByRole('button', { name: /receive 71 sats/i })).toBeTruthy()
   expect(fixture.accept).not.toHaveBeenCalled()
+})
+
+test('does not retain one profile’s confirmation or suppress another profile’s list', async () => {
+  fixture.list.mockResolvedValue([notice(29)])
+  fixture.accept.mockResolvedValue({ paymentResult: { accepted: true } })
+  const view = render(<PeerPayRoute />)
+  fireEvent.click(await screen.findByRole('button', { name: /receive 29 sats/i }))
+  await screen.findByText('Received 29 sats.')
+  fixture.profile = 'profile-b'
+  view.rerender(<PeerPayRoute />)
+  expect(screen.queryByText('Received 29 sats.')).toBeNull()
+  expect(await screen.findByRole('button', { name: /receive 29 sats/i })).toBeTruthy()
+  expect(fixture.accept).toHaveBeenCalledTimes(1)
+})
+
+test('discards a late receipt and live message after changing profiles without refreshing the old inbox', async () => {
+  const receipt = Promise.withResolvers<{ paymentResult: { accepted: boolean } }>()
+  fixture.list.mockResolvedValueOnce([notice(29)]).mockResolvedValue([notice(71)])
+  fixture.accept.mockReturnValueOnce(receipt.promise)
+  const view = render(<PeerPayRoute />)
+  fireEvent.click(await screen.findByRole('button', { name: /receive 29 sats/i }))
+  const onOldPayment = fixture.listen.mock.calls[0][0].onPayment
+  fixture.profile = 'profile-b'
+  view.rerender(<PeerPayRoute />)
+  await act(async () => receipt.resolve({ paymentResult: { accepted: true } }))
+  await act(async () => onOldPayment(notice(91)))
+  expect(screen.queryByText('Received 29 sats.')).toBeNull()
+  expect(screen.queryByText('91 sats')).toBeNull()
+  expect(await screen.findByRole('button', { name: /receive 71 sats/i })).toBeTruthy()
+  expect(fixture.list).toHaveBeenCalledTimes(2)
 })

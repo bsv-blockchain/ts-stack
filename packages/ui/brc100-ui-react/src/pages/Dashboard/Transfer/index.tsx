@@ -189,8 +189,10 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
 }
 
 /* --------------------------- Inline: Payment List -------------------------- */
+type PaymentRow = { payment: IncomingPayment; output: string | undefined }
+
 type PaymentListProps = {
-  payments: IncomingPayment[]
+  payments: ReadonlyMap<string, PaymentRow>
   loading: boolean
   unavailable: boolean
   onRefresh: () => Promise<void>
@@ -209,6 +211,14 @@ function paymentOutput({ token }: IncomingPayment): string | undefined {
   }
 }
 
+// Keep the received object intact. The client binds it to the original relay.
+// IDs alone can repeat. A new proof for the same output is still one credit.
+function addPayment(rows: Map<string, PaymentRow>, payment: IncomingPayment) {
+  const output = paymentOutput(payment)
+  const key = output ?? JSON.stringify([payment.messageId, payment.sender])
+  rows.set(key, { payment, output })
+}
+
 function shortKey(key: string) {
   return key.slice(0, 8) + '…' + key.slice(-6)
 }
@@ -224,11 +234,9 @@ function PaymentList({
   const [receiving, setReceiving] = useState<IncomingPayment>()
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
   const [result, setResult] = useState<{ received: boolean; amount: number }>()
-  const rows = useMemo(
-    () => payments.map(payment => ({ payment, output: paymentOutput(payment) })),
-    [payments]
+  const pending = [...payments.entries()].filter(
+    ([, row]) => !row.output || !confirmed.has(row.output)
   )
-  const pending = rows.filter(({ output }) => !output || !confirmed.has(output))
 
   const accept = async (payment: IncomingPayment, output: string) => {
     if (busy.current || confirmed.has(output)) return
@@ -289,17 +297,12 @@ function PaymentList({
       )}
       {pending.length > 0 && (
         <List disablePadding>
-          {pending.map(({ payment, output }) => {
+          {pending.map(([key, { payment, output }]) => {
             const amount = payment.token.amount.toLocaleString() + ' sats'
             const sender = shortKey(payment.sender)
             const active = receiving === payment
             return (
-              <ListItem
-                key={JSON.stringify([payment.messageId, output])}
-                disableGutters
-                divider
-                sx={{ gap: 1, flexWrap: 'wrap' }}
-              >
+              <ListItem key={key} disableGutters divider sx={{ gap: 1, flexWrap: 'wrap' }}>
                 <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                   <Typography fontWeight={600}>{amount}</Typography>
                   <Typography variant="body2" color="text.secondary">
@@ -332,7 +335,18 @@ function PaymentList({
 }
 
 /* ------------------------------- Route View -------------------------------- */
-export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRouteProps>) {
+export default function PeerPayRoute(props: Readonly<PeerPayRouteProps>) {
+  const { activeProfile, network, adminOriginator } = useContext(WalletContext)
+  const session = JSON.stringify([
+    activeProfile?.identityKey,
+    activeProfile?.id,
+    network,
+    adminOriginator
+  ])
+  return <ProfileTransfers key={session} {...props} />
+}
+
+function ProfileTransfers({ defaultRecipient }: Readonly<PeerPayRouteProps>) {
   const { managers, adminOriginator } = useContext(WalletContext)
 
   const peerPay = useMemo(() => {
@@ -346,11 +360,12 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
     })
   }, [managers.permissionsManager, adminOriginator])
 
-  const [payments, setPayments] = useState<IncomingPayment[]>([])
+  const [payments, setPayments] = useState(() => new Map<string, PaymentRow>())
   const [loading, setLoading] = useState(true)
   const [unavailable, setUnavailable] = useState(false)
   const revision = useRef(0)
-  const duringRefresh = useRef<Map<string, IncomingPayment>>()
+  const duringRefresh = useRef<Map<string, PaymentRow>>()
+  const activeClient = useRef<PeerPayClient>()
   const [snack, setSnack] = useState<{
     open: boolean
     msg: string
@@ -362,20 +377,21 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
   })
 
   const fetchPayments = useCallback(async () => {
-    if (!peerPay) return
+    if (!peerPay || activeClient.current !== peerPay) return
     const current = ++revision.current
     duringRefresh.current = new Map()
     setLoading(true)
     try {
       const list = await peerPay.listIncomingPayments(MESSAGEBOX_HOST)
       if (current !== revision.current) return
-      const latest = new Map(list.map(p => [p.messageId, p]))
-      for (const [key, payment] of duringRefresh.current) latest.set(key, payment)
-      setPayments([...latest.values()])
+      const latest = new Map<string, PaymentRow>()
+      for (const payment of list) addPayment(latest, payment)
+      for (const [key, row] of duringRefresh.current) latest.set(key, row)
+      setPayments(latest)
       setUnavailable(false)
     } catch {
       if (current !== revision.current) return
-      setPayments([])
+      setPayments(new Map())
       setUnavailable(true)
     } finally {
       if (current === revision.current) {
@@ -386,11 +402,13 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
   }, [peerPay])
 
   useEffect(() => {
+    activeClient.current = peerPay
     void fetchPayments()
     return () => {
+      activeClient.current = undefined
       revision.current++
     }
-  }, [fetchPayments])
+  }, [fetchPayments, peerPay])
 
   useEffect(() => {
     if (!peerPay) return
@@ -403,11 +421,15 @@ export default function PeerPayRoute({ defaultRecipient }: Readonly<PeerPayRoute
           overrideHost: MESSAGEBOX_HOST,
           onPayment: payment => {
             if (!mounted) return
-            duringRefresh.current?.set(payment.messageId, payment)
-            setPayments(previous => [
-              ...previous.filter(p => p.messageId !== payment.messageId),
-              payment
-            ])
+            if (duringRefresh.current) {
+              addPayment(duringRefresh.current, payment)
+            } else {
+              setPayments(previous => {
+                const next = new Map(previous)
+                addPayment(next, payment)
+                return next
+              })
+            }
             setSnack({ open: true, msg: 'Review incoming transfers.', severity: 'info' })
           }
         })

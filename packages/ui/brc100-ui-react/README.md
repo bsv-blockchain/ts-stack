@@ -33,8 +33,10 @@ payment on the refreshed list. **Refresh** never retries the receive action.
 
 A receipt stays visible if the next list request fails. While this screen is
 open, a confirmed output stays off the pending list even if the relay returns
-it again. After a restart or profile change, use the wallet’s transaction history
-to verify the original output. The screen does not persist a credit ledger.
+it again. Distinct outputs stay separate if their message IDs match. Switching
+profiles clears receipt details and discards late responses from the old inbox.
+After a restart or profile change, check the wallet’s transaction history to
+verify the original output. The screen does not persist a credit ledger.
 
 ## License
 
