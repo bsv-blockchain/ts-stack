@@ -660,21 +660,25 @@ export class OverlayGASPStorage implements GASPStorage {
       seen.add(node)
       for (const child of node.children) pending.push(child)
       if (node.proof != null && node.proof !== '') continue
-      let inputs: Transaction['inputs']
-      try {
-        inputs = Transaction.fromHex(node.rawTx).inputs
-      } catch {
-        continue // getBEEFForNode reports a malformed node
-      }
-      for (const input of inputs) {
-        const txid = input.sourceTXID ?? ''
-        const key = `${txid}.${input.sourceOutputIndex}`
-        if (known.has(key) || this.graphNode(node.graphID, key) !== undefined) continue
-        const stored = await this.readKnownInput(txid, input.sourceOutputIndex)
-        if (stored !== undefined) known.set(key, stored)
-      }
+      await this.loadStoredParents(node, known)
     }
     return known
+  }
+
+  private async loadStoredParents(node: GraphNode, known: Map<string, KnownInput>): Promise<void> {
+    let inputs: Transaction['inputs']
+    try {
+      inputs = Transaction.fromHex(node.rawTx).inputs
+    } catch {
+      return // getBEEFForNode reports a malformed node
+    }
+    for (const input of inputs) {
+      const txid = input.sourceTXID ?? ''
+      const key = `${txid}.${input.sourceOutputIndex}`
+      if (known.has(key) || this.graphNode(node.graphID, key) !== undefined) continue
+      const stored = await this.readKnownInput(txid, input.sourceOutputIndex)
+      if (stored !== undefined) known.set(key, stored)
+    }
   }
 
   private async readKnownInput(txid: string, outputIndex: number): Promise<KnownInput | undefined> {
