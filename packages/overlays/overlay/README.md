@@ -99,8 +99,8 @@ commit and reconciliation methods. Existing Knex and injected legacy adapters
 remain supported; their individual methods do not imply atomic submission.
 When `getAdmissionStorage(storage)` observes a complete `overlay-admission-v1`
 provider, `Engine.submit` builds an admission plan and returns the saved STEAK
-only after majority commit. The SQL/Knex path and its early STEAK callback are
-unchanged; that callback is not a durable commit receipt.
+only after majority commit. The separate SQL path uses a local transaction for
+its writes. Its STEAK callback does not provide an admission receipt.
 
 The contract separates local commit, index visibility and propagation. It binds
 operation identity to verified transaction, topic/policy and off-chain context;
@@ -276,6 +276,45 @@ the submission mode for each such failure, for example to count it in a metric
 or alert on the first occurrence. The Engine calls the reporter inside its own
 try/catch, so a throwing reporter is logged and never changes the admission
 result.
+
+### Local apply and lookup repair
+
+Pass the root Knex client to `new KnexStorage(database)`. After any required
+broadcast, `submit` applies all accepted topics in one SQL transaction. A
+failure rolls back spends, output history, admissions, transaction records and
+anchor updates together. Lookup services see changes only after that transaction
+succeeds. If the caller instead supplies a Knex transaction, Knex releases a
+savepoint and the caller controls final commit. Avoid this arrangement when
+callbacks must observe committed data.
+
+Custom storage can supply `withSubmissionTransaction(apply)` to run the writes
+once on a shared transaction and resolve after commit. Without it, individual
+writes and their immediate notifications can still succeed before an error. This change does not repair old
+partial writes or reverse a broadcast. Verify the original transaction and
+stored state before recovery. Never create a replacement payment to repair an
+index.
+
+For failed `outputSpent`, `outputAdmittedByTopic` or
+`outputNoLongerRetainedInHistory` deliveries, set a per-service repair hook:
+
+```ts
+engine.onLookupNotificationFailed = async failure => {
+  await repairs.upsert(failure.repairKey, failure)
+}
+```
+
+Supply your own durable `repairs` queue. The key identifies the service, kind,
+topic, outpoint (`txid` and `outputIndex`) and triggering `submissionTxid`.
+The optional second callback argument is the original error. Keep it out of
+public logs. Reconcile only the affected index against current storage. Use
+idempotent updates because a service can throw after writing. The Engine awaits
+the hook before the STEAK callback, so keep it bounded and never await a new
+submission on the same Engine from the hook. A throwing hook is logged without
+rejecting a committed transaction.
+
+The hook reports caught failures on this submission path. It cannot survive a
+crash between commit and notification or guarantee exactly-once delivery across
+processes. Use the optional admission contract for durable projection intents.
 
 Run every `KnexStorageMigrations` migration before serving traffic. The topical
 uniqueness migration deliberately stops when duplicate `(txid, outputIndex,

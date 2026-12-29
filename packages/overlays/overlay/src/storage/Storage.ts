@@ -65,6 +65,13 @@ export interface UnprovenQueryLimits {
  * Defines the Storage Engine interface used internally by the Overlay Services Engine.
  */
 export interface Storage {
+  /**
+   * Execute the local writes of one legacy submission atomically. All storage
+   * calls made by apply must share its transaction. Resolve only after commit,
+   * roll back on error and never retry apply or any external side effects.
+   */
+  withSubmissionTransaction?: (apply: () => Promise<void>) => Promise<void>
+
   /** Optional whole-admission contract. Legacy CRUD does not imply this capability. */
   readonly admission?: AdmissionStorage
 

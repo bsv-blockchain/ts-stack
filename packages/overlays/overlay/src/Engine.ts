@@ -1,7 +1,7 @@
 import { TopicManager } from './TopicManager.js'
 import { LookupService } from './LookupService.js'
 import type { LookupFormula } from './LookupFormula.js'
-import { Storage } from './storage/Storage.js'
+import { type AppliedTransaction, Storage } from './storage/Storage.js'
 import type { Output } from './Output.js'
 import {
   Transaction,
@@ -362,6 +362,23 @@ export type TopicFailureReporter = (
   context: { txid: string; mode: SubmissionMode }
 ) => void
 
+/** A single failed lookup projection, identified without carrying transaction bytes. */
+export interface LookupNotificationFailure {
+  kind: 'outputSpent' | 'outputAdmittedByTopic' | 'outputNoLongerRetainedInHistory'
+  service: string
+  topic: string
+  txid: string
+  outputIndex: number
+  /** For a spend, the transaction consuming the identified output. */
+  submissionTxid: string
+  /** Stable across attempts for this service, operation and submission. */
+  repairKey: string
+}
+
+type LookupChange = Omit<LookupNotificationFailure, 'service' | 'submissionTxid' | 'repairKey'>
+
+type RecordLookupChange = (change: LookupChange) => Promise<void>
+
 type TopicSubmissionContext = {
   tx: Transaction
   txid: string
@@ -373,23 +390,23 @@ type TopicSubmissionContext = {
 }
 
 type OutputAdmissionContext = {
+  recordChange: RecordLookupChange
   tx: Transaction
   txid: string
   beef: number[]
   topic: string
   outputsConsumed: Array<{ txid: string; outputIndex: number }>
   newUTXOs: Array<{ txid: string; outputIndex: number }>
-  offChainValues: number[] | undefined
 }
 
 type StorageMutationContext = {
-  dupeTopics: Set<string>
-  failedTopics: Set<string>
+  gapHeaders?: Map<number, string | undefined>
+  recordChange: RecordLookupChange
+  appliedRecord: Omit<AppliedTransaction, 'txid' | 'topic'>
   steak: STEAK
   tx: Transaction
   txid: string
   beef: number[]
-  offChainValues: number[] | undefined
 }
 
 type OverlayAdmissionSubmitContext = {
@@ -405,7 +422,10 @@ type OverlayAdmissionSubmitContext = {
   onSteakReady?: (steak: STEAK) => void
 }
 
-function findSpendingInputIndex(tx: Transaction, output: Output): number {
+function findSpendingInputIndex(
+  tx: Transaction,
+  output: Pick<Output, 'txid' | 'outputIndex'>
+): number {
   return tx.inputs.findIndex(input => {
     const realSource = input.sourceTXID || input.sourceTransaction?.id('hex')
     return realSource === output.txid && input.sourceOutputIndex === output.outputIndex
@@ -429,6 +449,12 @@ export class Engine {
    * signature stays as it is.
    */
   onTopicFailed?: TopicFailureReporter
+
+  /** Awaited after local apply. Failure to report never rolls back committed state. */
+  onLookupNotificationFailed?: (
+    failure: LookupNotificationFailure,
+    error: unknown
+  ) => void | Promise<void>
 
   private submissionTail: Promise<void> = Promise.resolve()
   private basmFetchImpl?: typeof fetch
@@ -655,10 +681,57 @@ export class Engine {
     }
   }
 
+  private async topicAnchorRange(
+    topic: string,
+    blockHeight: number
+  ): Promise<{ fromHeight: number; toHeight: number }> {
+    const tip = await this.storage.findTopicAnchorTip?.(topic)
+    if (tip !== undefined) this.assertTopicAnchorTip(tip, topic, 'Stored BASM tip')
+    const tipHeight = tip !== undefined && tip.blockHeight >= 0 ? tip.blockHeight : undefined
+    const fromHeight = tipHeight === undefined ? blockHeight : Math.min(blockHeight, tipHeight + 1)
+    const toHeight = tipHeight === undefined ? blockHeight : Math.max(blockHeight, tipHeight)
+    return { fromHeight, toHeight }
+  }
+
+  // Resolve only missing heights before the SQL transaction. Re-read every
+  // stored anchor inside the transaction: a concurrent fill takes precedence.
+  private async prepareGapHeaders(
+    validations: TopicValidation[],
+    record: StorageMutationContext['appliedRecord']
+  ): Promise<Map<number, string | undefined> | undefined> {
+    if (
+      this.storage.withSubmissionTransaction === undefined ||
+      record.blockHeight === undefined ||
+      record.blockHash === undefined
+    )
+      return undefined
+    const headers = new Map<number, string | undefined>()
+    for (const { topic } of validations) {
+      const range = await this.topicAnchorRange(topic, record.blockHeight)
+      const { fromHeight } = range
+      const toHeight = Math.min(range.toHeight, fromHeight + DEFAULT_BASM_RANGE_LIMIT - 1)
+      if (fromHeight === toHeight) continue
+      const existing = await this.storage.findTopicBlockAnchors?.(
+        topic,
+        fromHeight,
+        toHeight,
+        DEFAULT_BASM_RANGE_LIMIT
+      )
+      const stored = new Set(existing?.map(anchor => anchor.blockHeight))
+      for (let height = fromHeight; height <= toHeight; height++) {
+        if (height === record.blockHeight || stored.has(height)) continue
+        if (!headers.has(height)) headers.set(height, await this.resolveBlockHash(height))
+        if (headers.get(height) === undefined) break
+      }
+    }
+    return headers
+  }
+
   private async recomputeTopicBlockAnchor(
     topic: string,
     blockHeight: number,
-    blockHash?: string
+    blockHash?: string,
+    gapHeaders?: Map<number, string | undefined>
   ): Promise<TopicBlockAnchor | undefined> {
     assertTopic(topic, 'BASM topic')
     assertNonnegativeInteger(blockHeight, 'BASM block height')
@@ -686,17 +759,15 @@ export class Engine {
     // We rebuild [fromHeight, toHeight] rather than only the touched height so that
     // an out-of-order proof (older height arriving after a newer one) can never
     // leave a gap that silently breaks the chain.
-    const tip = await this.storage.findTopicAnchorTip?.(topic)
-    if (tip !== undefined) this.assertTopicAnchorTip(tip, topic, 'Stored BASM tip')
-    const tipHeight = tip !== undefined && tip.blockHeight >= 0 ? tip.blockHeight : undefined
-    const fromHeight = tipHeight === undefined ? blockHeight : Math.min(blockHeight, tipHeight + 1)
-    const toHeight = tipHeight === undefined ? blockHeight : Math.max(blockHeight, tipHeight)
+    const { fromHeight, toHeight } = await this.topicAnchorRange(topic, blockHeight)
 
     await this.rebuildTopicAnchorChain(
       topic,
       fromHeight,
       toHeight,
-      new Map([[blockHeight, anchorBlockHash]])
+      new Map([[blockHeight, anchorBlockHash]]),
+      false,
+      gapHeaders
     )
     const rebuilt = await this.storage.findTopicBlockAnchor(topic, blockHeight)
     if (rebuilt !== undefined) {
@@ -749,7 +820,8 @@ export class Engine {
     fromHeight: number,
     toHeight: number,
     blockHashHints: Map<number, string> = new Map(),
-    forceResolve = false
+    forceResolve = false,
+    gapHeaders?: Map<number, string | undefined>
   ): Promise<void> {
     assertTopic(topic, 'BASM topic')
     assertNonnegativeInteger(fromHeight, 'BASM range start')
@@ -804,7 +876,7 @@ export class Engine {
       const blockHash =
         blockHashHints.get(height) ??
         (forceResolve ? undefined : existing?.blockHash) ??
-        (await this.resolveBlockHash(height))
+        (gapHeaders === undefined ? await this.resolveBlockHash(height) : gapHeaders.get(height))
       if (blockHash === undefined) {
         this.logger.warn(
           `[BASM] unable to resolve block hash: topic=${serializeLogValue(topic)} height=${serializeLogValue(height)}; halting chain extension`
@@ -1296,11 +1368,55 @@ export class Engine {
     )
   }
 
+  private async deliverLookupChange(
+    change: LookupChange,
+    tx: Transaction,
+    submissionTxid: string,
+    offChainValues?: number[]
+  ): Promise<void> {
+    const { kind, txid, outputIndex, topic } = change
+    await Promise.all(
+      Object.entries(this.lookupServices).map(async ([service, lookup]) => {
+        try {
+          if (kind === 'outputSpent') {
+            await this.notifyOutputSpent(lookup, tx, submissionTxid, change, topic, offChainValues)
+          } else if (kind === 'outputAdmittedByTopic') {
+            await this.notifyOutputAdmitted(lookup, tx, txid, outputIndex, topic, offChainValues)
+          } else {
+            await lookup.outputNoLongerRetainedInHistory?.(txid, outputIndex, topic)
+          }
+        } catch (error) {
+          const repairKey = JSON.stringify([
+            service,
+            kind,
+            topic,
+            txid,
+            outputIndex,
+            submissionTxid
+          ])
+          this.logger.error(
+            `Error in lookup service for ${kind}: service=${serializeLogValue(service)} error=${serializeErrorForLog(error)}`
+          )
+          try {
+            await this.onLookupNotificationFailed?.(
+              { ...change, service, submissionTxid, repairKey },
+              error
+            )
+          } catch (reporterError) {
+            this.logger.error(
+              `Error in onLookupNotificationFailed reporter: ${serializeErrorForLog(reporterError)}`
+            )
+          }
+        }
+      })
+    )
+  }
+
   private async notifyOutputSpent(
     lookupService: LookupService,
     tx: Transaction,
     txid: string,
-    output: Output,
+    output: Pick<Output, 'txid' | 'outputIndex'>,
     topic: string,
     offChainValues?: number[]
   ): Promise<void> {
@@ -1350,37 +1466,22 @@ export class Engine {
     })
   }
 
-  private async markPreviousOutputSpent(
-    output: Output | null,
-    topic: string,
-    tx: Transaction,
-    txid: string,
-    offChainValues?: number[]
-  ): Promise<void> {
-    if (output === null) return
-    await this.storage.markUTXOAsSpent(output.txid, output.outputIndex, topic, txid)
-    await Promise.all(
-      Object.values(this.lookupServices).map(async lookupService => {
-        try {
-          await this.notifyOutputSpent(lookupService, tx, txid, output, topic, offChainValues)
-        } catch (error) {
-          this.logger.error('Error in lookup service for outputSpent:', error)
-        }
-      })
-    )
-  }
-
   private async markPreviousOutputsSpent(
     validations: TopicValidation[],
-    failedTopics: Set<string>,
-    tx: Transaction,
     txid: string,
-    offChainValues?: number[]
+    recordChange: RecordLookupChange
   ): Promise<void> {
     for (const validation of validations) {
-      if (validation.isDupe || failedTopics.has(validation.topic)) continue
+      const { topic } = validation
       for (const output of validation.previousOutputs) {
-        await this.markPreviousOutputSpent(output, validation.topic, tx, txid, offChainValues)
+        if (output === null) continue
+        await this.storage.markUTXOAsSpent(output.txid, output.outputIndex, topic, txid)
+        await recordChange({
+          kind: 'outputSpent',
+          txid: output.txid,
+          outputIndex: output.outputIndex,
+          topic
+        })
       }
     }
   }
@@ -1417,7 +1518,8 @@ export class Engine {
   private async removeStaleOutputs(
     outputs: StaleOutput[],
     topic: string,
-    txid: string
+    txid: string,
+    recordChange: RecordLookupChange
   ): Promise<void> {
     this.startTime(`lookForStaleOutputs_${txid.substring(0, 10)}`)
     await Promise.all(
@@ -1429,7 +1531,7 @@ export class Engine {
             { txid: coin.txid, outputIndex: coin.previousOutputIndex, topic },
             'Stale topical output'
           )
-          await this.deleteUTXODeep(output)
+          await this.deleteUTXODeep(output, recordChange)
         }
       })
     )
@@ -1471,7 +1573,7 @@ export class Engine {
   }
 
   private async admitOutput(outputIndex: number, context: OutputAdmissionContext): Promise<void> {
-    const { tx, txid, beef, topic, outputsConsumed, newUTXOs, offChainValues } = context
+    const { tx, txid, beef, topic, outputsConsumed, newUTXOs } = context
     if (typeof tx.outputs[outputIndex].satoshis !== 'number') return
     this.startTime(`insertNewOutput_${txid.substring(0, 10)}`)
     await this.storage.insertOutput({
@@ -1490,24 +1592,7 @@ export class Engine {
     this.endTime(`insertNewOutput_${txid.substring(0, 10)}`)
     newUTXOs.push({ txid, outputIndex })
 
-    this.startTime(`notifyLookupService${txid.substring(0, 10)}`)
-    await Promise.all(
-      Object.values(this.lookupServices).map(async lookupService => {
-        try {
-          await this.notifyOutputAdmitted(
-            lookupService,
-            tx,
-            txid,
-            outputIndex,
-            topic,
-            offChainValues
-          )
-        } catch (error) {
-          this.logger.error('Error in lookup service for outputAdmittedByTopic:', error)
-        }
-      })
-    )
-    this.endTime(`notifyLookupService${txid.substring(0, 10)}`)
+    await context.recordChange({ kind: 'outputAdmittedByTopic', txid, outputIndex, topic })
   }
 
   private async updateConsumedOutput(
@@ -1536,15 +1621,12 @@ export class Engine {
 
   private async applyTopicStorageMutation(
     validation: TopicValidation,
-    steak: STEAK,
-    tx: Transaction,
-    txid: string,
-    beef: number[],
-    offChainValues?: number[]
+    context: StorageMutationContext
   ): Promise<void> {
+    const { steak, tx, txid, beef, recordChange, appliedRecord } = context
     const topic = validation.topic
     const { outputsConsumed, outputsToMarkStale } = this.classifyPreviousCoins(tx, validation)
-    await this.removeStaleOutputs(outputsToMarkStale, topic, txid)
+    await this.removeStaleOutputs(outputsToMarkStale, topic, txid, recordChange)
     steak[topic].coinsRemoved = outputsToMarkStale.map(output => output.inputIndex)
 
     const newUTXOs: Array<{ txid: string; outputIndex: number }> = []
@@ -1556,12 +1638,11 @@ export class Engine {
         topic,
         outputsConsumed,
         newUTXOs,
-        offChainValues
+        recordChange
       })
     }
 
     this.startTime(`outputConsumed_${txid.substring(0, 10)}`)
-    const appliedRecord = await this.buildAppliedTransactionRecord(tx)
     await this.recordTransactionData(tx, beef, appliedRecord.blockHash)
     await Promise.all([
       ...outputsConsumed.map(async output => {
@@ -1573,22 +1654,42 @@ export class Engine {
       await this.recomputeTopicBlockAnchor(
         topic,
         appliedRecord.blockHeight,
-        appliedRecord.blockHash
+        appliedRecord.blockHash,
+        context.gapHeaders
       )
     }
     this.endTime(`outputConsumed_${txid.substring(0, 10)}`)
   }
 
   private async applyStorageMutations(
-    validations: TopicValidation[],
-    context: StorageMutationContext
-  ): Promise<void> {
-    const { dupeTopics, failedTopics, steak, tx, txid, beef, offChainValues } = context
-    for (const validation of validations) {
-      const topic = validation.topic
-      if (dupeTopics.has(topic) || failedTopics.has(topic)) continue
-      await this.applyTopicStorageMutation(validation, steak, tx, txid, beef, offChainValues)
+    pending: TopicValidation[],
+    input: Pick<StorageMutationContext, 'tx' | 'txid' | 'steak' | 'beef'>,
+    deliver: RecordLookupChange
+  ): Promise<LookupChange[]> {
+    if (pending.length === 0) return []
+    const changes: LookupChange[] = []
+    const appliedRecord = await this.buildAppliedTransactionRecord(input.tx)
+    const gapHeaders = await this.prepareGapHeaders(pending, appliedRecord)
+    const apply = async (recordChange: RecordLookupChange): Promise<void> => {
+      const context = { ...input, recordChange, appliedRecord, gapHeaders }
+      await this.markPreviousOutputsSpent(pending, input.txid, recordChange)
+      for (const validation of pending) {
+        await this.applyTopicStorageMutation(validation, context)
+      }
     }
+
+    // Legacy CRUD adapters have no rollback. Preserve their immediate notifications
+    // even if a subsequent independent write fails.
+    if (this.storage.withSubmissionTransaction === undefined) {
+      await apply(deliver)
+    } else {
+      await this.storage.withSubmissionTransaction(async () => {
+        await apply(async change => {
+          changes.push(change)
+        })
+      })
+    }
+    return changes
   }
 
   private async propagateSubmission(
@@ -1873,23 +1974,25 @@ export class Engine {
     // ===================================================================
     // PHASE 3: MUTATE STORAGE (only after broadcast succeeded)
     // ===================================================================
-    // Mark previous outputs as spent and notify lookup services
+    const deliver: RecordLookupChange = async change => {
+      await this.deliverLookupChange(change, tx, txid, offChainValues)
+    }
+    let changes: LookupChange[]
     try {
-      await this.markPreviousOutputsSpent(validations, failedTopics, tx, txid, offChainValues)
-
-      await this.applyStorageMutations(validations, {
-        dupeTopics,
-        failedTopics,
-        steak,
-        tx,
-        txid,
-        beef: taggedBEEF.beef,
-        offChainValues
-      })
+      const pending = validations.filter(v => !v.isDupe && !failedTopics.has(v.topic))
+      changes = await this.applyStorageMutations(
+        pending,
+        { steak, tx, txid, beef: taggedBEEF.beef },
+        deliver
+      )
     } catch (error) {
       await this.abortProvisionalAdmissions(validations, failedTopics, taggedBEEF.beef)
       throw error
     }
+
+    // Lookup services may query the database or commit independent effects.
+    // Never deliver a rolled-back change or hold the SQL connection while waiting.
+    for (const change of changes) await deliver(change)
 
     // A STEAK is only ready after the corresponding local state is durable.
     // This prevents a callback from reporting success for a storage mutation
@@ -3925,7 +4028,7 @@ export class Engine {
    * @param output - The UTXO to be deleted.
    * @returns {Promise<void>} - A promise that resolves when the deletion process is complete.
    */
-  private async deleteUTXODeep(output: Output): Promise<void> {
+  private async deleteUTXODeep(output: Output, recordChange: RecordLookupChange): Promise<void> {
     try {
       const queue: Output[] = [output]
       const processed = new Set<string>()
@@ -3945,19 +4048,12 @@ export class Engine {
         if (current.consumedBy.length !== 0) continue
 
         await this.storage.deleteOutput(current.txid, current.outputIndex, current.topic)
-        for (const lookupService of Object.values(this.lookupServices)) {
-          try {
-            await lookupService.outputNoLongerRetainedInHistory?.(
-              current.txid,
-              current.outputIndex,
-              current.topic
-            )
-          } catch (error) {
-            this.logger.debug(
-              `outputNoLongerRetainedInHistory notification failed for ${current.txid}.${current.outputIndex}: ${error}`
-            )
-          }
-        }
+        await recordChange({
+          kind: 'outputNoLongerRetainedInHistory',
+          txid: current.txid,
+          outputIndex: current.outputIndex,
+          topic: current.topic
+        })
 
         for (const outputIdentifier of current.outputsConsumed) {
           relationCount++

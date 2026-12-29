@@ -1,4 +1,4 @@
-import { Engine } from '../Engine'
+import { Engine, type LookupNotificationFailure } from '../Engine'
 import { LookupService } from '../LookupService'
 import { TopicManager } from '../TopicManager'
 import { Storage } from '../storage/Storage'
@@ -635,6 +635,195 @@ describe('BSV Overlay Services Engine', () => {
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining('invalid applied-transaction verdict')
     )
+  })
+
+  describe('submission transactions and lookup repair', () => {
+    const submission = { beef: exampleBeef, topics: ['Hello'] }
+
+    it('rolls back the whole submission and emits nothing when the second topic fails', async () => {
+      const writes = new Set<string>()
+      const abort = jest.fn()
+      const onSteakReady = jest.fn()
+      const manager = { ...mockTopicManager, abortAdmissibleOutputs: abort }
+      const engine = new Engine(
+        { Hello: manager, World: manager },
+        { index: mockLookupService },
+        mockStorageEngine,
+        mockChainTracker
+      )
+      const apply = jest.fn(async (write: () => Promise<void>) => {
+        try {
+          await write()
+        } catch (error) {
+          writes.clear()
+          throw error
+        }
+      })
+      mockStorageEngine.withSubmissionTransaction = apply
+      mockStorageEngine.findOutput = async (_id, _index, topic) => makePreviousOutput(topic)
+      mockStorageEngine.markUTXOAsSpent = async (_id, _index, topic) => {
+        writes.add(topic)
+      }
+      mockStorageEngine.insertAppliedTransaction = async ({ topic }) => {
+        if (topic === 'World') throw new Error('apply interrupted')
+      }
+      await expect(
+        engine.submit({ ...submission, topics: ['Hello', 'World'] }, onSteakReady)
+      ).rejects.toThrow('apply interrupted')
+      expect(writes.size).toBe(0)
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(abort).toHaveBeenCalledTimes(2)
+      expect(mockStorageEngine.insertOutput).toHaveBeenCalledTimes(2)
+      expect(mockLookupService.outputSpent).not.toHaveBeenCalled()
+      expect(mockLookupService.outputAdmittedByTopic).not.toHaveBeenCalled()
+      expect(mockLookupService.outputNoLongerRetainedInHistory).not.toHaveBeenCalled()
+      expect(onSteakReady).not.toHaveBeenCalled()
+    })
+
+    it('retains immediate notifications for irreversible legacy CRUD operations', async () => {
+      const events: string[] = []
+      const service = {
+        ...mockLookupService,
+        outputSpent: () => {
+          events.push('spend')
+        }
+      }
+      const engine = new Engine(
+        { Hello: mockTopicManager },
+        { service },
+        mockStorageEngine,
+        mockChainTracker
+      )
+      mockStorageEngine.findOutput = async () => makePreviousOutput()
+      mockStorageEngine.insertOutput = async () => {
+        events.push('failed insert')
+        throw new Error('insert failed')
+      }
+      await expect(engine.submit(submission)).rejects.toThrow('insert failed')
+      expect(events).toEqual(['spend', 'failed insert'])
+    })
+
+    it('resolves missing block headers outside the write transaction and uses newer anchors inside it', async () => {
+      const log: string[] = []
+      const stored = {
+        topic: 'Hello',
+        blockHash: '11'.repeat(32),
+        blockHeight: 3,
+        basmRoot: '00'.repeat(32),
+        tac: '00'.repeat(32),
+        admittedCount: 0
+      }
+      let inTransaction = false
+      mockStorageEngine.withSubmissionTransaction = async write => {
+        inTransaction = true
+        log.push('begin')
+        await write()
+        log.push('commit')
+      }
+      mockStorageEngine.findTopicAnchorTip = async () => stored
+      mockStorageEngine.findTopicBlockAnchor = async (_topic, height) => {
+        if (height === 3) return stored
+        if (height === 4 && inTransaction)
+          return { ...stored, blockHeight: 4, blockHash: '44'.repeat(32) }
+        return undefined
+      }
+      mockStorageEngine.findTopicBlockAnchors = async () => []
+      mockStorageEngine.findAdmittedTransactionsForBlock = async () => []
+      mockStorageEngine.upsertTopicBlockAnchor = async anchor => {
+        log.push('write:' + anchor.blockHash.slice(0, 2))
+      }
+      const engine = new Engine(
+        { Hello: mockTopicManager },
+        {},
+        mockStorageEngine,
+        mockChainTracker
+      )
+      jest.spyOn(engine as any, 'buildAppliedTransactionRecord').mockResolvedValue({
+        blockHash: '66'.repeat(32),
+        blockHeight: 6,
+        proven: true
+      })
+      engine.topicAnchorHeaderResolver = async blockHeight => {
+        log.push('resolve:' + blockHeight)
+        return { blockHeight, blockHash: '55'.repeat(32) }
+      }
+      await engine.submit(submission)
+      expect(log).toEqual([
+        'resolve:4',
+        'resolve:5',
+        'begin',
+        'write:44',
+        'write:55',
+        'write:66',
+        'commit'
+      ])
+    })
+
+    it('reports only failed deliveries after commit with a stable repair key and never repeats an applied submission', async () => {
+      const events: string[] = []
+      const failures: LookupNotificationFailure[] = []
+      const serviceFailure = new Error('lookup unavailable')
+      const fail = async (): Promise<void> => {
+        throw serviceFailure
+      }
+      const engine = new Engine(
+        { Hello: mockTopicManager },
+        {
+          healthy: mockLookupService,
+          faulty: {
+            ...mockLookupService,
+            outputSpent: fail,
+            outputNoLongerRetainedInHistory: fail,
+            outputAdmittedByTopic: fail
+          }
+        },
+        mockStorageEngine,
+        mockChainTracker
+      )
+      engine.logger = { ...console, error: jest.fn() }
+      mockStorageEngine.findOutput = async () => makePreviousOutput()
+      mockStorageEngine.withSubmissionTransaction = async write => {
+        await write()
+        events.push('commit')
+      }
+      engine.onLookupNotificationFailed = async (failure, error) => {
+        if (error === serviceFailure) failures.push(failure)
+        events.push(failure.kind)
+        throw new Error('reporter unavailable')
+      }
+      const steak = await engine.submit(
+        submission,
+        () => events.push('ready'),
+        'current-tx',
+        [1, 2]
+      )
+      expect(steak.Hello.outputsToAdmit).toEqual([0])
+      const kinds = ['outputSpent', 'outputNoLongerRetainedInHistory', 'outputAdmittedByTopic']
+      expect(events).toEqual(['commit', ...kinds, 'ready'])
+      expect(failures).toEqual(
+        kinds.map(kind => {
+          const txid = kind === 'outputAdmittedByTopic' ? exampleTXID : examplePreviousTXID
+          return {
+            service: 'faulty',
+            kind,
+            txid,
+            outputIndex: 0,
+            topic: 'Hello',
+            submissionTxid: exampleTXID,
+            repairKey: JSON.stringify(['faulty', kind, 'Hello', txid, 0, exampleTXID])
+          }
+        })
+      )
+      expect(engine.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('Error in onLookupNotificationFailed reporter')
+      )
+      mockStorageEngine.doesAppliedTransactionExist = async () => true
+      await engine.submit(submission)
+      expect(events).toEqual(['commit', ...kinds, 'ready'])
+      expect(mockLookupService.outputSpent).toHaveBeenCalledTimes(1)
+      expect(mockLookupService.outputAdmittedByTopic).toHaveBeenCalledTimes(1)
+      expect(mockLookupService.outputNoLongerRetainedInHistory).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('onTopicFailed', () => {
@@ -1433,7 +1622,14 @@ describe('BSV Overlay Services Engine', () => {
     await expect((engine as any).recomputeTopicBlockAnchor('Hello', 10)).resolves.toEqual(
       rebuiltAnchor
     )
-    expect(rebuild).toHaveBeenCalledWith('Hello', 10, 12, new Map([[10, storedAnchor.blockHash]]))
+    expect(rebuild).toHaveBeenCalledWith(
+      'Hello',
+      10,
+      12,
+      new Map([[10, storedAnchor.blockHash]]),
+      false,
+      undefined
+    )
   })
 
   it('uses an explicit block hash for a new anchor and stops when none is available', async () => {
@@ -1451,7 +1647,14 @@ describe('BSV Overlay Services Engine', () => {
     await expect(
       (engine as any).recomputeTopicBlockAnchor('Hello', 10, '11'.repeat(32))
     ).resolves.toBeUndefined()
-    expect(rebuild).toHaveBeenCalledWith('Hello', 10, 10, new Map([[10, '11'.repeat(32)]]))
+    expect(rebuild).toHaveBeenCalledWith(
+      'Hello',
+      10,
+      10,
+      new Map([[10, '11'.repeat(32)]]),
+      false,
+      undefined
+    )
 
     rebuild.mockClear()
     await expect((engine as any).recomputeTopicBlockAnchor('Hello', 10)).resolves.toBeUndefined()
@@ -4272,34 +4475,30 @@ describe('BSV Overlay Services Engine', () => {
     })
 
     it('isolates spend-notification failures but fails closed on storage errors', async () => {
-      const logger = { ...console, error: jest.fn() }
       const notificationFailure = new Error('notification unavailable')
       const engine = makeEngine(
         { Hello: mockTopicManager },
         {
           failing: {
             ...mockLookupService,
-            outputSpent: jest.fn(async () => {
+            outputSpent: () => {
               throw notificationFailure
-            })
+            }
           }
         }
       )
-      engine.logger = logger
-
-      await (engine as any).markPreviousOutputSpent(mockOutput, 'Hello', exampleTX, exampleTXID)
-      expect(logger.error).toHaveBeenCalledWith(
-        'Error in lookup service for outputSpent:',
-        notificationFailure
+      engine.logger = { ...console, error: jest.fn() }
+      mockStorageEngine.findOutput = jest.fn(async () => makePreviousOutput())
+      const submission = { beef: exampleBeef, topics: ['Hello'] }
+      await engine.submit(submission)
+      expect(engine.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('Error in lookup service for outputSpent:')
       )
-
       const storageFailure = new Error('storage unavailable')
       mockStorageEngine.markUTXOAsSpent = jest.fn(async () => {
         throw storageFailure
       })
-      await expect(
-        (engine as any).markPreviousOutputSpent(mockOutput, 'Hello', exampleTX, exampleTXID)
-      ).rejects.toBe(storageFailure)
+      await expect(engine.submit(submission)).rejects.toBe(storageFailure)
     })
 
     it('preserves no-op and invalid script spend-notification boundaries', async () => {
@@ -4389,7 +4588,7 @@ describe('BSV Overlay Services Engine', () => {
         outputsConsumed: [{ txid: examplePreviousTXID, outputIndex: 0 }]
       }
 
-      await (engine as any).deleteUTXODeep(prunable)
+      await (engine as any).deleteUTXODeep(prunable, jest.fn())
 
       expect(mockStorageEngine.updateConsumedBy).toHaveBeenCalledWith(
         examplePreviousTXID,
@@ -4407,7 +4606,7 @@ describe('BSV Overlay Services Engine', () => {
         ...prunable,
         consumedBy: [{ txid: '22'.repeat(32), outputIndex: 0 }]
       }
-      await (engine as any).deleteUTXODeep(retained)
+      await (engine as any).deleteUTXODeep(retained, jest.fn())
       expect(mockStorageEngine.deleteOutput).not.toHaveBeenCalled()
       expect(mockStorageEngine.findOutput).not.toHaveBeenCalled()
     })
@@ -4477,39 +4676,16 @@ describe('BSV Overlay Services Engine', () => {
       )
       engine.logger = logger
 
-      await (engine as any).admitOutput(0, {
-        tx: exampleTX,
-        txid: exampleTXID,
-        beef: exampleBeef,
-        topic: 'Hello',
-        outputsConsumed: [],
-        newUTXOs: [],
-        offChainValues: undefined
-      })
+      await engine.submit({ beef: exampleBeef, topics: ['Hello'] })
       expect(logger.error).toHaveBeenCalledWith(
-        'Error in lookup service for outputAdmittedByTopic:',
-        callbackFailure
+        expect.stringContaining('Error in lookup service for outputAdmittedByTopic:')
       )
 
       const mutationFailure = new Error('mutation unavailable')
       jest.spyOn(engine as any, 'applyTopicStorageMutation').mockRejectedValueOnce(mutationFailure)
-      await expect(
-        (engine as any).applyStorageMutations([makeValidation()], {
-          dupeTopics: new Set<string>(),
-          failedTopics: new Set<string>(),
-          steak: {
-            Hello: {
-              outputsToAdmit: [],
-              coinsToRetain: [],
-              coinsRemoved: []
-            }
-          },
-          tx: exampleTX,
-          txid: exampleTXID,
-          beef: exampleBeef,
-          offChainValues: undefined
-        })
-      ).rejects.toBe(mutationFailure)
+      await expect(engine.submit({ beef: exampleBeef, topics: ['Hello'] })).rejects.toBe(
+        mutationFailure
+      )
     })
 
     it('records proven storage mutations and skips missing consumed outputs', async () => {
@@ -4532,21 +4708,9 @@ describe('BSV Overlay Services Engine', () => {
         .spyOn(engine as any, 'recomputeTopicBlockAnchor')
         .mockResolvedValue(undefined)
 
-      await (engine as any).applyTopicStorageMutation(
-        makeValidation(),
-        {
-          Hello: {
-            outputsToAdmit: [],
-            coinsToRetain: [],
-            coinsRemoved: []
-          }
-        },
-        exampleTX,
-        exampleTXID,
-        exampleBeef
-      )
+      await engine.submit({ beef: exampleBeef, topics: ['Hello'] })
 
-      expect(recompute).toHaveBeenCalledWith('Hello', 814435, 'block-hash')
+      expect(recompute).toHaveBeenCalledWith('Hello', 814435, 'block-hash', undefined)
     })
 
     it('only serves raw BASM transactions admitted to the requested topic', async () => {

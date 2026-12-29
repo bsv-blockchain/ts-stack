@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   Storage,
   type AppliedTransaction,
@@ -36,6 +37,24 @@ export class KnexStorage implements Storage {
 
   constructor(knex: Knex) {
     this.knex = knex
+  }
+
+  // Scope the connection to this call chain. Concurrent lookups on the same
+  // storage instance must never see, or join, an uncommitted submission.
+  private readonly submission = new AsyncLocalStorage<Knex.Transaction>()
+
+  private get connection(): Knex {
+    return this.submission.getStore() ?? this.knex
+  }
+
+  async withSubmissionTransaction(apply: () => Promise<void>): Promise<void> {
+    await this.connection.transaction(async trx => await this.submission.run(trx, apply))
+  }
+
+  private async writeAtomically(write: (trx: Knex.Transaction) => Promise<void>): Promise<void> {
+    const trx = this.submission.getStore()
+    if (trx !== undefined) return await write(trx)
+    await this.knex.transaction(write)
   }
 
   private parseOutputRelations(
@@ -100,7 +119,9 @@ export class KnexStorage implements Storage {
       return new Map<string, number[]>()
     }
 
-    const rows = await this.knex('transactions').whereIn('txid', txids).select(['txid', 'beef'])
+    const rows = await this.connection('transactions')
+      .whereIn('txid', txids)
+      .select(['txid', 'beef'])
 
     const beefByTxid = new Map<string, number[]>()
     for (const row of rows) {
@@ -130,7 +151,7 @@ export class KnexStorage implements Storage {
     if (topic !== undefined) search['outputs.topic'] = topic
     if (spent !== undefined) search['outputs.spent'] = spent
 
-    const query = this.knex('outputs').where(search)
+    const query = this.connection('outputs').where(search)
     const selectFields: string[] = [...OUTPUT_SELECT_FIELDS]
 
     if (includeBEEF) {
@@ -161,7 +182,7 @@ export class KnexStorage implements Storage {
       deduped.set(`${outpoint.txid}:${outpoint.outputIndex}`, outpoint)
     }
 
-    const rows = await this.knex('outputs')
+    const rows = await this.connection('outputs')
       .whereIn(
         ['outputs.txid', 'outputs.outputIndex'],
         Array.from(deduped.values()).map(outpoint => [outpoint.txid, outpoint.outputIndex])
@@ -186,7 +207,7 @@ export class KnexStorage implements Storage {
     includeBEEF: boolean = false,
     limit?: number
   ): Promise<Output[]> {
-    let query = this.knex('outputs')
+    let query = this.connection('outputs')
       .where({ 'outputs.txid': txid })
       .select([...OUTPUT_SELECT_FIELDS])
     if (limit !== undefined) query = query.limit(limit)
@@ -211,7 +232,10 @@ export class KnexStorage implements Storage {
     includeBEEF: boolean = false
   ): Promise<Output[]> {
     // Base query to get outputs
-    const query = this.knex('outputs').where({ 'outputs.topic': topic, 'outputs.spent': false })
+    const query = this.connection('outputs').where({
+      'outputs.topic': topic,
+      'outputs.spent': false
+    })
 
     // If provided, additionally filters UTXOs by score
     if (since !== undefined && since > 0) {
@@ -245,7 +269,7 @@ export class KnexStorage implements Storage {
   }
 
   async deleteOutput(txid: string, outputIndex: number, topic: string): Promise<void> {
-    await this.knex.transaction(async trx => {
+    await this.writeAtomically(async trx => {
       // Delete the specific output
       await trx('outputs').where({ txid, outputIndex, topic }).del()
 
@@ -260,7 +284,7 @@ export class KnexStorage implements Storage {
   }
 
   async insertOutput(output: Output): Promise<void> {
-    await this.knex.transaction(async trx => {
+    await this.writeAtomically(async trx => {
       await trx('outputs')
         .insert({
           txid: output.txid,
@@ -304,7 +328,7 @@ export class KnexStorage implements Storage {
     topic: string,
     spendingTxid?: string
   ): Promise<void> {
-    const updated = await this.knex('outputs')
+    const updated = await this.connection('outputs')
       .where({
         txid,
         outputIndex,
@@ -313,7 +337,7 @@ export class KnexStorage implements Storage {
       })
       .update({ spent: true, spentBy: spendingTxid ?? null })
     if (updated === 1) return
-    const existing = await this.knex('outputs')
+    const existing = await this.connection('outputs')
       .where({ txid, outputIndex, topic })
       .first('spent', 'spentBy')
     const alreadySpent = existing?.spent === true || existing?.spent === 1
@@ -327,7 +351,7 @@ export class KnexStorage implements Storage {
     topic: string,
     consumedBy: Array<{ txid: string; outputIndex: number }>
   ): Promise<void> {
-    await this.knex('outputs')
+    await this.connection('outputs')
       .where({
         txid,
         outputIndex,
@@ -346,7 +370,7 @@ export class KnexStorage implements Storage {
     topic: string,
     blockHeight: number
   ): Promise<void> {
-    await this.knex('outputs')
+    await this.connection('outputs')
       .where({
         txid,
         outputIndex,
@@ -371,11 +395,11 @@ export class KnexStorage implements Storage {
     const merge = { ...insert }
     delete merge.txid
 
-    await this.knex('transactions').insert(insert).onConflict('txid').merge(merge)
+    await this.connection('transactions').insert(insert).onConflict('txid').merge(merge)
   }
 
   async updateAppliedTransactionProof(record: AppliedTransactionProofUpdate): Promise<void> {
-    await this.knex('applied_transactions')
+    await this.connection('applied_transactions')
       .where({ txid: record.txid, topic: record.topic })
       .update({
         blockHeight: record.blockHeight,
@@ -386,14 +410,14 @@ export class KnexStorage implements Storage {
       })
 
     if (record.blockHeight !== undefined) {
-      await this.knex('outputs')
+      await this.connection('outputs')
         .where({ txid: record.txid, topic: record.topic })
         .update({ blockHeight: record.blockHeight })
     }
   }
 
   async insertAppliedTransaction(tx: AppliedTransaction): Promise<void> {
-    await this.knex('applied_transactions')
+    await this.connection('applied_transactions')
       .insert({
         txid: tx.txid,
         topic: tx.topic,
@@ -409,23 +433,26 @@ export class KnexStorage implements Storage {
   }
 
   async doesAppliedTransactionExist(tx: { txid: string; topic: string }): Promise<boolean> {
-    const result = await this.knex('applied_transactions')
+    const result = await this.connection('applied_transactions')
       .where({ txid: tx.txid, topic: tx.topic })
-      .select(this.knex.raw('1'))
+      .select(this.connection.raw('1'))
       .first()
 
     return !!result
   }
 
   async updateLastInteraction(host: string, topic: string, since: number): Promise<void> {
-    await this.knex('host_sync_state')
+    await this.connection('host_sync_state')
       .insert({ host, topic, since })
       .onConflict(['host', 'topic'])
       .merge({ since })
   }
 
   async getLastInteraction(host: string, topic: string): Promise<number> {
-    const result = await this.knex('host_sync_state').where({ host, topic }).select('since').first()
+    const result = await this.connection('host_sync_state')
+      .where({ host, topic })
+      .select('since')
+      .first()
 
     return result ? result.since : 0
   }
@@ -436,7 +463,7 @@ export class KnexStorage implements Storage {
     blockHash?: string,
     limit?: number
   ): Promise<AdmittedTxRef[]> {
-    let query = this.knex('applied_transactions')
+    let query = this.connection('applied_transactions')
       .where({ topic, blockHeight, proven: true })
       .whereNotNull('blockIndex')
 
@@ -454,7 +481,7 @@ export class KnexStorage implements Storage {
   }
 
   async upsertTopicBlockAnchor(anchor: TopicBlockAnchor): Promise<void> {
-    await this.knex('topic_block_anchors')
+    await this.connection('topic_block_anchors')
       .insert({
         topic: anchor.topic,
         blockHeight: anchor.blockHeight,
@@ -479,7 +506,7 @@ export class KnexStorage implements Storage {
     blockHeight: number,
     blockHash?: string
   ): Promise<TopicBlockAnchor | undefined> {
-    let query = this.knex('topic_block_anchors').where({ topic, blockHeight })
+    let query = this.connection('topic_block_anchors').where({ topic, blockHeight })
     if (blockHash !== undefined) {
       query = query.andWhere({ blockHash })
     }
@@ -503,7 +530,7 @@ export class KnexStorage implements Storage {
     toHeight: number,
     limit?: number
   ): Promise<TopicBlockAnchor[]> {
-    let query = this.knex('topic_block_anchors')
+    let query = this.connection('topic_block_anchors')
       .where({ topic })
       .andWhere('blockHeight', '>=', fromHeight)
       .andWhere('blockHeight', '<=', toHeight)
@@ -523,7 +550,7 @@ export class KnexStorage implements Storage {
   }
 
   async findTopicAnchorTip(topic: string): Promise<TopicAnchorTip | undefined> {
-    const row = await this.knex('topic_block_anchors')
+    const row = await this.connection('topic_block_anchors')
       .where({ topic })
       .orderBy('blockHeight', 'desc')
       .first()
@@ -548,7 +575,7 @@ export class KnexStorage implements Storage {
 
   async findRawTransactions(txids: string[]): Promise<RawTransactionRecord[]> {
     if (txids.length === 0) return []
-    const rows = await this.knex('transactions')
+    const rows = await this.connection('transactions')
       .whereIn('txid', txids)
       .select(['txid', 'rawTx', 'beef'])
 
@@ -579,7 +606,7 @@ export class KnexStorage implements Storage {
     }>
   > {
     if (txids.length === 0) return []
-    const rows = await this.knex('transactions')
+    const rows = await this.connection('transactions')
       .whereIn('txid', txids)
       .select([
         'txid',
@@ -634,7 +661,7 @@ export class KnexStorage implements Storage {
     topic?: string,
     limits?: UnprovenQueryLimits
   ): Promise<UnprovenAppliedTransactionCandidate[]> {
-    let query = this.knex('applied_transactions')
+    let query = this.connection('applied_transactions')
       .where(builder => {
         builder.where({ proven: false }).orWhereNull('proven')
       })
@@ -652,7 +679,7 @@ export class KnexStorage implements Storage {
     let remainingOutputs = limits?.maxOutputs
 
     for (const row of rows) {
-      let outputQuery = this.knex('outputs')
+      let outputQuery = this.connection('outputs')
         .where({ txid: row.txid, topic: row.topic })
         .select(['txid', 'outputIndex'])
       if (remainingOutputs !== undefined) outputQuery = outputQuery.limit(remainingOutputs + 1)
@@ -679,14 +706,14 @@ export class KnexStorage implements Storage {
   }
 
   async deleteAppliedTransaction(txid: string, topic: string): Promise<void> {
-    await this.knex('applied_transactions').where({ txid, topic }).del()
+    await this.connection('applied_transactions').where({ txid, topic }).del()
   }
 
   async findProvenAppliedTransactionsByBlockHash(
     blockHash: string,
     limit?: number
   ): Promise<Array<{ txid: string; topic: string; blockHeight: number }>> {
-    let query = this.knex('applied_transactions')
+    let query = this.connection('applied_transactions')
       .where({ blockHash, proven: true })
       .whereNotNull('blockHeight')
       .select(['txid', 'topic', 'blockHeight'])
@@ -714,7 +741,7 @@ export class KnexStorage implements Storage {
       merkleRoot?: string
     }>
   > {
-    let query = this.knex('applied_transactions')
+    let query = this.connection('applied_transactions')
       .where({ proven: true })
       .andWhere('blockHeight', '>=', fromHeight)
       .andWhere('blockHeight', '<=', toHeight)
@@ -736,7 +763,7 @@ export class KnexStorage implements Storage {
   }
 
   async demoteAppliedTransactionToUnproven(txid: string, topic: string): Promise<void> {
-    await this.knex('applied_transactions').where({ txid, topic }).update({
+    await this.connection('applied_transactions').where({ txid, topic }).update({
       blockHeight: null,
       blockHash: null,
       blockIndex: null,
@@ -744,6 +771,6 @@ export class KnexStorage implements Storage {
       proven: false
     })
 
-    await this.knex('outputs').where({ txid, topic }).update({ blockHeight: null })
+    await this.connection('outputs').where({ txid, topic }).update({ blockHeight: null })
   }
 }

@@ -83,6 +83,38 @@ const outputRow = {
 }
 
 describe('KnexStorage security and bounded-query behavior', () => {
+  it('scopes phase-three writes to one connection without enlisting unrelated readers', async () => {
+    const base = mockKnex({ outputs: [outputRow, outputRow] })
+    const tx = mockKnex({ outputs: [1, undefined], applied_transactions: [undefined] })
+    base.knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    const storage = new KnexStorage(base.knex)
+    const submission = storage.withSubmissionTransaction(async () => {
+      await storage.markUTXOAsSpent(txid, 0, topic, '22'.repeat(32))
+      await storage.insertOutput({
+        txid,
+        outputIndex: 0,
+        topic,
+        satoshis: 1,
+        outputScript: [81],
+        outputsConsumed: [],
+        consumedBy: [],
+        spent: false,
+        score: 1
+      })
+      await storage.insertAppliedTransaction({ txid, topic })
+      throw new Error('rollback')
+    })
+    await storage.findOutput(txid, 0)
+    await expect(submission).rejects.toThrow('rollback')
+    await storage.findOutput(txid, 0)
+    expect(base.queries.map(query => query.table)).toEqual(['outputs', 'outputs'])
+    expect(tx.queries.map(query => query.table)).toEqual([
+      'outputs',
+      'outputs',
+      'applied_transactions'
+    ])
+  })
+
   it('maps SQL null confirmation heights to absent metadata on every output read', async () => {
     const { knex } = mockKnex({ outputs: [outputRow, [outputRow], [outputRow], [outputRow]] })
     const storage = new KnexStorage(knex)
