@@ -119,8 +119,11 @@ test('rejects malformed advertisement fields before asking the wallet to create 
 
 test('commits a staged CHIRP root, serves its signed location and reuses the advertisement on retry', async () => {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chirp-advertisement-'))
-  process.env.CHIRP_DATA_DIR = dataRoot
-  process.env.HOSTING_DOMAIN = 'https://files.example'
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CHIRP_DATA_DIR: dataRoot,
+    HOSTING_DOMAIN: 'https://files.example'
+  })
   try {
     const { getChirpStore } = require('../out/src/chirp/store')
     const { chirpPostAuthRoutes, chirpPreAuthRoutes } = require('../out/src/chirp/routes')
@@ -182,7 +185,6 @@ test('commits a staged CHIRP root, serves its signed location and reuses the adv
     expect(Buffer.concat(chunks)).toEqual(Buffer.from(root))
   } finally {
     fs.rmSync(dataRoot, { recursive: true, force: true })
-    delete process.env.CHIRP_DATA_DIR
-    delete process.env.HOSTING_DOMAIN
+    env.restore()
   }
 })
