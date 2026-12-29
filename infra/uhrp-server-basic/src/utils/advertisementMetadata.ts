@@ -117,13 +117,18 @@ function validateMetadata(value: unknown): AdvertisementMetadata {
     2048
   )
   const location = new URL(hostedFileLocation)
+  // A CHIRP commit advertises its root at the committed-object route. The
+  // root's identifier is its UHRP URL, so the location is bound to the hash.
+  const isChirpRoot =
+    objectIdentifier === uhrpUrl &&
+    location.pathname === `/chirp/v1/${objectIdentifier}/objects/${objectIdentifier}`
   if (
     location.protocol !== 'https:' ||
     location.username !== '' ||
     location.password !== '' ||
     location.hash !== '' ||
     location.search !== '' ||
-    location.pathname !== `/cdn/${objectIdentifier}`
+    (location.pathname !== `/cdn/${objectIdentifier}` && !isChirpRoot)
   ) {
     throw new Error('UHRP hosted file location is invalid')
   }
