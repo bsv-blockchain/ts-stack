@@ -4094,6 +4094,13 @@ export class Engine {
     return remainingReferences.length === 0 ? staleOutput : undefined
   }
 
+  private async enqueueReleasedAncestors(current: Output, queue: Output[]): Promise<void> {
+    for (const reference of current.outputsConsumed) {
+      const ancestor = await this.releaseAncestorReference(current, reference)
+      if (ancestor !== undefined) queue.push(ancestor)
+    }
+  }
+
   /**
    * Delete a UTXO and all stale consumed inputs.
    * @param output - The UTXO to be deleted.
@@ -4118,6 +4125,10 @@ export class Engine {
         // its ancestors. Do not prune through a node that remains referenced.
         if (current.consumedBy.length !== 0) continue
 
+        relationCount += current.outputsConsumed.length
+        if (relationCount > MAX_OUTPUT_RELATIONS) {
+          throw new RangeError('Historical output pruning exceeded its relation budget')
+        }
         await this.storage.deleteOutput(current.txid, current.outputIndex, current.topic)
         await recordChange({
           kind: 'outputNoLongerRetainedInHistory',
@@ -4126,14 +4137,7 @@ export class Engine {
           topic: current.topic
         })
 
-        for (const outputIdentifier of current.outputsConsumed) {
-          relationCount++
-          if (relationCount > MAX_OUTPUT_RELATIONS) {
-            throw new RangeError('Historical output pruning exceeded its relation budget')
-          }
-          const ancestor = await this.releaseAncestorReference(current, outputIdentifier)
-          if (ancestor !== undefined) queue.push(ancestor)
-        }
+        await this.enqueueReleasedAncestors(current, queue)
       }
     } catch (error) {
       throw new Error('Failed to delete all stale outputs', { cause: error })
