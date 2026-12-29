@@ -157,7 +157,7 @@ export class WhatsOnChainNoServices extends SdkWhatsOnChain {
     }
     const gateEveryRequest = Object.getOwnPropertyDescriptor(config, 'gateEveryRequest')?.value ?? false
     if (typeof gateEveryRequest !== 'boolean') {
-      throw new Error('WhatsOnChain gateEveryRequest must be a boolean or absent.')
+      throw new TypeError('WhatsOnChain gateEveryRequest must be a boolean or absent.')
     }
     this.requestGate = requestGate
     // Without a gate the flag has no effect.
