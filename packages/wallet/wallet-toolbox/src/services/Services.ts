@@ -135,14 +135,23 @@ export class Services implements WalletServices {
   }
 
   /**
-   * Keyless WhatsOnChain traffic shares the process-wide public-rate scheduler
-   * with ChainTracks, so per-output lookups (UTXO review) stay within the
-   * public allowance. A configured API key is not paced.
+   * The host's `whatsOnChainConfig` reaches the provider with the key from
+   * `whatsOnChainApiKey`. Unless the host supplies its own gate, keyless
+   * WhatsOnChain traffic shares the process-wide public-rate scheduler with
+   * ChainTracks, so per-output lookups (UTXO review) stay within the public
+   * allowance. Without a host gate, a configured API key is not paced.
    */
   private whatsOnChainConfig(): WalletToolboxWhatsOnChainConfig {
     const apiKey = this.options.whatsOnChainApiKey
-    if (typeof apiKey === 'string' && apiKey.trim() !== '') return { apiKey }
-    return { apiKey, requestGate: async signal => await waitForWhatsOnChainPublicRate(signal) }
+    const host = this.options.whatsOnChainConfig
+    if (host != null && (typeof host !== 'object' || Array.isArray(host))) {
+      throw new WERR_INVALID_PARAMETER('whatsOnChainConfig', 'an object or undefined')
+    }
+    const config: WalletToolboxWhatsOnChainConfig = { ...host, apiKey }
+    if (config.requestGate === undefined && !(typeof apiKey === 'string' && apiKey.trim() !== '')) {
+      config.requestGate = async signal => await waitForWhatsOnChainPublicRate(signal)
+    }
+    return config
   }
 
   private configureOptionalProviders(): { hasBitails: boolean; hasWhatsOnChain: boolean } {

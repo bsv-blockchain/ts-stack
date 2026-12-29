@@ -366,6 +366,19 @@ lookup sends no further requests, and retries a timed-out or failed lookup once
 before it reports the output as unknown. Rate limiting is never evidence that an
 output is spent.
 
+A wallet host configures the WhatsOnChain provider that `Services` builds with
+`WalletServicesOptions.whatsOnChainConfig`. Its `url` replaces the public API
+base URL for the chain and requires HTTPS except on localhost; `httpClient` and
+`requestTimeoutMsecs` reach the provider as given. The API key stays in
+`whatsOnChainApiKey` and is sent to the configured `url`, so that endpoint must be
+trusted with it. A `requestGate` given there is used instead of the shared
+keyless scheduler, at the header-by-hash and chain-info reads and the keyless
+UTXO-status reads. With `gateEveryRequest: true`, the host's gate, or the shared
+scheduler for keyless traffic when the host gives none, is awaited before every
+WhatsOnChain request start, retries included, with or without an API key. In
+that mode, cancelling a UTXO lookup also stops its request in flight. Without
+`whatsOnChainConfig`, endpoints and pacing are unchanged.
+
 The configured remote ChainTracks service is authoritative for chain view, but
 its response representation is still adversarially validated. HTTP reads have
 whole-body deadlines and byte ceilings, redirects are prohibited, SSE streams

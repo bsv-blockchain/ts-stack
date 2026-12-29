@@ -17,7 +17,43 @@ const MAX_BLOCK_HEIGHT = 0x7fffffff
 const DEFAULT_REQUEST_TIMEOUT_MSECS = 30_000
 const MAX_REQUEST_TIMEOUT_MSECS = 60 * 60 * 1000
 
-type LocalWhatsOnChainConfig = WhatsOnChainConfig & { requestTimeoutMsecs?: number }
+type LocalWhatsOnChainConfig = WhatsOnChainConfig & { requestTimeoutMsecs?: number; url?: string }
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase()
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '[::1]' ||
+    normalized.endsWith('.localhost')
+  )
+}
+
+/**
+ * An explicit API base URL receives the configured API key, so it must be an
+ * exact absolute URL with no credentials, query or fragment, over HTTPS except
+ * on localhost. Trailing slashes are dropped because request paths are appended.
+ */
+function normalizeBaseUrl(value: unknown): string {
+  if (typeof value !== 'string' || value !== value.trim() || value.length > 2_048 || /\p{Cc}/u.test(value)) {
+    throw new Error('WhatsOnChain URL must be an exact bounded URL.')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new Error('WhatsOnChain URL must be an absolute URL.')
+  }
+  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
+    throw new Error('WhatsOnChain URL cannot include credentials, query, or fragment.')
+  }
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) {
+    throw new Error('WhatsOnChain URL requires HTTPS except on localhost.')
+  }
+  let pathname = parsed.pathname
+  while (pathname.endsWith('/')) pathname = pathname.slice(0, -1)
+  return `${parsed.origin}${pathname}`
+}
 
 function plainDataProperties(value: unknown, name: string): Record<string, PropertyDescriptor> {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) {
@@ -74,6 +110,7 @@ export default class SdkWhatsOnChain implements ChainTracker {
    *
    * @param {'main' | 'test' | 'stn' | 'ttn' | 'tstn' | 'regtest'} network - The BSV network to use when calling the WhatsOnChain API.
    * @param {WhatsOnChainConfig} config - Configuration options for the WhatsOnChain ChainTracker.
+   * An optional `url` replaces the network's default API base URL.
    */
   constructor(
     network: 'main' | 'test' | 'stn' | 'ttn' | 'tstn' | 'regtest' = 'main',
@@ -86,6 +123,7 @@ export default class SdkWhatsOnChain implements ChainTracker {
     const apiKey = properties.apiKey?.value
     const httpClient = properties.httpClient?.value
     const requestTimeoutMsecs = properties.requestTimeoutMsecs?.value ?? DEFAULT_REQUEST_TIMEOUT_MSECS
+    const url = properties.url?.value
     if (apiKey !== undefined && (typeof apiKey !== 'string' || apiKey.length > 4_096 || /\p{Cc}/u.test(apiKey))) {
       throw new Error('WhatsOnChain API key is invalid.')
     }
@@ -99,16 +137,18 @@ export default class SdkWhatsOnChain implements ChainTracker {
     ) {
       throw new Error(`WhatsOnChain request timeout must be an integer from 1 through ${MAX_REQUEST_TIMEOUT_MSECS}.`)
     }
+    const baseUrl = url === undefined ? undefined : normalizeBaseUrl(url)
     this.network = network
     if (network === 'ttn') {
-      this.URL = 'https://api.woc-ttn.bsvblockchain.tech/v1/bsv/test'
+      this.URL = baseUrl ?? 'https://api.woc-ttn.bsvblockchain.tech/v1/bsv/test'
     } else if (network === 'tstn' || network === 'regtest') {
       // tstn and regtest have no WhatsOnChain / explorer service. The instance is constructed for
       // interface completeness but is not registered as a Services provider, and `request`
       // refuses to send anything for it, so a relative URL can never reach the page's origin.
+      if (baseUrl !== undefined) throw new Error(`WhatsOnChain has no service for network '${network}'.`)
       this.URL = ''
     } else {
-      this.URL = `https://api.whatsonchain.com/v1/bsv/${network}`
+      this.URL = baseUrl ?? `https://api.whatsonchain.com/v1/bsv/${network}`
     }
     this.httpClient = httpClient ?? defaultHttpClient()
     this.apiKey = apiKey ?? ''
