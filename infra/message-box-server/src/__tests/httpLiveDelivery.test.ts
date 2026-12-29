@@ -321,8 +321,10 @@ describe('HTTP sendMessage live delivery', () => {
         process.env.MESSAGE_BOX_LIST_MAX_RESPONSE_BYTES = String(
           257 + Buffer.byteLength(JSON.stringify(message))
         )
-        await host.list({ ...body, includeAckRevision: false }).expect(200)
-        await host.list(listing).expect(413)
+        const legacy = await host.list({ ...body, includeAckRevision: false }).expect(200)
+        expect(legacy.body.messages).toEqual([message])
+        const limited = await host.list(listing).expect(413)
+        expect(limited.body.code).toBe('ERR_MESSAGE_RESPONSE_TOO_LARGE')
       } finally {
         if (original === undefined) delete process.env.MESSAGE_BOX_LIST_MAX_RESPONSE_BYTES
         else process.env.MESSAGE_BOX_LIST_MAX_RESPONSE_BYTES = original

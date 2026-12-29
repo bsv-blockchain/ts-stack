@@ -51,8 +51,7 @@ async function acknowledgeIfCurrent(
       .forUpdate()
       .first()
     if (
-      row == null ||
-      row.messageId !== expected.messageId ||
+      row?.messageId !== expected.messageId ||
       messageAckRevision(recipient, row.messageBoxId, row) !== expected.ackRevision
     ) {
       return false
