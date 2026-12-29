@@ -58,10 +58,11 @@ function resolvePaymentOriginator(defaultHost: string, originator?: string): str
   const candidate = originator ?? defaultHost
   try {
     validateOriginator(candidate)
+    // Match the SDK's normalization while preserving the optional port.
+    return candidate.trim().toLowerCase()
   } catch {
     throw new TypeError(INVALID_PAYMENT_ORIGINATOR)
   }
-  return candidate
 }
 
 function validatedPaymentUrl(url: string): URL {

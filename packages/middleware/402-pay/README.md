@@ -93,8 +93,9 @@ Wallet calls use a BRC-100 originator. By default that is the payment URL host
 on `create402Fetch` or as the fifth argument to `constructPaymentHeaders` when
 the calling application is not that host, for example an agent paying a
 third-party server. The originator must be a canonical DNS hostname with an
-optional port; IPv6 literals and scheme-prefixed values throw before any wallet
-call.
+optional port. The client trims whitespace and lowercases the host while
+preserving the port. IPv6 literals and scheme-prefixed values throw before
+any wallet call.
 
 Paid-response caching is disabled by default because a URL alone is not an
 authorization or browser-session boundary. Opt in only for immutable,

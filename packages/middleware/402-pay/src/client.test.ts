@@ -165,14 +165,14 @@ describe('constructPaymentHeaders', () => {
     )
   })
 
-  it('passes a caller-supplied originator to every wallet call', async () => {
+  it('passes a normalized caller originator to every wallet call', async () => {
     const wallet = makeWallet()
     await constructPaymentHeaders(
       wallet,
       'https://pay.example.com/item/1',
       50,
       SERVER_KEY,
-      'agent.example'
+      ' Agent.Example '
     )
     for (const call of (wallet.getPublicKey as ReturnType<typeof vi.fn>).mock.calls) {
       expect(call[1]).toBe('agent.example')
@@ -194,7 +194,7 @@ describe('constructPaymentHeaders', () => {
       'https://pay.example.com/item/1',
       50,
       SERVER_KEY,
-      'agent.example:8443'
+      ' Agent.Example:8443 '
     )
     const customOriginator = (customWallet.createAction as ReturnType<typeof vi.fn>).mock
       .calls[0][1]
