@@ -82,8 +82,8 @@
     },
     {
       "name": "@bsv/color-permission-module",
-      "publishedVersion": "0.3.1",
-      "releaseType": "minor",
+      "publishedVersion": "0.4.0",
+      "releaseType": "none",
       "summary": "`internalizeAction` accepts a mined receipt. A received transaction whose merkle path the wallet's block header for that height confirms (`getHeaderForHeight`) is judged by its outputs: their assets must be supported and the received output must be admitted and unspent in its overlay, or decided by `admitReceipt`. Its inputs, whose sources a proven subject's Atomic BEEF does not carry, are no longer checked against sources. A merkle path the header does not confirm is refused. Verify per-asset admission and spendability before crediting owned 1Color deployments. Wallet hosts can inspect pending deployments and retry the original signed transaction after an interruption. Allow admitted 1Color issuance outputs to fund an EPIC payment directly. Expose readColorCustody for wallet hosts to read encrypted or plain token custody. Retain the original issuance key for custody and verify the asset, spendability and payment change independently.",
       "migration": "No consumer migration is required. When a received transaction carries a merkle path, the module now asks the underlying wallet for that block's header (and, for a coinbase, the chain height); a wallet that cannot answer refuses that receipt. Handle pending admission as an already signed action. Use the host's pendingDeployments and retryDeployment methods to reconcile it without another issuance. Supply a durable store for recovery across restarts. No API changes are required. Update the 1Color permission module alongside EPIC when supplying the wallet host."
     },
@@ -166,8 +166,8 @@
     },
     {
       "name": "@bsv/overlay-topics",
-      "publishedVersion": "2.0.5",
-      "releaseType": "minor",
+      "publishedVersion": "2.1.0",
+      "releaseType": "none",
       "summary": "Adds generic 1Color transaction admission, deployment discovery and current and historical output queries for BRC-207 providers.",
       "migration": "No consumer migration is required. The new functions are opt-in."
     },
@@ -236,22 +236,22 @@
     },
     {
       "name": "@bsv/wallet-toolbox",
-      "publishedVersion": "3.0.1",
-      "releaseType": "patch",
+      "publishedVersion": "3.0.2",
+      "releaseType": "none",
       "summary": "Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.",
       "migration": "No consumer migration is required."
     },
     {
       "name": "@bsv/wallet-toolbox-client",
-      "publishedVersion": "3.0.1",
-      "releaseType": "patch",
+      "publishedVersion": "3.0.2",
+      "releaseType": "none",
       "summary": "Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.",
       "migration": "No consumer migration is required."
     },
     {
       "name": "@bsv/wallet-toolbox-mobile",
-      "publishedVersion": "3.0.1",
-      "releaseType": "patch",
+      "publishedVersion": "3.0.2",
+      "releaseType": "none",
       "summary": "Fixes IndexedDB output listings that omitted requested locking scripts on received basket outputs. Wallets can read and spend those outputs without importing them again.",
       "migration": "No consumer migration is required."
     },
@@ -320,10 +320,10 @@
     },
     {
       "name": "@bsv/epic",
-      "publishedVersion": "0.1.1",
+      "publishedVersion": "0.1.2",
       "summary": "Allow admitted 1Color issuance outputs to fund an EPIC payment directly. Expose readColorCustody for wallet hosts to read encrypted or plain token custody. Retain the original issuance key for custody and verify the asset, spendability and payment change independently.",
       "migration": "No API changes are required. Update the 1Color permission module alongside EPIC when supplying the wallet host.",
-      "releaseType": "patch"
+      "releaseType": "none"
     }
   ]
 }
