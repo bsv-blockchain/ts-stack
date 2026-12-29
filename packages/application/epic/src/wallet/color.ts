@@ -11,9 +11,11 @@ import {
 import {
   ColorPlan,
   COLOR_KEY_ID,
+  ISSUE,
   COLOR_OFFLINE_TAG,
   assetBasket,
   colorProtocolID,
+  readColorCustody,
   readTokenOutput
 } from '@bsv/color-permission-module'
 import { OneColor } from '@bsv/templates'
@@ -36,7 +38,7 @@ const base64 = () => Utils.toBase64(Random(16))
 
 async function custodyInput(
   policy: ColorFundingPolicy,
-  asset: string,
+  selector: string,
   source: Transaction,
   vout: number,
   instructions: string | undefined,
@@ -45,23 +47,9 @@ async function custodyInput(
   const wallet = policy.wallet,
     origin = policy.originator
   check(typeof instructions === 'string', 'missing token custody')
-  const data: unknown = JSON.parse(instructions)
-  check(
-    data !== null &&
-      typeof data === 'object' &&
-      'version' in data &&
-      data.version === 1 &&
-      'assetId' in data &&
-      data.assetId === asset &&
-      'senderIdentityKey' in data &&
-      typeof data.senderIdentityKey === 'string' &&
-      'derivationPrefix' in data &&
-      typeof data.derivationPrefix === 'string' &&
-      'derivationSuffix' in data &&
-      typeof data.derivationSuffix === 'string',
-    'incorrect token custody'
-  )
-  const protocol = colorProtocolID(asset, data.derivationPrefix, data.derivationSuffix)
+  const data = await readColorCustody(wallet, instructions, origin)
+  check(data.assetId === selector, 'incorrect token custody')
+  const protocol = colorProtocolID(selector, data.derivationPrefix, data.derivationSuffix)
   const child = (
     await wallet.getPublicKey(
       {
@@ -143,10 +131,17 @@ async function selectInputs(
           token.pubKeyHash,
         'unexpected token in value basket'
       )
-      if (token.deploy || !(await policy.spendable(asset, source, vout))) return
+      if (!(await policy.spendable(asset, source, vout))) return
       if (policy.walletHost)
         selected.push(
-          await custodyInput(policy, asset, source, vout, row.customInstructions, token.pubKeyHash)
+          await custodyInput(
+            policy,
+            token.deploy ? ISSUE : asset,
+            source,
+            vout,
+            row.customInstructions,
+            token.pubKeyHash
+          )
         )
       total += token.amount
     })
@@ -224,7 +219,8 @@ export function walletColorFunding(
           check(
             token.assetId === asset &&
               token.role === 'value' &&
-              !token.deploy &&
+              token.encoding === 'brc162' &&
+              o.satoshis === 1 &&
               (await policy.spendable(asset, parent, vout)),
             'unadmitted actual token input'
           )

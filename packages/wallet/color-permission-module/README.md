@@ -32,6 +32,11 @@ operation. Toolbox 2.15 exposes the identifier through its SDK namespace.
 The module checks the wire identifier against that exact type at build time,
 so older clients can load it and browser bundles can omit unused SDK helpers.
 
+Wallet hosts can call `await readColorCustody(wallet, customInstructions, originator)`
+on a stored output to read encrypted or legacy plain custody. Use the underlying
+wallet and the original originator. Verify the asset selector, derived key and
+current spendability separately. Keep the tuple private.
+
 `provider` implements `ColorOverlayProvider`. The wallet implementer decides
 which overlays it trusts:
 
