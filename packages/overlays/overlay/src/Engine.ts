@@ -400,6 +400,7 @@ type OutputAdmissionContext = {
 }
 
 type StorageMutationContext = {
+  claimed: boolean
   gapHeaders?: Map<number, string | undefined>
   recordChange: RecordLookupChange
   appliedRecord: Omit<AppliedTransaction, 'txid' | 'topic'>
@@ -1522,19 +1523,18 @@ export class Engine {
     recordChange: RecordLookupChange
   ): Promise<void> {
     this.startTime(`lookForStaleOutputs_${txid.substring(0, 10)}`)
-    await Promise.all(
-      outputs.map(async coin => {
-        const output = await this.storage.findOutput(coin.txid, coin.previousOutputIndex, topic)
-        if (output !== undefined && output !== null) {
-          this.assertStoredOutputMatches(
-            output,
-            { txid: coin.txid, outputIndex: coin.previousOutputIndex, topic },
-            'Stale topical output'
-          )
-          await this.deleteUTXODeep(output, recordChange)
-        }
-      })
-    )
+    // Sibling outputs can share a retained ancestor. Each prune must read
+    // the previous prune's update to that ancestor's consumedBy list.
+    for (const coin of outputs) {
+      const output = await this.storage.findOutput(coin.txid, coin.previousOutputIndex, topic)
+      if (output === undefined || output === null) continue
+      this.assertStoredOutputMatches(
+        output,
+        { txid: coin.txid, outputIndex: coin.previousOutputIndex, topic },
+        'Stale topical output'
+      )
+      await this.deleteUTXODeep(output, recordChange)
+    }
     this.endTime(`lookForStaleOutputs_${txid.substring(0, 10)}`)
   }
 
@@ -1644,12 +1644,12 @@ export class Engine {
 
     this.startTime(`outputConsumed_${txid.substring(0, 10)}`)
     await this.recordTransactionData(tx, beef, appliedRecord.blockHash)
-    await Promise.all([
-      ...outputsConsumed.map(async output => {
-        await this.updateConsumedOutput(output, newUTXOs, topic)
-      }),
-      this.storage.insertAppliedTransaction({ txid, topic, ...appliedRecord })
-    ])
+    for (const output of outputsConsumed) {
+      await this.updateConsumedOutput(output, newUTXOs, topic)
+    }
+    if (!context.claimed) {
+      await this.storage.insertAppliedTransaction({ txid, topic, ...appliedRecord })
+    }
     if (appliedRecord.blockHeight !== undefined && appliedRecord.blockHash !== undefined) {
       await this.recomputeTopicBlockAnchor(
         topic,
@@ -1661,19 +1661,43 @@ export class Engine {
     this.endTime(`outputConsumed_${txid.substring(0, 10)}`)
   }
 
+  private async claimTopics(
+    pending: TopicValidation[],
+    input: { txid: string; steak: STEAK; dupeTopics: Set<string> },
+    appliedRecord: StorageMutationContext['appliedRecord']
+  ): Promise<TopicValidation[]> {
+    const claim = this.storage.claimAppliedTransaction
+    if (claim === undefined) return pending
+    // Acquire overlapping topic claims in a deterministic order, then apply
+    // successful claims in request order for existing callback consumers.
+    const topics = pending.map(v => v.topic).sort()
+    for (const topic of topics) {
+      if (await claim.call(this.storage, { txid: input.txid, topic, ...appliedRecord })) continue
+      input.dupeTopics.add(topic)
+      input.steak[topic] = { outputsToAdmit: [], coinsToRetain: [] }
+    }
+    return pending.filter(v => !input.dupeTopics.has(v.topic))
+  }
+
   private async applyStorageMutations(
     pending: TopicValidation[],
-    input: Pick<StorageMutationContext, 'tx' | 'txid' | 'steak' | 'beef'>,
+    input: Pick<StorageMutationContext, 'tx' | 'txid' | 'steak' | 'beef'> & {
+      dupeTopics: Set<string>
+    },
     deliver: RecordLookupChange
   ): Promise<LookupChange[]> {
     if (pending.length === 0) return []
     const changes: LookupChange[] = []
     const appliedRecord = await this.buildAppliedTransactionRecord(input.tx)
     const gapHeaders = await this.prepareGapHeaders(pending, appliedRecord)
-    const apply = async (recordChange: RecordLookupChange): Promise<void> => {
-      const context = { ...input, recordChange, appliedRecord, gapHeaders }
-      await this.markPreviousOutputsSpent(pending, input.txid, recordChange)
-      for (const validation of pending) {
+    const apply = async (
+      writes: TopicValidation[],
+      recordChange: RecordLookupChange,
+      claimed: boolean
+    ): Promise<void> => {
+      const context = { ...input, recordChange, appliedRecord, gapHeaders, claimed }
+      await this.markPreviousOutputsSpent(writes, input.txid, recordChange)
+      for (const validation of writes) {
         await this.applyTopicStorageMutation(validation, context)
       }
     }
@@ -1681,12 +1705,17 @@ export class Engine {
     // Legacy CRUD adapters have no rollback. Preserve their immediate notifications
     // even if a subsequent independent write fails.
     if (this.storage.withSubmissionTransaction === undefined) {
-      await apply(deliver)
+      await apply(pending, deliver, false)
     } else {
       await this.storage.withSubmissionTransaction(async () => {
-        await apply(async change => {
-          changes.push(change)
-        })
+        const writes = await this.claimTopics(pending, input, appliedRecord)
+        await apply(
+          writes,
+          async change => {
+            changes.push(change)
+          },
+          this.storage.claimAppliedTransaction !== undefined
+        )
       })
     }
     return changes
@@ -1982,7 +2011,7 @@ export class Engine {
       const pending = validations.filter(v => !v.isDupe && !failedTopics.has(v.topic))
       changes = await this.applyStorageMutations(
         pending,
-        { steak, tx, txid, beef: taggedBEEF.beef },
+        { steak, tx, txid, beef: taggedBEEF.beef, dupeTopics },
         deliver
       )
     } catch (error) {

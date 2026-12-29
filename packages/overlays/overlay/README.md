@@ -284,8 +284,10 @@ broadcast, `submit` applies all accepted topics in one SQL transaction. A
 failure rolls back spends, output history, admissions, transaction records and
 anchor updates together. Lookup services see changes only after that transaction
 succeeds. If the caller instead supplies a Knex transaction, Knex releases a
-savepoint and the caller controls final commit. Avoid this arrangement when
-callbacks must observe committed data.
+savepoint and the caller controls final commit. Lookup and STEAK callbacks
+are then savepoint-scoped. The same applies to a submission inside another
+transaction on this storage instance. An outer rollback cannot undo callbacks.
+Use the root client outside any transaction when callbacks must see committed data.
 
 Custom storage can supply `withSubmissionTransaction(apply)` to run the writes
 once on a shared transaction and resolve after commit. Without it, individual
@@ -314,7 +316,13 @@ rejecting a committed transaction.
 
 The hook reports caught failures on this submission path. It cannot survive a
 crash between commit and notification or guarantee exactly-once delivery across
-processes. Use the optional admission contract for durable projection intents.
+processes. Concurrent submissions of the same transaction compete for one
+applied row per topic. Only the winner sends the corresponding notifications.
+Across distinct transactions a child spend can arrive before its parent's
+admission callback completes. An unspent-only index should reconcile the
+current spent state when updating or answering a query. History services
+may still need spent records. Use the optional admission contract for durable
+projection intents.
 
 Run every `KnexStorageMigrations` migration before serving traffic. The topical
 uniqueness migration deliberately stops when duplicate `(txid, outputIndex,

@@ -680,6 +680,98 @@ describe('BSV Overlay Services Engine', () => {
       expect(onSteakReady).not.toHaveBeenCalled()
     })
 
+    it('honors the winning applied-row claim even when both engines validate a fresh transaction', async () => {
+      const claims = new Set<string>()
+      mockStorageEngine.withSubmissionTransaction = async write => await write()
+      mockStorageEngine.claimAppliedTransaction = async ({ txid, topic }) => {
+        const id = txid + topic
+        if (claims.has(id)) return false
+        claims.add(id)
+        return true
+      }
+      mockStorageEngine.findOutput = async () => makePreviousOutput()
+      const submit = async () => {
+        const engine = new Engine(
+          { Hello: mockTopicManager },
+          { index: mockLookupService },
+          mockStorageEngine,
+          mockChainTracker
+        )
+        return (await engine.submit(submission)).Hello.outputsToAdmit
+      }
+      const answers = await Promise.all([submit(), submit()])
+      expect(answers).toEqual(expect.arrayContaining([[0], []]))
+      expect(mockTopicManager.identifyAdmissibleOutputs).toHaveBeenCalledTimes(2)
+      expect(mockStorageEngine.markUTXOAsSpent).toHaveBeenCalledTimes(1)
+      expect(mockStorageEngine.insertOutput).toHaveBeenCalledTimes(1)
+      expect(mockStorageEngine.insertAppliedTransaction).not.toHaveBeenCalled()
+      expect(mockLookupService.outputSpent).toHaveBeenCalledTimes(1)
+      expect(mockLookupService.outputAdmittedByTopic).toHaveBeenCalledTimes(1)
+    })
+
+    it('never delivers a claimed change if transaction commit fails', async () => {
+      const engine = new Engine(
+        { Hello: mockTopicManager },
+        { index: mockLookupService },
+        mockStorageEngine,
+        mockChainTracker
+      )
+      const ready = jest.fn()
+      mockStorageEngine.findOutput = async () => makePreviousOutput()
+      mockStorageEngine.claimAppliedTransaction = async () => true
+      mockStorageEngine.withSubmissionTransaction = async write => {
+        await write()
+        throw new Error('commit failed')
+      }
+      await expect(engine.submit(submission, ready)).rejects.toThrow('commit failed')
+      expect(mockStorageEngine.insertOutput).toHaveBeenCalledTimes(1)
+      expect(mockLookupService.outputSpent).not.toHaveBeenCalled()
+      expect(mockLookupService.outputAdmittedByTopic).not.toHaveBeenCalled()
+      expect(mockLookupService.outputNoLongerRetainedInHistory).not.toHaveBeenCalled()
+      expect(ready).not.toHaveBeenCalled()
+    })
+
+    it('prunes a shared ancestor once when its last two consumers disappear together', async () => {
+      const parent = { txid: 'aa'.repeat(32), outputIndex: 0 }
+      const children = [0, 1].map(outputIndex => ({ txid: 'bb'.repeat(32), outputIndex }))
+      let references = [...children]
+      mockStorageEngine.findOutput = async (txid, outputIndex) => ({
+        ...makePreviousOutput(),
+        txid,
+        outputIndex,
+        spent: true,
+        consumedBy: txid === parent.txid ? [...references] : [],
+        outputsConsumed: txid === parent.txid ? [] : [parent]
+      })
+      mockStorageEngine.updateConsumedBy = async (_txid, _index, _topic, remaining) => {
+        references = remaining
+      }
+      const engine = new Engine(
+        { Hello: mockTopicManager },
+        {},
+        mockStorageEngine,
+        mockChainTracker
+      )
+      const removed = jest.fn()
+      await (engine as any).removeStaleOutputs(
+        children.map(({ txid, outputIndex }) => ({
+          txid,
+          previousOutputIndex: outputIndex,
+          inputIndex: outputIndex
+        })),
+        'Hello',
+        exampleTXID,
+        removed
+      )
+      expect(references).toEqual([])
+      expect(mockStorageEngine.deleteOutput).toHaveBeenCalledTimes(3)
+      expect(removed).toHaveBeenLastCalledWith({
+        ...parent,
+        topic: 'Hello',
+        kind: 'outputNoLongerRetainedInHistory'
+      })
+    })
+
     it('retains immediate notifications for irreversible legacy CRUD operations', async () => {
       const events: string[] = []
       const service = {

@@ -152,6 +152,9 @@ export class KnexStorage implements Storage {
     if (spent !== undefined) search['outputs.spent'] = spent
 
     const query = this.connection('outputs').where(search)
+    // Consumption and pruning both update ancestor relations by read/modify/write.
+    // SQLite serializes writers from the earlier applied-row insert.
+    if (this.submission.getStore() !== undefined && !includeBEEF) query.forUpdate()
     const selectFields: string[] = [...OUTPUT_SELECT_FIELDS]
 
     if (includeBEEF) {
@@ -416,18 +419,51 @@ export class KnexStorage implements Storage {
     }
   }
 
+  private appliedRow(tx: AppliedTransaction): AppliedTransaction {
+    return {
+      txid: tx.txid,
+      topic: tx.topic,
+      blockHeight: tx.blockHeight,
+      blockHash: tx.blockHash,
+      blockIndex: tx.blockIndex,
+      merkleRoot: tx.merkleRoot,
+      firstSeenHeight: tx.firstSeenHeight,
+      proven: tx.proven ?? false
+    }
+  }
+
+  async claimAppliedTransaction(tx: AppliedTransaction): Promise<boolean> {
+    const trx = this.submission.getStore()
+    if (trx === undefined)
+      throw new Error('An applied transaction claim requires a submission transaction')
+    try {
+      // A unique violation aborts a PostgreSQL transaction unless contained
+      // by a savepoint. Knex insert-ignore results differ between SQL drivers.
+      await trx.transaction(async savepoint => {
+        await savepoint('applied_transactions').insert(this.appliedRow(tx))
+      })
+      return true
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (
+        code !== '23505' &&
+        code !== 'ER_DUP_ENTRY' &&
+        code !== 'SQLITE_CONSTRAINT_UNIQUE' &&
+        code !== 'SQLITE_CONSTRAINT'
+      )
+        throw error
+      const existing = await trx('applied_transactions')
+        .where({ txid: tx.txid, topic: tx.topic })
+        .forUpdate()
+        .first('txid', 'topic')
+      if (existing?.txid !== tx.txid || existing.topic !== tx.topic) throw error
+      return false
+    }
+  }
+
   async insertAppliedTransaction(tx: AppliedTransaction): Promise<void> {
     await this.connection('applied_transactions')
-      .insert({
-        txid: tx.txid,
-        topic: tx.topic,
-        blockHeight: tx.blockHeight,
-        blockHash: tx.blockHash,
-        blockIndex: tx.blockIndex,
-        merkleRoot: tx.merkleRoot,
-        firstSeenHeight: tx.firstSeenHeight,
-        proven: tx.proven ?? false
-      })
+      .insert(this.appliedRow(tx))
       .onConflict(['txid', 'topic'])
       .ignore()
   }

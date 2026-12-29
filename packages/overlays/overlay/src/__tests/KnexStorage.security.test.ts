@@ -30,6 +30,7 @@ function mockKnex(configured: Record<string, unknown[]>): { knex: Knex; queries:
       }
     for (const method of [
       'where',
+      'forUpdate',
       'whereIn',
       'whereNotNull',
       'orWhereNull',
@@ -113,6 +114,47 @@ describe('KnexStorage security and bounded-query behavior', () => {
       'outputs',
       'applied_transactions'
     ])
+  })
+
+  it.each(['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT'])(
+    'recognizes %s only after finding the exact conflicting row in the outer transaction',
+    async code => {
+      const duplicate = Object.assign(new Error('duplicate'), { code })
+      const { knex } = mockKnex({})
+      const attempt = { txid, topic }
+      const trx = mockKnex({ applied_transactions: [attempt, { ...attempt, topic: 'different' }] })
+      knex.transaction = (async callback => await callback(trx.knex)) as Knex['transaction']
+      trx.knex.transaction = (async () => {
+        throw duplicate
+      }) as Knex['transaction']
+      const storage = new KnexStorage(knex)
+      await expect(storage.claimAppliedTransaction(attempt)).rejects.toThrow(
+        'requires a submission transaction'
+      )
+      await storage.withSubmissionTransaction(async () => {
+        await expect(storage.claimAppliedTransaction(attempt)).resolves.toBe(false)
+        await expect(storage.claimAppliedTransaction(attempt)).rejects.toBe(duplicate)
+      })
+    }
+  )
+
+  it('propagates non-unique database errors and locks ancestor reads in a submission', async () => {
+    const { knex } = mockKnex({})
+    const tx = mockKnex({ outputs: [outputRow] })
+    const failure = Object.assign(new Error('aborted'), { code: '40001' })
+    knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    tx.knex.transaction = (async () => {
+      throw failure
+    }) as Knex['transaction']
+    const storage = new KnexStorage(knex)
+    await expect(
+      storage.withSubmissionTransaction(async () => {
+        await storage.findOutput(txid, 0, topic)
+        await storage.claimAppliedTransaction({ txid, topic })
+      })
+    ).rejects.toBe(failure)
+    expect(callsFor(tx.queries, 'outputs', 'forUpdate')).toHaveLength(1)
+    expect(tx.queries).toHaveLength(1)
   })
 
   it('maps SQL null confirmation heights to absent metadata on every output read', async () => {

@@ -72,6 +72,13 @@ export interface Storage {
    */
   withSubmissionTransaction?: (apply: () => Promise<void>) => Promise<void>
 
+  /**
+   * Optional inside withSubmissionTransaction. Insert the applied marker
+   * atomically, returning false only if the same topic/txid already exists.
+   * The marker rolls back with the other writes in this submission.
+   */
+  claimAppliedTransaction?: (tx: AppliedTransaction) => Promise<boolean>
+
   /** Optional whole-admission contract. Legacy CRUD does not imply this capability. */
   readonly admission?: AdmissionStorage
 
