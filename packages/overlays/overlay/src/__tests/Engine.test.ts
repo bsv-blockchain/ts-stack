@@ -709,6 +709,35 @@ describe('BSV Overlay Services Engine', () => {
       expect(mockLookupService.outputAdmittedByTopic).toHaveBeenCalledTimes(1)
     })
 
+    it('claims in code-unit order across locales and keeps request order for successful callbacks', async () => {
+      const topics = ['ä', 'z', 'a', 'Z']
+      const claims: string[] = []
+      const delivered: string[] = []
+      mockStorageEngine.withSubmissionTransaction = async write => await write()
+      mockStorageEngine.claimAppliedTransaction = async ({ topic }) => {
+        claims.push(topic)
+        return topic !== 'a'
+      }
+      const managers = Object.fromEntries(topics.map(topic => [topic, mockTopicManager]))
+      const engine = new Engine(
+        managers,
+        {
+          index: {
+            ...mockLookupService,
+            outputAdmittedByTopic: ({ topic }) => {
+              delivered.push(topic)
+            }
+          }
+        },
+        mockStorageEngine,
+        mockChainTracker
+      )
+      const steak = await engine.submit({ ...submission, topics })
+      expect(claims).toEqual(['Z', 'a', 'z', 'ä'])
+      expect(delivered).toEqual(['ä', 'z', 'Z'])
+      expect(steak.a).toEqual({ outputsToAdmit: [], coinsToRetain: [] })
+    })
+
     it('never delivers a claimed change if transaction commit fails', async () => {
       const engine = new Engine(
         { Hello: mockTopicManager },

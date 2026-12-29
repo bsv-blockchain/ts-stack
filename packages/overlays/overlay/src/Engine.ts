@@ -1670,7 +1670,12 @@ export class Engine {
     if (claim === undefined) return pending
     // Acquire overlapping topic claims in a deterministic order, then apply
     // successful claims in request order for existing callback consumers.
-    const topics = pending.map(v => v.topic).sort()
+    const topics = pending
+      .map(v => v.topic)
+      .sort((a, b) => {
+        if (a === b) return 0
+        return a < b ? -1 : 1
+      })
     for (const topic of topics) {
       if (await claim.call(this.storage, { txid: input.txid, topic, ...appliedRecord })) continue
       input.dupeTopics.add(topic)
@@ -4052,6 +4057,43 @@ export class Engine {
     }
   }
 
+  private async releaseAncestorReference(
+    current: Output,
+    outputIdentifier: Output['outputsConsumed'][number]
+  ): Promise<Output | undefined> {
+    const staleOutput = await this.storage.findOutput(
+      outputIdentifier.txid,
+      outputIdentifier.outputIndex,
+      current.topic
+    )
+    if (staleOutput === null || staleOutput === undefined) return undefined
+    this.assertStoredOutputRelations(staleOutput, 'Historical ancestor output')
+    if (
+      staleOutput.txid.toLowerCase() !== outputIdentifier.txid.toLowerCase() ||
+      staleOutput.outputIndex !== outputIdentifier.outputIndex ||
+      staleOutput.topic !== current.topic
+    ) {
+      throw new TypeError('Storage returned an unbound historical ancestor output')
+    }
+
+    const remainingReferences = staleOutput.consumedBy.filter(
+      reference =>
+        reference.txid.toLowerCase() !== current.txid.toLowerCase() ||
+        reference.outputIndex !== current.outputIndex
+    )
+    // If the current output was not a recorded consumer, it has no
+    // authority to prune this ancestor or any of its dependencies.
+    if (remainingReferences.length === staleOutput.consumedBy.length) return undefined
+    await this.storage.updateConsumedBy(
+      staleOutput.txid,
+      staleOutput.outputIndex,
+      staleOutput.topic,
+      remainingReferences
+    )
+    staleOutput.consumedBy = remainingReferences
+    return remainingReferences.length === 0 ? staleOutput : undefined
+  }
+
   /**
    * Delete a UTXO and all stale consumed inputs.
    * @param output - The UTXO to be deleted.
@@ -4089,37 +4131,8 @@ export class Engine {
           if (relationCount > MAX_OUTPUT_RELATIONS) {
             throw new RangeError('Historical output pruning exceeded its relation budget')
           }
-          const staleOutput = await this.storage.findOutput(
-            outputIdentifier.txid,
-            outputIdentifier.outputIndex,
-            current.topic
-          )
-          if (staleOutput === null || staleOutput === undefined) continue
-          this.assertStoredOutputRelations(staleOutput, 'Historical ancestor output')
-          if (
-            staleOutput.txid.toLowerCase() !== outputIdentifier.txid.toLowerCase() ||
-            staleOutput.outputIndex !== outputIdentifier.outputIndex ||
-            staleOutput.topic !== current.topic
-          ) {
-            throw new TypeError('Storage returned an unbound historical ancestor output')
-          }
-
-          const remainingReferences = staleOutput.consumedBy.filter(
-            reference =>
-              reference.txid.toLowerCase() !== current.txid.toLowerCase() ||
-              reference.outputIndex !== current.outputIndex
-          )
-          // If the current output was not a recorded consumer, it has no
-          // authority to prune this ancestor or any of its dependencies.
-          if (remainingReferences.length === staleOutput.consumedBy.length) continue
-          await this.storage.updateConsumedBy(
-            staleOutput.txid,
-            staleOutput.outputIndex,
-            staleOutput.topic,
-            remainingReferences
-          )
-          staleOutput.consumedBy = remainingReferences
-          if (remainingReferences.length === 0) queue.push(staleOutput)
+          const ancestor = await this.releaseAncestorReference(current, outputIdentifier)
+          if (ancestor !== undefined) queue.push(ancestor)
         }
       }
     } catch (error) {
