@@ -22,6 +22,7 @@ interface IdbOutputQuery {
   basketId: number | undefined
   tagIds: number[]
   queryModeAll: boolean
+  includeLockingScripts: boolean
   specOp: ListOutputsSpecOp | undefined
   limit: number
   offset: number
@@ -94,7 +95,8 @@ async function loadIdbOutputs(query: IdbOutputQuery): Promise<{ outputs: TableOu
       ...(specOp?.managedChangeOnly ? managedChangeOutputFields : {})
     },
     txStatus: ['completed', 'unproven', 'nosend', 'sending'] as TransactionStatus[],
-    noScript: specOp?.includeOutputScripts !== true,
+    // Received basket outputs can store the script inline without raw transaction offsets.
+    noScript: !query.includeLockingScripts && specOp?.includeOutputScripts !== true,
     orderDescending
   }
   const pageManagedChange = specOp?.managedChangeOnly === true && specOp.ignoreLimit !== true
@@ -160,11 +162,8 @@ async function hydrateIdbWalletOutput(
   if (vargs.includeTags) {
     walletOutput.tags = (await storage.getTagsForOutputId(output.outputId)).map(tag => tag.tag)
   }
-  if (vargs.includeLockingScripts) {
-    await storage.validateOutputScript(output)
-    if (output.lockingScript != null) {
-      walletOutput.lockingScript = asString(output.lockingScript)
-    }
+  if (vargs.includeLockingScripts && output.lockingScript != null) {
+    walletOutput.lockingScript = asString(output.lockingScript)
   }
   if (vargs.includeTransactions && output.txid != null && beef.findTxid(output.txid) == null) {
     await storage.getValidBeefForKnownTxid(output.txid, beef, undefined, vargs.knownTxids)
@@ -212,6 +211,8 @@ export async function listOutputsIdb(
     basketId,
     tagIds,
     queryModeAll: isQueryModeAll,
+    // Balance operations aggregate rows without returning their scripts.
+    includeLockingScripts: vargs.includeLockingScripts && specOp?.resultFromOutputs == null,
     specOp,
     limit,
     offset,

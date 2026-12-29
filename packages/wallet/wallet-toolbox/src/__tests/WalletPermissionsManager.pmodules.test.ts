@@ -88,6 +88,39 @@ describe('WalletPermissionsManager - Permission Module Support', () => {
       expect((result as any).finalProcessedBy).toBe('module1')
     })
 
+    it.each([
+      { signed: false, error: { code: 'WERR_INSUFFICIENT_FUNDS' }, rejected: true },
+      { signed: true, error: { code: 'WERR_INSUFFICIENT_FUNDS' }, rejected: false },
+      { signed: false, error: { name: 'WERR_INSUFFICIENT_FUNDS', reference: 'pending' }, rejected: false },
+      { signed: false, error: { name: 'WERR_INSUFFICIENT_FUNDS', sendWithResults: [] }, rejected: false },
+      { signed: false, error: new Error('No response'), rejected: false }
+    ])('keeps funding cleanup scoped to unsigned preparation ($#)', async ({ signed, error, rejected }) => {
+      const release = jest.fn(() => {
+        throw new Error('Cleanup failure')
+      })
+      const onResponse = jest.fn(async res => res)
+      const manager = new WalletPermissionsManager(underlying, 'admin.app', {
+        permissionModules: {
+          labels: { onRequest: async ({ args }) => ({ args, onFundingRejected: release }), onResponse }
+        },
+        seekSpendingPermissions: false
+      })
+      underlying.createAction.mockRejectedValueOnce(error)
+      await expect(
+        manager.createAction(
+          {
+            description: 'Test funding rejection',
+            labels: ['p labels token'],
+            outputs: [{ lockingScript: 'abcd', satoshis: 1, outputDescription: 'Test output' }],
+            options: { signAndProcess: signed }
+          },
+          signed ? 'admin.app' : 'app.com'
+        )
+      ).rejects.toBe(error)
+      expect(release).toHaveBeenCalledTimes(rejected ? 1 : 0)
+      expect(onResponse).not.toHaveBeenCalled()
+    })
+
     it('should delegate createAction when a P-label is present', async () => {
       const testModule: PermissionsModule = {
         onRequest: jest.fn(async req => req),

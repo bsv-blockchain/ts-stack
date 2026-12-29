@@ -222,6 +222,73 @@ describe('color module registered on a WalletPermissionsManager', () => {
     expect((await legacy.getVersion({}, APP)).version).toBe('fake-1.0.0~J')
   })
 
+  it.each([
+    { failure: { code: 'WERR_INSUFFICIENT_FUNDS' }, released: true },
+    { failure: { name: 'WERR_INSUFFICIENT_FUNDS' }, released: true },
+    { failure: { code: 'WERR_INSUFFICIENT_FUNDS', txid: 'pending' }, released: false },
+    { failure: new Error('WERR_INSUFFICIENT_FUNDS'), released: false },
+    { failure: new Error('Lost response'), released: false }
+  ])(
+    'releases a selection only on explicit funding rejection ($#)',
+    async ({ failure, released }) => {
+      const wallet = new FakeWallet()
+      const provider = new FakeProvider()
+      const color = createModule(wallet, provider, async () => true)
+      const manager = new WalletPermissionsManager(wallet.asWallet(), ADMIN, {
+        permissionModules: { color },
+        seekSpendingPermissions: false
+      })
+      const { assetId } = await deployAsset(new FakeWallet(), provider, 100n)
+      const [held] = await holdTokens(wallet, provider, assetId, [17n])
+      const recipient = (await tokenPayment(wallet, new FakeWallet(), assetId, 5n)).tx.outputs[0]
+      const send = () =>
+        manager.createAction(
+          {
+            description: 'Transfer tokens',
+            labels: ColorPlan.toLabels({
+              version: 1,
+              assets: [assetId],
+              ownedOutputs: [],
+              operations: [{ assetId, operation: 'transfer' }],
+              inputPositions: [],
+              changePositions: [],
+              sighashTypes: []
+            }),
+            outputs: [
+              {
+                lockingScript: recipient.lockingScript.toHex(),
+                satoshis: 1,
+                outputDescription: 'Token payment'
+              }
+            ],
+            options: { randomizeOutputs: false }
+          },
+          APP
+        )
+      const create = wallet.createAction.bind(wallet)
+      let calls = 0
+      wallet.createAction = async args => {
+        if (++calls === 1) throw failure
+        return await create(args)
+      }
+      await expect(send()).rejects.toBe(failure)
+      expect(provider.submissions).toHaveLength(0)
+      expect(calls).toBe(1)
+      if (!released) {
+        await expect(send()).rejects.toThrow('insufficient spendable balance')
+        expect(calls).toBe(1)
+        return
+      }
+      const sent = Transaction.fromAtomicBEEF((await send()).tx!)
+      expect(calls).toBe(2)
+      expect(sent.inputs[0].sourceTransaction?.id('hex') ?? sent.inputs[0].sourceTXID).toBe(
+        held.id('hex')
+      )
+      expect(sent.outputs.map(o => OneColor.decode(o.lockingScript).amount)).toEqual([5n, 12n])
+      expect(provider.submissions.map(s => s.txid)).toEqual([sent.id('hex')])
+    }
+  )
+
   it('aborts a declined send, so the inputs it reserved are spendable again', async () => {
     const wallet = new FakeWallet()
     const provider = new FakeProvider()

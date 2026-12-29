@@ -11,7 +11,7 @@ const SETTLED = '1'
  * Typed records over the host's `ColorModuleStore`, all under `color.v1.`. Only constructed
  * when profiles are registered. The layout is `color.v1.deploy.<assetId>` (the cached deploy
  * transaction, verified by hash on read) and `color.v1.settled.<txid>` (written by
- * `markSettled`), and nothing else writes the store.
+ * `markSettled`), while Deployments manages encrypted pending issuance records.
  *
  * Reads fail safe: a settled record whose value is not exactly the settled marker reads as
  * absent, so a torn write shows the transaction's outputs as pending again.

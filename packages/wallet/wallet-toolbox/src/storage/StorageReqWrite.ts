@@ -6,14 +6,42 @@ import type { TransactionStatus } from '../sdk/types'
 import { EntityProvenTxReq } from './schema/entities/EntityProvenTxReq'
 import { WalletError } from '../sdk/WalletError'
 import { WERR_INVALID_OPERATION, WERR_NOT_ACTIVE, WERR_UNAUTHORIZED } from '../sdk/WERR_errors'
-import { randomBytesBase64, verifyOne } from '../utility/utilityHelpers'
+import { arraysEqual, optionalArraysEqual, randomBytesBase64, verifyOne } from '../utility/utilityHelpers'
 
-// Only this pre-submission owner fence may defer a group without failing the task.
+export class ScheduledRequestChanged extends WERR_INVALID_OPERATION {
+  constructor() {
+    super('The scheduled request changed before reservation')
+  }
+}
+
+/** The monitor must reserve the signed bytes and retry state it actually reviewed. */
+function assertScheduledSnapshot(req: EntityProvenTxReq, current: EntityProvenTxReq): void {
+  if (
+    current.txid !== req.txid ||
+    current.status !== req.status ||
+    current.batch !== req.batch ||
+    current.provenTxId != null ||
+    current.attempts !== req.attempts ||
+    current.rebroadcastAttempts !== req.rebroadcastAttempts ||
+    current.wasBroadcast !== req.wasBroadcast ||
+    +current.updated_at !== +req.updated_at ||
+    +current.created_at !== +req.created_at ||
+    !optionalArraysEqual(current.inputBEEF, req.inputBEEF) ||
+    !arraysEqual(current.rawTx, req.rawTx)
+  ) {
+    throw new ScheduledRequestChanged()
+  }
+}
+
+/** The captured owner is no longer able to authorize this handoff. */
 export class NoActiveRequestProfile extends WERR_NOT_ACTIVE {
   constructor() {
     super('No captured participating wallet profile is still active')
   }
 }
+
+/** Each member has an owner, but none can reserve the complete batch. */
+export class NoCommonScheduledOwner extends NoActiveRequestProfile {}
 
 /** A new sendWith must not detach a pending member from an earlier group.
  * Accepted members need no further submission. Exact retries, in any order,
@@ -29,21 +57,30 @@ export async function resolveSubmissionBatch(
   const existing = reqs.find(req => req.batch != null)?.batch
   if (existing == null) return reqs.length > 1 ? randomBytesBase64(16) : undefined
 
+  if (!(await matchesPendingBatch(storage, reqs, existing, trx))) {
+    throw new WERR_INVALID_OPERATION('Cannot change a pending broadcast group')
+  }
+  return existing
+}
+
+async function matchesPendingBatch(
+  storage: StorageProvider,
+  reqs: EntityProvenTxReq[],
+  batch: string,
+  trx?: TrxToken
+): Promise<boolean> {
   const members = await storage.findProvenTxReqs({
-    partial: { batch: existing },
+    partial: { batch },
     status: ['unsent', 'sending', 'unprocessed', 'nosend'],
     paged: { limit: reqs.length + 1, offset: 0 },
     trx
   })
   const ids = new Set(reqs.map(req => req.id))
-  if (
-    reqs.some(req => req.batch !== existing) ||
-    members.length !== ids.size ||
-    members.some(member => !ids.has(member.provenTxReqId))
-  ) {
-    throw new WERR_INVALID_OPERATION('Cannot change a pending broadcast group')
-  }
-  return existing
+  return (
+    reqs.every(req => req.batch === batch) &&
+    members.length === ids.size &&
+    members.every(member => ids.has(member.provenTxReqId))
+  )
 }
 
 /** A newly signed transaction has no group. `resolveSubmissionBatch` therefore
@@ -179,12 +216,24 @@ export class StorageReqWrite {
   }
 
   /** A live profile on one transaction cannot stand in for another member of a scheduled group. */
-  async assertScheduledOwners(): Promise<void> {
+  async assertScheduledOwners(requireOwner = false): Promise<void> {
+    if (requireOwner) {
+      await this.commonScheduledOwner()
+      return
+    }
     const checked = new Set<number>()
     for (const users of this.transactions.values()) {
       if (users.size === 0 || [...users.keys()].some(id => checked.has(id))) continue
       checked.add(await this.assertActiveOwner(users.keys()))
     }
+  }
+
+  private async commonScheduledOwner(): Promise<number> {
+    const owners = [...this.transactions.values()]
+    if (!owners.length || owners.some(users => !users.size)) throw new NoActiveRequestProfile()
+    const candidates = [...owners[0].keys()].filter(id => owners.every(users => users.has(id)))
+    if (!candidates.length) throw new NoCommonScheduledOwner()
+    return await this.assertActiveOwner(candidates)
   }
 
   private async assertActiveOwner(users: Iterable<number>): Promise<number> {
@@ -242,12 +291,13 @@ export class StorageReqWrite {
 
   /** Commit handoff intent before transport. Capture only the authorized
    * sender's own transaction rows. A stale or failed request cannot post. */
-  async beginSubmission(reqs: EntityProvenTxReq[]): Promise<void> {
+  async beginSubmission(reqs: EntityProvenTxReq[], requireOriginal = false): Promise<void> {
     this.assertRequests(reqs)
     if (reqs.length === 0) return
     const actor = this.actor
     if (actor == null) {
-      // Scheduled groups can span profiles. Each member has its own writer.
+      if (requireOriginal) return await this.reserveScheduledGroup(reqs)
+      // Legacy scheduled groups can span profiles. Each member has its own writer.
       for (const req of reqs) {
         const recorded = await this.request(req, current => promiseFromSync(() => this.markSubmission(req, current)))
         if (!recorded) throw new NoActiveRequestProfile()
@@ -256,6 +306,34 @@ export class StorageReqWrite {
     }
 
     await this.writeActorGroup(reqs, (req, current) => this.markSubmission(req, current))
+  }
+
+  /** One captured writer owns all rows. A stale sibling or failed commit must
+   * never leave a prefix in sending, especially on its last permitted retry. */
+  private async reserveScheduledGroup(reqs: EntityProvenTxReq[]): Promise<void> {
+    const owner = await this.commonScheduledOwner()
+    const rows: EntityProvenTxReq[] = []
+    const recorded = await this.forUser(owner, async trx => {
+      const batch = reqs[0].batch
+      if (batch == null ? reqs.length !== 1 : !(await matchesPendingBatch(this.storage, reqs, batch, trx)))
+        throw new ScheduledRequestChanged()
+      for (const req of reqs) {
+        if (!this.transactions.get(req.txid)?.has(owner)) throw new ScheduledRequestChanged()
+        const current = await EntityProvenTxReq.fromStorageId(this.storage, req.id, trx)
+        assertScheduledSnapshot(req, current)
+        this.markSubmission(req, current)
+        rows.push(current)
+      }
+      for (const row of rows) {
+        const changed = await row.updateStorageDynamicPropertiesWithCount(this.storage, trx)
+        if (changed !== 1) throw new ScheduledRequestChanged()
+      }
+    })
+    if (!recorded) throw new NoActiveRequestProfile()
+    for (const [index, req] of reqs.entries()) {
+      req.api = rows[index].api
+      req.unpackApi()
+    }
   }
 
   /** No member of a delayed sendWith can become monitor-visible until
