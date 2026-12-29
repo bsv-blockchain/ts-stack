@@ -287,3 +287,65 @@ test('questions snapshot canonical outpoints without retaining the caller array'
   outpoints.push(point)
   expect(parsed.outpoints).toEqual([parent + '.4294967295'])
 })
+
+test('one provider can receive independent topic calls for the same signed transaction', () => {
+  const other = '02'.repeat(32) + '_0'
+  const second = 'tm_color_' + other
+  const tx = make(lock(60n), codec.lock(other, 90n, owner))
+  tx.addInput({ sourceTXID: parent, sourceOutputIndex: 1, unlockingScript: new UnlockingScript() })
+  const coins = new Map(prior)
+  coins.set(parent + '.1', { assetId: other, amount: 90n, role: 'value' })
+  const both = admitColor(tx, [topic, second], coins)
+  const split = (names: string[]) => admitColor(tx, names, coins, { scope: 'requested' })
+  const first = split([topic])
+  const next = split([second])
+  expect(first.inputs).toEqual(both.inputs)
+  expect(next.inputs).toEqual(both.inputs)
+  expect(first.outputs).toEqual([both.outputs[0]])
+  expect(next.outputs).toEqual([both.outputs[1]])
+  expect(first.receipt).toEqual({ [topic]: both.receipt[topic] })
+  expect(next.receipt).toEqual({ [second]: both.receipt[second] })
+  expect(split([topic])).toEqual(first)
+  expect(() => admitColor(tx, [topic], coins)).toThrow(/topics/)
+  for (const names of [[], [topic, topic], [second, 'tm_color'], ['tm_color_unknown']]) {
+    expect(() => split(names)).toThrow(/topics/)
+  }
+})
+
+test('requested scope separates deployment from consumption including an implicit burn', () => {
+  const tx = make(json('deploy+mint', { amt: '5' }))
+  const opts = { scope: 'requested' } as const
+  const consumed = admitColor(tx, [topic], prior, opts)
+  expect(consumed.outputs).toEqual([])
+  expect(consumed.receipt).toEqual({ [topic]: { outputsToAdmit: [], coinsToRetain: [] } })
+  const deployed = admitColor(tx, ['tm_color'], prior, opts)
+  expect(deployed.outputs.map(o => o.index)).toEqual([0])
+  expect(Object.keys(deployed.receipt)).toEqual(['tm_color'])
+})
+
+test('zero-value legacy outputs do not become wallet coins or deployment seeds', () => {
+  expect(() =>
+    admitColor(make(json('deploy+mint', { amt: '0' })), ['tm_color'], new Map())
+  ).toThrow(/topics/)
+  const tx = make(
+    json('transfer', { id: assetId, amt: '0' }),
+    json('mint', { id: assetId, amt: '0000' }),
+    json('auth', { id: assetId })
+  )
+  const coins = new Map<string, ColorCoin>([[point, { assetId, amount: 0n, role: 'authority' }]])
+  expect(admitColor(tx, [topic], coins).outputs.map(o => o.index)).toEqual([2])
+  const out = tx.id('hex') + '.0'
+  const rows = new Map([[out, { assetId, spent: false, beef: tx.toAtomicBEEF(true) }]])
+  expect(() => answerColor({ assetId, history: false, outpoints: [out] }, rows)).toThrow(/Corrupt/)
+})
+
+test('spendability requires an explicit unspent observation', () => {
+  const tx = make(lock(3n))
+  const out = tx.id('hex') + '.0'
+  for (const spent of [null, undefined, 0, 'false']) {
+    const rows = new Map([
+      [out, { assetId, spent: spent as unknown as boolean, beef: tx.toAtomicBEEF(true) }]
+    ])
+    expect(answerColor({ assetId, history: false, outpoints: [out] }, rows).outputs).toEqual([])
+  }
+})

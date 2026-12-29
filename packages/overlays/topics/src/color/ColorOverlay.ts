@@ -35,6 +35,9 @@ function legacy(script: LockingScript, txid: string, index: number): Candidate |
   let role: ColorCoin['role'] = 'value'
   if (op === 'auth' || op === 'deploy+auth') role = 'authority'
   if (op === 'burn') role = 'burn'
+  // A BRC-161 value output must be usable by a BRC-207 wallet. Binary
+  // zero is an authority marker and is handled separately in binary().
+  if (role === 'value' && digits === '0') return
   return {
     index,
     assetId: deploy ? txid + '_' + index : id,
@@ -133,10 +136,10 @@ function outputGroups(tx: Transaction) {
   return groups
 }
 
-function checkTopics(topics: readonly string[], expected: Set<string>) {
+function checkTopics(topics: readonly string[], expected: Set<string>, scoped: boolean) {
   if (
-    !expected.size ||
-    topics.length !== expected.size ||
+    topics.length === 0 ||
+    (!scoped && topics.length !== expected.size) ||
     new Set(topics).size !== topics.length ||
     topics.some(t => !expected.has(t))
   )
@@ -148,11 +151,15 @@ function checkTopics(topics: readonly string[], expected: Set<string>) {
  * populated only from the provider's unspent index, never caller metadata.
  * Consume every input even on imbalance (implicit burn). Record all admitted
  * outputs for history, excluding explicit burns from the spendable index.
+ * For independently routed topics, use requested scope with a stable snapshot
+ * of the inputs. All inputs are reserved for the same transaction, while
+ * outputs and receipts belong only to the requested topics.
  */
 export function admitColor(
   tx: Transaction,
   topics: readonly string[],
-  prior: ReadonlyMap<string, ColorCoin>
+  prior: ReadonlyMap<string, ColorCoin>,
+  options?: { scope: 'requested' }
 ): ColorAdmission {
   const inputs = tx.inputs.map(
     i => (i.sourceTXID ?? i.sourceTransaction?.id('hex')) + '.' + i.sourceOutputIndex
@@ -165,6 +172,8 @@ export function admitColor(
     throw new Error('Invalid color inputs')
   const balances = inputBalances(inputs, prior)
   const groups = outputGroups(tx)
+  const scoped = options?.scope === 'requested'
+  const requested = new Set(topics)
   const receipt: ColorAdmission['receipt'] = {}
   const outputs: ColorOutput[] = []
   const expected = new Set([...balances.keys()].map(asset => 'tm_color_' + asset))
@@ -173,13 +182,14 @@ export function admitColor(
     if (!balance && !group.some(c => c.deploy)) continue
     const topic = balance ? 'tm_color_' + asset : 'tm_color'
     expected.add(topic)
+    if (scoped && !requested.has(topic)) continue
     const admitted = select(group, balance ?? { value: 0n, authority: false })
     outputs.push(...admitted)
     const entry = receipt[topic] ?? { outputsToAdmit: [], coinsToRetain: [] }
     entry.outputsToAdmit.push(...admitted.map(c => c.index))
     receipt[topic] = entry
   }
-  checkTopics(topics, expected)
+  checkTopics(topics, expected, scoped)
   for (const t of topics) receipt[t] ??= { outputsToAdmit: [], coinsToRetain: [] }
   return { inputs, outputs, receipt }
 }
@@ -222,7 +232,7 @@ export function answerColor(
   const outputs: LookupAnswer['outputs'] = []
   for (const point of query.outpoints) {
     const row = rows.get(point)
-    if (row?.assetId !== query.assetId || (!query.history && row.spent)) continue
+    if (row?.assetId !== query.assetId || (!query.history && row.spent !== false)) continue
     const txid = point.slice(0, 64)
     const outputIndex = Number(point.slice(65))
     const tx = Transaction.fromBEEF(row.beef, txid)
