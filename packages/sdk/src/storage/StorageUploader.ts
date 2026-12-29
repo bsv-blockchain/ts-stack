@@ -2,7 +2,7 @@ import { AuthFetch } from '../auth/clients/AuthFetch.js'
 import { WalletInterface } from '../wallet/Wallet.interfaces.js'
 import { getURLForFile } from './StorageUtils.js'
 import { toArray, toUTF8Strict } from '../primitives/utils.js'
-import { createPublicHTTPSFetch, isPublicNetworkAddress } from './PublicHTTPSFetch.js'
+import { createPublicNetworkFetch, isPublicNetworkAddress } from './PublicHTTPSFetch.js'
 
 const MAX_PROVIDER_RESPONSE_BYTES = 1024 * 1024
 const MAX_SATOSHIS = 21e14
@@ -33,6 +33,21 @@ export interface UploaderConfig {
   wallet: WalletInterface
   /** Explicit transport injection for controlled/test environments. */
   fetchClient?: typeof fetch
+  /**
+   * Per-request transport deadline in milliseconds. Defaults to 30000.
+   * Must be a positive integer no greater than 2147483647. It bounds DNS
+   * resolution and socket inactivity in the default fetch client, which also
+   * carries the file upload PUT, and is passed to AuthFetch as its transport
+   * `requestTimeoutMs`. A supplied `fetchClient` keeps its own limits as well.
+   */
+  requestTimeoutMs?: number
+  /**
+   * Authenticated response-wait deadline in milliseconds for the `/upload`,
+   * `/find`, `/list` and `/renew` routes, passed to AuthFetch as
+   * `responseTimeoutMs`. Defaults to 30000. Must be a positive integer no
+   * greater than 2147483647. Set `requestTimeoutMs` as well to extend a request.
+   */
+  responseTimeoutMs?: number
 }
 
 export interface UploadableFile {
@@ -337,13 +352,24 @@ export class StorageUploader {
       throw new Error('resilienceLevel cannot exceed the number of unique storage providers.')
     }
     this.hosts = hosts
-    this.fetchClient = config.fetchClient ?? createPublicHTTPSFetch()
+    const { requestTimeoutMs, responseTimeoutMs } = config
+    if (
+      requestTimeoutMs !== undefined &&
+      (!Number.isSafeInteger(requestTimeoutMs) ||
+        requestTimeoutMs <= 0 ||
+        requestTimeoutMs > 2_147_483_647)
+    ) {
+      // A supplied fetchClient skips createPublicNetworkFetch's check, and the
+      // AuthFetch transport would only check it on its first request.
+      throw new RangeError('requestTimeoutMs must be an integer between 1 and 2147483647')
+    }
+    this.fetchClient = config.fetchClient ?? createPublicNetworkFetch({ requestTimeoutMs })
     this.authFetch = new AuthFetch(
       config.wallet,
       undefined,
       undefined,
       undefined,
-      {},
+      { requestTimeoutMs, responseTimeoutMs },
       this.fetchClient
     )
   }

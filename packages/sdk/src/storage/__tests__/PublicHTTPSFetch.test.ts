@@ -290,6 +290,51 @@ describe('certificate issuer SSRF boundary', () => {
     expect(jest.getTimerCount()).toBe(0)
   })
 
+  it('applies a configured request timeout to DNS resolution', async () => {
+    jest.useFakeTimers()
+    const neverResolves = async (): Promise<Array<{ address: string; family: number }>> =>
+      await new Promise(() => {})
+    const request = createPublicNetworkFetch(
+      { requestTimeoutMs: 90_000 },
+      neverResolves
+    )('https://issuer.example/certificate')
+    const rejection = expect(request).rejects.toThrow('DNS resolution timed out')
+
+    await jest.advanceTimersByTimeAsync(89_999)
+    expect(jest.getTimerCount()).toBe(1)
+    await jest.advanceTimersByTimeAsync(1)
+    await rejection
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it('applies a configured request timeout to socket inactivity', async () => {
+    const transport = installNodeTransport()
+    const request = createPublicNetworkFetch(
+      { requestTimeoutMs: 90_000 },
+      publicAddressResolver
+    )('https://issuer.example/certificate')
+    await waitForCapturedRequest(transport)
+    expect(transport.request.timeoutMilliseconds).toBe(90_000)
+
+    transport.request.timeoutCallback?.()
+    await expect(request).rejects.toThrow('request timed out')
+  })
+
+  it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_648, null, '60000'])(
+    'rejects an invalid explicit request timeout %p at construction',
+    value => {
+      expect(() =>
+        createPublicNetworkFetch({ requestTimeoutMs: value as number }, publicAddressResolver)
+      ).toThrow(RangeError)
+    }
+  )
+
+  it.each([1, 2_147_483_647])('accepts the supported timer boundary %i', requestTimeoutMs => {
+    expect(() =>
+      createPublicNetworkFetch({ requestTimeoutMs }, publicAddressResolver)
+    ).not.toThrow()
+  })
+
   it.each([
     'http://issuer.example/certificate',
     'https://user:secret@issuer.example/certificate',
