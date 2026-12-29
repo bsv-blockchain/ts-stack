@@ -1,6 +1,7 @@
 import type { Knex } from 'knex'
 import type { StorageKnex } from '../StorageKnex'
 import type { SyncMap } from '../schema/entities/EntityBase'
+import { checkRetainedTransactionProof } from '../schema/entities/retainsTransactionProof'
 import {
   brc38ImportTargetIndexName,
   verifyBrc38ImportTargetIndexes,
@@ -158,6 +159,9 @@ export async function readNativeSnapshotSyncActionCurrent(
         trx.raw('(SELECT CAST(ceiling AS TEXT) FROM snapshot_journal_clock WHERE id=1) AS ceiling')
       )
       .limit(2)
+  if (action.table === 'transactions' && incoming.table === 'transactions') {
+    await checkRetainedTransactionProof(storage, action.row, incoming.row, trx)
+  }
   if (clocks.length !== 1 || clocks[0].present !== 1 || localId !== target.localId) invalid()
   const revision = snapshotJournalRevision(clocks[0].revision),
     generation = snapshotJournalRevision(clocks[0].generation)

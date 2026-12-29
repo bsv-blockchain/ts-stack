@@ -4,6 +4,7 @@ import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility
 import { brc177NoSendExpiryStateRank } from '../../../utility/brc177NoSendExpiry'
 import { TableOutput } from '../tables/TableOutput'
 import { TableTransaction } from '../tables/TableTransaction'
+import { checkRetainedTransactionProof, retainsTransactionProof } from './retainsTransactionProof'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
 import { EntityProvenTx } from './EntityProvenTx'
 import { Transaction as BsvTransaction, TransactionInput } from '@bsv/sdk'
@@ -116,8 +117,10 @@ function mergeOrdinaryTransactionProperties<Binary, Text>(
   target.version = incoming.version
   target.lockTime = incoming.lockTime
   target.isOutgoing = incoming.isOutgoing
-  target.status = incoming.status
-  target.provenTxId = mappedProvenTxId(incoming, syncMap)
+  if (!retainsTransactionProof(target, incoming)) {
+    target.status = incoming.status
+    target.provenTxId = mappedProvenTxId(incoming, syncMap)
+  }
   target.satoshis = incoming.satoshis
   target.txid = incoming.txid
   target.description = incoming.description
@@ -585,6 +588,7 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
   ): Promise<boolean> {
     const prepared = planTransactionMerge(this.api, ei, syncMap)
     if (prepared === undefined) return false
+    await checkRetainedTransactionProof(storage, this.api, ei, trx)
     Object.assign(this.api, prepared.row)
     // Knex serialization mutates its update object. Keep this entity's Date
     // and byte-array representation intact for any subsequent sync merge in

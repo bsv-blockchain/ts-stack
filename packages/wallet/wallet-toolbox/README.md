@@ -13,6 +13,11 @@ On failure, keep the original store and wallet data, reload
 the providers and reconcile their selections before resuming writes. Confirm
 the same account, balance and history after reopening.
 
+When a newer copy of the same transaction arrives without a proof, sync keeps
+a completed action and its proof link if the local proof matches the transaction
+ID. Other metadata can still change. A mismatched link stops the page before
+its checkpoint advances. The monitor handles chain reorganizations separately.
+
 ## Optional durable profile state (2.18.0 source candidate)
 
 `CWIStyleWalletManager` and its `WalletAuthenticationManager` subclass accept an

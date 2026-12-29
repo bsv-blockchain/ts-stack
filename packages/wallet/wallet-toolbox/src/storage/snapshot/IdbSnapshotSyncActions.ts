@@ -7,6 +7,7 @@ import { packedIdbPositive } from '../idbPackedFields'
 import { Brc38WorkingAllocation, type Brc38WorkingCharge } from '../portable/Brc38WorkingAllocation'
 import { Brc38StagingCleanupError } from '../portable/Brc38StagingCleanupError'
 import type { SyncMap } from '../schema/entities/EntityBase'
+import { proofIdentifiers, retainsTransactionProof } from '../schema/entities/retainsTransactionProof'
 import { planTransactionMerge } from '../schema/entities/EntityTransaction'
 import { planOutputMerge } from '../schema/entities/EntityOutput'
 import {
@@ -324,6 +325,12 @@ export async function prepareIdbSnapshotSyncActions(
             let selected: Action | undefined, quarantineTxid: string | undefined
             if (row.action.table === 'transactions') {
               if (current !== undefined && current.table !== 'transactions') invalid()
+              if (current !== undefined && retainsTransactionProof(current.row, row.action.row)) {
+                const { provenTxId, txid } = current.row
+                const index = writer.transaction.objectStore('proven_txs').index('txid')
+                const keys = await Promise.all(proofIdentifiers(txid).map(id => index.getKey(id)))
+                if (!keys.includes(provenTxId)) invalid()
+              }
               const policy =
                 current === undefined ? undefined : planTransactionMerge(current.row, row.action.row, loaded.map)
               selected =
