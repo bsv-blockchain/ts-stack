@@ -314,6 +314,21 @@ function parseCustody(text: string, maxBytes: number | undefined, label: string)
   }
 }
 
+/**
+ * Read a wallet host's stored custody tuple. A tuple alone does not prove
+ * ownership or admission. Check the output, key and asset before use.
+ */
+export async function readColorCustody(
+  wallet: WalletInterface,
+  instructions: string,
+  originator?: string
+): Promise<Custody> {
+  const text = instructions.trimStart().startsWith('{')
+    ? instructions
+    : await maybeDecryptMetadata(wallet, instructions, originator)
+  return parseCustody(text, undefined, 'managed output customInstructions')
+}
+
 /** The `p color` basket insertions of an internalizeAction, in order. */
 function colorReceipts(
   args: InternalizeActionArgs
@@ -2894,11 +2909,7 @@ export class ColorPermissionModule implements PermissionsModule {
     customInstructions: string,
     originator: string
   ): Promise<Omit<ManagedInput, 'suffixTag'> | undefined> {
-    const custody = parseCustody(
-      await maybeDecryptMetadata(this.wallet, customInstructions, originator),
-      undefined,
-      'managed output customInstructions'
-    )
+    const custody = await readColorCustody(this.wallet, customInstructions, originator)
     if (!selectsAsset(custody.assetId, output.token)) return undefined
     const { token, ...source } = output
     return { ...source, assetId: token.assetId, role: token.role, amount: token.amount, custody }

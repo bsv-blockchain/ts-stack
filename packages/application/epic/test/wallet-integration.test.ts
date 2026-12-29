@@ -20,6 +20,7 @@ import {
   type WalletInterface
 } from '@bsv/sdk'
 import {
+  encryptMetadata,
   MockServices,
   Setup,
   StorageKnex,
@@ -57,6 +58,7 @@ import {
   assetBasket,
   colorProtocolID,
   COLOR_KEY_ID,
+  ISSUE,
   readTokenOutput
 } from '@bsv/color-permission-module'
 import 'fake-indexeddb/auto'
@@ -734,188 +736,217 @@ test(
         /ineligible/
       )
       assert.equal(published!.id('hex'), legacy.tx.id('hex'))
-      // Issue on a mined coinbase, transfer native BRC-162 value into the real wallet's
-      // asset basket, then let walletColorFunding select, prove, spend and return change.
-      const [free] = await chainDb('mockchain_utxos')
-        .where({ isCoinbase: true, spentByTxid: null })
-        .orderBy('blockHeight', 'asc')
-        .limit(1)
-      const parent = Transaction.fromBinary(
-        Array.from((await services.storage.getTransaction(free.txid))!.rawTx)
-      )
-      parent.merklePath = MerklePath.fromBinary(
-        (await services.getMerklePath(free.txid)).merklePath!.toBinary()
-      )
-      const seedKey = PrivateKey.fromRandom()
-      const color = new OneColor()
-      const deploy = new Transaction(
-        1,
-        [
-          {
-            sourceTransaction: parent,
-            sourceOutputIndex: 0,
-            unlockingScript: new UnlockingScript(),
-            sequence: 0xffffffff
-          }
-        ],
-        [
-          {
-            satoshis: 1,
-            lockingScript: color.lock(
-              null,
-              100n,
-              Hash.hash160(Utils.toArray(seedKey.toPublicKey().toString(), 'hex'))
-            )
-          }
-        ],
-        0
-      )
-      const mine = async (subject: Transaction) => {
-        const id = subject.id('hex'),
-          resp = (await services.postBeef(cjs.Beef.fromBinary(subject.toBEEF()), [id]))[0]
-        assert.equal(resp.status, 'success', resp.error?.message ?? 'asset transaction refused')
-        await services.mineBlock()
-        subject.merklePath = MerklePath.fromBinary(
-          (await services.getMerklePath(id)).merklePath!.toBinary()
+      // Spend both forms of admitted value, with the original custody selector.
+      for (const useDeployment of [true, false]) {
+        const [free] = await chainDb('mockchain_utxos')
+          .where({ isCoinbase: true, spentByTxid: null })
+          .orderBy('blockHeight', 'asc')
+          .limit(1)
+        const parent = Transaction.fromBinary(
+          Array.from((await services.storage.getTransaction(free.txid))!.rawTx)
         )
-      }
-      await mine(deploy)
-      const asset = deploy.id('hex') + '_0',
-        remainder = await wallet.getPublicKey({
-          protocolID: colorProtocolID(asset, prefix, suffix),
-          keyID: COLOR_KEY_ID,
-          counterparty: wallet.identityKey
-        })
-      const token = new Transaction(
-        1,
-        [
-          {
-            sourceTransaction: deploy,
-            sourceOutputIndex: 0,
-            unlockingScriptTemplate: color.unlock(seedKey),
-            sequence: 0xffffffff
-          }
-        ],
-        [
-          {
-            satoshis: 1,
-            lockingScript: color.lock(
-              asset,
-              100n,
-              Hash.hash160(Utils.toArray(remainder.publicKey, 'hex'))
-            )
-          }
-        ],
-        0
-      )
-      await token.sign()
-      await mine(token)
-      await wallet.internalizeAction({
-        description: 'Receive native EPIC test tokens',
-        tx: token.toAtomicBEEF(),
-        outputs: [
-          {
-            outputIndex: 0,
-            protocol: 'basket insertion',
-            insertionRemittance: {
-              basket: assetBasket(asset, 'value'),
-              tags: ['p color ' + Utils.toHex(Array(32).fill(2))],
-              customInstructions: JSON.stringify({
-                version: 1,
-                assetId: asset,
-                derivationPrefix: prefix,
-                derivationSuffix: suffix,
-                senderIdentityKey: wallet.identityKey
+        parent.merklePath = MerklePath.fromBinary(
+          (await services.getMerklePath(free.txid)).merklePath!.toBinary()
+        )
+        const seedKey = PrivateKey.fromRandom()
+        const initialOwner = useDeployment
+          ? (
+              await wallet.getPublicKey({
+                protocolID: colorProtocolID(ISSUE, prefix, suffix),
+                keyID: COLOR_KEY_ID,
+                counterparty: wallet.identityKey
               })
+            ).publicKey
+          : seedKey.toPublicKey().toString()
+        const color = new OneColor()
+        const deploy = new Transaction(
+          1,
+          [
+            {
+              sourceTransaction: parent,
+              sourceOutputIndex: 0,
+              unlockingScript: new UnlockingScript(),
+              sequence: 0xffffffff
             }
-          }
-        ]
-      })
-      const tipAnchor = await client.createAnchor(newEpicAttempt())
-      await services.mineBlock()
-      const tip = await client.issue({
-        scheme: 'epic',
-        payload: {
-          c: outpoint(tipAnchor.tx.id('hex'), 0),
-          p: {
-            profile: profileId('intrinsic-tip'),
-            url: 'https://pay.example/',
-            payee: sourcePayer,
-            assets: ['bsv', asset]
-          }
-        },
-        suffix: Uint8Array.of(0, 105),
-        inputs: [tipAnchor]
-      })
-      await client.publishIssued(tip.code)
-      const colorFunding = walletColorFunding({
-        wallet,
-        walletHost: true,
-        spendable: async (selected, src, vout) => {
-          const u = await services.storage.getUtxo(src.id('hex'), vout)
-          return (
-            selected === asset &&
-            src.id('hex') === token.id('hex') &&
-            vout === 0 &&
-            Boolean(u && !u.spentByTxid)
+          ],
+          [
+            {
+              satoshis: 1,
+              lockingScript: color.lock(
+                null,
+                100n,
+                Hash.hash160(Utils.toArray(initialOwner, 'hex'))
+              )
+            }
+          ],
+          0
+        )
+        const mine = async (subject: Transaction) => {
+          const id = subject.id('hex'),
+            resp = (await services.postBeef(cjs.Beef.fromBinary(subject.toBEEF()), [id]))[0]
+          assert.equal(resp.status, 'success', resp.error?.message ?? 'asset transaction refused')
+          await services.mineBlock()
+          subject.merklePath = MerklePath.fromBinary(
+            (await services.getMerklePath(id)).merklePath!.toBinary()
           )
         }
-      })
-      const colored = await buildProtectedPayment(
-        client,
-        tip.code,
-        profileId('intrinsic-tip'),
-        'direct',
-        {
-          amount: '35',
-          asset,
-          expectedBeneficiary,
-          attempt: newEpicAttempt(),
-          until: Math.floor(Date.now() / 1000) + 180,
-          maxFee: 10000,
-          colorFunding,
-          funding: nativePolicy.funding,
-          approve: async review => {
-            assert.equal(review.asset, asset)
-          }
+        await mine(deploy)
+        const asset = deploy.id('hex') + '_0'
+        let token = deploy
+        if (!useDeployment) {
+          const remainder = await wallet.getPublicKey({
+            protocolID: colorProtocolID(asset, prefix, suffix),
+            keyID: COLOR_KEY_ID,
+            counterparty: wallet.identityKey
+          })
+          token = new Transaction(
+            1,
+            [
+              {
+                sourceTransaction: deploy,
+                sourceOutputIndex: 0,
+                unlockingScriptTemplate: color.unlock(seedKey),
+                sequence: 0xffffffff
+              }
+            ],
+            [
+              {
+                satoshis: 1,
+                lockingScript: color.lock(
+                  asset,
+                  100n,
+                  Hash.hash160(Utils.toArray(remainder.publicKey, 'hex'))
+                )
+              }
+            ],
+            0
+          )
+          await token.sign()
+          await mine(token)
         }
-      )
-      assert.equal(
-        readTokenOutput(colored.tx.outputs[0].lockingScript, {
-          txid: colored.tx.id('hex'),
-          vout: 0
-        })?.amount,
-        35n
-      )
-      assert.equal(
-        readTokenOutput(colored.tx.outputs[1].lockingScript, {
-          txid: colored.tx.id('hex'),
-          vout: 1
-        })?.amount,
-        65n
-      )
-      assert.equal(await colored.tx.verify('scripts only'), true)
-      await mine(colored.tx)
-      const receipt = colored.receipt.insertionRemittance
-      assert.ok(isMap(receipt) && typeof receipt.customInstructions === 'string')
-      await payee.internalizeAction({
-        description: 'Receive EPIC 1Color tip',
-        tx: colored.tx.toAtomicBEEF(),
-        outputs: [
+        const custody = JSON.stringify({
+          version: 1,
+          assetId: useDeployment ? ISSUE : asset,
+          derivationPrefix: prefix,
+          derivationSuffix: suffix,
+          senderIdentityKey: wallet.identityKey
+        })
+        await wallet.internalizeAction({
+          description: 'Receive native EPIC test tokens',
+          tx: token.toAtomicBEEF(),
+          outputs: [
+            {
+              outputIndex: 0,
+              protocol: 'basket insertion',
+              insertionRemittance: {
+                basket: assetBasket(asset, 'value'),
+                tags: ['p color ' + Utils.toHex(Array(32).fill(2))],
+                customInstructions: useDeployment ? await encryptMetadata(wallet, custody) : custody
+              }
+            }
+          ]
+        })
+        const tipAnchor = await client.createAnchor(newEpicAttempt())
+        await services.mineBlock()
+        const tip = await client.issue({
+          scheme: 'epic',
+          payload: {
+            c: outpoint(tipAnchor.tx.id('hex'), 0),
+            p: {
+              profile: profileId('intrinsic-tip'),
+              url: 'https://pay.example/',
+              payee: sourcePayer,
+              assets: ['bsv', asset]
+            }
+          },
+          suffix: Uint8Array.of(0, 105),
+          inputs: [tipAnchor]
+        })
+        await client.publishIssued(tip.code)
+        const unavailable = walletColorFunding({
+          wallet,
+          walletHost: true,
+          spendable: async () => false
+        })
+        await assert.rejects(unavailable(asset, 35n), /insufficient admitted/)
+        let admitted = true
+        const external = walletColorFunding({ wallet, spendable: async () => admitted })
+        const plan = await external(asset, 35n)
+        assert.equal(plan.inputs.length, 0)
+        const proposed = new Transaction()
+        proposed.addInput({ sourceTransaction: token, sourceOutputIndex: 0 })
+        await plan.preflight(proposed)
+        admitted = false
+        await assert.rejects(plan.preflight(proposed), /unadmitted actual token/)
+        const colorFunding = walletColorFunding({
+          wallet,
+          walletHost: true,
+          spendable: async (selected, src, vout) => {
+            const u = await services.storage.getUtxo(src.id('hex'), vout)
+            return (
+              selected === asset &&
+              src.id('hex') === token.id('hex') &&
+              vout === 0 &&
+              Boolean(u && !u.spentByTxid)
+            )
+          }
+        })
+        const colored = await buildProtectedPayment(
+          client,
+          tip.code,
+          profileId('intrinsic-tip'),
+          'direct',
           {
-            protocol: 'basket insertion',
-            outputIndex: 0,
-            insertionRemittance: {
-              basket: assetBasket(asset, 'value'),
-              customInstructions: receipt.customInstructions
+            amount: '35',
+            asset,
+            expectedBeneficiary,
+            attempt: newEpicAttempt(),
+            until: Math.floor(Date.now() / 1000) + 180,
+            maxFee: 10000,
+            colorFunding,
+            funding: nativePolicy.funding,
+            approve: async review => {
+              assert.equal(review.asset, asset)
             }
           }
-        ]
-      })
-      assert.equal(
-        (await payee.listOutputs({ basket: assetBasket(asset, 'value') })).outputs[0].outpoint,
-        colored.tx.id('hex') + '.0'
-      )
+        )
+        assert.equal(
+          readTokenOutput(colored.tx.outputs[0].lockingScript, {
+            txid: colored.tx.id('hex'),
+            vout: 0
+          })?.amount,
+          35n
+        )
+        assert.equal(
+          readTokenOutput(colored.tx.outputs[1].lockingScript, {
+            txid: colored.tx.id('hex'),
+            vout: 1
+          })?.amount,
+          65n
+        )
+        assert.equal(await colored.tx.verify('scripts only'), true)
+        await mine(colored.tx)
+        const receipt = colored.receipt.insertionRemittance
+        assert.ok(isMap(receipt) && typeof receipt.customInstructions === 'string')
+        await payee.internalizeAction({
+          description: 'Receive EPIC 1Color tip',
+          tx: colored.tx.toAtomicBEEF(),
+          outputs: [
+            {
+              protocol: 'basket insertion',
+              outputIndex: 0,
+              insertionRemittance: {
+                basket: assetBasket(asset, 'value'),
+                customInstructions: receipt.customInstructions
+              }
+            }
+          ]
+        })
+        assert.equal(
+          (await payee.listOutputs({ basket: assetBasket(asset, 'value') })).outputs[0].outpoint,
+          colored.tx.id('hex') + '.0'
+        )
+      }
     } finally {
       http?.close()
       receiptStore.close()
