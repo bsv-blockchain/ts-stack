@@ -1287,10 +1287,23 @@ export class ColorPermissionModule implements PermissionsModule {
   }
 
   /** Label- and basket-routed actions. */
-  async onRequest(req: PermissionsModuleRequest): Promise<{ args: object }> {
+  async onRequest(
+    req: PermissionsModuleRequest
+  ): Promise<{ args: object; onFundingRejected?: () => void }> {
     switch (req.method) {
-      case 'createAction':
-        return { args: await this.createAction(req.args as CreateActionArgs, req.originator) }
+      case 'createAction': {
+        const staged: ManagedInput[] = []
+        const args = await this.createAction(req.args as CreateActionArgs, req.originator, staged)
+        return {
+          args,
+          onFundingRejected: () => {
+            for (const input of staged) {
+              // Another request may already have reclaimed the outpoint.
+              if (this.staged.get(input.outpoint) === input) this.staged.delete(input.outpoint)
+            }
+          }
+        }
+      }
       case 'signAction':
         return {
           args: await this.signAction(req.args as SignActionArgs, req.action, req.originator)
@@ -1826,7 +1839,8 @@ export class ColorPermissionModule implements PermissionsModule {
    */
   protected async createAction(
     args: CreateActionArgs,
-    originator: string
+    originator: string,
+    stagedForRequest?: ManagedInput[]
   ): Promise<CreateActionArgs> {
     const labels = args.labels ?? []
     const plan = ColorPlan.fromLabels(labels)
@@ -1881,7 +1895,9 @@ export class ColorPermissionModule implements PermissionsModule {
           originator
         })
       const inputBEEF = await this.inputBeef(args.inputBEEF, inputs, originator)
-      this.stage([...explicit.managed, ...inputs])
+      const managed = [...explicit.managed, ...inputs]
+      this.stage(managed)
+      if (stagedForRequest) for (const input of managed) stagedForRequest.push(input)
       return {
         ...args,
         inputs: ordered,

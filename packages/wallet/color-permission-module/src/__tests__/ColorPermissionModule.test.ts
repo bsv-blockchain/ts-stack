@@ -888,6 +888,33 @@ describe('ColorPermissionModule', () => {
       expect([...internals().bound.keys()]).toEqual([firstReference])
     })
 
+    it('does not release a later reservation when the first funding rejection arrives twice', async () => {
+      const [held] = await holdTokens(wallet, provider, assetId, [100n])
+      const args: CreateActionArgs = {
+        description: 'Send tokens',
+        labels: transferPlan(assetId),
+        outputs: [await recipientOutput(wallet, new FakeWallet(), assetId, 100n)],
+        options: { randomizeOutputs: false }
+      }
+      const prepare = () => module.onRequest({ method: 'createAction', args, originator: APP })
+      const first = await prepare()
+      first.onFundingRejected!()
+      expect(internals().staged.size).toBe(0)
+      const second = await prepare()
+      first.onFundingRejected!()
+      expect([...internals().staged.keys()]).toEqual([outpointOf(held)])
+      await expect(prepare()).rejects.toThrow()
+      second.onFundingRejected!()
+      expect(internals().staged.size).toBe(0)
+      // A subclass using the original two-argument hook can still prepare and bind it.
+      const legacy = module as unknown as {
+        createAction(args: CreateActionArgs, originator: string): Promise<CreateActionArgs>
+      }
+      const created = await respond(await legacy.createAction(args, APP))
+      expect(internals().staged.size).toBe(0)
+      expect(internals().bound.has(created.signableTransaction!.reference)).toBe(true)
+    })
+
     it('binds nothing for a result without a signable transaction and unstages its inputs', async () => {
       await holdTokens(wallet, provider, assetId, [300n])
       const funded = await fund()

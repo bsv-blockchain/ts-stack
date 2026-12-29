@@ -4,6 +4,15 @@
 BRC-162 fungible tokens. It runs inside a `WalletPermissionsManager` and handles
 every `p color` protocol, basket and action label.
 
+## Funding a transfer
+
+A rejected fee preparation can leave the wallet holding all its tokens.
+When the manager reports a definite pre-sign funding rejection, the module
+releases only that request’s input selections. Fund the fee balance if needed,
+then review the transfer again. A timeout or lost reply still requires
+checking the original action first. Upgrade both the module and Wallet
+Toolbox for this behavior. Older hosts do not signal the rejection.
+
 ## Installation
 
 The module needs the wallet that the permissions manager wraps, an overlay
