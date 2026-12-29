@@ -269,6 +269,7 @@ export interface StorageKnexOptions extends StorageProviderOptions {
 // ceilings. The surrounding transaction still makes a complete pack atomic.
 const ACTION_BATCH_BLOB_SQL_CHUNK = 500
 const OUTPUT_INSERT_SQL_CHUNK = 500
+const CERTIFICATE_FIELD_SQL_CHUNK = 500
 
 // Only provider-owned snapshot callbacks can classify a transaction as a read
 // view. Keep this private and shared across providers that use the same token.
@@ -3306,6 +3307,26 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
     return await this.toDb(trx)<TableUser>('users').where({ userId: id }).update(this.validatePartialForUpdate(update))
   }
 
+  async compareAndSetActive(auth: AuthId, expected: string, target: string): Promise<boolean> {
+    const userId = verifyId(auth.userId)
+    const { identityKey } = auth
+    const dbtype = await this.verifyReadyForDatabaseAccess()
+    const user = this.toDb()<TableUser>('users').where({ userId })
+    // Match the exact keys observed by the manager even on case-insensitive MySQL databases.
+    if (dbtype === 'MySQL') {
+      void user.whereRaw('CAST(?? AS BINARY) = ? AND CAST(?? AS BINARY) = ?', [
+        'identityKey',
+        identityKey,
+        'activeStorage',
+        expected
+      ])
+    } else {
+      void user.where({ identityKey, activeStorage: expected })
+    }
+    const updated = await user.update(this.validatePartialForUpdate<TableUser>({ activeStorage: target }))
+    return updated === 1
+  }
+
   override async updateMonitorEvent(id: number, update: Partial<TableMonitorEvent>, trx?: TrxToken): Promise<number> {
     await this.verifyReadyForDatabaseAccess(trx)
     return await this.updateLocalPackedWalletRow('monitor_events', 'id', id, update, trx)
@@ -3623,6 +3644,49 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
     return this.validateEntities(rows)
   }
 
+  private async attachCertificateFieldBatch(
+    db: Knex,
+    userId: number,
+    ids: number[],
+    fields: Map<number, TableCertificateField[]>
+  ): Promise<void> {
+    let values: TableCertificateField[]
+    try {
+      values = await this.readPackedWalletRows<TableCertificateField>(
+        'certificate_fields',
+        db,
+        async trx => await this.findCertificateFieldsQuery({ partial: { userId }, trx }).whereIn('certificateId', ids)
+      )
+    } catch (error) {
+      // The packed allocation budget can be tighter than the SQL parameter limit.
+      // Retry serially on the same snapshot, keeping each certificate indivisible.
+      if (!(error instanceof SnapshotResourceLimitError) || ids.length <= 1) throw error
+      const middle = Math.floor(ids.length / 2)
+      await this.attachCertificateFieldBatch(db, userId, ids.slice(0, middle), fields)
+      await this.attachCertificateFieldBatch(db, userId, ids.slice(middle), fields)
+      return
+    }
+    for (const field of this.validateEntities(values)) fields.get(field.certificateId)?.push(field)
+  }
+
+  /** Keep field reads inside the certificate snapshot, including packed text hydration.
+   * Group by owner even for internal queries which span more than one wallet. */
+  private async attachCertificateFields(rows: TableCertificateX[], db: Knex): Promise<void> {
+    const owners = new Map<number, Map<number, TableCertificateField[]>>()
+    for (const certificate of rows) {
+      const fields = owners.get(certificate.userId) ?? new Map<number, TableCertificateField[]>()
+      owners.set(certificate.userId, fields)
+      certificate.fields = []
+      fields.set(certificate.certificateId, certificate.fields)
+    }
+    for (const [userId, fields] of owners) {
+      const ids = Array.from(fields.keys())
+      for (let i = 0; i < ids.length; i += CERTIFICATE_FIELD_SQL_CHUNK) {
+        await this.attachCertificateFieldBatch(db, userId, ids.slice(i, i + CERTIFICATE_FIELD_SQL_CHUNK), fields)
+      }
+    }
+  }
+
   override async findCertificates(args: FindCertificatesArgs): Promise<TableCertificateX[]> {
     const fixed = { ...args, partial: { ...args.partial } },
       rows = await this.readPackedWalletRows<TableCertificateX>(
@@ -3635,12 +3699,7 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
           return await query
         },
         async (rows, db) => {
-          if (fixed.includeFields === true)
-            for (const certificate of rows)
-              certificate.fields = await this.findCertificateFields({
-                partial: { certificateId: certificate.certificateId, userId: certificate.userId },
-                trx: db
-              })
+          if (fixed.includeFields === true) await this.attachCertificateFields(rows, db)
         }
       )
     return this.validateEntities(rows, undefined, ['isDeleted'])

@@ -1,5 +1,7 @@
 import { describe, expect, it } from '@jest/globals'
 import { LockingScript, Transaction } from '@bsv/sdk'
+import { encryptMetadata } from '@bsv/wallet-toolbox-client'
+import { FakeWallet } from './fixtures.js'
 import * as api from '../index.js'
 
 describe('package exports', () => {
@@ -33,6 +35,7 @@ describe('package exports', () => {
       'parseBalanceSelector',
       'parseColorProtocolID',
       'readAnyTokenOutput',
+      'readColorCustody',
       'readJsonTokenOutput',
       'readProfiledTokenOutput',
       'readSentToken',
@@ -48,6 +51,26 @@ describe('package exports', () => {
     ])
     for (const value of Object.values(api)) expect(value).toBeDefined()
     expect(api.colorTopic(`${'ab'.repeat(32)}_0`)).toBe(`tm_color_${'ab'.repeat(32)}_0`)
+  })
+
+  it('reads stored custody through the correct wallet and rejects invalid tuples', async () => {
+    const owner = new FakeWallet()
+    const wallet = owner.asWallet()
+    const tuple = {
+      assetId: api.ISSUE,
+      derivationPrefix: 'YWJj',
+      derivationSuffix: 'ZGVm',
+      senderIdentityKey: owner.identityKey
+    }
+    const plain = JSON.stringify({ version: 1, ...tuple })
+    const sealed = await encryptMetadata(wallet, plain)
+    for (const instructions of [plain, sealed]) {
+      await expect(api.readColorCustody(wallet, instructions)).resolves.toEqual(tuple)
+    }
+    await expect(api.readColorCustody(new FakeWallet().asWallet(), sealed)).rejects.toThrow()
+    await expect(
+      api.readColorCustody(wallet, JSON.stringify({ version: 1, ...tuple, extra: 1 }))
+    ).rejects.toThrow()
   })
 
   it('exports the 0.2.0 profile surface', async () => {

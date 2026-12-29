@@ -234,7 +234,7 @@ async function verifyColorConservation(tx: Transaction, asset: string) {
           token.assetId === asset &&
           token.role === 'value' &&
           token.encoding === 'brc162' &&
-          !token.deploy &&
+          (side === 'in' || !token.deploy) &&
           o.satoshis === 1,
         'unexpected token or authority'
       )

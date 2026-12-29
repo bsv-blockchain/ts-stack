@@ -1,5 +1,16 @@
 # @bsv/wallet-toolbox-mobile
 
+## Switching the primary store
+
+Keep both stores connected until `await manager.setActive(storageIdentityKey)`
+completes. On the legacy sync path, the manager checks the actual selection on
+each provider. A newer destination timestamp can preserve an old selection
+even after a successful copy. The manager corrects that selection only when it
+still matches the previously observed value and reloads the stores before
+reporting success. On failure, keep the original store and wallet data, reload
+the providers and reconcile their selections before resuming writes. Confirm
+the same account, balance and history after reopening.
+
 ## Key-linkage permission
 
 `WalletPermissionsManager` can gate `revealCounterpartyKeyLinkage` and
@@ -77,6 +88,13 @@ rolling back, stop new operations, reconcile pending updates with the original
 qualified artifact, retain their checkpoints and export a current legacy-compatible
 snapshot. Do not discard a checkpoint or restore a spent predecessor as current.
 Source merge, package publication and application release remain separate actions.
+
+## Saving access and handling cancelled prompts
+
+Pass the event's opaque `requestID` to `isPermissionRequestActive` or
+`cancelPermissionRequest`. Never derive it from a cache key. Follow the
+[reviewed grant example](../README.md#reviewing-a-saved-permission) for
+the two approval callbacks, renewal limits and recovery after a lost response.
 
 ## Certificate pagination
 
