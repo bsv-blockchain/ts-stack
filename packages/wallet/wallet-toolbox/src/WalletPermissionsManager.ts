@@ -72,6 +72,18 @@ function isUnfundedMint(error: unknown): error is object {
   return e.code === 'WERR_INSUFFICIENT_FUNDS' || e.name === 'WERR_INSUFFICIENT_FUNDS'
 }
 
+/** Never release selections if the failure also carries a possible action result. */
+function releaseUnfundedSelections(error: object, cleanup: Array<() => void>): void {
+  if (['tx', 'txid', 'reference', 'signableTransaction', 'sendWithResults'].some(field => field in error)) return
+  for (const release of cleanup.reverse()) {
+    try {
+      release()
+    } catch {
+      // One module cannot suppress another's cleanup or replace the original wallet error.
+    }
+  }
+}
+
 const MAX_PERMISSION_TOKEN_FIELD_BYTES = 1024 * 1024
 const MAX_PERMISSION_TOKEN_PAYLOAD_BYTES = 4 * 1024 * 1024
 const MAX_PERMISSION_TOKEN_LIST_FIELDS = 256
@@ -427,7 +439,11 @@ export interface PermissionsModule {
    * @param req - The incoming request with method, args, and originator
    * @returns Transformed arguments that will be passed to the underlying wallet
    */
-  onRequest: (req: PermissionsModuleRequest) => Promise<{ args: object }>
+  onRequest: (req: PermissionsModuleRequest) => Promise<{
+    args: object
+    /** Synchronous, request-local cleanup for a rejected, unfunded createAction preparation only. */
+    onFundingRejected?: () => void
+  }>
 
   /**
    * Transforms the response from the underlying wallet before returning to caller.
@@ -5833,6 +5849,7 @@ export class WalletPermissionsManager implements WalletInterface {
     originator?: string
   ): Promise<{ createResult: CreateActionResult; moduleArgs: CreateActionArgs }> {
     const pModules = Array.from(pModulesByScheme.values())
+    const cleanup: Array<() => void> = []
     let transformedArgs: object = finalArgs
     for (const module of pModules) {
       const transformed = await module.onRequest({
@@ -5840,6 +5857,7 @@ export class WalletPermissionsManager implements WalletInterface {
         args: transformedArgs,
         originator: originator!
       })
+      if (transformed.onFundingRejected) cleanup.push(transformed.onFundingRejected)
       transformedArgs = transformed.args
     }
     const moduleArgs = transformedArgs as CreateActionArgs
@@ -5848,7 +5866,12 @@ export class WalletPermissionsManager implements WalletInterface {
     try {
       createResult = await this.underlying.createAction(preparedArgs, originator)
     } catch (error) {
-      if (isUnfundedMint(error) && originator === this.adminOriginator) this.unfundedPreparations.add(error)
+      if (isUnfundedMint(error)) {
+        if (originator === this.adminOriginator) this.unfundedPreparations.add(error)
+        if (preparedArgs.options?.signAndProcess === false && !this.uncertainSubmissionErrors.has(error)) {
+          releaseUnfundedSelections(error, cleanup)
+        }
+      }
       throw error
     }
     const locallyAuthorizedResult = createResult

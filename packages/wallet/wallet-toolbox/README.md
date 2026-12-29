@@ -92,6 +92,13 @@ No API, wire or schema migration is required.
 
 ## Permission-module spending authorization
 
+A module may return a synchronous `onFundingRejected` callback alongside
+`args` from its `createAction` request hook. Keep the callback local to
+that request. The manager calls it only when unsigned preparation returns
+a typed insufficient-funds error with no transaction or action result.
+A lost reply, signed submission or uncertain outcome still requires
+reconciliation. No automatic retry or change to the wire protocol occurs.
+
 Spending authorization accounts for the inputs and outputs that permission
 modules pass to the wallet, including token funding and change. Caller input
 descriptions remain attached to their outpoints when a module reorders inputs.
