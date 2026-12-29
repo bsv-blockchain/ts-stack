@@ -2,13 +2,18 @@ import type { File } from '@google-cloud/storage'
 
 export const RETENTION_GRACE_SECONDS = 300
 
-/** Retention only advances; preconditions prevent overwriting a concurrent lease. */
-export async function extendObjectRetention(file: File, expiryTime: number, generation?: string): Promise<void> {
+function retentionDeadline(expiryTime: number): number {
   const proposed = (expiryTime + RETENTION_GRACE_SECONDS) * 1000
   if (!Number.isSafeInteger(expiryTime) || expiryTime < 0 || !Number.isFinite(proposed) ||
       !Number.isFinite(new Date(proposed).getTime())) {
     throw new RangeError('Object retention expiry is outside the supported range')
   }
+  return proposed
+}
+
+/** Retention only advances; preconditions prevent overwriting a concurrent lease. */
+export async function extendObjectRetention(file: File, expiryTime: number, generation?: string): Promise<void> {
+  const proposed = retentionDeadline(expiryTime)
   for (let attempt = 0; attempt < 3; attempt++) {
     const [metadata] = await file.getMetadata()
     if (generation !== undefined && String(metadata.generation) !== generation) {

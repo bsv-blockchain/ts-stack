@@ -54,7 +54,7 @@ async function confirmAdvertisement(existing: VerifiedStoredAdvertisement): Prom
   for (const output of reply.outputs) {
     if (output.outputIndex !== existing.outputIndex || (output.txid && output.txid !== existing.txid)) continue
     if (!(output.beef instanceof Uint8Array) && !Array.isArray(output.beef)) {
-      throw new Error('Invalid UHRP lookup evidence')
+      throw new TypeError('Invalid UHRP lookup evidence')
     }
     bytes += output.beef.length
     if (bytes > 32 * 1024 * 1024) break
@@ -71,6 +71,14 @@ async function writeReceipt(file: File, snapshot: FileMetadata, receipt: string)
     ifGenerationMatch: generation(snapshot.generation),
     ifMetagenerationMatch: generation(snapshot.metageneration)
   })
+}
+
+async function previousAdvertisement(objectIdentifier: string): Promise<VerifiedStoredAdvertisement | undefined> {
+  const page = await listVerifiedAdvertisements({ objectIdentifier, limit: 2, offset: 0 })
+  if (page.nextOffset !== undefined || page.legacyAdvertisementsPending || page.advertisements.length > 1) {
+    throw new Error('Ambiguous advertisement history')
+  }
+  return page.advertisements[0]
 }
 
 // The claim is never timed out or cleared. After an uncertain wallet call, a
@@ -92,11 +100,7 @@ export async function finalizeUpload(file: File, request: FinalizedUpload, url: 
     await extendObjectRetention(file, term, version)
     return
   }
-  const page = await listVerifiedAdvertisements({ objectIdentifier: request.objectIdentifier, limit: 2, offset: 0 })
-  if (page.nextOffset !== undefined || page.legacyAdvertisementsPending || page.advertisements.length > 1) {
-    throw new Error('Ambiguous advertisement history')
-  }
-  const existing = page.advertisements[0]
+  const existing = await previousAdvertisement(request.objectIdentifier)
   let expiry = term
   if (existing) {
     const m = existing.metadata
