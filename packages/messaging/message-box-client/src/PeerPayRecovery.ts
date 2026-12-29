@@ -16,7 +16,7 @@ import { encryptedBodyFits } from './messageBodySize.js'
 import { MessageBoxClient } from './MessageBoxClient.js'
 import { transportWallet } from './Utils/transportWallet.js'
 import { serializePaymentNotice } from './Utils/paymentNotice.js'
-import type { PaymentToken } from './PeerPayClient.js'
+import type { IncomingPayment, PaymentToken } from './PeerPayClient.js'
 import { normalizeMessageBoxHost } from './host.js'
 
 /** Exact network tag in the signed receipt. A testnet wallet can serve more than one test chain. */
@@ -229,9 +229,19 @@ async function credited(
   return true
 }
 
+class RecoveryTransport extends MessageBoxClient {
+  protected override isPaymentInbox(): boolean {
+    return true
+  }
+
+  async acknowledgeOriginal(messageId: string, host: string, revision: string): Promise<string> {
+    return await this.acknowledgeInboxMessage(messageId, host, revision)
+  }
+}
+
 /** A fresh transport per operation keeps cached wallet identities out of recovery. */
 export class PeerPayRecovery {
-  readonly transport: MessageBoxClient
+  readonly transport: RecoveryTransport
   readonly host: string
 
   constructor(
@@ -248,7 +258,7 @@ export class PeerPayRecovery {
         'PeerPay test network requires a currentNetwork reader to distinguish test from ttn'
       )
     this.host = normalizeMessageBoxHost(host)
-    this.transport = new MessageBoxClient({
+    this.transport = new RecoveryTransport({
       walletClient: transportWallet(wallet),
       host: this.host,
       originator,
@@ -605,19 +615,44 @@ export class PeerPayRecovery {
     return { ...key, signature: Array.from(signature) }
   }
 
+  /** Independently derive the recipient output before comparing wallet credit. */
+  async incomingCredit(
+    incoming: IncomingPayment,
+    messageBox: string,
+    recipient: string
+  ): Promise<PeerPayCredit> {
+    const { network, host } = this
+    const { messageId: id, sender, token } = incoming
+    const { amount } = token
+    const { txid, outputIndex } = await this.original(
+      { id, network, host, recipient, sender, amount },
+      token,
+      messageBox,
+      true
+    )
+    return { network, recipient, sender, amount, txid, outputIndex }
+  }
+
+  async requireCredit(credit: PeerPayCredit, readCredits: PeerPayCreditReader): Promise<void> {
+    if (!(await credited(readCredits, credit))) {
+      throw new Error('PeerPay credit not confirmed. Keep the original message.')
+    }
+    await this.identity(credit.recipient)
+  }
+
   async accept(
     id: string,
     credit: PeerPayCredit,
     readCredits: PeerPayCreditReader,
     internalize: () => Promise<unknown>,
+    acknowledge: () => Promise<string>,
     messageBox: string,
     receipts?: PeerPayReceiptJournal
   ): Promise<PeerPayAcceptance> {
     if (!(await credited(readCredits, credit))) {
       await this.identity(credit.recipient)
       await internalize()
-      if (!(await credited(readCredits, credit)))
-        throw new Error('PeerPay credit not confirmed. Keep the original message.')
+      await this.requireCredit(credit, readCredits)
     }
     const result = { credit, receiptSent: false, acknowledged: false }
     try {
@@ -625,7 +660,7 @@ export class PeerPayRecovery {
       result.receiptSent = true
       if (delivered) await receipts?.save(delivered)
       await this.identity(credit.recipient)
-      const status = await this.transport.acknowledgeMessage({ messageIds: [id], host: this.host })
+      const status = await acknowledge()
       result.acknowledged = status === 'success'
     } catch {
       // A failure after confirmed custody cannot undo the credit. Retain the

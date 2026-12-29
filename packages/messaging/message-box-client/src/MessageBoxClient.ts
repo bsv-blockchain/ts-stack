@@ -304,6 +304,16 @@ function containsControlCharacter(value: string): boolean {
   return false
 }
 
+function deduplicateMessages(pages: PeerMessage[][]): PeerMessage[] {
+  const unique = new Map<string, PeerMessage>()
+  for (const page of pages) {
+    for (const row of page) {
+      if (!unique.has(row.messageId)) unique.set(row.messageId, row)
+    }
+  }
+  return Array.from(unique.values())
+}
+
 function checkInboxSignal(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('Inbox read cancelled')
 }
@@ -1012,6 +1022,15 @@ export class MessageBoxClient {
   /** Relay observed by this client. Never trust a host supplied by a message body. */
   protected sourceOfMessage(message: PeerMessage): string | undefined {
     return this.sourceHosts.get(message)
+  }
+
+  protected get configuredInboxHost(): string {
+    return this.host
+  }
+
+  /** Only PeerPay inboxes need per-relay listings and conditional acknowledgements. */
+  protected isPaymentInbox(_messageBox: string): boolean {
+    return false
   }
 
   private host: string
@@ -3292,19 +3311,13 @@ export class MessageBoxClient {
       throw new Error('Failed to retrieve messages from any host')
     }
 
-    // 5. Merge & de‑duplicate (first‑seen wins)
-    const dedupMap = new Map<string, PeerMessage>()
-    for (const messageList of messagesByHost) {
-      for (const m of messageList) {
-        if (!dedupMap.has(m.messageId)) dedupMap.set(m.messageId, m)
-      }
-    }
-
-    // 6. Early‑out: no messages but at least one host succeeded → []
-    if (dedupMap.size === 0) return []
-
-    const deduplicated = Array.from(dedupMap.values())
-    const messages: PeerMessage[] = limit == null ? deduplicated : deduplicated.slice(0, limit)
+    // Message IDs identify a current row at one relay, not a payment or a
+    // global inbox entry. Retain each relay's notice for source-bound review.
+    const rows = this.isPaymentInbox(canonicalMessageBox)
+      ? messagesByHost.flat()
+      : deduplicateMessages(messagesByHost)
+    if (rows.length === 0) return []
+    const messages = limit == null ? rows : rows.slice(0, limit)
 
     const parsed = messages.map(message => this.parseMessageEnvelope(message))
     const outcomes = new Map<PeerMessage, PeerMessagePaymentOutcome>()
@@ -3606,6 +3619,7 @@ export class MessageBoxClient {
     const body: Record<string, unknown> = { messageBox, offset }
     if (limit != null) body.limit = limit
     if (messageId !== undefined) body.messageId = messageId
+    if (this.isPaymentInbox(messageBox)) body.includeAckRevision = true
     const response = await this.authenticatedFetch(messageBoxEndpoint(host, '/listMessages'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3618,6 +3632,13 @@ export class MessageBoxClient {
     if (data.status === 'error') throw new Error(data.description ?? 'Unknown server error')
     if (!Array.isArray(data.messages)) {
       throw new TypeError('Message Box server returned an invalid messages payload')
+    }
+    if (
+      body.includeAckRevision &&
+      messageId !== undefined &&
+      (data.hasMore === true || data.messages.length > 1)
+    ) {
+      throw new Error('Expected at most one indexed message from the authenticated inbox')
     }
     return { data, pageMessages: data.messages as PeerMessage[] }
   }
@@ -3796,13 +3817,18 @@ export class MessageBoxClient {
     return await this.acknowledge(params)
   }
 
-  protected async acknowledgeInboxMessage(messageId: string, host: string): Promise<string> {
-    return await this.acknowledge({ messageIds: [messageId], host }, true)
+  protected async acknowledgeInboxMessage(
+    messageId: string,
+    host: string,
+    ackRevision?: string
+  ): Promise<string> {
+    return await this.acknowledge({ messageIds: [messageId], host }, true, ackRevision)
   }
 
   private async acknowledge(
     { messageIds, host }: AcknowledgeMessageParams,
-    inbox = false
+    inbox = false,
+    ackRevision?: string
   ): Promise<string> {
     if (!Array.isArray(messageIds) || messageIds.length === 0) {
       throw new Error('Message IDs array cannot be empty')
@@ -3828,13 +3854,19 @@ export class MessageBoxClient {
       hosts = Array.from(new Set([this.host, ...advertisedHosts.map(h => h.host)]))
     }
 
+    // Never include the ID-only alternative alongside a conditional ACK.
+    // A server without support must reject it rather than remove a new row.
+    const body =
+      ackRevision === undefined
+        ? { messageIds: [...new Set(canonicalMessageIds)] }
+        : { expectedMessage: { messageId: canonicalMessageIds[0], ackRevision } }
     // 2. Dispatch parallel acknowledge requests
     const ackFromHost = async (host: string): Promise<string | null> => {
       try {
         const res = await this.authenticatedFetch(messageBoxEndpoint(host, '/acknowledgeMessage'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: stringifyBRC100({ messageIds: [...new Set(canonicalMessageIds)] }),
+          body: stringifyBRC100(body),
           ...(inbox && { allowPayments: false, requireMutualAuth: true })
         })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)

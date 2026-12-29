@@ -310,7 +310,10 @@ describe('PeerPayClient Unit Tests', () => {
       await peerPayClient.acceptPayment(payment)
 
       expect(mockWalletClient.internalizeAction).toHaveBeenCalled()
-      expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({ messageIds: ['123'] })
+      expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
+        messageIds: ['123']
+      })
     })
 
     it('recovers a Uint8Array transaction after JSON message transport', async () => {
@@ -335,6 +338,7 @@ describe('PeerPayClient Unit Tests', () => {
         undefined
       )
       expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
         messageIds: ['json-typed-array']
       })
     })
@@ -379,7 +383,11 @@ describe('PeerPayClient Unit Tests', () => {
           sender: PrivateKey.fromRandom().toPublicKey().toString(),
           token: { ...authentic.token, transaction: [9], amount: 999 }
         })
-      ).resolves.toEqual(expect.objectContaining({ payment: authentic }))
+      ).rejects.toThrow('authenticated inbox')
+      expect(mockWalletClient.internalizeAction).not.toHaveBeenCalled()
+      await expect(peerPayClient.acceptPayment(authentic)).resolves.toEqual(
+        expect.objectContaining({ payment: authentic })
+      )
       expect(mockWalletClient.internalizeAction).toHaveBeenCalledWith(
         expect.objectContaining({ tx: [1, 2, 3] }),
         undefined
@@ -431,6 +439,7 @@ describe('PeerPayClient Unit Tests', () => {
         amount: 1000 // Deduct satoshi fee
       })
       expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
         messageIds: ['123']
       })
     })
@@ -449,7 +458,10 @@ describe('PeerPayClient Unit Tests', () => {
           }
         })
       )
-      expect(acknowledge).toHaveBeenCalledWith({ messageIds: ['small'] })
+      expect(acknowledge).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
+        messageIds: ['small']
+      })
     })
 
     it('tolerates a 401 while acknowledging a payment that is too small to refund', async () => {

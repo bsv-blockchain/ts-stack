@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals'
 import {
   AuthFetch,
+  Beef,
   Hash,
   MerklePath,
   PrivateKey,
@@ -9,6 +10,7 @@ import {
   Transaction,
   Utils,
   type WalletInterface,
+  type ListActionsResult,
   type CreateActionArgs
 } from '@bsv/sdk'
 import { encryptedBodyFits, MAX_MESSAGE_BODY_BYTES } from '../messageBodySize.js'
@@ -61,7 +63,7 @@ function wallet(key: PrivateKey) {
       }
     }),
     signAction: jest.fn(async () => ({ tx: pending.toAtomicBEEF(true), txid: pending.id('hex') })),
-    listActions: jest.fn(async () => ({
+    listActions: jest.fn(async (): Promise<ListActionsResult> => ({
       totalActions: 1,
       actions: [
         {
@@ -234,6 +236,7 @@ test('a paged encrypted payment survives a restart, fresh lookup and acknowledge
   const row = {
     sender,
     messageId: id,
+    ackRevision: 'ab'.repeat(32),
     body: JSON.stringify({ encryptedMessage: Utils.toBase64(ciphertext) })
   }
   const headers = { 'x-bsv-auth-identity-key': sender }
@@ -281,11 +284,14 @@ test('a paged encrypted payment survives a restart, fresh lookup and acknowledge
   }
   expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
     messageBox: 'payment_inbox',
+    includeAckRevision: true,
     messageId: id,
     limit: 2,
     offset: 0
   })
-  expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({ messageIds: [id] })
+  expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
+    expectedMessage: { messageId: id, ackRevision: row.ackRevision }
+  })
   expect(payee.internalizeAction.mock.invocationCallOrder[0]).toBeLessThan(
     fetch.mock.invocationCallOrder[3]
   )
@@ -953,3 +959,318 @@ test.each(['unavailable', 'wrong-root', 'future-height', 'identity', 'network'])
     expect(send).not.toHaveBeenCalled()
   }
 )
+
+test('receives a complete legacy BEEF as the same BRC-29 output, with no new funding', async () => {
+  const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
+  const payment = await sendOriginal()
+  const row = inbox.get('payment_inbox')![0]
+  const tx = Transaction.fromAtomicBEEF(payment.token.transaction)
+  row.body = { ...payment.token, transaction: tx.toBEEF() }
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  expect(Transaction.fromAtomicBEEF(notice.token.transaction).id('hex')).toBe(payment.txid)
+  await receiver.acceptPayment(notice)
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(payee.createAction).not.toHaveBeenCalled()
+  expect(acknowledge).toHaveBeenCalledWith({ host, messageIds: [id] })
+})
+
+test('a detached notice cannot accept or reject a replacement using its relay ID', async () => {
+  const { sendOriginal, inbox, payee, receiver, makeClient, journal, acknowledge } = setup()
+  const a = await sendOriginal()
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  const b = await makeClient().prepareRecoverablePayment(
+    { ...intent, id: id.slice(0, -1) + '0' },
+    journal
+  )
+  expect(b.txid).not.toEqual(a.txid)
+  inbox.get('payment_inbox')![0].body = { ...b.token }
+  jest.spyOn(receiver, 'listMessagesLite').mockResolvedValue(inbox.get('payment_inbox')!)
+  const detached = JSON.parse(JSON.stringify(notice))
+  await expect(receiver.acceptPayment(detached)).rejects.toThrow('authenticated inbox')
+  await expect(receiver.rejectPayment(detached)).rejects.toThrow('authenticated inbox')
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+})
+
+test('a malformed sibling cannot disappear from the indexed uniqueness check', async () => {
+  const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
+  await sendOriginal()
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  const messages = inbox.get('payment_inbox')!
+  messages.push({ ...messages[0], body: 'invalid' })
+  await expect(receiver.acceptPayment(notice)).rejects.toThrow('authenticated inbox')
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+})
+
+test('legacy acknowledgement rechecks the original after custody without undoing credit', async () => {
+  const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
+  await sendOriginal()
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  payee.internalizeAction.mockImplementation(async () => {
+    inbox.get('payment_inbox')![0].body = { ...notice.token, note: 'replacement' }
+    return { accepted: true }
+  })
+  await expect(receiver.acceptPayment(notice)).resolves.toMatchObject({ payment: notice })
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test('a receipt does not authorize deleting a replacement on the same legacy relay', async () => {
+  const { sendOriginal, inbox, payee, acknowledge, credits, accept } = setup()
+  const payment = await sendOriginal()
+  payee.internalizeAction.mockImplementation(async () => {
+    credits.push({
+      recipient,
+      sender,
+      network: 'main',
+      txid: payment.txid,
+      outputIndex: 0,
+      amount: intent.amount
+    })
+    inbox.get('payment_inbox')![0].body = { ...payment.token, note: 'replacement' }
+    return { accepted: true }
+  })
+  await expect(accept()).resolves.toMatchObject({ receiptSent: true, acknowledged: false })
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test('rejects incomplete, duplicated, unrelated, trailing and ambiguous legacy data without wallet work', async () => {
+  const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
+  const payment = await sendOriginal()
+  const row = inbox.get('payment_inbox')![0]
+  const tx = Transaction.fromAtomicBEEF(payment.token.transaction)
+  const partial = Transaction.fromBinary(tx.toBinary()).toBEEF(true)
+  const complete = tx.toBEEF(false)
+  const duplicate = Beef.fromBinaryStrict(complete)
+  duplicate.txs.push(duplicate.txs[0])
+  const unrelated = Beef.fromBinaryStrict(complete)
+  unrelated.mergeTransaction(new Transaction())
+  for (const transaction of [
+    partial,
+    duplicate.toBinary(),
+    unrelated.toBinary(),
+    [...complete, 0]
+  ]) {
+    row.body = { ...payment.token, transaction }
+    await expect(receiver.findIncomingPaymentsByMessageId(id, host)).resolves.toEqual([])
+  }
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test('a complete BEEF v2 is upgraded without guessing another output or sender', async () => {
+  const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
+  const payment = await sendOriginal()
+  const row = inbox.get('payment_inbox')![0]
+  const graph = new Beef()
+  graph.mergeTransaction(Transaction.fromAtomicBEEF(payment.token.transaction))
+  const transaction = graph.toBinary()
+  row.body = { ...payment.token, transaction }
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  expect(Transaction.fromAtomicBEEF(notice.token.transaction).id('hex')).toBe(payment.txid)
+  for (const invalid of [{ amount: 99 }, { outputIndex: 100 }, { sender: recipient }]) {
+    row.body = { ...payment.token, transaction, ...invalid }
+    await expect(receiver.acceptPayment(notice)).rejects.toThrow('authenticated inbox')
+  }
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test('a changed or missing revision cannot downgrade a previously bound payment', async () => {
+  const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
+  await sendOriginal()
+  const row = inbox.get('payment_inbox')![0]
+  Object.assign(row, { ackRevision: 'ab'.repeat(32) })
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  for (const ackRevision of ['cd'.repeat(32), 'invalid', null]) {
+    Object.assign(row, { ackRevision })
+    await expect(receiver.acceptPayment(notice)).rejects.toThrow()
+  }
+  Reflect.deleteProperty(row, 'ackRevision')
+  await expect(receiver.acceptPayment(notice)).rejects.toThrow('authenticated inbox')
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+test('a stale conditional ACK cannot fall back to ID-only after successful wallet import', async () => {
+  const { sendOriginal, inbox, payee, receiver, acknowledge } = setup()
+  await sendOriginal()
+  const ackRevision = 'ab'.repeat(32)
+  Object.assign(inbox.get('payment_inbox')![0], { ackRevision })
+  const [notice] = await receiver.findIncomingPaymentsByMessageId(id, host)
+  const fetch = jest
+    .spyOn(AuthFetch.prototype, 'fetch')
+    .mockImplementation(async () =>
+      Response.json(
+        { status: 'error', code: 'ERR_MESSAGE_CHANGED' },
+        { status: 409, headers: { 'x-bsv-auth-identity-key': sender } }
+      )
+    )
+  await expect(receiver.acceptPayment(notice)).resolves.toMatchObject({ payment: notice })
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls[0][0]).toBe(host + '/acknowledgeMessage')
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    expectedMessage: { messageId: id, ackRevision }
+  })
+})
+
+test('distinct relay rows with one ID both remain available to the recipient', async () => {
+  const { sendOriginal, makeClient, journal, payee, acknowledge } = setup()
+  const original = await sendOriginal()
+  const second = await makeClient().prepareRecoverablePayment(
+    { ...intent, id: id.slice(0, -1) + '0' },
+    journal
+  )
+  const other = 'https://second.example.org'
+  const client = new PeerPayClient({ walletClient: payee, messageBoxHost: host })
+  jest.spyOn(client, 'queryAdvertisements').mockResolvedValue([{ host: other }] as never)
+  const fetch = jest.spyOn(AuthFetch.prototype, 'fetch').mockImplementation(async url => {
+    const { token } = String(url).startsWith(other) ? second : original
+    const response = Response.json({}, { headers: { 'x-bsv-auth-identity-key': sender } })
+    // Keep the fetched rows in the test realm, just like a browser JSON response.
+    jest.spyOn(response, 'json').mockResolvedValue({
+      status: 'success',
+      messages: [{ messageId: id, sender, body: JSON.stringify(token) }]
+    })
+    return response
+  })
+  const payments = await client.listIncomingPayments()
+  expect(
+    payments.map(p => Transaction.fromAtomicBEEF(p.token.transaction).id('hex')).sort()
+  ).toEqual([original.txid, second.txid].sort())
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(acknowledge).not.toHaveBeenCalled()
+})
+
+async function creditedDelivery() {
+  const { sendOriginal, payee, acknowledge, send } = setup()
+  const original = await sendOriginal()
+  const revision = '41'.repeat(32)
+  const row: { messageId: string; sender: string; body: string; ackRevision?: string } = {
+    messageId: id,
+    sender,
+    body: JSON.stringify(original.token),
+    ackRevision: revision
+  }
+  const client = () =>
+    new PeerPayClient({ walletClient: payee, messageBoxHost: 'https://default.example.org' })
+  const headers = { 'x-bsv-auth-identity-key': sender }
+  const fetch = jest
+    .spyOn(AuthFetch.prototype, 'fetch')
+    .mockImplementation(async (url, options) => {
+      if (url === host + '/acknowledgeMessage')
+        return Response.json({ status: 'success' }, { headers })
+      const { limit } = JSON.parse(String(options?.body))
+      return Response.json(
+        { status: 'success', messages: [row], hasMore: false, limit, offset: 0, nextOffset: 1 },
+        { headers }
+      )
+    })
+  const credit: PeerPayCredit = {
+    sender,
+    recipient,
+    network: 'main',
+    txid: original.txid,
+    outputIndex: 0,
+    amount: intent.amount
+  }
+  return { client, payee, row, fetch, credit, acknowledge, send }
+}
+
+test('after restart, only one proven durable credit can remove the original without paying again', async () => {
+  const { client, payee, row, fetch, credit, acknowledge, send } = await creditedDelivery()
+  const listed = await client().listIncomingPaymentsPage({ host })
+  const resumed = client()
+  const readCredits = jest.fn(async () => [credit])
+  await expect(
+    resumed.acknowledgeCreditedPayment(listed.payments[0], 'main', readCredits)
+  ).rejects.toThrow('Re-list')
+  const [payment] = (await resumed.listIncomingPaymentsPage({ host, messageId: id })).payments
+  await resumed.acknowledgeCreditedPayment(payment, 'main', readCredits)
+  expect(readCredits).toHaveBeenCalledTimes(1)
+  expect(readCredits).toHaveBeenCalledWith(credit)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    host + '/listMessages',
+    host + '/listMessages',
+    host + '/listMessages',
+    host + '/acknowledgeMessage'
+  ])
+  for (const [, options] of fetch.mock.calls) {
+    expect(options).toMatchObject({ allowPayments: false, requireMutualAuth: true })
+  }
+  expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
+    expectedMessage: { messageId: id, ackRevision: row.ackRevision }
+  })
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(payee.createAction).not.toHaveBeenCalled()
+})
+
+test('cleanup rejects changed, unproven and unversioned deliveries without falling back to IDs', async () => {
+  const { client, payee, row, fetch, credit, acknowledge } = await creditedDelivery()
+  const receiver = client()
+  const [payment] = (await receiver.listIncomingPaymentsPage({ host })).payments
+  for (const evidence of [
+    [],
+    [credit, credit],
+    [{ ...credit, txid: 'ee'.repeat(32) }],
+    [{ ...credit, outputIndex: 1 }]
+  ]) {
+    await expect(
+      receiver.acknowledgeCreditedPayment(payment, 'main', async () => evidence)
+    ).rejects.toThrow('credit')
+  }
+  const readCredits = jest.fn(async () => [credit])
+  row.ackRevision = '42'.repeat(32)
+  await expect(receiver.acknowledgeCreditedPayment(payment, 'main', readCredits)).rejects.toThrow(
+    'authenticated inbox'
+  )
+  delete row.ackRevision
+  const [legacy] = (await receiver.listIncomingPaymentsPage({ host })).payments
+  await expect(receiver.acknowledgeCreditedPayment(legacy, 'main', readCredits)).rejects.toThrow(
+    'conditional'
+  )
+  await expect(receiver.acceptPayment({ messageId: id } as typeof legacy)).rejects.toThrow(
+    'Re-list'
+  )
+  await expect(receiver.rejectPayment({ messageId: id } as typeof legacy)).rejects.toThrow(
+    'Re-list'
+  )
+  expect(readCredits).not.toHaveBeenCalled()
+  expect(fetch.mock.calls.every(([url]) => url === host + '/listMessages')).toBe(true)
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(payee.createAction).not.toHaveBeenCalled()
+})
+
+test('a confirmed v1 receipt uses only the authenticated revision for deletion', async () => {
+  const { sendOriginal, inbox, payee, credits, accept, acknowledge } = setup()
+  const payment = await sendOriginal()
+  const ackRevision = '51'.repeat(32)
+  Object.assign(inbox.get('payment_inbox')![0], { ackRevision })
+  credits.push({
+    recipient,
+    sender,
+    network: 'main',
+    txid: payment.txid,
+    outputIndex: 0,
+    amount: intent.amount
+  })
+  const fetch = jest
+    .spyOn(AuthFetch.prototype, 'fetch')
+    .mockImplementation(async () =>
+      Response.json({ status: 'success' }, { headers: { 'x-bsv-auth-identity-key': sender } })
+    )
+  await expect(accept()).resolves.toMatchObject({ receiptSent: true, acknowledged: true })
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls[0][0]).toBe(host + '/acknowledgeMessage')
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    expectedMessage: { messageId: id, ackRevision }
+  })
+})

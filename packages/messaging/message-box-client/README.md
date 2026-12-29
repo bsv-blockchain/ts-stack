@@ -411,8 +411,53 @@ same client. It remembers the actual relay, sender and token independently of
 the caller, reloads the message by ID on that relay and checks the match before
 wallet work. Only that relay receives the acknowledgement. A JSON copy loses
 this local association. After a restart, call `findIncomingPaymentsByMessageId(id, host)`
-with the retained host and pass the freshly returned payment. Legacy ID-only
-calls reload from the configured inbox. Never take a relay from a message body.
+with the retained host and compare the result against the retained sender,
+recipient, amount and transaction outpoint before passing it to that client.
+Earlier versions documented ID-only calls for JavaScript. These now fail
+closed because a relay can reuse an ID after deletion. Never take a relay
+from a message body. A different relay can also reuse the same ID, so keep
+the source with each notice. For durable credits use the network, recipient
+and transaction outpoint (transaction ID and output index).
+
+On receipt, PeerPay upgrades legacy plain BEEF v1 and v2 only for one complete
+transaction graph rooted at the final transaction. Explicit Atomic BEEF keeps
+its declared subject. Settlement still checks the BRC-29 recipient script,
+amount and selected output. Senders should continue using Atomic BEEF.
+
+Relay listings request an acknowledgement revision. When available, only
+the original row at the same relay can be acknowledged. Changes, conflicts
+and failed conditional requests never trigger ID-only fallback. For legacy
+relays, the normal payment methods re-read the original immediately before
+an ID-only acknowledgement. Another device can still replace the row between
+that read and deletion. Upgrade the relay to eliminate this race.
+
+### Remove an already credited notice
+
+If import completed before an acknowledgement failed, use the same client's
+freshly listed payment with an independent wallet credit reader. For example,
+after restarting on mainnet, restore the original relay and message ID and
+compare the payment against the outpoint saved at import.
+
+```ts
+const { payments: notices } = await payments.listIncomingPaymentsPage({
+  host: saved.host,
+  messageId: saved.messageId
+})
+if (notices.length !== 1) throw new Error('Review the original payment')
+await payments.acknowledgeCreditedPayment(notices[0], 'main', async expected => {
+  if (expected.txid !== saved.txid || expected.outputIndex !== saved.outputIndex) return []
+  return await walletHistory.findAcceptedCredits(expected)
+})
+```
+
+Implement `walletHistory.findAcceptedCredits` using durable wallet records,
+including spent outputs. Return the actual rows, never an echo of the request.
+The reader must confirm exactly one credit for the sender, recipient, network,
+amount and outpoint. This method requires a revision-capable relay, uses
+unpaid authenticated reads and sends a conditional acknowledgement only.
+It cannot import a payment, create a refund or send a receipt. If it fails,
+retain the credit and review the current notice. Do not send funds again.
+
 Payment-request lists and live callbacks likewise require a canonical
 body/envelope identity match, bounded fields, an unexpired request, and an
 affirmative 32-byte HMAC proof. Replayed request IDs from one sender fail
