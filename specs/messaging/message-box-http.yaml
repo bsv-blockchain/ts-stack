@@ -207,11 +207,18 @@ components:
           type: boolean
           default: true
 
+    AckRevision:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: Opaque revision for conditional acknowledgement on the relay that listed the message.
+
     StoredMessage:
       type: object
       properties:
         messageId:
           type: string
+        ackRevision:
+          $ref: '#/components/schemas/AckRevision'
         body:
           type: string
           description: Stringified message body (JSON objects are JSON.stringify-ed before storage).
@@ -509,6 +516,15 @@ paths:
                   description: Name of the message box to retrieve messages from.
                   examples:
                     - payment_inbox
+                messageId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Optional message ID filter.
+                includeAckRevision:
+                  type: boolean
+                  default: false
+                  description: Include ackRevision on each returned message for conditional acknowledgement.
                 limit:
                   type: integer
                   minimum: 1
@@ -552,14 +568,21 @@ paths:
                     type: boolean
         '400':
           description: |
-            Invalid or missing message box name.
-            Codes: `ERR_MESSAGEBOX_REQUIRED`, `ERR_INVALID_MESSAGEBOX`
+            Missing or invalid listing option.
+            Codes: `ERR_MESSAGEBOX_REQUIRED`, `ERR_INVALID_MESSAGEBOX`, `ERR_INVALID_MESSAGE_ID`,
+            `ERR_INVALID_ACK_REVISION_OPTION`, `ERR_INVALID_OFFSET`, `ERR_INVALID_LIMIT`
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: The first message exceeds the configured response budget (`ERR_MESSAGE_RESPONSE_TOO_LARGE`).
           content:
             application/json:
               schema:
@@ -579,6 +602,9 @@ paths:
         Permanently deletes the specified messages from the database for the
         authenticated recipient. Used after a client has received and handled
         messages (e.g., after syncing or display).
+        For conditional deletion send expectedMessage alone with the ID and
+        revision returned by this relay. Never retry a failed conditional
+        acknowledgement as an ID-only acknowledgement.
       tags: [Message]
       requestBody:
         required: true
@@ -586,10 +612,19 @@ paths:
           application/json:
             schema:
               type: object
-              required: [messageIds]
+              # Keep legacy generated request fields intact while accepting
+              # exactly one of the two acknowledgement modes.
+              if:
+                required: [expectedMessage]
+              then:
+                not:
+                  required: [messageIds]
+              else:
+                required: [messageIds]
               properties:
                 messageIds:
                   type: array
+                  x-go-type-skip-optional-pointer: true
                   minItems: 1
                   maxItems: 1000
                   items:
@@ -599,6 +634,16 @@ paths:
                   description: Array of message IDs to acknowledge and delete.
                   examples:
                     - ['3301', '3302']
+                expectedMessage:
+                  type: object
+                  required: [messageId, ackRevision]
+                  properties:
+                    messageId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    ackRevision:
+                      $ref: '#/components/schemas/AckRevision'
       responses:
         '200':
           description: Messages acknowledged (deleted) successfully.
@@ -614,13 +659,19 @@ paths:
         '400':
           description: |
             Missing or invalid input, or no matching messages found.
-            Codes: `ERR_MESSAGE_ID_REQUIRED`, `ERR_INVALID_MESSAGE_ID`, `ERR_INVALID_ACKNOWLEDGMENT`
+            Codes: `ERR_MESSAGE_ID_REQUIRED`, `ERR_INVALID_MESSAGE_ID`, `ERR_INVALID_ACKNOWLEDGMENT`, `ERR_INVALID_EXPECTED_MESSAGE`
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The expected message is missing or has changed (`ERR_MESSAGE_CHANGED`). No message was deleted.
           content:
             application/json:
               schema:

@@ -13,6 +13,7 @@ import {
 import { bytes, invoiceSuffix } from '../profiles/terms.js'
 import { hex, type InvoiceContext } from '../protocol/invoices.js'
 import type { InvoiceIssuerPorts } from '../server/introduction.js'
+import { latestDraftEvent, refusedDraft } from './issuance-draft.js'
 import type { EpicWalletClient } from './client.js'
 
 /** Wallet-backed implementation of the two money-moving introduction ports. The merchant
@@ -60,18 +61,18 @@ export class WalletInvoiceIssuer implements Pick<InvoiceIssuerPorts, 'reserve' |
         typeof first.detail.expires === 'number',
       'changed order principal'
     )
-    const existing = await this.client.journal.page('anchor:' + attempt, 0, 2)
+    const existing = await latestDraftEvent(this.client.journal, 'anchor:' + attempt, attempt)
     let anchor
-    if (existing.length === 1) {
+    if (existing?.kind === 'signing') {
       const tx = await this.recoverAction(attempt, 'anchor')
       check(tx, 'original invoice anchor requires reconciliation')
       anchor = await this.client.recoverAnchor(tx, attempt)
     } else {
       check(
-        existing.length === 2 || first.detail.expires > Math.floor(Date.now() / 1000),
+        existing?.kind === 'signed' || first.detail.expires > Math.floor(Date.now() / 1000),
         'expired invoice order'
       )
-      if (existing.length === 0) {
+      if (!existing || refusedDraft(existing)) {
         check(
           this.scheme === 'epic-unsafe' || this.reservationScopes.length > 0,
           'missing invoice reservation scope'
@@ -102,7 +103,11 @@ export class WalletInvoiceIssuer implements Pick<InvoiceIssuerPorts, 'reserve' |
       'invoice order context mismatch'
     )
     const issue = await this.client.issuanceHistory(code)
-    if (issue.length === 0) {
+    const retry =
+      issue.length === 1 &&
+      issue[0].attempt === attempt &&
+      refusedDraft(await latestDraftEvent(this.client.journal, code, attempt))
+    if (issue.length === 0 || retry) {
       if (reconcileOnly || expires <= Math.floor(Date.now() / 1000)) return undefined
       const anchor = await this.client.createAnchor(attempt)
       check(

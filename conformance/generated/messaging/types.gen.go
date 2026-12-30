@@ -322,6 +322,9 @@ func (e SendMessage403JSONResponseBodyStatus) Valid() bool {
 	}
 }
 
+// AckRevision Opaque revision for conditional acknowledgement on the relay that listed the message.
+type AckRevision = string
+
 // AtomicBEEF Atomic BEEF (Background Evaluation Extended Format) encoded as a byte array.
 type AtomicBEEF = []int
 
@@ -500,6 +503,9 @@ type RegisteredDevicePlatform string
 
 // StoredMessage defines model for StoredMessage.
 type StoredMessage struct {
+	// AckRevision Opaque revision for conditional acknowledgement on the relay that listed the message.
+	AckRevision *AckRevision `json:"ackRevision,omitempty"`
+
 	// Body Stringified message body (JSON objects are JSON.stringify-ed before storage).
 	Body      *string    `json:"body,omitempty"`
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
@@ -514,10 +520,16 @@ type StoredMessage struct {
 
 // AcknowledgeMessageJSONBody defines parameters for AcknowledgeMessage.
 type AcknowledgeMessageJSONBody struct {
+	ExpectedMessage *struct {
+		// AckRevision Opaque revision for conditional acknowledgement on the relay that listed the message.
+		AckRevision AckRevision `json:"ackRevision"`
+		MessageId   string      `json:"messageId"`
+	} `json:"expectedMessage,omitempty"`
+
 	// MessageIds Array of message IDs to acknowledge and delete.
 	//
 	// Examples: ["3301","3302"]
-	MessageIds []string `json:"messageIds"`
+	MessageIds []string `json:"messageIds,omitempty"`
 }
 
 // AcknowledgeMessage200JSONResponseBodyStatus defines parameters for AcknowledgeMessage.
@@ -537,13 +549,18 @@ type Health200JSONResponseBodyStatus string
 
 // ListMessagesJSONBody defines parameters for ListMessages.
 type ListMessagesJSONBody struct {
-	Limit *int `json:"limit,omitempty"`
+	// IncludeAckRevision Include ackRevision on each returned message for conditional acknowledgement.
+	IncludeAckRevision *bool `json:"includeAckRevision,omitempty"`
+	Limit              *int  `json:"limit,omitempty"`
 
 	// MessageBox Name of the message box to retrieve messages from.
 	//
 	// Examples: payment_inbox
 	MessageBox string `json:"messageBox"`
-	Offset     *int   `json:"offset,omitempty"`
+
+	// MessageId Optional message ID filter.
+	MessageId *string `json:"messageId,omitempty"`
+	Offset    *int    `json:"offset,omitempty"`
 
 	// Skip Compatibility alias for offset; both must match if supplied together.
 	Skip *int `json:"skip,omitempty"`

@@ -159,6 +159,35 @@ an older image lacking that file may refuse startup. Retain the replay table
 across application rollbacks. Its down migration refuses to discard any existing
 claim. Never disable replay checks or delete claims to restore availability.
 
+### Delivery revisions
+
+1. Verify a restorable backup. Apply `2026-12-30-001-delivery-nonce` using
+   the release migration runner before routing traffic to upgraded replicas.
+   The migration adds a nullable `messages.delivery_nonce` column without
+   rewriting existing deliveries. Embedded deployments must migrate the same
+   database used for sends, listings and acknowledgements.
+2. New writers assign an independent random nonce on each insert. A listing
+   with `includeAckRevision: true` can also write. It binds unassigned rows
+   found in its bounded query batch and rereads them from the same database.
+   Route these requests to a writable primary. Preserve nonces across restarts,
+   replicas and recovery of the same stored delivery. Custom writers must omit
+   the nonce on new inserts or generate a fresh one. Never copy a deleted
+   delivery's nonce into a replacement.
+3. Remove any draft replica that compares only message contents and timestamps.
+   A previously issued draft revision receives HTTP 409 from the new server.
+   Verify a regular list and ID-only acknowledgement with an older client.
+   On upgraded replicas, list a synthetic delivery with its revision, delete
+   it from a second session, and insert the identical message again. Confirm
+   that the earlier revision returns 409, that the replacement remains
+   readable after restart and that only its current revision removes it.
+   Enable conditional clients only after every serving replica passes.
+4. Prefer rolling forward. If a rollback is required, pause conditional
+   clients and preserve the column, nonces and Knex ledger. Use an image
+   containing the migration file so startup can validate that ledger. The
+   down migration refuses to drop delivery identities still in use. Never
+   delete messages to force a rollback or retry a refused conditional
+   acknowledgement as an ID-only delete.
+
 ## Probes
 
 - `GET /healthz` — liveness; does not authenticate or disclose dependencies
