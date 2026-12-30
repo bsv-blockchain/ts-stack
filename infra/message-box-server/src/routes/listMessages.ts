@@ -12,6 +12,7 @@
 import { Response } from 'express'
 import { AuthRequest } from '@bsv/auth-express-middleware'
 import { log } from '../utils/logger.js'
+import { bindLegacyDeliveries, messageAckRevision } from '../utils/messageAck.js'
 import { runtimeDeps } from '../runtimeDeps.js'
 import {
   listQueryBatchSize,
@@ -40,6 +41,7 @@ interface ListMessagesRequest extends AuthRequest {
     offset?: number
     skip?: number
     messageId?: string
+    includeAckRevision?: boolean
   }
 }
 
@@ -64,6 +66,7 @@ interface PageAccumulator {
   messages: Array<Record<string, unknown>>
   encodedBytes: number
   queryOffset: number
+  revision?: (message: Record<string, unknown>) => string
 }
 
 function routeFailure(statusCode: number, code: string, description: string): RouteFailure {
@@ -149,7 +152,8 @@ function appendMessage(
     body: typeof message.body === 'string' ? message.body : JSON.stringify(message.body),
     sender: message.sender,
     createdAt: message.created_at,
-    updatedAt: message.updated_at
+    updatedAt: message.updated_at,
+    ...(accumulator.revision ? { ackRevision: accumulator.revision(message) } : {})
   }
   const itemBytes = Buffer.byteLength(JSON.stringify(formatted), 'utf8') + 1
   if (maxResponseBytes !== -1 && accumulator.encodedBytes + itemBytes > maxResponseBytes) {
@@ -182,17 +186,50 @@ function appendMessageRows(
   return false
 }
 
+async function readDeliveryBatch(
+  recipient: string,
+  messageBoxId: number,
+  offset: number,
+  take: number,
+  messageId: string | undefined,
+  includeAckRevision: boolean
+) {
+  const page = runtimeDeps
+    .knex('messages')
+    .where({ recipient, messageBoxId })
+    .where(function () {
+      this.whereNull('expires_at').orWhere('expires_at', '>', new Date())
+    })
+    .select('messageId', 'body', 'sender', 'created_at', 'updated_at')
+    .orderBy('created_at', 'asc')
+    .orderBy('messageId', 'asc')
+    .limit(take)
+    .offset(offset)
+  if (messageId !== undefined) page.andWhere({ messageId })
+  if (!includeAckRevision) return await page
+  page.select('delivery_nonce')
+  const rows = await page
+  const legacy = rows.filter(row => row.delivery_nonce == null).map(row => row.messageId)
+  if (legacy.length === 0) return rows
+  await bindLegacyDeliveries(runtimeDeps.knex, recipient, messageBoxId, legacy)
+  return await page.clone()
+}
+
 async function readMessagePage(
   identityKey: string,
   messageBoxId: number,
   pagination: ListPagination,
   resources: MessageBoxResourceConfig,
-  messageId?: string
+  messageId?: string,
+  includeAckRevision = false
 ): Promise<MessagePage | RouteFailure> {
   const accumulator: PageAccumulator = {
     messages: [],
     encodedBytes: 256,
-    queryOffset: pagination.offset
+    queryOffset: pagination.offset,
+    revision: includeAckRevision
+      ? row => messageAckRevision(identityKey, messageBoxId, row)
+      : undefined
   }
   const batchSize = listQueryBatchSize(resources)
   let hasMore = false
@@ -200,20 +237,14 @@ async function readMessagePage(
   while (accumulator.messages.length <= pagination.limit) {
     const remaining = pagination.limit - accumulator.messages.length
     const take = Math.max(1, Math.min(batchSize, remaining + 1))
-    const query = runtimeDeps
-      .knex('messages')
-      .where({ recipient: identityKey, messageBoxId })
-      .where(function () {
-        this.whereNull('expires_at').orWhere('expires_at', '>', new Date())
-      })
-    if (messageId !== undefined) query.andWhere({ messageId })
-    const messageRows = await query
-      .select('messageId', 'body', 'sender', 'created_at', 'updated_at')
-      .orderBy('created_at', 'asc')
-      .orderBy('messageId', 'asc')
-      .limit(take)
-      .offset(accumulator.queryOffset)
-
+    const messageRows = await readDeliveryBatch(
+      identityKey,
+      messageBoxId,
+      accumulator.queryOffset,
+      take,
+      messageId,
+      includeAckRevision
+    )
     if (messageRows.length === 0) break
     const appendResult = appendMessageRows(
       accumulator,
@@ -257,6 +288,14 @@ async function readMessagePage(
  *                 type: string
  *                 maxLength: 128
  *                 description: Exact control-free UTF-8 name of the messageBox; surrounding whitespace is not normalized
+ *               messageId:
+ *                 type: string
+ *                 maxLength: 256
+ *                 description: Filter by message ID
+ *               includeAckRevision:
+ *                 type: boolean
+ *                 default: false
+ *                 description: Return a revision for conditional acknowledgement
  *               limit:
  *                 type: integer
  *                 minimum: 1
@@ -287,6 +326,9 @@ async function readMessagePage(
  *                     properties:
  *                       messageId:
  *                         type: string
+ *                       ackRevision:
+ *                         type: string
+ *                         pattern: '^[0-9a-f]{64}$'
  *                       body:
  *                         type: string
  *                       sender:
@@ -380,7 +422,14 @@ export default {
         })
       }
       const resourceConfig = readMessageBoxResourceConfig()
-      const messageId = req.body.messageId
+      const { messageId, includeAckRevision } = req.body
+      if (includeAckRevision !== undefined && typeof includeAckRevision !== 'boolean') {
+        return res.status(400).json({
+          status: 'error',
+          code: 'ERR_INVALID_ACK_REVISION_OPTION',
+          description: 'includeAckRevision must be a boolean.'
+        })
+      }
       if (messageId !== undefined && !isCanonicalMessageId(messageId)) {
         return res.status(400).json({
           status: 'error',
@@ -420,7 +469,8 @@ export default {
         messageBoxRecord.messageBoxId,
         pagination,
         resourceConfig,
-        messageId
+        messageId,
+        includeAckRevision
       )
       if (isRouteFailure(page)) {
         return res.status(page.statusCode).json({

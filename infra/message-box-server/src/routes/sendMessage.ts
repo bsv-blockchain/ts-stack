@@ -1537,7 +1537,10 @@ async function storeMessages(
           }
 
           await transaction('messages').insert(
-            storedRows.map(({ bodyBytes: _bodyBytes, ...row }) => row)
+            storedRows.map(({ bodyBytes: _bodyBytes, ...row }) => ({
+              ...row,
+              delivery_nonce: randomBytes(32).toString('hex')
+            }))
           )
 
           // Reserve every globally unique message ID before mutating the wallet.

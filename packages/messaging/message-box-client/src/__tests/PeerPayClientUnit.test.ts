@@ -301,7 +301,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: '123',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: toArray('mockedTransaction', 'utf8'),
           amount: 6
         }
@@ -310,7 +310,10 @@ describe('PeerPayClient Unit Tests', () => {
       await peerPayClient.acceptPayment(payment)
 
       expect(mockWalletClient.internalizeAction).toHaveBeenCalled()
-      expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({ messageIds: ['123'] })
+      expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
+        messageIds: ['123']
+      })
     })
 
     it('recovers a Uint8Array transaction after JSON message transport', async () => {
@@ -323,7 +326,7 @@ describe('PeerPayClient Unit Tests', () => {
           messageId: 'json-typed-array',
           sender: PAYMENT_SENDER,
           token: {
-            customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+            customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
             transaction,
             amount: 6
           }
@@ -335,6 +338,7 @@ describe('PeerPayClient Unit Tests', () => {
         undefined
       )
       expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
         messageIds: ['json-typed-array']
       })
     })
@@ -348,13 +352,13 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'malformed-object',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: { 1: 2 } as any,
               amount: 6
             }
           })
         )
-      ).rejects.toThrow('Payment transaction must be a non-empty BRC-100 byte array')
+      ).rejects.toThrow('Incoming payment transaction is invalid')
 
       expect(mockWalletClient.internalizeAction).not.toHaveBeenCalled()
       expect(acknowledge).not.toHaveBeenCalled()
@@ -366,7 +370,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: 'fresh',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: [1, 2, 3],
           amount: 7
         }
@@ -379,7 +383,11 @@ describe('PeerPayClient Unit Tests', () => {
           sender: PrivateKey.fromRandom().toPublicKey().toString(),
           token: { ...authentic.token, transaction: [9], amount: 999 }
         })
-      ).resolves.toEqual(expect.objectContaining({ payment: authentic }))
+      ).rejects.toThrow('authenticated inbox')
+      expect(mockWalletClient.internalizeAction).not.toHaveBeenCalled()
+      await expect(peerPayClient.acceptPayment(authentic)).resolves.toEqual(
+        expect.objectContaining({ payment: authentic })
+      )
       expect(mockWalletClient.internalizeAction).toHaveBeenCalledWith(
         expect.objectContaining({ tx: [1, 2, 3] }),
         undefined
@@ -391,7 +399,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: 'ambiguous',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: [1],
           amount: 1
         }
@@ -417,7 +425,7 @@ describe('PeerPayClient Unit Tests', () => {
         messageId: '123',
         sender: PAYMENT_SENDER,
         token: {
-          customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+          customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
           transaction: toArray('mockedTransaction', 'utf8'),
           amount: 2000
         }
@@ -431,6 +439,7 @@ describe('PeerPayClient Unit Tests', () => {
         amount: 1000 // Deduct satoshi fee
       })
       expect(peerPayClient.acknowledgeMessage).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
         messageIds: ['123']
       })
     })
@@ -443,13 +452,16 @@ describe('PeerPayClient Unit Tests', () => {
           messageId: 'small',
           sender: PAYMENT_SENDER,
           token: {
-            customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+            customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
             transaction: [1, 2, 3],
             amount: 1500
           }
         })
       )
-      expect(acknowledge).toHaveBeenCalledWith({ messageIds: ['small'] })
+      expect(acknowledge).toHaveBeenCalledWith({
+        host: 'https://message-box-us-1.bsvb.tech',
+        messageIds: ['small']
+      })
     })
 
     it('tolerates a 401 while acknowledging a payment that is too small to refund', async () => {
@@ -463,7 +475,7 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'small',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: [1, 2, 3],
               amount: 1500
             }
@@ -481,7 +493,7 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'small',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: [1, 2, 3],
               amount: 1500
             }
@@ -501,7 +513,7 @@ describe('PeerPayClient Unit Tests', () => {
             messageId: 'large',
             sender: PAYMENT_SENDER,
             token: {
-              customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+              customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
               transaction: [1, 2, 3],
               amount: 3000
             }
@@ -516,7 +528,7 @@ describe('PeerPayClient Unit Tests', () => {
       messageId: 'ordered',
       sender: PAYMENT_SENDER,
       token: {
-        customInstructions: { derivationPrefix: 'prefix', derivationSuffix: 'suffix' },
+        customInstructions: { derivationPrefix: 'cHJl', derivationSuffix: 'c3Vm' },
         transaction: [1, 2, 3],
         amount: 3000
       }

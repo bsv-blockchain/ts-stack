@@ -1,3 +1,4 @@
+import { WERR_INSUFFICIENT_FUNDS } from '@bsv/sdk/wallet'
 import { fixtureCertification } from './fixture-certification.js'
 import { createPlatformEpicFetch } from '../src/protocol/transport.js'
 import test from 'node:test'
@@ -46,6 +47,8 @@ import { SqliteEpicStore } from '../src/wallet/sqlite.js'
 import {
   decodeCanonical,
   encodeCanonical,
+  encodeCode,
+  payloadDigest,
   isMap,
   outpoint,
   minimalPush
@@ -154,6 +157,22 @@ test(
       await storage.makeAvailable()
       storage.setServices(services)
       wallet = new Wallet({ chain: 'mock', keyDeriver, storage, services })
+      const registrationAttempt = newEpicAttempt()
+      const unfunded = await EpicWalletClient.connect({
+        wallet,
+        store,
+        chain: { genesis: '00'.repeat(32), branch: 'mockchain' },
+        async resolve() {
+          throw Error('unexpected resolution')
+        },
+        async verify() {},
+        async publish() {
+          throw Error('unexpected publication')
+        }
+      })
+      await assert.rejects(unfunded.createAnchor(registrationAttempt), {
+        name: 'WERR_INSUFFICIENT_FUNDS'
+      })
       const [coin] = await chainDb('mockchain_utxos')
         .where({ isCoinbase: true, spentByTxid: null })
         .orderBy('blockHeight', 'asc')
@@ -281,7 +300,15 @@ test(
           return { txid }
         }
       })
-      const anchor = await client.createAnchor(newEpicAttempt())
+      const anchor = await client.createAnchor(registrationAttempt)
+      assert.equal(
+        (await unfunded.createAnchor(registrationAttempt)).tx.id('hex'),
+        anchor.tx.id('hex')
+      )
+      assert.deepEqual(
+        (await client.journal.page('anchor:' + registrationAttempt)).map(e => e.kind),
+        ['signing', 'declined', 'signing', 'signed']
+      )
       await services.mineBlock()
       const payload = {
         c: outpoint(anchor.tx.id('hex'), 0),
@@ -291,12 +318,86 @@ test(
           payee: Uint8Array.from(Utils.toArray(payeePublic, 'hex'))
         }
       }
-      const { tx, code } = await client.issue({
-        scheme: 'epic',
+      const plan = {
+        scheme: 'epic' as const,
         payload,
         suffix: reusableCancellationSuffix(payload.p.payee, payload.c),
         inputs: [anchor]
+      }
+      const code = encodeCode(payloadDigest(encodeCanonical(payload)), 'epic')
+      const draft = wallet.createAction.bind(wallet)
+      const sign = wallet.signAction.bind(wallet)
+      let registrationDrafts = 0,
+        signatures = 0
+      wallet.createAction = async (args, originator) => {
+        assert.equal(args.options?.signAndProcess, false)
+        if (++registrationDrafts <= 2) throw new WERR_INSUFFICIENT_FUNDS(11, 3)
+        return draft(args, originator)
+      }
+      for (let i = 0; i < 2; i++) {
+        await assert.rejects(client.issue(plan, registrationAttempt), {
+          name: 'WERR_INSUFFICIENT_FUNDS'
+        })
+        const history = await client.issuanceHistory(code)
+        // Existing consumers interpret the second lifecycle event as a signed transaction.
+        assert.deepEqual(
+          history.map(e => e.kind),
+          ['signing']
+        )
+        let latest
+        for await (const event of client.journal.forAttempt(code, registrationAttempt))
+          latest = event
+        assert.equal(latest?.kind, 'declined')
+        assert.equal(latest.detail.moreSatoshisNeeded, 3)
+        assert.equal(latest.revision, 2 * (i + 1))
+      }
+      await assert.rejects(client.issue(plan, newEpicAttempt()), /existing EPIC issuance/)
+      await assert.rejects(
+        client.issue(
+          { ...plan, inputs: [{ ...anchor, unlockingScriptLength: 75 }] },
+          registrationAttempt
+        ),
+        /changed issuance request/
+      )
+      const changed = { ...payload, p: { ...payload.p, url: 'https://other.example/' } }
+      await assert.rejects(
+        client.issue({ ...plan, payload: changed }, registrationAttempt),
+        /changed issuance request/
+      )
+      const additional = { satoshis: 2, lockingScript: '51', outputDescription: 'Extra output' }
+      await assert.rejects(
+        client.issue({ ...plan, outputs: [additional] }, registrationAttempt),
+        /changed issuance request/
+      )
+      grant = false
+      await assert.rejects(client.issue(plan, registrationAttempt), /certification required/)
+      grant = true
+      assert.equal(registrationDrafts, 2)
+      // A real signature succeeded, then the response was lost. Even a typed shortfall here
+      // cannot reopen the draft. Only the exact original transaction may be reconciled.
+      let original: Transaction | undefined
+      wallet.signAction = async (args, originator) => {
+        signatures++
+        const result = await sign(args, originator)
+        original = Transaction.fromAtomicBEEF(result.tx!)
+        throw new WERR_INSUFFICIENT_FUNDS(11, 3)
+      }
+      await assert.rejects(client.issue(plan, registrationAttempt), {
+        name: 'WERR_INSUFFICIENT_FUNDS'
       })
+      await assert.rejects(client.issue(plan, registrationAttempt), /existing EPIC issuance/)
+      assert.equal(registrationDrafts, 3)
+      assert.equal(signatures, 1)
+      wallet.signAction = sign
+      wallet.createAction = draft
+      assert.ok(original)
+      const tx = original
+      assert.equal((await client.issuanceHistory(code)).length, 1)
+      await client.recordIssued(code, registrationAttempt, tx)
+      assert.deepEqual(
+        (await client.issuanceHistory(code)).map(e => e.kind),
+        ['signing', 'signed']
+      )
       assert.equal(await client.publishIssued(code), tx.id('hex'))
       const beforeRetry = await db('transactions').count({ n: '*' }).first()
       assert.equal(await client.publishIssued(code), tx.id('hex'))
@@ -643,6 +744,18 @@ test(
           options: sealed.map(({ profile: _profile, ...option }) => option)
         }
       }
+      wallet.createAction = async () => {
+        throw new WERR_INSUFFICIENT_FUNDS(50, 10)
+      }
+      await assert.rejects(
+        invoiceIssuer.issueOrRecover(request, invoicePayload, context, expires),
+        { name: 'WERR_INSUFFICIENT_FUNDS' }
+      )
+      assert.equal(
+        await invoiceIssuer.issueOrRecover(request, invoicePayload, context, expires, true),
+        undefined
+      )
+      wallet.createAction = draft
       const invoice = await invoiceIssuer.issueOrRecover(request, invoicePayload, context, expires)
       assert.ok(invoice)
       grant = false

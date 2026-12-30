@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastReviewed": "2026-12-16",
+  "lastReviewed": "2026-12-30",
   "owner": "ts-stack-maintainers",
   "routineUpdates": {
     "dependabotConfig": ".github/dependabot.yml",
@@ -156,10 +156,10 @@
     "closeImplementationWaveAfterPublication": false
   },
   "overrideRemovalReview": {
-    "reviewedAt": "2026-12-16",
-    "method": "Compared frozen and range-refreshed graphs. Rehearsed removing the Mermaid lodash-es pin, all six brace-expansion pins and the Redocly minimatch override. The older minimatch generations now use their native callable APIs with patched dependencies. Verified wildcard header selection, brace alternatives, literal cache removal, service suites, generated types and audits. Unrelated exceptions retain their own deadlines.",
-    "retainedCount": 35,
-    "result": "Retired seven selectors and one nested minimatch substitution. Added four workspace selectors and nine service selectors for dependency paths whose upstream ranges exclude patched releases. Advanced the qs floor. No change to audit thresholds, lifecycle permissions or provenance controls. On 2026-12-21, added the parse5 selector: without it, jsdom 26 resolves parse5 7.3.0 and the audit fails. That change did not repeat the complete rehearsal.",
+    "reviewedAt": "2026-12-30",
+    "method": "Compared frozen and range-refreshed graphs. Rehearsed removing the Mermaid lodash-es pin, all six brace-expansion pins and the Redocly minimatch override. The older minimatch generations now use their native callable APIs with patched dependencies. Verified wildcard header selection, brace alternatives, literal cache removal, service suites, generated types and audits. Unrelated exceptions retain their own deadlines. On December 30 the targeted follow-up removed both Engine.IO client and both js-yaml 3 selectors, then checked the generated locks and audits.",
+    "retainedCount": 31,
+    "result": "Retired seven selectors and one nested minimatch substitution. Added four workspace selectors and nine service selectors for dependency paths whose upstream ranges exclude patched releases. Advanced the qs floor. No change to audit thresholds, lifecycle permissions or provenance controls. On 2026-12-21, added the parse5 selector: without it, jsdom 26 resolves parse5 7.3.0 and the audit fails. That change did not repeat the complete rehearsal. On December 30 the upstream ranges selected ws 8.23.4 and js-yaml 3.15.3 without those four selectors. The isolated Redocly generator still needs the js-yaml 4 substitution.",
     "nextReview": "Rehearse removal monthly and after changes to the governed upstream dependencies; the recheck of Puppeteer/Chromium-BiDi provenance and the mutation-server-protocol/Zod security floor was due by 2026-12-01 and is not part of this rehearsal; review the qs floor by 2027-01-01; rehearse removal of the engine.io-client ws selector after each upstream release, and by 2027-01-02."
   },
   "overrideRegistry": [
@@ -188,16 +188,10 @@
       "exceptionId": "qs-advisory-override"
     },
     {
-      "source": "pnpm-workspace.yaml",
-      "selector": "js-yaml@<3.15.2",
-      "value": "3.15.2",
-      "exceptionId": "js-yaml-jest-istanbul-advisory-override"
-    },
-    {
       "source": "tools/codegen/node/package.json",
       "selector": "@redocly/openapi-core@1.34.17",
       "value": {
-        "js-yaml": "4.3.2"
+        "js-yaml": "4.3.3"
       },
       "exceptionId": "openapi-typescript-redocly-overrides"
     },
@@ -262,12 +256,6 @@
       "exceptionId": "standalone-gaxios-advisory-override"
     },
     {
-      "source": "infra/wab/package.json",
-      "selector": "js-yaml",
-      "value": "3.15.2",
-      "exceptionId": "js-yaml-jest-istanbul-advisory-override"
-    },
-    {
       "source": "infra/wallet-infra/package.json",
       "selector": "gaxios",
       "value": "7.3.0",
@@ -284,20 +272,6 @@
       "selector": "zod@>=4.0.0 <4.6.6",
       "value": "4.6.7",
       "exceptionId": "zod4-mutation-protocol-security-floor"
-    },
-    {
-      "source": "pnpm-workspace.yaml",
-      "selector": "engine.io-client>ws",
-      "value": "8.23.1",
-      "exceptionId": "engine-io-client-ws-advisory-override"
-    },
-    {
-      "source": "infra/message-box-server/package.json",
-      "selector": "engine.io-client",
-      "value": {
-        "ws": "8.23.1"
-      },
-      "exceptionId": "engine-io-client-ws-advisory-override"
     },
     {
       "source": "pnpm-workspace.yaml",

@@ -116,8 +116,16 @@ class Payment(BaseModel):
     seekPermission: bool | None = True
 
 
+class AckRevision(RootModel[constr(pattern=r'^[0-9a-f]{64}$')]):
+    root: constr(pattern=r'^[0-9a-f]{64}$') = Field(
+        ...,
+        description='Opaque revision for conditional acknowledgement on the relay that listed the message.',
+    )
+
+
 class StoredMessage(BaseModel):
     messageId: str | None = None
+    ackRevision: AckRevision | None = None
     body: str | None = Field(
         None,
         description='Stringified message body (JSON objects are JSON.stringify-ed before storage).',

@@ -68,7 +68,7 @@
   "scripts": {
     "test:property": "vitest run --config ../../../config/testing/ui-property.config.mjs tests/property/spending-tier.property.test.mjs",
     "build": "tsdown src/index.ts --format cjs,esm --platform neutral --dts --sourcemap --clean --out-dir dist --tsconfig tsconfig.json",
-    "test": "pnpm build && node --test tests/*.test.cjs && vitest run --environment jsdom tests/wallet-operations.test.tsx",
+    "test": "pnpm build && node --test tests/*.test.cjs && vitest run --environment jsdom tests/wallet-operations.test.tsx tests/spending-limits.test.tsx",
     "lint": "oxlint . --deny-warnings",
     "format:check": "prettier --check src tests '*.{json,js,html,md,ts,tsx,cjs,mjs}'",
     "typecheck": "tsc --noEmit",

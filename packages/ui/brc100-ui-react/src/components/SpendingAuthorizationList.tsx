@@ -8,13 +8,25 @@ import {
   Typography,
   LinearProgress,
   Box,
-  CircularProgress,
-  TextField,
-  InputAdornment
+  TextField
 } from '@mui/material'
-import { FC, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import {
+  FC,
+  ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useId,
+  useRef,
+  useState
+} from 'react'
 import { toast } from 'react-toastify'
-import AmountDisplay from './AmountDisplay'
+import {
+  paymentUnits,
+  transferAmount,
+  validQuote
+} from '../pages/Dashboard/Transfer/transferAmount'
 import { WalletContext } from '../WalletContext'
 import { PermissionToken } from '@bsv/wallet-toolbox-client'
 // NOTE: rely on the same exchange-rate provider used by AmountDisplay
@@ -28,100 +40,17 @@ type Props = {
   onEmptyList?: () => void
 }
 
-/** Local in-memory cache keyed by `app` */
-const handleEmptyList = () => {}
-const SPENDING_CACHE = new Map<string, { auth: PermissionToken | null; spent: number }>()
-
-const limitUnits = {
-  sats: { name: 'sats', step: 1, label: 'sats' },
-  BSV: { name: 'BSV', step: 0.00000001, label: 'BSV' },
-  USD: { name: 'USD', step: 0.01, label: '$' },
-  EUR: { name: 'EUR', step: 0.01, label: '€' },
-  GBP: { name: 'GBP', step: 0.01, label: '£' }
-}
-
-function limitCurrency(rawCurrency: string): keyof typeof limitUnits {
-  if (rawCurrency === 'BSV' || rawCurrency.includes('BITCOIN')) return 'BSV'
-  if (rawCurrency === 'USD' || rawCurrency === 'EUR' || rawCurrency === 'GBP') return rawCurrency
-  return 'sats'
-}
-
-export const SpendingAuthorizationList: FC<Props> = ({ app, limit, onEmptyList }) =>
-  limit === 0 ? null : <SpendingAuthorizationEditor app={app} onEmptyList={onEmptyList} />
-
-interface LimitInputProps {
-  editingExisting: boolean
-  valid: boolean
-  saving: boolean
-  input: string
-  onInput: (value: string) => void
-  onSubmit: () => void
-  unitName: string
-  step: number
-  unitLabel: string
-}
-
-function LimitInput({
-  editingExisting,
-  valid,
-  saving,
-  input,
-  onInput,
-  onSubmit,
-  unitName,
-  step,
-  unitLabel
-}: Readonly<LimitInputProps>) {
-  const [focused, setFocused] = useState(false)
-  const editing = !editingExisting || focused || input !== ''
-  const adornment = <InputAdornment position="start">{unitLabel}</InputAdornment>
-  const prompt = editingExisting ? `Enter new limit in ${unitName}` : `Enter limit in ${unitName}`
-
-  return (
-    <Box
-      display="flex"
-      alignItems="center"
-      gap={2}
-      justifyContent={editingExisting ? undefined : 'center'}
-    >
-      <TextField
-        value={input}
-        onChange={event => onInput(event.target.value)}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        placeholder={editingExisting && focused ? '' : prompt}
-        size="small"
-        type={editing ? 'number' : 'text'}
-        inputProps={editing ? { min: 0, step, 'aria-label': prompt } : { 'aria-label': prompt }}
-        InputProps={editing ? { startAdornment: adornment } : undefined}
-        sx={{
-          width: 220,
-          '& input[type=number]': { MozAppearance: 'textfield' },
-          '& input[type=number]::-webkit-outer-spin-button': {
-            WebkitAppearance: 'none',
-            margin: 0
-          },
-          '& input[type=number]::-webkit-inner-spin-button': { WebkitAppearance: 'none', margin: 0 }
-        }}
-      />
-      {input !== '' && (
-        <Button
-          onClick={onSubmit}
-          disabled={saving || !valid}
-          size="small"
-          variant={editingExisting ? 'contained' : 'text'}
-        >
-          {saving && <CircularProgress size={16} sx={{ mr: 1 }} />}
-          {saving ? 'Saving…' : 'Submit'}
-        </Button>
-      )}
-    </Box>
+export const SpendingAuthorizationList: FC<Props> = ({ app, limit, onEmptyList }) => {
+  const { activeProfile, network } = useContext(WalletContext)
+  const scope = JSON.stringify([app, network, activeProfile?.identityKey, activeProfile?.id])
+  return limit === 0 ? null : (
+    <SpendingAuthorizationEditor key={scope} app={app} onEmptyList={onEmptyList} />
   )
 }
 
 function SpendingProgress({ message }: Readonly<{ message: string }>) {
   return (
-    <Box textAlign="center" pt={6}>
+    <Box role="status" textAlign="center" pt={6}>
       <Box p={3} display="flex" justifyContent="center" alignItems="center">
         <AppLogo rotate size={50} />
       </Box>
@@ -132,47 +61,42 @@ function SpendingProgress({ message }: Readonly<{ message: string }>) {
   )
 }
 
-interface SpendingSummaryProps {
-  authorizedAmount: number
-  currentSpending: number
-  onRevoke: () => void
-  children: ReactNode
+type Limit = { token?: PermissionToken; spent: number }
+
+function sameLimit(left?: PermissionToken, right?: PermissionToken) {
+  return (
+    left?.txid === right?.txid &&
+    left?.outputIndex === right?.outputIndex &&
+    left?.authorizedAmount === right?.authorizedAmount &&
+    left?.originator === right?.originator
+  )
 }
 
 function SpendingSummary({
-  authorizedAmount,
-  currentSpending,
+  limit,
+  unit,
   onRevoke,
   children
-}: Readonly<SpendingSummaryProps>) {
-  const progress =
-    authorizedAmount > 0
-      ? Math.min(Math.max((-currentSpending / authorizedAmount) * 100, 0), 100)
-      : 0
+}: Readonly<{ limit: Limit; unit: string; onRevoke: () => void; children: ReactNode }>) {
+  const total = limit.token?.authorizedAmount ?? 0
+  const spent = Math.max(0, limit.spent)
   return (
-    <Box>
-      <Typography variant="h2" gutterBottom>
-        Monthly spending limit: <AmountDisplay showFiatAsInteger>{authorizedAmount}</AmountDisplay>
+    <Box sx={{ overflowWrap: 'anywhere' }}>
+      <Typography component="h2" variant="h6" gutterBottom>
+        Monthly spending limit
       </Typography>
-      <Box mb={3}>{children}</Box>
-      <Typography variant="body1" gutterBottom>
-        Current spending
+      <Typography gutterBottom>
+        {spent.toLocaleString()} of {total.toLocaleString()} {unit} spent
       </Typography>
       <LinearProgress
+        aria-label="Monthly spending"
         variant="determinate"
-        value={progress}
-        sx={{ height: 8, borderRadius: 4, mb: 1 }}
+        value={total > 0 ? Math.min((spent / total) * 100, 100) : 0}
+        sx={{ height: 8, borderRadius: 4, mb: 3 }}
       />
-      <Box display="flex" justifyContent="space-between" alignItems="center">
-        <Typography variant="body2" color="text.secondary">
-          <AmountDisplay showFiatAsInteger>{-currentSpending}</AmountDisplay> spent
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          <AmountDisplay showFiatAsInteger>{authorizedAmount}</AmountDisplay> limit
-        </Typography>
-      </Box>
+      {children}
       <Box mt={3} textAlign="center">
-        <Button variant="outlined" color="error" onClick={onRevoke} size="small">
+        <Button variant="outlined" color="error" onClick={onRevoke} sx={{ minHeight: 44 }}>
           Revoke
         </Button>
       </Box>
@@ -180,286 +104,316 @@ function SpendingSummary({
   )
 }
 
-function SpendingAuthorizationEditor({
-  app,
-  onEmptyList = handleEmptyList
-}: Readonly<Omit<Props, 'limit'>>) {
-  const { managers, spendingRequests, settings, activeProfile } = useContext(WalletContext)
+const decimal =
+  new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal')?.value ?? '.'
+
+type Review = 'lower' | 'revoke'
+
+function canSubmit(review: Review | undefined, limit: Limit, valid: boolean, lower: boolean) {
+  if (review === 'revoke') return !!limit.token
+  return valid && lower === (review === 'lower')
+}
+
+function LimitField({
+  units,
+  unit,
+  current,
+  hasLimit,
+  input,
+  result,
+  valid,
+  lower,
+  onEdit,
+  pasteError,
+  onReview
+}: Readonly<{
+  units: ReturnType<typeof paymentUnits>
+  unit: string
+  current: number
+  hasLimit: boolean
+  input: string
+  result: ReturnType<typeof transferAmount>
+  valid: boolean
+  lower: boolean
+  onEdit: (input: string, invalidPaste: boolean) => void
+  pasteError: boolean
+  onReview: () => void
+}>) {
+  const fieldId = useId()
+  const { amount } = result
+  let help = input ? result.error : undefined
+  if (amount !== undefined)
+    help =
+      amount === current
+        ? 'This is already the monthly limit.'
+        : `Monthly limit of ${amount.toLocaleString()} ${unit}.`
+  if (pasteError) help = 'Enter one amount on a single line.'
+  return units.supported ? (
+    <Box
+      sx={{
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1fr)',
+        gap: 1,
+        overflowWrap: 'anywhere'
+      }}
+    >
+      <Typography component="label" htmlFor={fieldId}>
+        {hasLimit ? 'Enter new limit' : 'Enter limit'} in {units.label}
+      </Typography>
+      <TextField
+        id={fieldId}
+        value={input}
+        size="small"
+        inputProps={{ inputMode: units.precision ? 'decimal' : 'numeric' }}
+        onChange={e => onEdit(e.target.value, false)}
+        onPaste={e => {
+          if (/[\r\n]/.test(e.clipboardData.getData('text'))) {
+            e.preventDefault()
+            onEdit('', true)
+          }
+        }}
+        error={pasteError || (!!input && !!result.error)}
+        helperText={help}
+        FormHelperTextProps={{ 'aria-live': 'polite', sx: { mx: 0 } }}
+      />
+      {input !== '' && (
+        <Button variant="contained" disabled={!valid} sx={{ minHeight: 44 }} onClick={onReview}>
+          {lower ? 'Review lower limit' : 'Review limit'}
+        </Button>
+      )}
+    </Box>
+  ) : (
+    <Typography role="status">
+      Choose a currency in Settings before setting a limit. For British pounds, select GBP.
+    </Typography>
+  )
+}
+
+function SpendingAuthorizationEditor({ app, onEmptyList }: Readonly<Omit<Props, 'limit'>>) {
+  const { managers, spendingRequests, settings, activeProfile, network, adminOriginator } =
+    useContext(WalletContext)
+  const manager = managers.permissionsManager
+  const identity = activeProfile?.identityKey
   const rates = useContext(ExchangeRateContext)
-
-  // --------------------------------------------------------------------------
-  //   STATE
-  // --------------------------------------------------------------------------
-  const [authorization, setAuthorization] = useState<PermissionToken | null>(null)
-  const [currentSpending, setCurrentSpending] = useState(0)
-  const [authorizedAmount, setAuthorizedAmount] = useState(0)
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [busy, setBusy] = useState<{
-    revoke?: boolean
-    list?: boolean
-    create?: boolean
-    waitingForAuth?: boolean
-    renewLimit?: boolean
-  }>({ list: true })
-  const [tempLimit, setTempLimit] = useState('')
-
-  // --------------------------------------------------------------------------
-  //   CURRENCY / UNITS (mirror AmountDisplay semantics)
-  // --------------------------------------------------------------------------
-  const rawCurrency: string = String(
-    (settings as any)?.currency ??
-      (settings as any)?.fiatCurrency ??
-      (settings as any)?.displayCurrency ??
-      ''
-  ).toUpperCase()
-
-  const currency = limitCurrency(rawCurrency)
-  const { name: unitName, step: inputStep, label: adornmentLabel } = limitUnits[currency]
-  const ratesPerUnit = {
-    sats: 1,
-    BSV: 1e8,
-    USD: rates.satoshisPerUSD,
-    EUR: rates.satoshisPerUSD / rates.eurPerUSD,
-    GBP: rates.satoshisPerUSD / rates.gbpPerUSD
-  }
-  const satsPerUnit = ratesPerUnit[currency]
-  const inputLimit = tempLimit.trim() === '' ? Number.NaN : Number(tempLimit)
-  const newLimit = Math.round(inputLimit * satsPerUnit)
-  const validLimit =
-    inputLimit >= 0 &&
-    Number.isFinite(satsPerUnit) &&
-    satsPerUnit > 0 &&
-    Number.isSafeInteger(newLimit)
-
-  // --------------------------------------------------------------------------
-  //   MISC
-  // --------------------------------------------------------------------------
-  const cacheKey = activeProfile ? JSON.stringify([app, activeProfile.id]) : undefined
-  const permissionsManager = managers.permissionsManager
-  const prevRqRef = useRef<number>(spendingRequests.length)
-
-  // --------------------------------------------------------------------------
-  //   HELPERS
-  // --------------------------------------------------------------------------
-  const refreshAuthorizations = useCallback(async () => {
-    if (!cacheKey || !permissionsManager) {
-      setBusy(b => ({ ...b, list: false }))
-      return
+  const units = paymentUnits(settings?.currency, network, rates)
+  const unit = network === 'testnet' ? 'test sats' : 'sats'
+  const [limit, setLimit] = useState<Limit>()
+  const [failed, setFailed] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [input, setInput] = useState('')
+  const [pasteError, setPasteError] = useState(false)
+  const [review, setReview] = useState<Review>()
+  const [expired, setExpired] = useState('')
+  const token = limit?.token
+  const current = token?.authorizedAmount ?? 0
+  const result = transferAmount(input, units, decimal)
+  const amount = result.amount
+  const valid =
+    amount !== undefined && amount !== current && expired !== units.key && validQuote(units)
+  const lower = valid && amount < current
+  const loading = useRef(0)
+  const active = useRef(false)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
     }
-    // Skip cache when waiting for authorization to ensure we fetch fresh data
-    if (!busy.waitingForAuth && !busy.renewLimit && SPENDING_CACHE.has(cacheKey)) {
-      const { auth, spent } = SPENDING_CACHE.get(cacheKey)!
-      setAuthorization(auth)
-      setCurrentSpending(spent)
-      setAuthorizedAmount(auth?.authorizedAmount ?? 0)
-      setBusy(b => ({ ...b, list: false }))
-      return
-    }
+  }, [])
+  const submitting = useRef(false)
+  const empty = useRef(onEmptyList)
+  useLayoutEffect(() => {
+    empty.current = onEmptyList
+  }, [onEmptyList])
 
+  const list = useCallback(async () => {
+    if (!manager || !identity) throw new Error('Wallet unavailable')
+    const tokens = await manager.listSpendingAuthorizations({ originator: app })
+    if (
+      tokens.length > 1 ||
+      (tokens.length && (!tokens[0]?.txid || tokens[0].authorizedAmount == null))
+    )
+      throw new Error('Check the active spending limit')
+    return tokens[0]
+  }, [app, manager, identity])
+
+  const refresh = useCallback(async () => {
+    const id = ++loading.current
+    setFailed(false)
     try {
-      const auths = await permissionsManager.listSpendingAuthorizations({ originator: app })
-      if (!auths?.length) {
-        if (!busy.waitingForAuth && !busy.renewLimit) {
-          setAuthorization(null)
-          setCurrentSpending(0)
-          setAuthorizedAmount(0)
-          SPENDING_CACHE.delete(cacheKey)
-          onEmptyList()
-        }
-      } else {
-        const auth = auths[0]
-        const spent = await permissionsManager.querySpentSince(auth)
-        setAuthorization(auth)
-        setCurrentSpending(spent)
-        setAuthorizedAmount(auth.authorizedAmount ?? 0)
-        SPENDING_CACHE.set(cacheKey, { auth, spent })
-      }
+      const token = await list()
+      const spent = token && manager ? await manager.querySpentSince(token) : 0
+      if (id !== loading.current) return
+      setLimit({ token, spent })
+      if (!token) empty.current?.()
     } catch {
-      if (!busy.waitingForAuth && !busy.renewLimit) {
-        onEmptyList()
-      }
-    } finally {
-      setBusy(b => ({ ...b, list: false }))
+      if (id === loading.current) setFailed(true)
     }
-  }, [app, cacheKey, permissionsManager, onEmptyList, busy.waitingForAuth, busy.renewLimit])
+  }, [list, manager])
 
-  // --------------------------------------------------------------------------
-  //   MUTATIONS
-  // --------------------------------------------------------------------------
-  const createSpendingAuthorization = async (sats: number) => {
-    if (!cacheKey || !permissionsManager) return
-    setBusy(b => ({ ...b, create: true }))
-    try {
-      await permissionsManager.ensureSpendingAuthorization({
-        originator: app,
-        satoshis: sats,
-        reason: 'Create a spending limit',
-        seekPermission: true
-      })
-      setBusy(b => ({ ...b, create: false, waitingForAuth: true }))
-      await new Promise(res => setTimeout(res, 6000))
-      SPENDING_CACHE.delete(cacheKey)
-      await refreshAuthorizations()
-      setTempLimit('')
-    } catch (e: unknown) {
-      toast.error(
-        `Failed to create spending authorization: ${e instanceof Error ? e.message : 'unknown error'}`
-      )
-    } finally {
-      setBusy(b => ({ ...b, create: false, waitingForAuth: false }))
-    }
-  }
-
-  const revokeAndSetNewLimit = async (sats: number) => {
-    if (!authorization || !cacheKey || !permissionsManager) return
-    setBusy(b => ({ ...b, renewLimit: true }))
-    try {
-      await permissionsManager.revokePermission(authorization)
-      SPENDING_CACHE.delete(cacheKey)
-      await refreshAuthorizations()
-      await new Promise(res => setTimeout(res, 2000))
-      await createSpendingAuthorization(sats)
-    } catch (e: unknown) {
-      toast.error(
-        `Failed to update spending authorization: ${e instanceof Error ? e.message : 'unknown error'}`
-      )
-    } finally {
-      setBusy(b => ({ ...b, renewLimit: false }))
-      setTempLimit('')
-    }
-  }
-
-  const updateSpendingAuthorization = async () => {
-    if (!cacheKey || !permissionsManager || !validLimit || busy.renewLimit) return
-    setBusy(b => ({ ...b, renewLimit: true }))
-
-    if (newLimit < authorizedAmount) {
-      await revokeAndSetNewLimit(newLimit)
-      return
-    }
-    try {
-      await permissionsManager.ensureSpendingAuthorization({
-        originator: app,
-        satoshis: newLimit,
-        reason: 'Increase spending limit',
-        seekPermission: true
-      })
-      await new Promise(res => setTimeout(res, 2300))
-      SPENDING_CACHE.delete(cacheKey)
-      await refreshAuthorizations()
-      setTempLimit('')
-    } catch (e: unknown) {
-      toast.error(
-        `Failed to increase spending authorization: ${e instanceof Error ? e.message : 'unknown error'}`
-      )
-    } finally {
-      setBusy(b => ({ ...b, renewLimit: false }))
-    }
-  }
-
-  const handleConfirmRevoke = async () => {
-    if (!cacheKey || !permissionsManager) return
-    if (!authorization) return
-    setBusy(b => ({ ...b, revoke: true }))
-    try {
-      await permissionsManager.revokePermission(authorization)
-      setDialogOpen(false)
-      SPENDING_CACHE.delete(cacheKey)
-      await refreshAuthorizations()
-    } catch (e: unknown) {
-      toast.error(
-        `Failed to revoke spending authorization: ${e instanceof Error ? e.message : 'unknown error'}`
-      )
-    } finally {
-      setBusy(b => ({ ...b, revoke: false }))
-    }
-  }
-
-  // --------------------------------------------------------------------------
-  //   EFFECTS
-  // --------------------------------------------------------------------------
   useEffect(() => {
-    void refreshAuthorizations()
-  }, [refreshAuthorizations])
-
-  // Refresh once when the queue transitions from non-empty → empty.
+    void refresh()
+    return () => {
+      loading.current++
+    }
+  }, [refresh])
+  const previous = useRef(spendingRequests.length)
   useEffect(() => {
-    const finished = prevRqRef.current > 0 && spendingRequests.length === 0
-    prevRqRef.current = spendingRequests.length
-    if (!cacheKey || !finished) return
-    const timer = setTimeout(() => {
-      SPENDING_CACHE.delete(cacheKey)
-      void refreshAuthorizations()
-    }, 500)
+    const finished = previous.current > 0 && !spendingRequests.length
+    previous.current = spendingRequests.length
+    if (finished && !submitting.current) void refresh()
+  }, [spendingRequests.length, refresh])
+
+  // An edit never carries over to another wallet, token, unit or quote.
+  useLayoutEffect(() => {
+    setInput('')
+    setPasteError(false)
+    setReview(undefined)
+  }, [manager, units.key, limit])
+  useEffect(() => {
+    if (!input || !units.rate || !amount) return
+    const timer = setTimeout(
+      () => {
+        setExpired(units.key)
+        setReview(undefined)
+      },
+      Math.max(0, units.rate.expires - Date.now())
+    )
     return () => clearTimeout(timer)
-  }, [spendingRequests, cacheKey, refreshAuthorizations])
+  }, [input, units.key, units.rate?.expires, amount])
 
-  // --------------------------------------------------------------------------
-  //   RENDER
-  // --------------------------------------------------------------------------
-  if (busy.list) return <SpendingProgress message="Loading spending authorizations…" />
-
-  const submitLimit = () => {
-    if (!validLimit) return
-    if (authorization) void updateSpendingAuthorization()
-    else void createSpendingAuthorization(newLimit)
+  // Invalidate pending reads as soon as the editor changes, including unmount.
+  const revision = useRef(0)
+  useLayoutEffect(
+    () => () => {
+      revision.current++
+    },
+    [manager, limit, input, units.key, review]
+  )
+  const finishSave = async (read: number) => {
+    if (!active.current) return
+    setReview(undefined)
+    setInput('')
+    if (loading.current === read) await refresh()
+    submitting.current = false
+    if (active.current) setSaving(false)
   }
-  const limitEditor = (
-    <LimitInput
-      editingExisting={Boolean(authorization)}
-      valid={validLimit}
-      saving={Boolean(busy.create || busy.renewLimit)}
-      input={tempLimit}
-      onInput={setTempLimit}
-      onSubmit={submitLimit}
-      unitName={unitName}
-      step={inputStep}
-      unitLabel={adornmentLabel}
+  const save = async () => {
+    const removing = review === 'revoke'
+    if (!manager || !identity || !limit || submitting.current) return
+    if (!canSubmit(review, limit, valid, lower)) return
+    submitting.current = true
+    setSaving(true)
+    const id = revision.current
+    const read = loading.current
+    const isCurrent = () =>
+      id === revision.current && active.current && (removing || validQuote(units))
+    const verify = async (expected?: PermissionToken) => {
+      const fresh = await list()
+      const key = await manager.getPublicKey({ identityKey: true }, adminOriginator)
+      const chain = await manager.getNetwork({}, adminOriginator)
+      if (
+        !isCurrent() ||
+        key.publicKey !== identity ||
+        chain.network !== network ||
+        !sameLimit(fresh, expected)
+      )
+        throw new Error('Check the current limit before trying again')
+    }
+    try {
+      await verify(token)
+      if (!isCurrent()) return
+      if (token && review) {
+        // Lowering uses two separate wallet operations. Never replace a
+        // different token or a limit that has not yet been removed.
+        await manager.revokePermission(token)
+        if (removing || !isCurrent()) return
+        await verify()
+      }
+      if (!isCurrent() || amount === undefined) return
+      await manager.ensureSpendingAuthorization({
+        originator: app,
+        satoshis: amount,
+        seekPermission: true,
+        reason: token && !lower ? 'Increase spending limit' : 'Create a spending limit'
+      })
+    } catch {
+      if (id === revision.current)
+        toast.error('Check the current spending limit before trying again.')
+    } finally {
+      await finishSave(read)
+    }
+  }
+
+  if (failed)
+    return (
+      <Box role="alert">
+        Couldn’t check the spending limit. <Button onClick={() => void refresh()}>Try again</Button>
+      </Box>
+    )
+  if (!limit || saving)
+    return (
+      <SpendingProgress message={saving ? 'Updating spending limit…' : 'Loading spending limit…'} />
+    )
+  const editor = (
+    <LimitField
+      units={units}
+      unit={unit}
+      current={current}
+      hasLimit={!!token}
+      input={input}
+      result={result}
+      valid={valid}
+      lower={lower}
+      onEdit={(value, invalidPaste) => {
+        setReview(undefined)
+        setPasteError(invalidPaste)
+        setInput(value)
+      }}
+      pasteError={pasteError}
+      onReview={() => (lower ? setReview('lower') : void save())}
     />
   )
-  const openRevokeDialog = () => setDialogOpen(true)
-  const closeRevokeDialog = () => setDialogOpen(false)
-
   return (
     <>
-      <Dialog open={dialogOpen} onClose={closeRevokeDialog}>
-        <DialogTitle>Revoke authorization?</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            You can re-authorise spending the next time you use this app.
+      <Dialog
+        open={!!review}
+        maxWidth="xs"
+        sx={{ '& .MuiDialog-paper': { m: 2, overflowWrap: 'anywhere' } }}
+        onClose={() => setReview(undefined)}
+      >
+        <DialogTitle>
+          {review === 'lower' ? 'Lower spending limit?' : 'Revoke authorization?'}
+        </DialogTitle>
+        <DialogContent tabIndex={0}>
+          <DialogContentText sx={{ overflowWrap: 'anywhere' }}>
+            {review === 'lower'
+              ? `Remove ${app}’s ${current.toLocaleString()} ${unit} limit permanently, then approve ${amount?.toLocaleString()} ${unit} a month.`
+              : `Remove the spending limit for ${app}? The app will need to ask before spending again.`}
           </DialogContentText>
         </DialogContent>
-        <DialogActions>
-          <Button onClick={closeRevokeDialog} disabled={busy.revoke}>
+        <DialogActions
+          sx={{
+            flexWrap: 'wrap',
+            gap: 1,
+            '& button': { minHeight: 44, maxWidth: '100%', whiteSpace: 'normal' }
+          }}
+        >
+          <Button autoFocus onClick={() => setReview(undefined)}>
             Cancel
           </Button>
-          <Button onClick={handleConfirmRevoke} disabled={busy.revoke}>
-            {busy.revoke && <CircularProgress size={16} sx={{ mr: 1 }} />}
-            {busy.revoke ? 'Revoking…' : 'Revoke'}
+          <Button color="error" onClick={() => void save()} disabled={review === 'lower' && !lower}>
+            {review === 'lower' ? 'Remove and continue' : 'Revoke'}
           </Button>
         </DialogActions>
       </Dialog>
-
-      {busy.renewLimit && <SpendingProgress message="Updating spending authorization…" />}
-      {authorization && !busy.renewLimit && (
-        <SpendingSummary
-          authorizedAmount={authorizedAmount}
-          currentSpending={currentSpending}
-          onRevoke={openRevokeDialog}
-        >
-          {limitEditor}
+      {token ? (
+        <SpendingSummary limit={limit} unit={unit} onRevoke={() => setReview('revoke')}>
+          {editor}
         </SpendingSummary>
-      )}
-      {!authorization && !busy.renewLimit && busy.waitingForAuth && (
-        <SpendingProgress message="Setting up spending authorization…" />
-      )}
-      {!authorization && !busy.renewLimit && !busy.waitingForAuth && (
-        <Box textAlign="center" pt={6}>
-          <Typography variant="body1">This app must ask for permission before spending.</Typography>
-          <Typography variant="body1" gutterBottom sx={{ pt: 2 }}>
-            Allow this app to spend a certain amount?
-          </Typography>
-          {limitEditor}
+      ) : (
+        <Box pt={2}>
+          <Typography paragraph>This app must ask for permission before spending.</Typography>
+          {editor}
         </Box>
       )}
     </>
