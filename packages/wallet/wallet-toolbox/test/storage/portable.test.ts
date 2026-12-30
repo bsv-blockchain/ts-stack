@@ -313,6 +313,31 @@ describe('BRC-38/39 portable wallet data', () => {
     expect(importedRemoteSyncMap.output.idMap[778]).toBe(targetOutputId)
   })
 
+  test('rolls back a BRC-38 merge if a later output contradicts its parent transaction', async () => {
+    const key = '4'.repeat(64)
+    const source = await createPortableSource('portable_conflict_source', key)
+    const target = await createPortableSource('portable_conflict_target', key)
+    const document = await exportBRC38(source.activeStorage, source.identityKey)
+    const output = verifyTruthy(document.tables.outputs[1])
+    const other = verifyTruthy(document.tables.transactions.find(row => row.transactionId !== output.transactionId))
+    expect(other.txid).toBeDefined()
+    expect(other.txid).not.toBe(output.txid)
+    output.txid = other.txid
+
+    // Establish the import checkpoint before comparing every persisted row.
+    const storage = target.activeStorage
+    await storage.findOrInsertSyncStateAuth(
+      { identityKey: target.identityKey, userId: verifyTruthy(target.setup?.u1).userId },
+      document.sourceStorage.storageIdentityKey as string,
+      document.sourceStorage.storageName as string
+    )
+    const before = await exportBRC38(storage, target.identityKey)
+    await expect(importBRC38(storage, document, { mode: 'merge' })).rejects.toThrow(/outpoint belongs to another/)
+    const after = await exportBRC38(storage, target.identityKey)
+    expect(after.user).toEqual(before.user)
+    expect(after.tables).toEqual(before.tables)
+  })
+
   test('encrypts and decrypts BRC-39 with the expected header and normalized password', async () => {
     const document = minimalDocument()
     const bytes = await encryptBRC39(document, 'Cafe\u0301')
@@ -433,7 +458,12 @@ describe('BRC-38/39 portable wallet data', () => {
     })
 
     const storage = ctx.activeStorage
-    const user = verifyTruthy(ctx.setup?.u1)
+    const { u1: user, u1tx1, u1tx1o0, u1tx1o1 } = verifyTruthy(ctx.setup)
+    // The generic fixture assigns unrelated random IDs to the parent and its outputs.
+    // A portable wallet must describe the same transaction on both sides of each outpoint.
+    for (const output of [u1tx1o0, u1tx1o1]) {
+      await storage.updateOutput(output.outputId, { txid: u1tx1.txid })
+    }
     const proven = await _tu.insertTestProvenTx(storage)
     const { tx } = await _tu.insertTestTransaction(storage, user, false, {
       txid: proven.txid,
