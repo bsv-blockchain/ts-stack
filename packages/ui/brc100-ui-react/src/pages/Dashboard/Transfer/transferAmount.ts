@@ -11,8 +11,10 @@ const rateLifetime = 5 * 60 * 1000
 export function paymentUnits(currency: string | undefined, network: string, rates: Rates) {
   const preferred = (currency ?? 'SATS').toUpperCase()
   const test = network === 'testnet'
-  const unit = test && preferred !== 'BSV' ? 'SATS' : preferred
-  const fiat = ['USD', 'EUR', 'GBP'].includes(unit)
+  const fiatPreference = ['USD', 'EUR', 'GBP'].includes(preferred)
+  const supported = fiatPreference || preferred === 'BSV' || preferred === 'SATS'
+  const unit = test && fiatPreference ? 'SATS' : preferred
+  const fiat = !test && fiatPreference
   let precision = fiat ? 2 : 0
   if (unit === 'BSV') precision = 8
   const label = (test ? 'test ' : '') + (unit === 'SATS' ? 'sats' : unit)
@@ -24,7 +26,7 @@ export function paymentUnits(currency: string | undefined, network: string, rate
     ? { sats: rates.satoshisPerUSD, perDollar, updated, expires: updated + rateLifetime }
     : undefined
   const key = JSON.stringify([network, preferred, rate])
-  return { unit, label, precision, rate, key }
+  return { unit, label, precision, rate, key, supported }
 }
 
 type Units = ReturnType<typeof paymentUnits>
@@ -65,9 +67,8 @@ function convertCents(cents: bigint, rate: NonNullable<Units['rate']>) {
 }
 
 export function transferAmount(raw: string, units: Units, decimal: string) {
-  const { unit, precision, rate } = units
-  if (!rate && unit !== 'SATS' && unit !== 'BSV')
-    return { error: 'Choose a supported currency in Settings.' }
+  const { precision, rate } = units
+  if (!units.supported) return { error: 'Choose a supported currency in Settings.' }
   const help =
     precision === 0
       ? 'Enter whole sats without spaces or separators.'

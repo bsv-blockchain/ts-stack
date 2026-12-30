@@ -1,4 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { ThemeProvider, createTheme } from '@mui/material'
+import { MemoryRouter } from 'react-router-dom'
+import Settings from '../src/pages/Dashboard/Settings'
+import Welcome from '../src/pages/Welcome'
 import { LockingScript, Transaction } from '@bsv/sdk'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import PasswordHandler from '../src/components/PasswordHandler'
@@ -17,6 +21,7 @@ const fixture = vi.hoisted(() => ({
   profile: 'profile-a',
   send: vi.fn(),
   relay: vi.fn(),
+  save: vi.fn(),
   currency: 'USD',
   rates: { satoshisPerUSD: 100, eurPerUSD: 0.8, gbpPerUSD: 0.5, whenUpdated: new Date() },
   route: vi.fn(),
@@ -40,8 +45,9 @@ vi.mock('../src/WalletContext', async () => {
       get activeProfile() {
         return { identityKey: fixture.profile }
       },
+      updateSettings: fixture.save,
       get settings() {
-        return { currency: fixture.currency }
+        return { currency: fixture.currency, permissionMode: 'simple' }
       },
       network: 'mainnet',
       adminOriginator: 'wallet.test',
@@ -59,6 +65,7 @@ vi.mock('../src/UserContext', async () => {
   const { createContext } = await import('react')
   return {
     UserContext: createContext({
+      pageLoaded: true,
       isFocused: async () => true,
       onFocusRequested: async () => {},
       onFocusRelinquished: async () => {}
@@ -105,6 +112,7 @@ vi.mock('../src/components/AmountDisplay/ExchangeRateContextProvider', async () 
 })
 
 beforeEach(() => {
+  fixture.save.mockReset()
   fixture.currency = 'USD'
   fixture.rates.satoshisPerUSD = 100
   fixture.rates.whenUpdated = new Date()
@@ -455,6 +463,9 @@ test('uses the wallet unit and rejects overprecision, grouping, signs and excess
   expect(read('1.25', 'GBP')).toBe(250)
   expect(read('1.250', 'USD')).toBeUndefined()
   expect(read('1', 'GDP')).toBeUndefined()
+  expect(
+    transferAmount('1', paymentUnits('GDP', 'testnet', fixture.rates), '.').amount
+  ).toBeUndefined()
   expect(read('2'.repeat(10000), 'SATS')).toBeUndefined()
   expect(paymentUnits('BSV', 'testnet', fixture.rates).label).toBe('test BSV')
   expect(paymentUnits('USD', 'testnet', fixture.rates).label).toBe('test sats')
@@ -539,4 +550,50 @@ test('disables an open quote when its validity window ends', async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('choosing British pounds at setup saves GBP and preserves other preferences', async () => {
+  fixture.currency = 'GDP'
+  render(
+    <ThemeProvider theme={createTheme()}>
+      <MemoryRouter>
+        <Welcome />
+      </MemoryRouter>
+    </ThemeProvider>
+  )
+  const proceed = screen.getByRole('button', { name: /view dashboard/i }) as HTMLButtonElement
+  expect(proceed.disabled).toBe(true)
+  expect(fixture.save).not.toHaveBeenCalled()
+  const pounds = screen.getByRole('button', { name: /GBP/ })
+  fireEvent.click(pounds)
+  expect(pounds.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => fireEvent.click(proceed))
+  expect(fixture.save).toHaveBeenCalledWith(
+    expect.objectContaining({ currency: 'GBP', permissionMode: 'simple' })
+  )
+})
+
+test('requires the owner to correct a legacy GDP preference before entering a transfer', async () => {
+  fixture.currency = 'GDP'
+  const view = render(<PeerPayRoute defaultRecipient="test-recipient" />)
+  expect(screen.getByText(/Settings.*GBP/i)).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(fixture.save).not.toHaveBeenCalled()
+  expect(fixture.relay).not.toHaveBeenCalled()
+  view.unmount()
+  render(
+    <ThemeProvider theme={createTheme()}>
+      <Settings />
+    </ThemeProvider>
+  )
+  const pounds = screen.getByRole('button', { name: /GBP/ })
+  expect(pounds.getAttribute('aria-pressed')).toBe('false')
+  expect(fixture.save).not.toHaveBeenCalled()
+  fixture.save.mockRejectedValueOnce(new Error('Declined'))
+  await act(async () => fireEvent.click(pounds))
+  expect(pounds.getAttribute('aria-pressed')).toBe('false')
+  expect(screen.getByText(/Choose your currency again/i)).toBeTruthy()
+  await act(async () => fireEvent.click(pounds))
+  expect(fixture.save).toHaveBeenCalledWith({ currency: 'GBP', permissionMode: 'simple' })
+  expect(fixture.relay).not.toHaveBeenCalled()
 })

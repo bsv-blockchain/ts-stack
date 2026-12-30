@@ -278,32 +278,40 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
             </Select>
           </FormControl>
         </Stack>
-        <Stack spacing={0.5}>
-          <Typography component="label" htmlFor={amountId}>
-            Enter Amount ({units.label})
+        {units.supported ? (
+          <Stack spacing={0.5}>
+            <Typography component="label" htmlFor={amountId}>
+              Enter Amount ({units.label})
+            </Typography>
+            <TextField
+              id={amountId}
+              disabled={sending || !!review || storageError}
+              variant="outlined"
+              value={input}
+              inputProps={{ inputMode: units.precision ? 'decimal' : 'numeric' }}
+              onChange={handleAmountChange}
+              onPaste={event => {
+                // A single-line field removes newlines before onChange can see them.
+                if (/[\r\n]/.test(event.clipboardData.getData('text'))) {
+                  event.preventDefault()
+                  setEntry(undefined)
+                  setPasteError(true)
+                }
+              }}
+              error={pasteError || (!!input && !!result.error)}
+              helperText={helperText}
+              FormHelperTextProps={{
+                'aria-live': 'polite',
+                sx: { mx: 0, overflowWrap: 'anywhere' }
+              }}
+              fullWidth
+            />
+          </Stack>
+        ) : (
+          <Typography role="status" sx={{ overflowWrap: 'anywhere' }}>
+            Choose a currency in Settings before sending. For British pounds, select GBP.
           </Typography>
-          <TextField
-            id={amountId}
-            disabled={sending || !!review || storageError}
-            variant="outlined"
-            value={input}
-            inputProps={{ inputMode: units.precision ? 'decimal' : 'numeric' }}
-            onChange={handleAmountChange}
-            onPaste={event => {
-              // A single-line field removes newlines before onChange can see them.
-              if (/[\r\n]/.test(event.clipboardData.getData('text'))) {
-                event.preventDefault()
-                setEntry(undefined)
-                setPasteError(true)
-              }
-            }}
-            error={pasteError || (!!input && !!result.error)}
-            helperText={helperText}
-            FormHelperTextProps={{ 'aria-live': 'polite', sx: { mx: 0, overflowWrap: 'anywhere' } }}
-            fullWidth
-          />
-        </Stack>
-
+        )}
         {message && (
           <Alert severity="info" role="status">
             {message}

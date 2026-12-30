@@ -31,6 +31,11 @@ local decimal separator and omit grouping. Enter whole sats, up to eight
 decimal places for BSV, or up to two for USD, EUR and GBP. Testnet uses
 test BSV or whole test sats. If no unit is configured, enter whole sats.
 
+If you previously chose British pounds and the wallet asks you to choose
+again, open **Settings** and select **GBP** under **Default currency**.
+Return to **Transfers** and enter the amount in the displayed unit. The
+wallet never treats an unrecognized preference as a different currency.
+
 For fiat amounts, review the exact whole sats shown before sending. The
 conversion must fit within the requested amount and display back to the
 same cent. If a quote expires or the rate or unit changes, check the unit

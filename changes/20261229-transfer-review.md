@@ -7,4 +7,4 @@ Profile transfers preserve the amount entered in the selected unit, reject ambig
 
 ## Migration
 
-No API migration is required. Enable IndexedDB for profile transfers so the browser can record an interrupted send.
+No API migration is required. Enable IndexedDB for profile transfers so the browser can record an interrupted send. Users with a legacy GDP preference must select GBP or another supported currency in Settings before sending.
