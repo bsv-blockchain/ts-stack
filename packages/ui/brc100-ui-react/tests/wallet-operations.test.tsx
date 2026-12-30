@@ -5,6 +5,7 @@ import PasswordHandler from '../src/components/PasswordHandler'
 import FundingHandler from '../src/components/FundingHandler'
 import PeerPayRoute from '../src/pages/Dashboard/Transfer'
 import { PeerPaySettlementError } from '@bsv/message-box-client'
+import { paymentUnits, transferAmount } from '../src/pages/Dashboard/Transfer/transferAmount'
 import { reviewMarker } from '../src/pages/Dashboard/Transfer/sendReview'
 
 const fixture = vi.hoisted(() => ({
@@ -16,6 +17,8 @@ const fixture = vi.hoisted(() => ({
   profile: 'profile-a',
   send: vi.fn(),
   relay: vi.fn(),
+  currency: 'USD',
+  rates: { satoshisPerUSD: 100, eurPerUSD: 0.8, gbpPerUSD: 0.5, whenUpdated: new Date() },
   route: vi.fn(),
   markers: new Map<string, string>(),
   list: vi.fn(),
@@ -36,6 +39,9 @@ vi.mock('../src/WalletContext', async () => {
       },
       get activeProfile() {
         return { identityKey: fixture.profile }
+      },
+      get settings() {
+        return { currency: fixture.currency }
       },
       network: 'mainnet',
       adminOriginator: 'wallet.test',
@@ -93,15 +99,15 @@ vi.mock('../src/pages/Dashboard/Transfer/sendReview', async importOriginal => ({
   })
 }))
 
-vi.mock('@bsv/amountinator', () => ({
-  CurrencyConverter: class {
-    initialize = async () => {}
-    getCurrencySymbol = () => '$'
-    convertToSatoshis = async (value: number) => value * 100
-  }
-}))
+vi.mock('../src/components/AmountDisplay/ExchangeRateContextProvider', async () => {
+  const { createContext } = await import('react')
+  return { ExchangeRateContext: createContext(fixture.rates) }
+})
 
 beforeEach(() => {
+  fixture.currency = 'USD'
+  fixture.rates.satoshisPerUSD = 100
+  fixture.rates.whenUpdated = new Date()
   fixture.profile = 'profile-a'
   fixture.markers.clear()
   fixture.send.mockReset()
@@ -160,7 +166,7 @@ test('keeps one payment in flight and requires a new amount after success', asyn
   const payment = Promise.withResolvers<void>()
   fixture.relay.mockReturnValueOnce(payment.promise)
   render(<PeerPayRoute defaultRecipient="test-recipient" />)
-  const input = screen.getByLabelText('Enter Amount') as HTMLInputElement
+  const input = screen.getByLabelText(/Enter Amount/i) as HTMLInputElement
   const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
   fireEvent.change(input, { target: { value: '2' } })
   await waitFor(() => expect(send.disabled).toBe(false))
@@ -308,7 +314,7 @@ test('discards a late receipt and live message after changing profiles without r
 
 async function startSend(recipient = 'test-recipient') {
   const view = render(<PeerPayRoute defaultRecipient={recipient} />)
-  const input = screen.getByLabelText('Enter Amount') as HTMLInputElement
+  const input = screen.getByLabelText(/Enter Amount/i) as HTMLInputElement
   const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
   fireEvent.change(input, { target: { value: '2' } })
   await waitFor(() => expect(send.disabled).toBe(false))
@@ -370,7 +376,7 @@ test('preserves an ambiguous signing result across profile changes and clears on
   await act(async () => fireEvent.click(review))
   expect(fixture.markers.size).toBe(0)
   expect(fixture.relay).toHaveBeenCalledTimes(1)
-  expect((screen.getByLabelText('Enter Amount') as HTMLInputElement).value).toBe('')
+  expect((screen.getByLabelText(/Enter Amount/i) as HTMLInputElement).value).toBe('')
 })
 
 test('does not send when a reminder cannot be saved', async () => {
@@ -403,4 +409,134 @@ test('does not begin sending after a profile switch during lookup', async () => 
   expect(fixture.relay).not.toHaveBeenCalled()
   expect(fixture.markers.size).toBe(0)
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('preserves invalid amount text and disables sending rather than reinterpreting it', async () => {
+  const { send, input } = await startSend()
+  for (const raw of [
+    '1,25',
+    '1,000.00',
+    '-1.25',
+    '0x10',
+    '1e3',
+    ' 2 ',
+    '1 2.50',
+    '1.2.5',
+    '1.',
+    '0',
+    'NaN',
+    'Infinity',
+    '2500000000000000'
+  ]) {
+    await act(async () => fireEvent.change(input, { target: { value: raw } }))
+    expect(input.value).toBe(raw)
+    expect(send.disabled).toBe(true)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+  }
+  expect(fixture.relay).not.toHaveBeenCalled()
+})
+
+test('uses the wallet unit and rejects overprecision, grouping, signs and excessive amounts', () => {
+  const units = (code?: string) => paymentUnits(code, 'mainnet', fixture.rates)
+  const read = (raw: string, code?: string, decimal = '.') =>
+    transferAmount(raw, units(code), decimal).amount
+  expect(read('29')).toBe(29)
+  expect(read('29.0', 'SATS')).toBeUndefined()
+  expect(read('2100000000000000', 'SATS')).toBe(2100000000000000)
+  expect(read('2100000000000001', 'SATS')).toBeUndefined()
+  expect(read('0.00000029', 'BSV')).toBe(29)
+  expect(read('0,00000029', 'BSV', ',')).toBe(29)
+  expect(read('20999999.99999999', 'BSV')).toBe(2099999999999999)
+  expect(read('21000000.00000001', 'BSV')).toBeUndefined()
+  expect(read('1.000000001', 'BSV')).toBeUndefined()
+  expect(read('1,25', 'EUR', ',')).toBe(156)
+  expect(read('1.25', 'EUR', ',')).toBeUndefined()
+  expect(read('1,000', 'GBP', ',')).toBeUndefined()
+  expect(read('1.25', 'GBP')).toBe(250)
+  expect(read('1.250', 'USD')).toBeUndefined()
+  expect(read('1', 'GDP')).toBeUndefined()
+  expect(read('2'.repeat(10000), 'SATS')).toBeUndefined()
+  expect(paymentUnits('BSV', 'testnet', fixture.rates).label).toBe('test BSV')
+  expect(paymentUnits('USD', 'testnet', fixture.rates).label).toBe('test sats')
+})
+
+test('does not silently change an active amount after a settings change or new rate', async () => {
+  const { input, send, view } = await startSend()
+  fixture.rates.satoshisPerUSD = 141.9
+  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
+  expect(send.disabled).toBe(true)
+  expect(input.value).toBe('2')
+  expect(screen.getByText(/rate changed/i)).toBeTruthy()
+  fireEvent.change(input, { target: { value: '3' } })
+  expect(send.disabled).toBe(false)
+  expect(screen.getByText(/425 sats/)).toBeTruthy()
+  fixture.currency = 'BSV'
+  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
+  expect(send.disabled).toBe(true)
+  fireEvent.change(input, { target: { value: '0.00000029' } })
+  await act(async () => fireEvent.click(send))
+  expect(fixture.relay.mock.calls[0][0].amount).toBe(29)
+})
+
+test('does not fund after the quoted rate changes while resolving the recipient', async () => {
+  const pending = Promise.withResolvers<string>()
+  fixture.route.mockReturnValueOnce(pending.promise)
+  const { send, view } = await startSend()
+  await act(async () => fireEvent.click(send))
+  fixture.rates.satoshisPerUSD = 101
+  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
+  await act(async () => pending.resolve('https://relay.example.org'))
+  expect(fixture.relay).not.toHaveBeenCalled()
+  expect(fixture.markers.size).toBe(0)
+  expect(send.disabled).toBe(true)
+})
+
+test('rejects stale or unavailable quotes and never rounds a conversion into a larger spend', () => {
+  const usd = (sats: number, age = 0) =>
+    paymentUnits('USD', 'mainnet', {
+      ...fixture.rates,
+      satoshisPerUSD: sats,
+      whenUpdated: new Date(Date.now() - age)
+    })
+  for (const rate of [
+    0,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.MIN_VALUE,
+    Number.MAX_VALUE
+  ]) {
+    expect(transferAmount('1.00', usd(rate), '.').amount).toBeUndefined()
+  }
+  expect(transferAmount('1.00', usd(7500000, 300001), '.').amount).toBeUndefined()
+  expect(transferAmount('1.00', usd(7500000, -5000), '.').amount).toBeUndefined()
+  expect(transferAmount('0.01', usd(49), '.').amount).toBeUndefined()
+  expect(transferAmount('0.29', usd(100), '.').amount).toBe(29)
+  expect(transferAmount('0.01', usd(7290041.1), '.').amount).toBe(72900)
+})
+
+test('never joins pasted lines into a single larger amount', async () => {
+  const { input, send } = await startSend()
+  fireEvent.paste(input, { clipboardData: { getData: () => '1\n25' } })
+  expect(send.disabled).toBe(true)
+  expect(input.value).toBe('')
+  expect(screen.getByText(/single line/i)).toBeTruthy()
+  expect(fixture.relay).not.toHaveBeenCalled()
+})
+
+test('disables an open quote when its validity window ends', async () => {
+  vi.useFakeTimers()
+  try {
+    render(<PeerPayRoute defaultRecipient="test-recipient" />)
+    const input = screen.getByLabelText(/Enter Amount/i)
+    const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
+    await act(async () => fireEvent.change(input, { target: { value: '1.00' } }))
+    expect(send.disabled).toBe(false)
+    await act(async () => vi.advanceTimersByTimeAsync(300001))
+    expect(send.disabled).toBe(true)
+    expect(screen.getByText(/exchange rate is unavailable/)).toBeTruthy()
+    expect(fixture.relay).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })

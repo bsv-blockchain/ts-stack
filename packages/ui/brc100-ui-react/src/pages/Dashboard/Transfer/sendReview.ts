@@ -27,7 +27,8 @@ export async function reviewMarker(
     const request = indexedDB.open('brc100-transfer-reviews', 1)
     request.onupgradeneeded = () => request.result.createObjectStore('reviews')
     request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onerror = () =>
+      reject(new Error('Could not open transfer reviews', { cause: request.error }))
   })
   try {
     return await new Promise<string | undefined>((resolve, reject) => {
@@ -44,7 +45,7 @@ export async function reviewMarker(
         }
       }
       tx.oncomplete = () => resolve(marker)
-      tx.onabort = () => reject(tx.error ?? new Error('Transfer review was interrupted'))
+      tx.onabort = () => reject(new Error('Transfer review was interrupted', { cause: tx.error }))
     })
   } finally {
     db.close()

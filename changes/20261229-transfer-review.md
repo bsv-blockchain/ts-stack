@@ -3,7 +3,7 @@ release:
   '@bsv/brc100-ui-react-components': patch
 ---
 
-Profile transfers distinguish inbox delivery from wallet receipt. An interrupted send leaves a reminder to check both profiles before sending again. Receiving applies only to the selected payment and preserves confirmed receipts if the inbox refresh fails.
+Profile transfers preserve the amount entered in the selected unit, reject ambiguous formats and show the exact conversion before sending. They distinguish inbox delivery from wallet receipt. An interrupted send leaves a reminder to check both profiles before sending again. Receiving applies only to the selected payment and preserves confirmed receipts if the inbox refresh fails.
 
 ## Migration
 

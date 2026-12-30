@@ -19,14 +19,13 @@ import {
   CircularProgress,
   OutlinedInput
 } from '@mui/material'
-import InputAdornment from '@mui/material/InputAdornment'
 import { Transaction } from '@bsv/sdk'
 import { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
 import { WalletContext } from '../../../WalletContext'
 import { toast } from 'react-toastify'
 import { MESSAGEBOX_HOST } from '../../../config'
-import { CurrencyConverter } from '@bsv/amountinator'
-import useAsyncEffect from 'use-async-effect'
+import { ExchangeRateContext } from '../../../components/AmountDisplay/ExchangeRateContextProvider'
+import { paymentUnits, transferAmount, validQuote } from './transferAmount'
 import { WalletProfile } from '../../../types/WalletProfile'
 import { beforeSigning, reviewMarker, reviewScope, withTransferLock } from './sendReview'
 
@@ -41,42 +40,49 @@ type PaymentFormProps = {
   defaultRecipient?: string
 }
 function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentFormProps>) {
-  const { managers, activeProfile, network, adminOriginator } = useContext(WalletContext)
+  const { managers, activeProfile, network, adminOriginator, settings } = useContext(WalletContext)
   const [recipient, setRecipient] = useState(defaultRecipient ?? '')
-  const [amount, setAmount] = useState<number>(0)
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const [profiles, setProfiles] = useState<WalletProfile[]>([])
-  const [currencySymbol, setCurrencySymbol] = useState('$')
-  const currencyConverter = useMemo(() => new CurrencyConverter(), [])
-  const amountRevision = useRef(0)
-  const [input, setInput] = useState('')
-
-  useAsyncEffect(async () => {
-    // Note: Handle errors at a higher layer!
-    await currencyConverter.initialize()
-    setCurrencySymbol(currencyConverter.getCurrencySymbol())
-  }, [])
-
+  const units = paymentUnits(settings?.currency, network, useContext(ExchangeRateContext))
+  const decimal = useMemo(
+    () => new Intl.NumberFormat().formatToParts(1.1).find(p => p.type === 'decimal')?.value ?? '.',
+    []
+  )
+  const [entry, setEntry] = useState<{ raw: string; key: string }>()
+  const [pasteError, setPasteError] = useState(false)
+  const amountId = React.useId()
+  const [expired, setExpired] = useState('')
+  const quoteKey = useRef(units.key)
+  React.useLayoutEffect(() => {
+    quoteKey.current = units.key
+  }, [units.key])
+  const input = entry?.raw ?? ''
+  const changed = !!entry && entry.key !== units.key
+  const result = changed
+    ? { error: 'The unit or rate changed. Re-enter the amount to review it.' }
+    : transferAmount(input, units, decimal)
+  const amount = result.amount ?? 0
+  useEffect(() => {
+    if (!entry || !units.rate || !amount) return
+    const timeout = setTimeout(
+      () => setExpired(entry.key),
+      Math.max(0, units.rate.expires - Date.now())
+    )
+    return () => clearTimeout(timeout)
+  }, [entry, amount, units.rate?.expires])
   const otherProfiles = useMemo(
     () => profiles.filter(p => p.identityKey !== activeProfile?.identityKey),
     [profiles, activeProfile?.identityKey]
   )
 
-  const handleAmountChange = useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const input = event.target.value.replace(/[^0-9.]/g, '')
-      setInput(input)
-      setMessage('')
-      const revision = ++amountRevision.current
-      setAmount(0)
-      const numericAmount = Number(input)
-      if (!Number.isFinite(numericAmount) || numericAmount <= 0) return
-      const satoshis = await currencyConverter.convertToSatoshis(numericAmount)
-      if (revision === amountRevision.current) setAmount(satoshis ?? 0)
-    },
-    [currencyConverter]
-  )
+  const handleAmountChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = event.target.value
+    setPasteError(false)
+    setEntry(raw ? { raw, key: units.key } : undefined)
+    setMessage('')
+  }
 
   useEffect(() => {
     let alive = true
@@ -141,12 +147,24 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
   }, [scope])
 
   function clearAmount() {
-    ++amountRevision.current
-    setAmount(0)
-    setInput('')
+    setEntry(undefined)
+    setPasteError(false)
   }
 
-  const canSend = !!scope && amount > 0 && !sending && !loading && !review && !storageError
+  let helperText = input ? result.error : undefined
+  if (units.rate && amount)
+    helperText = 'You’ll send ' + amount.toLocaleString() + ' sats before wallet fees.'
+  if (pasteError) helperText = 'Enter one amount on a single line.'
+
+  const canSend =
+    !!scope &&
+    amount > 0 &&
+    expired !== units.key &&
+    validQuote(units) &&
+    !sending &&
+    !loading &&
+    !review &&
+    !storageError
 
   const submit = async (key: string) => {
     const id = crypto.randomUUID()
@@ -162,7 +180,13 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
       const wallet = managers.permissionsManager
       const identity = await wallet?.getPublicKey({ identityKey: true }, adminOriginator)
       const chain = await wallet?.getNetwork({}, adminOriginator)
-      if (!alive.current || identity?.publicKey !== sender || chain?.network !== network)
+      if (
+        !alive.current ||
+        identity?.publicKey !== sender ||
+        chain?.network !== network ||
+        quoteKey.current !== units.key ||
+        !validQuote(units)
+      )
         throw new Error('Wallet changed')
       // One HTTP send. A lost live acknowledgement could otherwise cause a
       // second notice after the first was already collected by the recipient.
@@ -254,17 +278,28 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
             </Select>
           </FormControl>
         </Stack>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        <Stack spacing={0.5}>
+          <Typography component="label" htmlFor={amountId}>
+            Enter Amount ({units.label})
+          </Typography>
           <TextField
-            label="Enter Amount"
+            id={amountId}
             disabled={sending || !!review || storageError}
-            sx={{ '& label': { color: 'text.primary' } }}
             variant="outlined"
             value={input}
+            inputProps={{ inputMode: units.precision ? 'decimal' : 'numeric' }}
             onChange={handleAmountChange}
-            InputProps={{
-              startAdornment: <InputAdornment position="start">{currencySymbol}</InputAdornment>
+            onPaste={event => {
+              // A single-line field removes newlines before onChange can see them.
+              if (/[\r\n]/.test(event.clipboardData.getData('text'))) {
+                event.preventDefault()
+                setEntry(undefined)
+                setPasteError(true)
+              }
             }}
+            error={pasteError || (!!input && !!result.error)}
+            helperText={helperText}
+            FormHelperTextProps={{ 'aria-live': 'polite', sx: { mx: 0, overflowWrap: 'anywhere' } }}
             fullWidth
           />
         </Stack>
@@ -353,6 +388,7 @@ function PaymentList({
   onRefresh,
   peerPay
 }: Readonly<PaymentListProps>) {
+  const unit = useContext(WalletContext).network === 'testnet' ? ' test sats' : ' sats'
   const busy = useRef(false)
   const [receiving, setReceiving] = useState<IncomingPayment>()
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
@@ -405,10 +441,11 @@ function PaymentList({
           sx={{ mb: 1, overflowWrap: 'anywhere' }}
         >
           {result.received
-            ? 'Received ' + result.amount.toLocaleString() + ' sats.'
+            ? 'Received ' + result.amount.toLocaleString() + unit + '.'
             : 'Couldn’t confirm ' +
               result.amount.toLocaleString() +
-              ' sats. Check your wallet, then review the sender and amount.'}
+              unit +
+              '. Check your wallet, then review the sender and amount.'}
         </Alert>
       )}
       {loading && <LinearProgress aria-label="Updating pending transfers" />}
@@ -421,7 +458,7 @@ function PaymentList({
       {pending.length > 0 && (
         <List disablePadding>
           {pending.map(([key, { payment, output }]) => {
-            const amount = payment.token.amount.toLocaleString() + ' sats'
+            const amount = payment.token.amount.toLocaleString() + unit
             const sender = shortKey(payment.sender)
             const active = receiving === payment
             return (

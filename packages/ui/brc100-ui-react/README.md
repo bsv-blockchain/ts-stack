@@ -26,7 +26,17 @@ to exercise the declarations, package entrypoints, and browser builds.
 
 ## Sending between profiles
 
-Select the other profile and enter an amount. After **Send**, an inbox
+Select the other profile and enter an amount in the displayed unit. Use the
+local decimal separator and omit grouping. Enter whole sats, up to eight
+decimal places for BSV, or up to two for USD, EUR and GBP. Testnet uses
+test BSV or whole test sats. If no unit is configured, enter whole sats.
+
+For fiat amounts, review the exact whole sats shown before sending. The
+conversion must fit within the requested amount and display back to the
+same cent. If a quote expires or the rate or unit changes, check the unit
+and enter the amount again.
+
+After **Send**, an inbox
 acknowledgement means the destination profile can check for the transfer.
 Switch to that profile to receive it. The acknowledgement alone cannot show
 whether its wallet has credited the funds.
