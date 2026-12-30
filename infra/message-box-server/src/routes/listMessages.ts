@@ -186,6 +186,35 @@ function appendMessageRows(
   return false
 }
 
+async function readDeliveryBatch(
+  recipient: string,
+  messageBoxId: number,
+  offset: number,
+  take: number,
+  messageId: string | undefined,
+  includeAckRevision: boolean
+) {
+  const page = runtimeDeps
+    .knex('messages')
+    .where({ recipient, messageBoxId })
+    .where(function () {
+      this.whereNull('expires_at').orWhere('expires_at', '>', new Date())
+    })
+    .select('messageId', 'body', 'sender', 'created_at', 'updated_at')
+    .orderBy('created_at', 'asc')
+    .orderBy('messageId', 'asc')
+    .limit(take)
+    .offset(offset)
+  if (messageId !== undefined) page.andWhere({ messageId })
+  if (!includeAckRevision) return await page
+  page.select('delivery_nonce')
+  const rows = await page
+  const legacy = rows.filter(row => row.delivery_nonce == null).map(row => row.messageId)
+  if (legacy.length === 0) return rows
+  await bindLegacyDeliveries(runtimeDeps.knex, recipient, messageBoxId, legacy)
+  return await page.clone()
+}
+
 async function readMessagePage(
   identityKey: string,
   messageBoxId: number,
@@ -208,29 +237,14 @@ async function readMessagePage(
   while (accumulator.messages.length <= pagination.limit) {
     const remaining = pagination.limit - accumulator.messages.length
     const take = Math.max(1, Math.min(batchSize, remaining + 1))
-    const query = runtimeDeps
-      .knex('messages')
-      .where({ recipient: identityKey, messageBoxId })
-      .where(function () {
-        this.whereNull('expires_at').orWhere('expires_at', '>', new Date())
-      })
-    if (messageId !== undefined) query.andWhere({ messageId })
-    if (includeAckRevision) query.select('delivery_nonce')
-    const page = query
-      .select('messageId', 'body', 'sender', 'created_at', 'updated_at')
-      .orderBy('created_at', 'asc')
-      .orderBy('messageId', 'asc')
-      .limit(take)
-      .offset(accumulator.queryOffset)
-
-    let messageRows = await page
-    if (includeAckRevision) {
-      const legacy = messageRows.filter(row => row.delivery_nonce == null).map(row => row.messageId)
-      if (legacy.length > 0) {
-        await bindLegacyDeliveries(runtimeDeps.knex, identityKey, messageBoxId, legacy)
-        messageRows = await page.clone()
-      }
-    }
+    const messageRows = await readDeliveryBatch(
+      identityKey,
+      messageBoxId,
+      accumulator.queryOffset,
+      take,
+      messageId,
+      includeAckRevision
+    )
     if (messageRows.length === 0) break
     const appendResult = appendMessageRows(
       accumulator,
