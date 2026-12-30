@@ -8,10 +8,18 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import SpendingAuthorizationHandler from '../src/components/SpendingAuthorizationHandler'
 import PasswordHandler from '../src/components/PasswordHandler'
 import FundingHandler from '../src/components/FundingHandler'
+import { MESSAGEBOX_HOST } from '../src/config'
 import PeerPayRoute from '../src/pages/Dashboard/Transfer'
-import { PeerPaySettlementError } from '@bsv/message-box-client'
+import { PeerPayClient, PeerPaySettlementError } from '@bsv/message-box-client'
 import { paymentUnits, transferAmount } from '../src/pages/Dashboard/Transfer/transferAmount'
 import { reviewMarker } from '../src/pages/Dashboard/Transfer/sendReview'
+
+const recipientKey = '02' + '22'.repeat(32)
+const freeInbox = {
+  deliveryFee: 0,
+  recipientFee: 0,
+  deliveryAgentIdentityKey: '02' + 'ab'.repeat(32)
+}
 
 const fixture = vi.hoisted(() => ({
   retrievePassword: undefined as
@@ -41,6 +49,7 @@ const fixture = vi.hoisted(() => ({
     whenUpdated: new Date()
   },
   route: vi.fn(),
+  quote: vi.fn(),
   markers: new Map<string, string>(),
   list: vi.fn(),
   accept: vi.fn(),
@@ -66,7 +75,12 @@ vi.mock('../src/WalletContext', async () => {
           getPublicKey: async () => ({ publicKey: fixture.profile }),
           getNetwork: async () => ({ network: 'mainnet' })
         },
-        walletManager: { listProfiles: async () => [] }
+        walletManager: {
+          listProfiles: async () => [
+            { id: [1], identityKey: recipientKey, name: 'Savings' },
+            { id: [2], identityKey: 'other-profile', name: 'Expenses' }
+          ]
+        }
       },
       get activeProfile() {
         return { identityKey: fixture.profile }
@@ -111,27 +125,25 @@ vi.mock('@bsv/wallet-toolbox-client', () => ({
   }
 }))
 
-vi.mock('@bsv/message-box-client', () => ({
-  PeerPaySettlementError: class extends Error {
-    constructor(
-      message: string,
-      readonly code: string,
-      readonly stage: string
-    ) {
-      super(message)
+vi.mock('@bsv/message-box-client', async importOriginal => {
+  const { PeerPayClient, PeerPaySettlementError } =
+    await importOriginal<typeof import('@bsv/message-box-client')>()
+  return {
+    PeerPaySettlementError,
+    // Exercise the client's actual recipient, route and fee checks without a live relay.
+    PeerPayClient: class extends PeerPayClient {
+      sendLivePayment = fixture.send
+      sendPayment = fixture.relay
+      resolveHostForRecipient = fixture.route
+      getMessageBoxQuote = fixture.quote
+      listIncomingPayments = fixture.list
+      acceptPayment = fixture.accept
+      initializeConnection = async () => {}
+      disconnectWebSocket = async () => {}
+      listenForLivePayments = fixture.listen
     }
-  },
-  PeerPayClient: class {
-    sendLivePayment = fixture.send
-    sendPayment = fixture.relay
-    resolveHostForRecipient = fixture.route
-    listIncomingPayments = fixture.list
-    acceptPayment = fixture.accept
-    initializeConnection = async () => {}
-    disconnectWebSocket = async () => {}
-    listenForLivePayments = fixture.listen
   }
-}))
+})
 
 vi.mock('../src/pages/Dashboard/Transfer/sendReview', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -163,6 +175,7 @@ beforeEach(() => {
   fixture.send.mockReset()
   fixture.relay.mockReset()
   fixture.route.mockReset().mockResolvedValue('https://relay.example.org')
+  fixture.quote.mockReset().mockResolvedValue(freeInbox)
   fixture.list.mockReset().mockResolvedValue([])
   fixture.accept.mockReset()
   fixture.listen.mockReset()
@@ -212,10 +225,10 @@ test('lets registration continue when funding is skipped without internalizing p
   expect(internalizeAction).not.toHaveBeenCalled()
 })
 
-test('keeps one payment in flight and requires a new amount after success', async () => {
+test('checks the inbox both profiles use, keeps one send in flight and clears the amount on success', async () => {
   const payment = Promise.withResolvers<void>()
   fixture.relay.mockReturnValueOnce(payment.promise)
-  render(<PeerPayRoute defaultRecipient="test-recipient" />)
+  render(<PeerPayRoute defaultRecipient={recipientKey} />)
   const input = screen.getByLabelText(/Enter Amount/i) as HTMLInputElement
   const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
   fireEvent.change(input, { target: { value: '2' } })
@@ -226,9 +239,17 @@ test('keeps one payment in flight and requires a new amount after success', asyn
   })
   await waitFor(() =>
     expect(fixture.relay.mock.calls).toEqual([
-      [{ recipient: 'test-recipient', amount: 200 }, 'https://relay.example.org']
+      [{ recipient: recipientKey, amount: 200 }, MESSAGEBOX_HOST]
     ])
   )
+  expect(fixture.route).not.toHaveBeenCalled()
+  expect(fixture.list).toHaveBeenCalledWith(MESSAGEBOX_HOST)
+  expect(fixture.listen).toHaveBeenCalledWith(
+    expect.objectContaining({ overrideHost: MESSAGEBOX_HOST })
+  )
+  expect(fixture.quote.mock.calls).toEqual([
+    [{ recipient: recipientKey, messageBox: 'payment_inbox' }, MESSAGEBOX_HOST]
+  ])
   await act(async () => payment.resolve())
   expect(input.value).toBe('')
   expect(send.disabled).toBe(true)
@@ -364,7 +385,7 @@ test('discards a late receipt and live message after changing profiles without r
   expect(fixture.list).toHaveBeenCalledTimes(2)
 })
 
-async function startSend(recipient = 'test-recipient') {
+async function startSend(recipient = recipientKey) {
   const view = render(<PeerPayRoute defaultRecipient={recipient} />)
   const input = screen.getByLabelText(/Enter Amount/i) as HTMLInputElement
   const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
@@ -385,7 +406,7 @@ test('does not offer to pay again when the relay reply is lost, including after 
   expect(fixture.relay).toHaveBeenCalledTimes(1)
   expect((await screen.findByRole('alert')).textContent).toMatch(/don’t send again/i)
   view.unmount()
-  render(<PeerPayRoute defaultRecipient="test-recipient" />)
+  render(<PeerPayRoute defaultRecipient={recipientKey} />)
   expect((await screen.findByRole('alert')).textContent).toMatch(/don’t send again/i)
   expect(screen.getByRole('heading', { name: 'Incoming transfers' })).toBeTruthy()
   expect(await screen.findByText('Nothing to receive.')).toBeTruthy()
@@ -426,7 +447,7 @@ test('preserves an ambiguous signing result across profile changes and clears on
   const other = await startSend('other-profile')
   expect(other.send.disabled).toBe(false)
   other.view.unmount()
-  render(<PeerPayRoute defaultRecipient="test-recipient" />)
+  render(<PeerPayRoute defaultRecipient={recipientKey} />)
   const review = await screen.findByRole('button', { name: /verified receipt/i })
   await act(async () => fireEvent.click(review))
   expect(fixture.markers.size).toBe(0)
@@ -443,24 +464,66 @@ test('does not send when a reminder cannot be saved', async () => {
   expect(fixture.relay).not.toHaveBeenCalled()
 })
 
-test('leaves a declined inbox lookup editable and never starts payment', async () => {
+test.each([
+  ['blocked recipient', -1, 0],
+  ['recipient fee', 1, 0],
+  ['delivery fee', 0, 1]
+] as const)(
+  'stops before funding for a %s and rechecks only on a new Send',
+  async (_, recipientFee, deliveryFee) => {
+    const { send, input } = await startSend()
+    fixture.quote.mockResolvedValueOnce({ ...freeInbox, recipientFee, deliveryFee })
+    await act(async () => fireEvent.click(send))
+    expect((await screen.findByRole('status')).textContent).toMatch(/no payment was sent/i)
+    expect(fixture.relay).not.toHaveBeenCalled()
+    expect(fixture.send).not.toHaveBeenCalled()
+    expect(fixture.markers.size).toBe(0)
+    expect(input.value).toBe('2')
+    expect(send.disabled).toBe(false)
+    await act(async () => fireEvent.click(send))
+    expect(fixture.quote).toHaveBeenCalledTimes(2)
+    expect(fixture.relay).toHaveBeenCalledExactlyOnceWith(
+      { recipient: recipientKey, amount: 200 },
+      MESSAGEBOX_HOST
+    )
+  }
+)
+
+test('leaves an unavailable inbox editable and never starts payment', async () => {
   const { send } = await startSend()
-  fixture.route.mockRejectedValueOnce(new Error('Declined'))
+  fixture.quote.mockRejectedValueOnce(new Error('Declined'))
   await act(async () => fireEvent.click(send))
-  expect((await screen.findByRole('status')).textContent).toMatch(/before signing/i)
+  expect((await screen.findByRole('status')).textContent).toMatch(
+    /no payment was sent.*inbox.*try again/i
+  )
   expect(send.disabled).toBe(false)
   expect(fixture.markers.size).toBe(0)
   expect(fixture.relay).not.toHaveBeenCalled()
 })
 
-test('does not begin sending after a profile switch during lookup', async () => {
-  const pending = Promise.withResolvers<string>()
-  fixture.route.mockReturnValueOnce(pending.promise)
+test('refuses a different inbox even if the check returned successfully', async () => {
+  const { send } = await startSend()
+  const check = vi.spyOn(PeerPayClient.prototype, 'preflightPayment')
+  try {
+    check.mockResolvedValueOnce('https://relay.example.org')
+    await act(async () => fireEvent.click(send))
+    expect(check).toHaveBeenCalledWith(recipientKey, MESSAGEBOX_HOST)
+    expect(fixture.relay).not.toHaveBeenCalled()
+    expect(fixture.markers.size).toBe(0)
+    expect((await screen.findByRole('status')).textContent).toMatch(/no payment was sent/i)
+  } finally {
+    check.mockRestore()
+  }
+})
+
+test('does not begin sending after a profile switch during the inbox check', async () => {
+  const pending = Promise.withResolvers<typeof freeInbox>()
+  fixture.quote.mockReturnValueOnce(pending.promise)
   const { send, view } = await startSend()
   await act(async () => fireEvent.click(send))
   fixture.profile = 'profile-b'
-  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
-  await act(async () => pending.resolve('https://relay.example.org'))
+  view.rerender(<PeerPayRoute defaultRecipient={recipientKey} />)
+  await act(async () => pending.resolve(freeInbox))
   expect(fixture.relay).not.toHaveBeenCalled()
   expect(fixture.markers.size).toBe(0)
   expect(screen.queryByRole('alert')).toBeNull()
@@ -521,7 +584,7 @@ test('uses the wallet unit and rejects overprecision, grouping, signs and excess
 test('does not silently change an active amount after a settings change or new rate', async () => {
   const { input, send, view } = await startSend()
   fixture.rates.satoshisPerUSD = 141.9
-  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
+  view.rerender(<PeerPayRoute defaultRecipient={recipientKey} />)
   expect(send.disabled).toBe(true)
   expect(input.value).toBe('2')
   expect(screen.getByText(/rate changed/i)).toBeTruthy()
@@ -529,21 +592,21 @@ test('does not silently change an active amount after a settings change or new r
   expect(send.disabled).toBe(false)
   expect(screen.getByText(/425 sats/)).toBeTruthy()
   fixture.currency = 'BSV'
-  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
+  view.rerender(<PeerPayRoute defaultRecipient={recipientKey} />)
   expect(send.disabled).toBe(true)
   fireEvent.change(input, { target: { value: '0.00000029' } })
   await act(async () => fireEvent.click(send))
   expect(fixture.relay.mock.calls[0][0].amount).toBe(29)
 })
 
-test('does not fund after the quoted rate changes while resolving the recipient', async () => {
-  const pending = Promise.withResolvers<string>()
-  fixture.route.mockReturnValueOnce(pending.promise)
+test('does not fund after the quoted rate changes during the inbox check', async () => {
+  const pending = Promise.withResolvers<typeof freeInbox>()
+  fixture.quote.mockReturnValueOnce(pending.promise)
   const { send, view } = await startSend()
   await act(async () => fireEvent.click(send))
   fixture.rates.satoshisPerUSD = 101
-  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
-  await act(async () => pending.resolve('https://relay.example.org'))
+  view.rerender(<PeerPayRoute defaultRecipient={recipientKey} />)
+  await act(async () => pending.resolve(freeInbox))
   expect(fixture.relay).not.toHaveBeenCalled()
   expect(fixture.markers.size).toBe(0)
   expect(send.disabled).toBe(true)
@@ -585,7 +648,7 @@ test('never joins pasted lines into a single larger amount', async () => {
 test('disables an open quote when its validity window ends', async () => {
   vi.useFakeTimers()
   try {
-    render(<PeerPayRoute defaultRecipient="test-recipient" />)
+    render(<PeerPayRoute defaultRecipient={recipientKey} />)
     const input = screen.getByLabelText(/Enter Amount/i)
     const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
     await act(async () => fireEvent.change(input, { target: { value: '1.00' } }))
@@ -622,7 +685,7 @@ test('choosing British pounds at setup saves GBP and preserves other preferences
 
 test('requires the owner to correct a legacy GDP preference before entering a transfer', async () => {
   fixture.currency = 'GDP'
-  const view = render(<PeerPayRoute defaultRecipient="test-recipient" />)
+  const view = render(<PeerPayRoute defaultRecipient={recipientKey} />)
   expect(screen.getByText(/Settings.*GBP/i)).toBeTruthy()
   expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
   expect(fixture.save).not.toHaveBeenCalled()

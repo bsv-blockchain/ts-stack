@@ -41,8 +41,13 @@ conversion must fit within the requested amount and display back to the
 same cent. If a quote expires or the rate or unit changes, check the unit
 and enter the amount again.
 
-After **Send**, an inbox
-acknowledgement means the destination profile can check for the transfer.
+When you select **Send**, the wallet checks the same inbox the destination
+profile reads. It only proceeds if the inbox accepts the transfer without
+a delivery or recipient fee. Wallet fees can still apply. If the wallet says
+**No payment was sent**, check the destination and try again later. Your
+amount stays editable. Each new attempt checks the inbox again.
+
+An inbox acknowledgement means the destination profile can check for the transfer.
 Switch to that profile to receive it. The acknowledgement alone cannot show
 whether its wallet has credited the funds.
 

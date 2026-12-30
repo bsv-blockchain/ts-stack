@@ -174,9 +174,13 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
       setReview(marker)
       return
     }
-    let started = false
+    let stage: 'inbox' | 'wallet' | 'send' = 'inbox'
     try {
-      const host = await peerPay.resolveHostForRecipient(target)
+      // Both profiles read this inbox. A different advertised relay can accept
+      // a payment notice the destination profile will never see.
+      const host = await peerPay.preflightPayment(target, MESSAGEBOX_HOST)
+      if (host !== MESSAGEBOX_HOST) throw new Error('Unexpected profile inbox')
+      stage = 'wallet'
       const wallet = managers.permissionsManager
       const identity = await wallet?.getPublicKey({ identityKey: true }, adminOriginator)
       const chain = await wallet?.getNetwork({}, adminOriginator)
@@ -190,15 +194,19 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
         throw new Error('Wallet changed')
       // One HTTP send. A lost live acknowledgement could otherwise cause a
       // second notice after the first was already collected by the recipient.
-      started = true
+      stage = 'send'
       await peerPay.sendPayment({ recipient: target, amount }, host)
     } catch (error) {
-      if (started && !beforeSigning(error)) {
+      if (stage === 'send' && !beforeSigning(error)) {
         clearAmount()
         setReview(id)
         return
       }
-      setMessage('Transfer stopped before signing. No payment was sent.')
+      setMessage(
+        stage === 'inbox'
+          ? 'No payment was sent. We couldn’t confirm free delivery to this inbox. Check the profile or try again later.'
+          : 'Transfer stopped before signing. No payment was sent.'
+      )
       setReview(await reviewMarker(key, { expected: id }))
       return
     }
