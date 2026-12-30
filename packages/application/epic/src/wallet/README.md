@@ -21,9 +21,32 @@ Bind the chain to checked headers and a branch identity. Configure `resolve` wit
 
 ## Creating and organizing codes
 
-Obtain an explicit source using `createAnchor(newEpicAttempt())`. Construct the registration using `outpoint(anchor.tx.id('hex'), anchor.vout)`. Supply its approved profile suffix and any required companion outputs and external input signers to `issue`. The result is signed and durably recorded. `publishIssued(code)` publishes the same transaction and saves the independent basket reference. A wallet host may select `walletHost: true` to use `admin epic`; an external application uses `epic codes`. Override `basket` for separate applications. Administrative access still requires authorization by the underlying BRC-100 wallet. A reference costs a wallet-owned one-satoshi output plus transaction fees and remains separately manageable when a registration is spent.
+Save `const attempt = newEpicAttempt()` before calling `createAnchor(attempt)`. Construct the registration using `outpoint(anchor.tx.id('hex'), anchor.vout)`. Supply its approved profile suffix and any required companion outputs and external input signers to `issue(plan, attempt)`. The result is signed and durably recorded. `publishIssued(code)` publishes the same transaction and saves the independent basket reference. A wallet host may select `walletHost: true` to use `admin epic`; an external application uses `epic codes`. Override `basket` for separate applications. Administrative access still requires authorization by the underlying BRC-100 wallet. A reference costs a wallet-owned one-satoshi output plus transaction fees and remains separately manageable when a registration is spent.
 
 Call `remember` for externally acquired codes, `basket.find` for one reference and `basket.page(offset, limit)` for enumeration. `basket.forget` relinquishes the private reference. Confirmed intrinsic evidence can be saved and reopened using `verifyCachedIntrinsic`, backed by `verifyCachedEpic` and fresh independent header state. Active spendable registrations always require current verification. Use `history(code)` for timestamped signed artifacts, status changes, counterparties, facilitator interactions and receipt evidence. Use `actions(attempt)` for the BRC-100 actions associated with the attempt. Treat signed BEEF, acknowledgments, counterparties and unopened private invoice data as sensitive. Restrict file and basket access and apply a local retention policy after recovery.
+
+### Recovering an issuance
+
+Save the plan, code and attempt together before issuance. After a failed call, read the journal again, including after restart. For setup use the latest event from `client.journal.history('anchor:' + attempt)`. For registration, `issuanceHistory(code)` keeps its original shape. The second event is reserved for a signed transaction. If only the original signing event exists, check the latest journal entry for that attempt.
+
+A retry is available only when the latest setup event or registration result matches all four checks below. The wallet must have rejected an explicit unsigned draft with a structured insufficient-funds error and no possible action result.
+
+```ts
+const history = await client.issuanceHistory(code)
+let result
+if (history.length === 1 && history[0].attempt === attempt) {
+  for await (const event of client.journal.forAttempt(code, attempt)) result = event
+}
+const canRetry =
+  result?.attempt === attempt &&
+  result.kind === 'declined' &&
+  result.detail.operation === 'unsigned-draft' &&
+  result.detail.reason === 'WERR_INSUFFICIENT_FUNDS'
+```
+
+The optional positive integers `detail.moreSatoshisNeeded` and `detail.totalSatoshisNeeded` describe the rejected draft. Recheck funding, spending limits and user approval before retrying. Call `createAnchor(attempt)` to resume setup or reuse its signed output, then `issue(plan, attempt)` with the same terms, inputs, unlock lengths, outputs and routing. Source proofs and translated output descriptions may change. Each call claims at most one draft. If another worker wins the claim, reload the journal.
+
+A signing record without a current draft refusal, an ambiguous error or a missing reply still requires reconciliation, including records from older releases. Look up the original action using `actions(attempt)` and distinguish setup from registration. Recover its exact signed transaction using `recoverAnchor(tx, attempt)` or `recordIssued(code, attempt, tx)`. Once registration is signed, use `publishIssued(code)` to resume publication of that transaction. Never create a replacement attempt to clear an uncertain result.
 
 ## Checkout and recovery
 

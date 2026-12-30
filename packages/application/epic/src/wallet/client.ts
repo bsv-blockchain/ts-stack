@@ -14,8 +14,6 @@ import {
   compare,
   decodeCode,
   encodeCode,
-  payloadDigest,
-  encodeCanonical,
   readRegistration,
   registrationScript,
   requireScope,
@@ -29,6 +27,14 @@ import { eachInOrder } from '../core/sequence.js'
 import { ProfileRegistry, isAddressed, profileId } from '../profiles/index.js'
 import { EpicBasket, EPIC_APP_BASKET, EPIC_WALLET_BASKET } from './basket.js'
 import { EpicActivityJournal, type EpicActivity } from './journal.js'
+import {
+  bindIssuance,
+  claimDraft,
+  draftId,
+  draftWallet,
+  latestDraftEvent,
+  refusedDraft
+} from './issuance-draft.js'
 import type { EpicEventStore } from './storage.js'
 
 export interface EpicChainBinding {
@@ -261,24 +267,28 @@ export class EpicWalletClient {
     const template = new PushDrop(this.wallet, this.originator)
     const lock = await template.lock([], ANCHOR_PROTOCOL, attempt, 'self', true, false)
     const stream = 'anchor:' + attempt
-    const events = await this.journal.page(stream, 0, 2)
-    if (events[1]?.kind === 'signed' && events[1].detail.beef instanceof Uint8Array)
-      return this.anchorFrom(Transaction.fromAtomicBEEF(events[1].detail.beef), attempt)
-    if (events.length)
+    const previous = await latestDraftEvent(this.journal, stream, attempt)
+    if (previous?.kind === 'signed' && previous.detail.beef instanceof Uint8Array)
+      return this.anchorFrom(Transaction.fromAtomicBEEF(previous.detail.beef), attempt)
+    if (previous && !refusedDraft(previous))
       throw new Error('Original anchor attempt requires wallet action reconciliation')
-    await this.journal.transition(stream, attempt, [undefined], {
-      kind: 'signing',
-      time: Date.now(),
-      detail: {}
-    })
+    const outputs = [
+      { lockingScript: lock.toHex(), satoshis: 1, outputDescription: 'EPIC issuance anchor' }
+    ]
+    const claim = await claimDraft(
+      this.journal,
+      stream,
+      attempt,
+      draftId(stream, outputs),
+      previous,
+      {}
+    )
     const tx = await completeBoundAction(
-      this.wallet,
+      draftWallet(this.wallet, this.journal, stream, claim),
       {
         description: 'Fund EPIC issuance anchor',
         labels: [actionLabel(attempt)],
-        outputs: [
-          { lockingScript: lock.toHex(), satoshis: 1, outputDescription: 'EPIC issuance anchor' }
-        ],
+        outputs,
         options: { randomizeOutputs: false, acceptDelayedBroadcast: false }
       },
       {},
@@ -361,13 +371,10 @@ export class EpicWalletClient {
   ): Promise<{ code: string; tx: Transaction }> {
     actionLabel(attempt)
     const scheme = plan.scheme ?? 'epic-unsafe'
-    const options = choices(plan.payload.p)
-    const bytes = encodeCanonical(plan.payload)
-    const code = encodeCode(payloadDigest(bytes), scheme)
     const script = registrationScript(plan.payload, plan.suffix)
     const outputs: CreateActionOutput[] = [
       { satoshis: 1, lockingScript: Utils.toHex(script), outputDescription: 'EPIC registration' },
-      ...(plan.outputs ?? [])
+      ...(plan.outputs ?? []).map(o => (o.tags ? { ...o, tags: [...o.tags] } : { ...o }))
     ]
     const draft = new Transaction(1, [], [], 0)
     const sources = new Beef()
@@ -394,25 +401,33 @@ export class EpicWalletClient {
         lockingScript: LockingScript.fromHex(o.lockingScript)
       })
     const registration = readRegistration(draft)
+    const code = encodeCode(registration.digest, scheme)
+    const options = choices(registration.payload.p)
     const authorize = () => this.issuerScopes(scheme, options)
     await authorize()
     this.validate(draft, registration)
     const profile = options[0].profile as string
-    const first = await this.journal.page(code, 0, 1)
-    check(first.length === 0, 'existing EPIC issuance: recover its original attempt')
-    await this.journal.append(code, 0, {
-      kind: 'signing',
-      time: Date.now(),
-      attempt,
-      detail: {
-        profile,
-        operation: 'issue',
-        outputs: outputs.map(o => [o.satoshis, o.lockingScript]),
-        inputs: inputs.map(i => i.outpoint)
-      }
+    const request = draftId(code, outputs, inputs)
+    const [initial] = await this.journal.page(code, 0, 1)
+    const previous = initial && (await latestDraftEvent(this.journal, code, attempt))
+    check(
+      !initial ||
+        (initial.kind === 'signing' &&
+          initial.detail.operation === 'issue' &&
+          initial.attempt === attempt &&
+          refusedDraft(previous)),
+      'existing EPIC issuance: recover its original attempt'
+    )
+    if (initial) check(initial.detail.request === request, 'changed issuance request')
+    await bindIssuance(this.journal, attempt, request)
+    const claim = await claimDraft(this.journal, code, attempt, request, previous, {
+      profile,
+      operation: 'issue',
+      outputs: outputs.map(o => [o.satoshis, o.lockingScript]),
+      inputs: inputs.map(i => i.outpoint)
     })
     const tx = await completeBoundAction(
-      this.guardedWallet(authorize),
+      draftWallet(this.wallet, this.journal, code, claim, authorize),
       {
         version: 1,
         lockTime: 0,
