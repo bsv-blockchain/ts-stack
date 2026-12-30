@@ -1,4 +1,5 @@
 import type { Knex } from 'knex'
+import { isHexTxid, outputTxidKeys, sameOutputTxid } from '../schema/entities/retainsTransactionProof'
 import { brc38ImportTargetIndexName } from './Brc38ImportTargetIndexes'
 
 /** A repeated transaction ID does not identify a destination. Resolve the
@@ -54,7 +55,7 @@ export async function conflictingOutpoint(
   transactionId: number
 ): Promise<boolean> {
   const parent = await parentTransactionTxid(trx, userId, transactionId)
-  if (parent && txid && parent !== txid) {
+  if (parent && txid && !sameOutputTxid(parent, txid)) {
     // BRC-177 reclaim outputs belong to the target transaction while the
     // actual outpoint is on the separately identified reclaim transaction.
     const reclaim = await trx('transactions')
@@ -72,14 +73,19 @@ export async function conflictingOutpoint(
       .from(trx.raw('?? INDEXED BY ??', ['outputs', brc38ImportTargetIndexName('outputs', trx)]))
       .where({ userId, transactionId, vout })
       .select(
-        trx.raw("CASE WHEN txid IS NULL OR txid='' OR txid COLLATE BINARY=? THEN 0 ELSE 1 END AS mismatch", [txid])
+        trx.raw(
+          "CASE WHEN txid IS NULL OR txid='' OR txid COLLATE BINARY=? THEN 0 WHEN typeof(txid)='text' AND length(CAST(txid AS BLOB))=64 AND lower(txid)=? THEN 0 ELSE 1 END AS mismatch",
+          [txid, isHexTxid(txid) ? txid.toLowerCase() : null]
+        )
       )
       .limit(2)
     if (occupied.length > 1 || (occupied.length === 1 && occupied[0].mismatch !== 0)) return true
   }
+  const keys = outputTxidKeys(known, parent)
   const rows: Array<{ id: unknown }> = await trx
     .from(trx.raw('?? INDEXED BY ??', ['outputs', brc38ImportTargetIndexName('reclaimOutput', trx)]))
-    .where({ userId, txid: known, vout })
+    .where({ userId, vout })
+    .whereIn('txid', keys)
     .select(trx.raw("CASE WHEN typeof(transactionId)='integer' THEN transactionId END AS id"))
     .limit(2)
   if (rows.length > 1 || (rows.length === 1 && rows[0].id !== transactionId)) return true
@@ -89,7 +95,8 @@ export async function conflictingOutpoint(
   // One extra row distinguishes exhaustion from an incomplete search.
   const siblings: Array<{ conflict: unknown }> = await trx
     .from(trx.raw('?? INDEXED BY ??', ['transactions', brc38ImportTargetIndexName('transactions', trx)]))
-    .where({ userId, txid: known })
+    .where({ userId })
+    .whereIn('txid', keys)
     .whereNot({ transactionId })
     .select(
       trx.raw(

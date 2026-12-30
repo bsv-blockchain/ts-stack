@@ -3,6 +3,7 @@ import { StorageProvidedBy, TrxToken } from '../../../sdk/WalletStorage.interfac
 import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility/utilityHelpers'
 import { TableOutput } from '../tables/TableOutput'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
+import { outputTxidKeys, sameOutputTxid } from './retainsTransactionProof'
 
 /** A missing foreign basket is an incoherent sync chunk, not an unbasketed output. */
 function mappedBasketId(basketId: number | undefined, syncMap: SyncMap): number | undefined {
@@ -132,18 +133,26 @@ async function findOutputForMerge(
     verifyOneOrNone(
       await storage.findOutputs({ partial: { userId, transactionId: id, vout }, noScript: id !== transactionId, trx })
     )
-  if (txid) {
-    if (parent.txid && parent.txid !== txid && parent.noSendExpiryReclaimTxid !== txid) throw outpointConflict()
+  if (!txid) return await find(transactionId)
+  if (parent.txid && !sameOutputTxid(parent.txid, txid) && parent.noSendExpiryReclaimTxid !== txid)
+    throw outpointConflict()
+  let stored: TableOutput | undefined
+  for (const key of outputTxidKeys(txid, parent.txid)) {
     const actual = verifyOneOrNone(
-      await storage.findOutputs({ partial: { userId, txid, vout }, paged: { limit: 2 }, trx })
+      await storage.findOutputs({ partial: { userId, txid: key, vout }, paged: { limit: 2 }, trx })
     )
     if (actual && actual.transactionId !== transactionId) throw outpointConflict()
-    await checkSiblingOutputs(transactionId, first ?? (await page(txid, 0)), offset => page(txid, offset), find)
-    const stored = actual ?? (await find(transactionId))
-    if (incoming.txid && stored?.txid && incoming.txid !== stored.txid) throw outpointConflict()
-    return stored
+    stored ??= actual
+    await checkSiblingOutputs(
+      transactionId,
+      key === incoming.txid && first ? first : await page(key, 0),
+      offset => page(key, offset),
+      find
+    )
   }
-  return await find(transactionId)
+  stored ??= await find(transactionId)
+  if (incoming.txid && stored?.txid && !sameOutputTxid(incoming.txid, stored.txid)) throw outpointConflict()
+  return stored
 }
 
 async function quarantineUnresolvedBrc177Reclaim(

@@ -325,9 +325,13 @@ describe('actual bounded indexed identities for all thirteen native import entit
     expect((await prepare(value))[0]).toMatchObject({ found: true, localId: -10 })
     await expect(prepare({ ...value, rows: [other] })).rejects.toThrow('identity')
     await expect(prepare({ ...value, rows: [{ ...other, txid }] })).rejects.toThrow('identity')
+    await expect(prepare({ ...value, rows: [{ ...other, txid: txid!.toUpperCase() }] })).rejects.toThrow('identity')
     await expect(prepare({ ...value, rows: [{ ...other, txid: 'wrong-parent' }] })).rejects.toThrow('identity')
     const fresh = { ...row, outputId: 89, txid, vout: 1 }
     await expect(prepare({ ...value, rows: [fresh, { ...other, vout: 1 }] })).rejects.toThrow('identity')
+    await expect(
+      prepare({ ...value, rows: [fresh, { ...other, vout: 1, txid: txid!.toUpperCase() }] })
+    ).rejects.toThrow('identity')
     expect((await prepare({ ...value, rows: [fresh, { ...other, vout: 2 }] })).map(result => result.found)).toEqual([
       false,
       false

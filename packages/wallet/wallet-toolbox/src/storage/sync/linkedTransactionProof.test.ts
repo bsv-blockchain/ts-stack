@@ -2,8 +2,8 @@ import 'fake-indexeddb/auto'
 import { randomUUID } from 'node:crypto'
 import { deleteDB } from 'idb'
 import { knex } from 'knex'
-import { MerklePath, Script, Transaction } from '@bsv/sdk'
-import { validateListActionsArgs } from '@bsv/sdk/wallet/validationHelpers'
+import { Beef, MerklePath, Script, Transaction } from '@bsv/sdk'
+import { validateListActionsArgs, validateListOutputsArgs } from '@bsv/sdk/wallet/validationHelpers'
 import { toBinaryBaseBlockHeader } from '../../services/Services'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { doubleSha256BE } from '../../utility/utilityHelpers'
@@ -12,10 +12,39 @@ import { StorageKnex } from '../StorageKnex'
 import { StorageProvider } from '../StorageProvider'
 import { WalletStorageManager } from '../WalletStorageManager'
 import type { TableTransaction } from '../schema/tables/TableTransaction'
+import type { TableOutput } from '../schema/tables/TableOutput'
+import { includeOutputTransaction, sameOutputTxid } from '../schema/entities/retainsTransactionProof'
 
 const before = new Date('2026-01-01')
 const after = new Date('2026-02-01')
 const identityKey = '02' + '11'.repeat(32)
+
+test('only a complete hexadecimal identifier may differ in case', () => {
+  for (const id of ['opaque', 'x'.repeat(64), 'ab'.repeat(31), 'ab'.repeat(33)]) {
+    expect(sameOutputTxid(id, id)).toBe(true)
+    expect(sameOutputTxid(id, id.toUpperCase())).toBe(false)
+  }
+})
+
+function output(userId: number, transactionId: number, txid: string, updated_at: Date): TableOutput {
+  return {
+    userId,
+    transactionId,
+    txid,
+    outputId: 0,
+    vout: 0,
+    satoshis: 1,
+    created_at: before,
+    updated_at,
+    outputDescription: updated_at === after ? 'New description' : 'Old description',
+    type: 'custom',
+    change: false,
+    spendable: true,
+    providedBy: 'you',
+    purpose: 'test',
+    lockingScript: [81]
+  }
+}
 
 function fixture(kind: string) {
   if (kind === 'IndexedDB')
@@ -90,6 +119,9 @@ describe.each(['SQLite', 'IndexedDB'])('%s completion during synchronization', k
       const transactionId = await storage.insertTransaction({ ...local, status: 'unproven', provenTxId: undefined })
       const fromStorageIdentityKey = '22'.repeat(32)
       const checkpoint = await storage.getSyncCheckpoint(auth, fromStorageIdentityKey, 'replica')
+      const existing = status === 'failed'
+      const incomingTxid = mixed === existing ? proof.txid : proof.txid.toUpperCase()
+      if (existing) await storage.insertOutput(output(user.userId, transactionId, local.txid!, before))
       const page = {
         fromStorageIdentityKey,
         toStorageIdentityKey: settings.storageIdentityKey,
@@ -101,12 +133,13 @@ describe.each(['SQLite', 'IndexedDB'])('%s completion during synchronization', k
             userId: 9,
             updated_at: after,
             reference: mixed ? local.reference : 'Y29weQ==',
-            txid: mixed ? (status === 'failed' ? proof.txid : proof.txid.toUpperCase()) : local.txid,
+            txid: incomingTxid,
             description: 'Updated',
             status,
             provenTxId: undefined
           }
-        ]
+        ],
+        outputs: [{ ...output(9, 8, incomingTxid, after), outputId: 10 }]
       }
       const args = {
         fromStorageIdentityKey,
@@ -134,6 +167,29 @@ describe.each(['SQLite', 'IndexedDB'])('%s completion during synchronization', k
       ])
       const result = await storage.listActions(auth, validateListActionsArgs({ labels: [] }))
       expect(result.actions).toMatchObject([{ status: 'completed', txid: local.txid, satoshis: -1 }])
+      const saved = await storage.findOutputs({ partial: { userId: user.userId } })
+      expect(saved).toMatchObject([
+        { transactionId, vout: 0, txid: existing ? local.txid : incomingTxid, outputDescription: 'New description' }
+      ])
+      const basket = await storage.findOrInsertOutputBasket(user.userId, 'example')
+      await storage.updateOutput(saved[0].outputId, { basketId: basket.basketId })
+      const listed = await storage.listOutputs(
+        auth,
+        validateListOutputsArgs({ basket: 'example', include: 'entire transactions' })
+      )
+      expect(listed.outputs).toHaveLength(1)
+      expect(Beef.fromBinary(listed.BEEF!).findTxid(proof.txid)?.tx?.id('hex')).toBe(proof.txid)
+      if (mixed) {
+        const foreign = { ...saved[0], userId: saved[0].userId + 1 }
+        await expect(includeOutputTransaction(storage, foreign, new Beef())).rejects.toMatchObject({
+          code: 'WERR_INVALID_PARAMETER'
+        })
+        const other = await storage.insertProvenTx(block(2))
+        await storage.updateTransaction(transactionId, { provenTxId: other })
+        await expect(includeOutputTransaction(storage, saved[0], new Beef())).rejects.toMatchObject({
+          code: 'WERR_INVALID_PARAMETER'
+        })
+      }
     } finally {
       await storage.destroy()
       if (storage instanceof StorageIdb) await deleteDB(storage.dbName)
@@ -141,9 +197,13 @@ describe.each(['SQLite', 'IndexedDB'])('%s completion during synchronization', k
   })
 })
 
-test.each([false, true])(
-  'packed IndexedDB checks a completed action during sync, mismatched link: %s',
-  async mismatch => {
+test.each([
+  { mismatch: false, existing: true },
+  { mismatch: false, existing: false },
+  { mismatch: true, existing: false }
+])(
+  'packed IndexedDB checks a completed action during sync, mismatch=$mismatch existing=$existing',
+  async ({ mismatch, existing }) => {
     const db = () =>
       new StorageIdb({ ...StorageProvider.createStorageBaseOptions('test'), packed: {}, dbName: randomUUID() })
     const source = db()
@@ -168,7 +228,7 @@ test.each([false, true])(
         isOutgoing: true,
         created_at: before
       }
-      await source.insertTransaction({
+      const from = await source.insertTransaction({
         ...shared,
         txid: proof.txid,
         status: 'unproven',
@@ -176,7 +236,7 @@ test.each([false, true])(
         description: 'Updated',
         updated_at: after
       })
-      await destination.insertTransaction({
+      const to = await destination.insertTransaction({
         ...shared,
         status: 'completed',
         provenTxId,
@@ -184,6 +244,8 @@ test.each([false, true])(
         description: 'Original',
         updated_at: before
       })
+      await source.insertOutput(output(original.user.userId, from, proof.txid, after))
+      if (existing) await destination.insertOutput(output(copy.user.userId, to, shared.txid, before))
       const manager = new WalletStorageManager(identityKey, source)
       const sync = manager.syncToWriterResumable({ identityKey }, destination, { maxItems: 1 })
       if (mismatch) {
@@ -199,6 +261,13 @@ test.each([false, true])(
       expect(await destination.findTransactions({ partial: { txid: shared.txid } })).toMatchObject([
         { status: 'completed', provenTxId, description: 'Updated' }
       ])
+      const children = await destination.findOutputs({ partial: { userId: copy.user.userId } })
+      expect(children).toMatchObject([
+        { transactionId: to, vout: 0, txid: existing ? shared.txid : proof.txid, outputDescription: 'New description' }
+      ])
+      const beef = new Beef()
+      await includeOutputTransaction(destination, children[0], beef)
+      expect(beef.findTxid(proof.txid)?.tx?.id('hex')).toBe(proof.txid)
     } finally {
       await Promise.all(
         [source, destination].map(async storage => {

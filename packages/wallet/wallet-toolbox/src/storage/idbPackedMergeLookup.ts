@@ -3,6 +3,7 @@ import { getPackedIdbConnection } from './idbPackedConnection'
 import { packedIdbKey, packedIdbPositive, type PackedIdbTransaction } from './idbPackedFields'
 import { readPackedIdbCurrentMetadata, type PackedIdbCurrentMetadata } from './idbPackedCurrentMetadata'
 import { createSyncMap, type SyncMap } from './schema/entities/EntityBase'
+import { outputTxidKeys, sameOutputTxid } from './schema/entities/retainsTransactionProof'
 import { SnapshotResourceLimitError } from './snapshot/SnapshotResourceLimitError'
 
 /** Natural identity only. A selector contains no payload or fabricated DTO. IDs
@@ -177,7 +178,13 @@ export function capturePackedIdbMergeLookupInputs(
 function selectedOutputTxid(parent: Readonly<PackedIdbCurrentMetadata>, incoming: unknown): string {
   const txid = parent.fields.txid,
     actual = incoming == null ? '' : text(incoming)
-  if (txid != null && txid !== '' && actual && actual !== txid && actual !== parent.fields.noSendExpiryReclaimTxid)
+  if (
+    txid != null &&
+    txid !== '' &&
+    actual &&
+    !sameOutputTxid(actual, txid) &&
+    actual !== parent.fields.noSendExpiryReclaimTxid
+  )
     invalid()
   return actual || (txid == null ? '' : text(txid))
 }
@@ -210,20 +217,26 @@ async function checkOutputOwner(
     JSON.stringify(outpoints.keyPath) !== '["txid","vout","userId"]'
   )
     invalid()
+  // Both spellings share a single budget for the indexed sibling walk.
+  let siblings = 0
+  async function checkSiblings(key: string): Promise<void> {
+    let cursor = await parents.openKeyCursor([key, userId])
+    while (cursor !== null) {
+      signal?.throwIfAborted()
+      const id = packedIdbPositive(cursor.primaryKey)
+      if (id !== parent.key) {
+        if (++siblings > 256) throw new SnapshotResourceLimitError('Too many transaction parents for one output')
+        if ((await outputs.getKey([id, vout, userId])) !== undefined) invalid()
+      }
+      cursor = await cursor.continue()
+    }
+  }
   // An explicit reclaim output can belong to a parent with a different txid.
   // Check its owner even when the incoming row has no txid of its own.
-  const owner = await outpoints.getKey([selected, vout, userId])
-  if (owner !== undefined && owner !== (await outputs.getKey([parent.key, vout, userId]))) invalid()
-  let cursor = await parents.openKeyCursor([selected, userId])
-  let siblings = 0
-  while (cursor !== null) {
-    signal?.throwIfAborted()
-    const id = packedIdbPositive(cursor.primaryKey)
-    if (id !== parent.key) {
-      if (++siblings > 256) throw new SnapshotResourceLimitError('Too many transaction parents for one output')
-      if ((await outputs.getKey([id, vout, userId])) !== undefined) invalid()
-    }
-    cursor = await cursor.continue()
+  for (const key of outputTxidKeys(selected, parent.fields.txid == null ? undefined : text(parent.fields.txid))) {
+    const owner = await outpoints.getKey([key, vout, userId])
+    if (owner !== undefined && owner !== (await outputs.getKey([parent.key, vout, userId]))) invalid()
+    await checkSiblings(key)
   }
 }
 
@@ -419,7 +432,12 @@ export async function findPackedIdbMergeMetadata(
     signal
   )
   await fresh()
-  if (identity.table === 'outputs' && identity.txid && result?.fields.txid && identity.txid !== result.fields.txid)
+  if (
+    identity.table === 'outputs' &&
+    identity.txid &&
+    result?.fields.txid &&
+    !sameOutputTxid(identity.txid, result.fields.txid)
+  )
     invalid()
   if (
     ambiguous &&

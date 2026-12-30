@@ -183,7 +183,7 @@ describe.each(['SQLite', 'IndexedDB'])('%s legacy transaction sync', kind => {
     const readOutputs = () => storage.findOutputs({ partial: { userId } })
     const saved = await readOutputs()
     for (const vout of [0, 2]) {
-      for (const id of [txid, undefined]) {
+      for (const id of [txid, txid.toUpperCase(), undefined]) {
         await expect(write([incoming], [{ ...output, txid: id, vout }])).rejects.toMatchObject({
           code: 'WERR_BAD_REQUEST'
         })

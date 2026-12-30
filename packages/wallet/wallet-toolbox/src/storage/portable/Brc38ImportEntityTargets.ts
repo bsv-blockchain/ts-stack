@@ -1,5 +1,6 @@
 import type { Knex } from 'knex'
 import type { SyncMap } from '../schema/entities/EntityBase'
+import { isHexTxid } from '../schema/entities/retainsTransactionProof'
 import type { Brc38StageTable } from './Brc38SemanticStage'
 import { requireBrc38ImportSqliteTransaction } from './Brc38ImportJournalSchema'
 import {
@@ -255,7 +256,7 @@ async function checkOutpoint(
   if (!txid) return
   charge({ userId, txid, vout })
   // Two rows on this page can disagree even when neither has been inserted.
-  const outpoint = JSON.stringify([txid, vout]),
+  const outpoint = JSON.stringify([isHexTxid(txid) ? txid.toLowerCase() : txid, vout]),
     previous = page.get(outpoint)
   if (previous !== undefined && previous !== transactionId) invalid()
   if (await conflictingOutpoint(trx, userId, incoming, vout, transactionId)) invalid()

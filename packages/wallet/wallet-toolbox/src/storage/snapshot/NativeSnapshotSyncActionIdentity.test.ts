@@ -119,9 +119,11 @@ describe('native transaction identity selection within the pinned SQLite view', 
         providedBy: 'storage'
       })
       await expect(select(output(vout, same), map)).rejects.toThrow('natural identity')
+      await expect(select(output(vout, same.toUpperCase()), map)).rejects.toThrow('natural identity')
       await expect(select(output(vout), map)).rejects.toThrow('natural identity')
     }
     expect((await select(output(2, same), map))?.found).toBe(false)
+    expect((await select(output(2, same.toUpperCase()), map))?.found).toBe(false)
     await expect(select(output(2, other), map)).rejects.toThrow('natural identity')
     map.output.idMap[101] = 30
     await expect(select(output(2, same), map)).rejects.toThrow('natural identity')

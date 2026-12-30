@@ -21,7 +21,13 @@ the same account, balance and history after reopening.
 When a newer copy of the same transaction arrives without a proof, sync keeps
 a completed action and its proof link if the local proof matches the transaction
 ID. For an action already matched by the provider, hexadecimal letter case
-does not change proof identity. The local transaction ID keeps its spelling.
+does not change proof or output identity for a valid 64-digit transaction ID.
+When the mapped parent and its output differ only in hexadecimal case, sync
+checks both spellings for conflicting ownership at the same output index.
+Existing rows keep their spelling. A new output retains its source spelling.
+When listing entire transactions, a missing exact lookup can use the linked
+proof of that output's completed parent in the same wallet if all three
+transaction IDs match apart from hexadecimal case.
 Other metadata can still change. A mismatched link stops the page before its
 checkpoint advances. The monitor handles chain reorganizations separately.
 

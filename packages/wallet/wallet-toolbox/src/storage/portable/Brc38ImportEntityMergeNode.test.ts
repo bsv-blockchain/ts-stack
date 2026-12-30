@@ -254,12 +254,14 @@ describe('actual authenticated thirteen-table merge application', () => {
     expect(source?.txid).toBe(proof.txid.toUpperCase())
     expect(original).toContain(proof.txid.toUpperCase())
   })
-  test.each(['matching', 'mixed', 'unrelated'])(
+  test.each(['matching', 'mixed', 'mixed-existing', 'unrelated'])(
     'private merge verifies local proof identity before retention (%s)',
     async variant => {
       await open(
         data => {
-          for (const table of brc38ImportTableOrder) if (table !== 'transactions') data.tables[table] = []
+          for (const table of brc38ImportTableOrder)
+            if (table !== 'transactions' && table !== 'outputs') data.tables[table] = []
+          delete data.tables.outputs[0].basketId
           const incoming = data.tables.transactions[0]
           delete incoming.provenTxId
           incoming.status = 'unproven'
@@ -285,13 +287,30 @@ describe('actual authenticated thirteen-table merge application', () => {
             created_at: new Date(0),
             updated_at: new Date(0),
             reference: 'archive-ref',
-            txid: variant === 'mixed' ? proof.txid : proof.txid.toUpperCase(),
+            txid: variant.startsWith('mixed') ? proof.txid : proof.txid.toUpperCase(),
             isOutgoing: true,
             satoshis: 5,
             description: 'previous',
             status: 'completed',
             provenTxId: 11
           })
+          if (variant === 'mixed-existing')
+            await target.storage.insertOutput({
+              userId: 7,
+              transactionId: 41,
+              outputId: 17,
+              txid: proof.txid,
+              vout: 0,
+              satoshis: 5,
+              spendable: false,
+              change: true,
+              outputDescription: 'previous',
+              providedBy: 'you',
+              purpose: 'change',
+              type: 'P2PKH',
+              created_at: new Date(0),
+              updated_at: new Date(0)
+            })
         }
       )
       const before = await readReceipt()
@@ -305,7 +324,17 @@ describe('actual authenticated thirteen-table merge application', () => {
       }
       const receipt = await commit(1)
       expect(await commit(1)).toEqual(receipt)
-      expect(receipt.state).toBe('COMPLETE')
+      const last = await commit(2)
+      expect(await commit(2)).toEqual(last)
+      expect(last.state).toBe('COMPLETE')
+      expect(await target.k('outputs')).toMatchObject([
+        {
+          transactionId: 41,
+          vout: 0,
+          txid: variant === 'mixed-existing' ? proof.txid : proof.txid.toUpperCase(),
+          outputDescription: 'original'
+        }
+      ])
       expect(await target.k('transactions')).toMatchObject([
         {
           transactionId: 41,

@@ -5,6 +5,7 @@ import { StorageIdb } from '../StorageIdb'
 import { AuthId, FindOutputsArgs } from '../../sdk/WalletStorage.interfaces'
 import { verifyId } from '../../utility/utilityHelpers'
 import { TableOutput } from '../schema/tables/TableOutput'
+import { includeOutputTransaction } from '../schema/entities/retainsTransactionProof'
 import { TransactionStatus } from '../../sdk/types'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { isManagedChangeOutput, managedChangeOutputFields } from './managedChange'
@@ -165,9 +166,7 @@ async function hydrateIdbWalletOutput(
   if (vargs.includeLockingScripts && output.lockingScript != null) {
     walletOutput.lockingScript = asString(output.lockingScript)
   }
-  if (vargs.includeTransactions && output.txid != null && beef.findTxid(output.txid) == null) {
-    await storage.getValidBeefForKnownTxid(output.txid, beef, undefined, vargs.knownTxids)
-  }
+  if (vargs.includeTransactions) await includeOutputTransaction(storage, output, beef, vargs.knownTxids)
   return walletOutput
 }
 
