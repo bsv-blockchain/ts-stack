@@ -62,7 +62,11 @@ contract. The wallet remains the source of transaction history.
 
 ## Receiving a transfer
 
-Choose **Transfer**, check the sender and amount under **Pending transfers**, then
+An empty inbox only describes incoming transfers. It cannot tell you whether a
+previous send succeeded. If a receipt is unclear, check your wallet history
+before taking another action. Do not ask for a second payment.
+
+Choose **Transfer**, check the sender and amount under **Incoming transfers**, then
 select **Receive**. Each selection applies only to that payment. If the wallet
 cannot confirm it, check the wallet before deciding whether to receive a
 payment on the refreshed list. **Refresh** never retries the receive action.

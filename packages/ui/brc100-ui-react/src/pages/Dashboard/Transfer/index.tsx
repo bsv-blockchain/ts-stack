@@ -436,7 +436,7 @@ function PaymentList({
         mb={1}
       >
         <Typography variant="h6" component="h2">
-          Pending transfers
+          Incoming transfers
         </Typography>
         <Button onClick={onRefresh} disabled={loading || !!receiving} sx={{ minHeight: 44 }}>
           Refresh
@@ -453,15 +453,17 @@ function PaymentList({
             : 'Couldn’t confirm ' +
               result.amount.toLocaleString() +
               unit +
-              '. Check your wallet, then review the sender and amount.'}
+              '. Check your wallet. Don’t ask for another payment.'}
         </Alert>
       )}
-      {loading && <LinearProgress aria-label="Updating pending transfers" />}
+      {loading && <LinearProgress aria-label="Updating incoming transfers" />}
       {unavailable && !loading && (
-        <Typography role="alert">Couldn’t load transfers. Select Refresh to try again.</Typography>
+        <Typography role="alert">
+          Couldn’t load incoming transfers. Select Refresh to try again.
+        </Typography>
       )}
-      {!loading && !unavailable && pending.length === 0 && (
-        <Typography color="text.secondary">No pending transfers.</Typography>
+      {!loading && !unavailable && pending.length === 0 && result?.received !== false && (
+        <Typography color="text.secondary">Nothing to receive.</Typography>
       )}
       {pending.length > 0 && (
         <List disablePadding>
