@@ -137,6 +137,7 @@ describe('single-relay payment pages', () => {
     expect(fetch).toHaveBeenCalledWith(host + '/listMessages', expect.objectContaining({ signal }))
     expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
       messageBox: 'custom',
+      includeAckRevision: true,
       offset: 3,
       limit: 100
     })
@@ -393,6 +394,10 @@ describe('peer payment boundary validation', () => {
         message(paymentToken, { messageId: 'wanted' })
       ])
 
+    await expect(client.findIncomingPaymentsByMessageId('wanted')).resolves.toEqual([])
+    jest
+      .spyOn(client, 'listMessagesLite')
+      .mockResolvedValue([message(paymentToken, { messageId: 'wanted' })])
     await expect(client.findIncomingPaymentsByMessageId('wanted')).resolves.toEqual([
       expect.objectContaining({ messageId: 'wanted', sender: identityA })
     ])
@@ -448,7 +453,11 @@ describe('peer payment boundary validation', () => {
       ])
     mockWallet.internalizeAction = jest.fn().mockResolvedValue({ accepted: true })
     const acknowledge = jest.spyOn(client, 'acknowledgeMessage').mockResolvedValue('ok')
-    await client.acceptPayment({ messageId: 'message-1', sender: identityA, token: paymentToken })
+    await client.acceptPayment({
+      messageId: 'message-1',
+      sender: identityA,
+      token: { ...paymentToken, transaction: bytes }
+    })
     expect(mockWallet.internalizeAction).toHaveBeenCalledWith(
       expect.objectContaining({ tx: bytes }),
       undefined

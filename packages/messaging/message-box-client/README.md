@@ -411,8 +411,85 @@ same client. It remembers the actual relay, sender and token independently of
 the caller, reloads the message by ID on that relay and checks the match before
 wallet work. Only that relay receives the acknowledgement. A JSON copy loses
 this local association. After a restart, call `findIncomingPaymentsByMessageId(id, host)`
-with the retained host and pass the freshly returned payment. Legacy ID-only
-calls reload from the configured inbox. Never take a relay from a message body.
+with the retained host and compare the result against the retained sender,
+recipient, amount and transaction outpoint before passing it to that client.
+Never take a relay from a message body. A different relay can reuse the same
+ID, so keep the source with each notice. Omission of the default output index, object key
+order and complete legacy BEEF encoding do not change the selected payment.
+For durable credits use the network, recipient
+and transaction outpoint (transaction ID and output index).
+
+Existing JavaScript callers can still pass `{ messageId }` to `acceptPayment`
+or `rejectPayment` after the same client receives a unique payment on its
+configured relay through `listIncomingPayments`, `findIncomingPaymentsByMessageId`,
+`listIncomingPaymentsPage` or `listenForLivePayments`. This shortcut checks
+the original notice again and verifies the receiving wallet's BRC-29 output
+and configured network, even for a small rejection. It uses the recovery
+verifier's 4 MiB limit. Test networks require a matching `networkPreset`
+and `currentNetwork` reader. Local networks require the full payment.
+
+The shortcut is for one decision, never for recovery. The client keeps private
+metadata for at most 1,000 distinct IDs in memory. It never recycles a slot.
+After an attempt, restart, conflicting notice, change of relay or mixed paged
+and non-paged reads of the same ID, verify the original and pass the full
+payment instead. Do the same for IDs beyond the limit. A relay can assign an
+old ID to another payment, so never reconstruct a prior decision from an ID
+alone. Full payment calls and listings require no additional wallet reads.
+
+**Older messages with a recipient fee.** `listIncomingPayments` imports the
+fee before offering the payment. An identical fee on multiple relays is
+imported once per listing. Use the returned payment with the same client's
+`acceptPayment` or `rejectPayment`. Both methods check the original relay,
+notice and fee again without repeating the fee import. A failed import,
+missing fee or change to the fee leaves the original in the inbox. The
+read-only indexed and paged APIs continue to skip paid envelopes. Use
+idempotent wallet imports across separate listings or devices.
+
+On receipt, PeerPay upgrades legacy plain BEEF v1 and v2 only for one complete
+transaction graph rooted at the final transaction. Explicit Atomic BEEF keeps
+its declared subject. Settlement still checks the BRC-29 recipient script,
+amount and selected output. Senders should continue using Atomic BEEF.
+
+Relay listings request an acknowledgement revision. When available, only
+the original row at the same relay can be acknowledged. Changes, conflicts
+and failed conditional requests never trigger ID-only fallback. For legacy
+relays, the normal payment methods re-read the original immediately before
+an ID-only acknowledgement. Another device can still replace the row between
+that read and deletion. Upgrade the relay to eliminate this race.
+
+When wrapping `acknowledgeMessage` for payments listed with
+`listIncomingPayments` or live notices, await your storage check, then forward
+the entire argument unchanged, including `host` and any `ackRevision`.
+Dropping the revision fails closed. Do not cache or reuse the arguments.
+Paged and receipt flows use their own unpaid acknowledgement path.
+
+### Remove an already credited notice
+
+If import completed before an acknowledgement failed, use the same client's
+freshly listed payment with an independent wallet credit reader. For example,
+after restarting on mainnet, restore the original relay and message ID and
+compare the payment against the outpoint saved at import.
+
+```ts
+const { payments: notices } = await payments.listIncomingPaymentsPage({
+  host: saved.host,
+  messageId: saved.messageId
+})
+if (notices.length !== 1) throw new Error('Review the original payment')
+await payments.acknowledgeCreditedPayment(notices[0], 'main', async expected => {
+  if (expected.txid !== saved.txid || expected.outputIndex !== saved.outputIndex) return []
+  return await walletHistory.findAcceptedCredits(expected)
+})
+```
+
+Implement `walletHistory.findAcceptedCredits` using durable wallet records,
+including spent outputs. Return the actual rows, never an echo of the request.
+The reader must confirm exactly one credit for the sender, recipient, network,
+amount and outpoint. This method requires a revision-capable relay, uses
+unpaid authenticated reads and sends a conditional acknowledgement only.
+It cannot import a payment, create a refund or send a receipt. If it fails,
+retain the credit and review the current notice. Do not send funds again.
+
 Payment-request lists and live callbacks likewise require a canonical
 body/envelope identity match, bounded fields, an unexpired request, and an
 affirmative 32-byte HMAC proof. Replayed request IDs from one sender fail
@@ -612,11 +689,55 @@ is cancelled only while the original wallet and network are still selected.
   `acknowledged` is false, keep the confirmed credit and reconcile the inbox
   before retrying. Never request another payment.
 
+**Import, receipt and cleanup as separate steps.** For a wallet that reads
+its own durable history, keep the original `IncomingPayment` selected on this
+client. Use the separate steps only on an explicit decision. Listing and
+refreshing an inbox should never initiate an import or receipt.
+
+```ts
+// Only after the user chose Accept and wallet history proves no prior credit.
+await receiver.acceptPaymentWithoutAcknowledgement(selected)
+
+// If the import reply was lost, reconcile the same wallet output first.
+// With an existing confirmed credit, start here and skip the import.
+const result = await receiver.sendCreditedPaymentReceipt(
+  selected,
+  'main',
+  readCredits,
+  receiptJournal
+)
+if (result.receiptSent) {
+  // Only if the original relay supports conditional acknowledgement.
+  await receiver.acknowledgeCreditedPayment(selected, 'main', readCredits)
+}
+```
+
+These methods require a payment listed by this client and an authenticated
+relay with indexed pagination. The receipt method requires a v1 intent ID.
+It checks the selected sender, amount, output, derivation and original relay
+before submitting a signed receipt. Return one matching credit from the
+active wallet, including an already spent output. Verify the wallet owner
+and derivation against the credited record. Credit does not require mining.
+After a restart, re-list the original on its saved relay and compare it with
+the retained decision before continuing. Keep the journal across restarts.
+
+Sending a receipt never imports, refunds, funds a relay payment or removes
+the notice. Its `acknowledged` result is always false. Missing or conflicting
+evidence stops the operation. When `receiptSent` is false, retain the credit
+and reconcile delivery, including any interrupted journal write. Never
+fall back to an ID-only acknowledgement. A relay without a revision can
+still receive a receipt but cannot perform this conditional cleanup.
+Existing `acceptPayment` and `acceptPaymentWithReceipt` callers keep their
+original behavior.
+
 **Retrying receipt delivery and inbox cleanup.** The optional fifth argument
 implements `PeerPayReceiptJournal`. Use durable, protected storage on the
 recipient. Key records by the normalized relay host, payment message box,
 intent ID and receipt message ID. Save the exact record only after the relay
-confirms receipt storage. On retry, the client reads the accepted credit again,
+confirms receipt storage. The authenticated response must include exactly
+one `results` entry matching the receipt recipient and message ID. A generic
+HTTP success or top-level ID alone leaves the original in the inbox.
+On retry, the client reads the accepted credit again,
 checks the record and verifies the recipient's own signature against the
 original. It can then retry acknowledgement without sending a second receipt.
 A failed local save leaves the payment in the inbox even if the relay accepted
