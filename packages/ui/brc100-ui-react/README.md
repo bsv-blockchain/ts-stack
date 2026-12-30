@@ -74,6 +74,20 @@ profiles clears receipt details and discards late responses from the old inbox.
 After a restart or profile change, check the wallet’s transaction history to
 verify the original output. The screen does not persist a credit ledger.
 
+## Reviewing app spending
+
+Check the app name and **Total** before approving. A credit reduces what you
+pay. **Spend once** approves the current payment. Choosing a monthly amount
+lets the app spend up to that limit without asking each time. An itemized
+payment stays a payment even if its description mentions a spending limit.
+If the amount is invalid, deny the request and check with the app.
+
+To change a limit, choose **Manage App** and open **Spending**. Enter the
+new monthly amount in the displayed unit. A lower limit requires removing
+the old one first. Cancel at the removal prompt to keep your current limit.
+After removal, declining the new limit leaves the app without a saved limit.
+Check the current limit before retrying an interrupted change.
+
 ## License
 
 The license for the code in this repository is the Apache License 2.0.

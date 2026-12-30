@@ -5,6 +5,7 @@ import Settings from '../src/pages/Dashboard/Settings'
 import Welcome from '../src/pages/Welcome'
 import { LockingScript, Transaction } from '@bsv/sdk'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import SpendingAuthorizationHandler from '../src/components/SpendingAuthorizationHandler'
 import PasswordHandler from '../src/components/PasswordHandler'
 import FundingHandler from '../src/components/FundingHandler'
 import PeerPayRoute from '../src/pages/Dashboard/Transfer'
@@ -19,11 +20,26 @@ const fixture = vi.hoisted(() => ({
   requestFunding: undefined as
     ((outputs: unknown[], wallet: object, originator: string) => Promise<void>) | undefined,
   profile: 'profile-a',
+  grant: vi.fn(),
+  deny: vi.fn(),
+  advance: vi.fn(),
+  spending: [] as Array<{
+    description: string
+    authorizationAmount: number
+    lineItems: Array<{ type: string; description: string; satoshis: number }>
+  }>,
   send: vi.fn(),
   relay: vi.fn(),
   save: vi.fn(),
   currency: 'USD',
-  rates: { satoshisPerUSD: 100, eurPerUSD: 0.8, gbpPerUSD: 0.5, whenUpdated: new Date() },
+  rates: {
+    fiatFormatIndex: 0,
+    satsFormatIndex: 0,
+    satoshisPerUSD: 100,
+    eurPerUSD: 0.8,
+    gbpPerUSD: 0.5,
+    whenUpdated: new Date()
+  },
   route: vi.fn(),
   markers: new Map<string, string>(),
   list: vi.fn(),
@@ -35,8 +51,18 @@ vi.mock('../src/WalletContext', async () => {
   const { createContext } = await import('react')
   return {
     WalletContext: createContext({
+      get spendingRequests() {
+        return fixture.spending.map(request => ({
+          ...request,
+          requestID: 'spend',
+          originator: 'example.com'
+        }))
+      },
+      advanceSpendingQueue: fixture.advance,
       managers: {
         permissionsManager: {
+          grantPermission: fixture.grant,
+          denyPermission: fixture.deny,
           getPublicKey: async () => ({ publicKey: fixture.profile }),
           getNetwork: async () => ({ network: 'mainnet' })
         },
@@ -65,6 +91,7 @@ vi.mock('../src/UserContext', async () => {
   const { createContext } = await import('react')
   return {
     UserContext: createContext({
+      spendingAuthorizationModalOpen: true,
       pageLoaded: true,
       isFocused: async () => true,
       onFocusRequested: async () => {},
@@ -72,6 +99,17 @@ vi.mock('../src/UserContext', async () => {
     })
   }
 })
+
+vi.mock('../src/components/AppChip/index.js', () => ({
+  default: ({ label }: { label: string }) => <span>{label}</span>
+}))
+vi.mock('@bsv/wallet-toolbox-client', () => ({
+  Services: class {
+    async getBsvExchangeRate() {
+      return 100
+    }
+  }
+}))
 
 vi.mock('@bsv/message-box-client', () => ({
   PeerPaySettlementError: class extends Error {
@@ -112,6 +150,10 @@ vi.mock('../src/components/AmountDisplay/ExchangeRateContextProvider', async () 
 })
 
 beforeEach(() => {
+  fixture.grant.mockReset()
+  fixture.deny.mockReset()
+  fixture.advance.mockReset()
+  fixture.spending = []
   fixture.save.mockReset()
   fixture.currency = 'USD'
   fixture.rates.satoshisPerUSD = 100
@@ -602,4 +644,128 @@ test('requires the owner to correct a legacy GDP preference before entering a tr
   expect(screen.queryByRole('progressbar')).toBeNull()
   expect(fixture.save).toHaveBeenCalledWith({ currency: 'GBP', permissionMode: 'simple' })
   expect(fixture.relay).not.toHaveBeenCalled()
+})
+
+function renderSpending(
+  description: string,
+  lineItems: (typeof fixture.spending)[number]['lineItems'],
+  authorizationAmount: number,
+  currency = 'SATS'
+) {
+  fixture.currency = currency
+  fixture.spending = [{ description, authorizationAmount, lineItems }]
+  render(
+    <ThemeProvider theme={createTheme()}>
+      <SpendingAuthorizationHandler />
+    </ThemeProvider>
+  )
+}
+
+const limitRequests = [
+  ['Create a spending limit', 'Set Limit'],
+  ['Increase spending limit', 'Approve Increase']
+] as const
+
+test.each([0, -1, 1.5, Number.NaN, 2_100_000_000_000_001, '1e3', true])(
+  'allows only denial of a malformed payment or limit amount %s',
+  async value => {
+    renderSpending('Create a spending limit', [], value as number)
+    expect(screen.getByRole('alert').textContent).toMatch(/amount/i)
+    expect(screen.queryByRole('button', { name: /Set Limit|Spend once|Allow up to/i })).toBeNull()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Deny' })))
+    expect(fixture.grant).not.toHaveBeenCalled()
+    expect(fixture.deny.mock.calls).toEqual([['spend']])
+  }
+)
+
+test.each(limitRequests)(
+  'a payment named %s keeps the one-time decision and deducts credits',
+  async description => {
+    renderSpending(
+      description,
+      [
+        { type: 'input', description: 'Returned deposit', satoshis: 25 },
+        { type: 'output', description: 'Article', satoshis: 100 },
+        { type: 'fee', description: 'Network fee', satoshis: 2 },
+        { type: 'output', description: 'Storage service charge', satoshis: 10 }
+      ],
+      87
+    )
+    expect(screen.getByText('Spending Request')).toBeTruthy()
+    expect(screen.getByRole('row', { name: /credit.*Returned deposit.*-25 sat/i })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /Article.*100 sat/i })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /Network fee.*2 sat/i })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /Storage service charge.*10 sat/i })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /Total.*87 sat/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Set Limit|Approve Increase/ })).toBeNull()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Spend once$/ })))
+    expect(fixture.grant.mock.calls).toEqual([
+      [{ requestID: 'spend', ephemeral: true, amount: undefined }]
+    ])
+    expect(fixture.advance).toHaveBeenCalledTimes(1)
+  }
+)
+
+test.each(limitRequests)(
+  'the limit editor still supports %s with no payment lines',
+  async (description, action) => {
+    renderSpending(description, [], 150)
+    expect(screen.queryByRole('table')).toBeNull()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: action })))
+    expect(fixture.grant.mock.calls).toEqual([
+      [{ requestID: 'spend', ephemeral: false, amount: 150 }]
+    ])
+    expect(fixture.advance).toHaveBeenCalledTimes(1)
+  }
+)
+
+test('shows an applied input credit on a payment with an ordinary reason', async () => {
+  renderSpending(
+    'Read an article',
+    [
+      { type: 'input', description: 'Returned deposit', satoshis: 25 },
+      { type: 'output', description: 'Article', satoshis: 100 },
+      { type: 'fee', description: 'Network fee', satoshis: 2 }
+    ],
+    77
+  )
+  expect(screen.getByRole('row', { name: /credit.*Returned deposit.*-25 sat/i })).toBeTruthy()
+  expect(screen.getByRole('row', { name: /Total.*77 sat/i })).toBeTruthy()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Deny' })))
+  expect(fixture.grant).not.toHaveBeenCalled()
+  expect(fixture.deny.mock.calls).toEqual([['spend']])
+})
+
+test('shows the exact payment without a fiat quote and only saves an explicitly chosen monthly limit', async () => {
+  fixture.rates.satoshisPerUSD = Number.NaN
+  renderSpending(
+    'Read an article',
+    [{ type: 'output', description: 'Article', satoshis: 100 }],
+    100,
+    'USD'
+  )
+  expect(screen.getByRole('row', { name: /Total.*100 sat/i })).toBeTruthy()
+  expect(fixture.grant).not.toHaveBeenCalled()
+  const limit = await screen.findByRole('button', { name: /Allow up to 5,000,000 sats per month/i })
+  await act(async () => fireEvent.click(limit))
+  expect(fixture.grant.mock.calls).toEqual([
+    [{ requestID: 'spend', ephemeral: false, amount: 5000000 }]
+  ])
+})
+
+test('keeps fractional BSV credits and totals legible without grouping the decimal digits', async () => {
+  renderSpending(
+    'Read an article',
+    [
+      { type: 'input', description: 'Returned deposit', satoshis: 25 },
+      { type: 'output', description: 'Article', satoshis: 100 }
+    ],
+    75,
+    'BSV'
+  )
+  expect(
+    screen.getByRole('row', { name: /credit.*Returned deposit.*-0\.00000025 BSV/i })
+  ).toBeTruthy()
+  expect(screen.getByRole('row', { name: /Total.*0\.00000075 BSV/i })).toBeTruthy()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Deny' })))
 })
