@@ -3,8 +3,8 @@ release:
   '@bsv/brc100-ui-react-components': patch
 ---
 
-Receiving a transfer now applies only to the payment selected. The screen asks for a fresh review when the wallet cannot confirm it and keeps confirmed transfers separate from inbox refresh errors.
+Profile transfers distinguish inbox delivery from wallet receipt. An interrupted send leaves a reminder to check both profiles before sending again. Receiving applies only to the selected payment and preserves confirmed receipts if the inbox refresh fails.
 
 ## Migration
 
-No consumer migration is required.
+No API migration is required. Enable IndexedDB for profile transfers so the browser can record an interrupted send.

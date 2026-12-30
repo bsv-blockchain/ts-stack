@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import PasswordHandler from '../src/components/PasswordHandler'
 import FundingHandler from '../src/components/FundingHandler'
 import PeerPayRoute from '../src/pages/Dashboard/Transfer'
+import { PeerPaySettlementError } from '@bsv/message-box-client'
+import { reviewMarker } from '../src/pages/Dashboard/Transfer/sendReview'
 
 const fixture = vi.hoisted(() => ({
   retrievePassword: undefined as
@@ -13,6 +15,9 @@ const fixture = vi.hoisted(() => ({
     ((outputs: unknown[], wallet: object, originator: string) => Promise<void>) | undefined,
   profile: 'profile-a',
   send: vi.fn(),
+  relay: vi.fn(),
+  route: vi.fn(),
+  markers: new Map<string, string>(),
   list: vi.fn(),
   accept: vi.fn(),
   listen: vi.fn()
@@ -23,12 +28,16 @@ vi.mock('../src/WalletContext', async () => {
   return {
     WalletContext: createContext({
       managers: {
-        permissionsManager: {},
+        permissionsManager: {
+          getPublicKey: async () => ({ publicKey: fixture.profile }),
+          getNetwork: async () => ({ network: 'mainnet' })
+        },
         walletManager: { listProfiles: async () => [] }
       },
       get activeProfile() {
         return { identityKey: fixture.profile }
       },
+      network: 'mainnet',
       adminOriginator: 'wallet.test',
       setPasswordRetriever: (update: (current: unknown) => typeof fixture.retrievePassword) => {
         fixture.retrievePassword = update(fixture.retrievePassword)
@@ -52,14 +61,36 @@ vi.mock('../src/UserContext', async () => {
 })
 
 vi.mock('@bsv/message-box-client', () => ({
+  PeerPaySettlementError: class extends Error {
+    constructor(
+      message: string,
+      readonly code: string,
+      readonly stage: string
+    ) {
+      super(message)
+    }
+  },
   PeerPayClient: class {
     sendLivePayment = fixture.send
+    sendPayment = fixture.relay
+    resolveHostForRecipient = fixture.route
     listIncomingPayments = fixture.list
     acceptPayment = fixture.accept
     initializeConnection = async () => {}
     disconnectWebSocket = async () => {}
     listenForLivePayments = fixture.listen
   }
+}))
+
+vi.mock('../src/pages/Dashboard/Transfer/sendReview', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  reviewMarker: vi.fn(async (key: string, change?: { expected?: string; next?: string }) => {
+    if (change && fixture.markers.get(key) === change.expected) {
+      if (change.next) fixture.markers.set(key, change.next)
+      else fixture.markers.delete(key)
+    }
+    return fixture.markers.get(key)
+  })
 }))
 
 vi.mock('@bsv/amountinator', () => ({
@@ -72,6 +103,10 @@ vi.mock('@bsv/amountinator', () => ({
 
 beforeEach(() => {
   fixture.profile = 'profile-a'
+  fixture.markers.clear()
+  fixture.send.mockReset()
+  fixture.relay.mockReset()
+  fixture.route.mockReset().mockResolvedValue('https://relay.example.org')
   fixture.list.mockReset().mockResolvedValue([])
   fixture.accept.mockReset()
   fixture.listen.mockReset()
@@ -123,7 +158,7 @@ test('lets registration continue when funding is skipped without internalizing p
 
 test('keeps one payment in flight and requires a new amount after success', async () => {
   const payment = Promise.withResolvers<void>()
-  fixture.send.mockReturnValueOnce(payment.promise)
+  fixture.relay.mockReturnValueOnce(payment.promise)
   render(<PeerPayRoute defaultRecipient="test-recipient" />)
   const input = screen.getByLabelText('Enter Amount') as HTMLInputElement
   const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
@@ -133,12 +168,16 @@ test('keeps one payment in flight and requires a new amount after success', asyn
     fireEvent.click(send)
     fireEvent.click(send)
   })
-  expect(fixture.send.mock.calls).toEqual([[{ recipient: 'test-recipient', amount: 200 }]])
+  await waitFor(() =>
+    expect(fixture.relay.mock.calls).toEqual([
+      [{ recipient: 'test-recipient', amount: 200 }, 'https://relay.example.org']
+    ])
+  )
   await act(async () => payment.resolve())
   expect(input.value).toBe('')
   expect(send.disabled).toBe(true)
   fireEvent.click(send)
-  expect(fixture.send).toHaveBeenCalledTimes(1)
+  expect(fixture.relay).toHaveBeenCalledTimes(1)
 })
 
 function notice(amount: number, sender = '02' + 'ab'.repeat(32)) {
@@ -265,4 +304,103 @@ test('discards a late receipt and live message after changing profiles without r
   expect(screen.queryByText('91 sats')).toBeNull()
   expect(await screen.findByRole('button', { name: /receive 71 sats/i })).toBeTruthy()
   expect(fixture.list).toHaveBeenCalledTimes(2)
+})
+
+async function startSend(recipient = 'test-recipient') {
+  const view = render(<PeerPayRoute defaultRecipient={recipient} />)
+  const input = screen.getByLabelText('Enter Amount') as HTMLInputElement
+  const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
+  fireEvent.change(input, { target: { value: '2' } })
+  await waitFor(() => expect(send.disabled).toBe(false))
+  return { view, send, input }
+}
+
+test('does not offer to pay again when the relay reply is lost, including after reopening', async () => {
+  const lost = async () => {
+    throw new Error('Relay disconnected')
+  }
+  fixture.relay.mockImplementationOnce(lost)
+  const { view, send } = await startSend()
+  await act(async () => fireEvent.click(send))
+  fireEvent.click(send)
+  expect(fixture.send).not.toHaveBeenCalled()
+  expect(fixture.relay).toHaveBeenCalledTimes(1)
+  expect((await screen.findByRole('alert')).textContent).toMatch(/don’t send again/i)
+  view.unmount()
+  render(<PeerPayRoute defaultRecipient="test-recipient" />)
+  expect((await screen.findByRole('alert')).textContent).toMatch(/don’t send again/i)
+})
+
+test('does not claim credit on relay acknowledgement', async () => {
+  const { send } = await startSend()
+  await act(async () => fireEvent.click(send))
+  expect((await screen.findByRole('status')).textContent).toMatch(/inbox/i)
+})
+
+test.each(['key-derivation', 'wallet-create'])(
+  'lets the customer retry after a pre-signing stop at %s',
+  async stage => {
+    fixture.relay.mockRejectedValueOnce(
+      new PeerPaySettlementError('Stopped', 'brc29.build_failed', stage)
+    )
+    const { send } = await startSend()
+    await act(async () => fireEvent.click(send))
+    expect((await screen.findByRole('status')).textContent).toMatch(/before signing/i)
+    expect(send.disabled).toBe(false)
+    expect(fixture.markers.size).toBe(0)
+    await act(async () => fireEvent.click(send))
+    expect((await screen.findByRole('status')).textContent).toMatch(/inbox/i)
+  }
+)
+
+test('preserves an ambiguous signing result across profile changes and clears only on review', async () => {
+  fixture.relay.mockRejectedValueOnce(
+    new PeerPaySettlementError('Permission denied', 'brc29.build_failed', 'wallet-sign')
+  )
+  const { send, view } = await startSend()
+  await act(async () => fireEvent.click(send))
+  expect(send.disabled).toBe(true)
+  expect(fixture.markers.size).toBe(1)
+  view.unmount()
+  const other = await startSend('other-profile')
+  expect(other.send.disabled).toBe(false)
+  other.view.unmount()
+  render(<PeerPayRoute defaultRecipient="test-recipient" />)
+  const review = await screen.findByRole('button', { name: /verified receipt/i })
+  await act(async () => fireEvent.click(review))
+  expect(fixture.markers.size).toBe(0)
+  expect(fixture.relay).toHaveBeenCalledTimes(1)
+  expect((screen.getByLabelText('Enter Amount') as HTMLInputElement).value).toBe('')
+})
+
+test('does not send when a reminder cannot be saved', async () => {
+  const { send } = await startSend()
+  vi.mocked(reviewMarker).mockRejectedValueOnce(new Error('Storage unavailable'))
+  await act(async () => fireEvent.click(send))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/check previous/i)
+  expect(send.disabled).toBe(true)
+  expect(fixture.relay).not.toHaveBeenCalled()
+})
+
+test('leaves a declined inbox lookup editable and never starts payment', async () => {
+  const { send } = await startSend()
+  fixture.route.mockRejectedValueOnce(new Error('Declined'))
+  await act(async () => fireEvent.click(send))
+  expect((await screen.findByRole('status')).textContent).toMatch(/before signing/i)
+  expect(send.disabled).toBe(false)
+  expect(fixture.markers.size).toBe(0)
+  expect(fixture.relay).not.toHaveBeenCalled()
+})
+
+test('does not begin sending after a profile switch during lookup', async () => {
+  const pending = Promise.withResolvers<string>()
+  fixture.route.mockReturnValueOnce(pending.promise)
+  const { send, view } = await startSend()
+  await act(async () => fireEvent.click(send))
+  fixture.profile = 'profile-b'
+  view.rerender(<PeerPayRoute defaultRecipient="test-recipient" />)
+  await act(async () => pending.resolve('https://relay.example.org'))
+  expect(fixture.relay).not.toHaveBeenCalled()
+  expect(fixture.markers.size).toBe(0)
+  expect(screen.queryByRole('alert')).toBeNull()
 })

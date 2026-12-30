@@ -24,6 +24,27 @@ export function WalletScreen(props: React.ComponentProps<typeof UserInterface>) 
 Run `pnpm typecheck`, `pnpm test`, `pnpm pack:check`, and `pnpm test:browser` from this workspace
 to exercise the declarations, package entrypoints, and browser builds.
 
+## Sending between profiles
+
+Select the other profile and enter an amount. After **Send**, an inbox
+acknowledgement means the destination profile can check for the transfer.
+Switch to that profile to receive it. The acknowledgement alone cannot show
+whether its wallet has credited the funds.
+
+If the transfer status is unknown, **do not send again**. Check the original in
+both profiles. Receive it if it is still in the inbox. Only clear the reminder
+after verifying receipt or cancellation. If neither is clear, ask for help
+with the original transaction. Clearing the reminder never sends a payment.
+
+This screen uses the standard encrypted PeerPay HTTP route once per approval.
+An interrupted send leaves an IndexedDB reminder for that sender, destination
+and network on this browser. The reminder contains a hashed scope and random
+ID, without the signed transaction or amount. It survives reloads, but cannot
+protect other browsers, devices or cleared site data. With Web Locks the
+browser also prevents dismissal while another tab is sending. Storage access
+is required before a send. This route has no receipt journal or safe replay
+contract. The wallet remains the source of transaction history.
+
 ## Receiving a transfer
 
 Choose **Transfer**, check the sender and amount under **Pending transfers**, then

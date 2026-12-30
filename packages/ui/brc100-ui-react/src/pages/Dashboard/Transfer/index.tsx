@@ -28,6 +28,7 @@ import { MESSAGEBOX_HOST } from '../../../config'
 import { CurrencyConverter } from '@bsv/amountinator'
 import useAsyncEffect from 'use-async-effect'
 import { WalletProfile } from '../../../types/WalletProfile'
+import { beforeSigning, reviewMarker, reviewScope, withTransferLock } from './sendReview'
 
 export type PeerPayRouteProps = {
   defaultRecipient?: string
@@ -40,7 +41,7 @@ type PaymentFormProps = {
   defaultRecipient?: string
 }
 function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentFormProps>) {
-  const { managers, activeProfile } = useContext(WalletContext)
+  const { managers, activeProfile, network, adminOriginator } = useContext(WalletContext)
   const [recipient, setRecipient] = useState(defaultRecipient ?? '')
   const [amount, setAmount] = useState<number>(0)
   const [sending, setSending] = useState(false)
@@ -66,6 +67,7 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
     async (event: React.ChangeEvent<HTMLInputElement>) => {
       const input = event.target.value.replace(/[^0-9.]/g, '')
       setInput(input)
+      setMessage('')
       const revision = ++amountRevision.current
       setAmount(0)
       const numericAmount = Number(input)
@@ -100,30 +102,109 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
     }
   }, [managers])
 
-  const canSend = recipient.trim().length > 0 && amount > 0 && !sending
+  const [message, setMessage] = useState('')
+  const [review, setReview] = useState<string>()
+  const [loading, setLoading] = useState(false)
+  const [storageError, setStorageError] = useState(false)
+  const sender = activeProfile?.identityKey
+  const target = recipient.trim()
+  const scope = sender && target ? reviewScope(network, sender, target) : undefined
+  const alive = useRef(true)
 
-  const send = async () => {
-    if (!canSend || sendingRef.current) return
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let current = true
+    setReview(undefined)
+    setMessage('')
+    setStorageError(false)
+    setLoading(!!scope)
+    if (scope)
+      void reviewMarker(scope)
+        .then(value => {
+          if (current) setReview(value)
+        })
+        .catch(() => {
+          if (current) setStorageError(true)
+        })
+        .finally(() => {
+          if (current) setLoading(false)
+        })
+    return () => {
+      current = false
+    }
+  }, [scope])
+
+  function clearAmount() {
+    ++amountRevision.current
+    setAmount(0)
+    setInput('')
+  }
+
+  const canSend = !!scope && amount > 0 && !sending && !loading && !review && !storageError
+
+  const submit = async (key: string) => {
+    const id = crypto.randomUUID()
+    const marker = await reviewMarker(key, { expected: undefined, next: id })
+    if (marker !== id) {
+      clearAmount()
+      setReview(marker)
+      return
+    }
+    let started = false
+    try {
+      const host = await peerPay.resolveHostForRecipient(target)
+      const wallet = managers.permissionsManager
+      const identity = await wallet?.getPublicKey({ identityKey: true }, adminOriginator)
+      const chain = await wallet?.getNetwork({}, adminOriginator)
+      if (!alive.current || identity?.publicKey !== sender || chain?.network !== network)
+        throw new Error('Wallet changed')
+      // One HTTP send. A lost live acknowledgement could otherwise cause a
+      // second notice after the first was already collected by the recipient.
+      started = true
+      await peerPay.sendPayment({ recipient: target, amount }, host)
+    } catch (error) {
+      if (started && !beforeSigning(error)) {
+        clearAmount()
+        setReview(id)
+        return
+      }
+      setMessage('Transfer stopped before signing. No payment was sent.')
+      setReview(await reviewMarker(key, { expected: id }))
+      return
+    }
+    clearAmount()
+    setMessage('Sent to the profile’s inbox. Open that profile to receive the transfer.')
+    setReview(await reviewMarker(key, { expected: id }))
+    onSent?.()
+  }
+
+  const updateTransfer = async (expected?: string) => {
+    if (!scope || sendingRef.current || (!expected && !canSend)) return
     sendingRef.current = true
     setSending(true)
+    setMessage('')
     try {
-      await peerPay.sendLivePayment({
-        recipient: recipient.trim(),
-        amount
+      const ran = await withTransferLock(scope, async () => {
+        if (expected) setReview(await reviewMarker(scope, { expected }))
+        else await submit(scope)
       })
-      ++amountRevision.current
-      setAmount(0)
-      setInput('')
-      toast.success('Payment Success!')
-    } catch (e) {
-      toast.error('[PaymentForm] sendLivePayment error:', e as any)
-      alert((e as Error)?.message ?? 'Failed to send payment')
-      return
+      if (!ran) {
+        clearAmount()
+        setMessage('A transfer is open in another tab. Check that tab before continuing.')
+        setReview(await reviewMarker(scope))
+      }
+    } catch {
+      setStorageError(true)
     } finally {
       sendingRef.current = false
       setSending(false)
     }
-    onSent?.()
   }
 
   return (
@@ -139,7 +220,10 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
               disabled={sending}
               value={recipient}
               displayEmpty
-              onChange={e => setRecipient(e.target.value as string)}
+              onChange={e => {
+                clearAmount()
+                setRecipient(e.target.value as string)
+              }}
               renderValue={val => {
                 if (!val) return 'Profile'
                 const p = profiles.find(p => p.identityKey === val)
@@ -148,7 +232,13 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
               input={
                 <OutlinedInput
                   notched={false}
-                  sx={{ '& .MuiSelect-select': { whiteSpace: 'normal', overflowWrap: 'anywhere' } }}
+                  sx={{
+                    '&& .MuiSelect-select': {
+                      height: 'auto',
+                      whiteSpace: 'normal',
+                      overflowWrap: 'anywhere'
+                    }
+                  }}
                 />
               }
             >
@@ -167,7 +257,8 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
           <TextField
             label="Enter Amount"
-            disabled={sending}
+            disabled={sending || !!review || storageError}
+            sx={{ '& label': { color: 'text.primary' } }}
             variant="outlined"
             value={input}
             onChange={handleAmountChange}
@@ -178,9 +269,41 @@ function PaymentForm({ peerPay, onSent, defaultRecipient }: Readonly<PaymentForm
           />
         </Stack>
 
+        {message && (
+          <Alert severity="info" role="status">
+            {message}
+          </Alert>
+        )}
+        {review && (
+          <Alert
+            severity="warning"
+            sx={{ '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' } }}
+          >
+            Transfer status unknown. Don’t send again. Check both profiles for the original payment.
+            <Button
+              color="inherit"
+              variant="outlined"
+              sx={{ mt: 1, minHeight: 44, maxWidth: '100%', textTransform: 'none' }}
+              disabled={sending}
+              onClick={() => updateTransfer(review)}
+            >
+              I verified receipt or cancellation
+            </Button>
+          </Alert>
+        )}
+        {storageError && (
+          <Alert severity="warning">
+            Can’t check previous transfers. Check both profiles before trying again.
+          </Alert>
+        )}
         <Box>
-          <Button variant="contained" disabled={!canSend} onClick={send} sx={{ minHeight: 44 }}>
-            {sending ? 'Sending…' : 'Send'}
+          <Button
+            variant="contained"
+            disabled={!canSend}
+            onClick={() => updateTransfer()}
+            sx={{ minHeight: 44 }}
+          >
+            {sending && !review ? 'Sending…' : 'Send'}
           </Button>
         </Box>
       </Stack>
