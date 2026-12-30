@@ -1,6 +1,7 @@
 import { useState, useContext, useEffect } from 'react'
 import { Typography, LinearProgress, Box, Paper, Button, useTheme } from '@mui/material'
 import Grid from '@mui/material/Grid'
+import { CurrencyChoice, Currency } from './CurrencyChoice'
 import { makeStyles } from '@mui/styles'
 import { toast } from 'react-toastify'
 import { WalletContext } from '../../../WalletContext'
@@ -14,6 +15,7 @@ import PageLoading from '../../../components/PageLoading.js'
 const useStyles = makeStyles((theme: Theme) => ({
   root: {
     padding: theme.spacing(3),
+    overflowWrap: 'anywhere',
     maxWidth: '800px',
     margin: '0 auto'
   },
@@ -35,21 +37,6 @@ const useStyles = makeStyles((theme: Theme) => ({
       borderWidth: '2px',
       boxShadow: theme.palette.mode === 'dark' ? 'none' : theme.shadows[3]
     }
-  },
-  currencyButton: {
-    width: '100px',
-    height: '80px',
-    margin: '8px',
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    justifyContent: 'center',
-    transition: 'all 0.2s ease-in-out',
-    '&.selected': {
-      borderColor: theme.palette.mode === 'dark' ? '#FFFFFF' : theme.palette.primary.main,
-      borderWidth: '2px',
-      backgroundColor: theme.palette.action.selected
-    }
   }
 }))
 
@@ -61,24 +48,13 @@ const Settings = () => {
   const theme = useTheme()
   const isDarkMode = theme.palette.mode === 'dark'
 
-  const currencies = {
-    BSV: '0.033',
-    SATS: '3,333,333',
-    USD: '$10',
-    EUR: '€9.15',
-    GBP: '£7.86'
-  }
-
   const themes = ['light', 'dark', 'system']
   const [selectedTheme, setSelectedTheme] = useState(settings?.theme?.mode || 'system')
-  const [selectedCurrency, setSelectedCurrency] = useState(settings?.currency || 'BSV')
+  const selectedCurrency = (settings?.currency || 'SATS').toUpperCase()
 
   useEffect(() => {
     if (settings?.theme?.mode) {
       setSelectedTheme(settings.theme.mode)
-    }
-    if (settings?.currency) {
-      setSelectedCurrency(settings.currency)
     }
   }, [settings])
 
@@ -106,22 +82,20 @@ const Settings = () => {
     }
   }
 
-  const handleCurrencyChange = async (currency: keyof typeof currencies) => {
-    if (selectedCurrency === currency) return
+  const handleCurrencyChange = async (currency: Currency) => {
+    if (settingsLoading || selectedCurrency === currency) return
 
     try {
       setSettingsLoading(true)
-      setSelectedCurrency(currency)
 
       await updateSettings({
         ...settings,
         currency
       })
 
-      toast.success('Currency updated!')
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Please try again.')
-      setSelectedCurrency(settings?.currency || 'BSV')
+      toast.success('Currency saved.')
+    } catch {
+      toast.error('Couldn’t save this currency. Try again.')
     } finally {
       setSettingsLoading(false)
     }
@@ -198,45 +172,20 @@ const Settings = () => {
 
       {settingsLoading && (
         <Box sx={{ width: '100%', mb: 2 }}>
-          <LinearProgress />
+          <LinearProgress aria-label="Saving preferences" />
         </Box>
       )}
 
-      <Paper elevation={0} className={classes.section} sx={{ p: 3, bgcolor: 'background.paper' }}>
-        <Typography variant="h4" sx={{ mb: 2 }}>
-          Default Currency
-        </Typography>
-        <Typography variant="body1" color="textSecondary" sx={{ mb: 3 }}>
-          How would you like to see your account balance?
-        </Typography>
-
-        <Grid container spacing={2} justifyContent="center">
-          {Object.entries(currencies).map(([currency, currencyLabel]) => (
-            <Grid key={currency}>
-              <Button
-                variant="outlined"
-                disabled={settingsLoading}
-                className={`${classes.currencyButton} ${selectedCurrency === currency ? 'selected' : ''}`}
-                onClick={() => handleCurrencyChange(currency as keyof typeof currencies)}
-                sx={{
-                  ...(selectedCurrency === currency && getSelectedButtonStyle(true)),
-                  bgcolor: selectedCurrency === currency ? 'action.selected' : 'transparent'
-                }}
-              >
-                <Typography variant="body1" fontWeight="bold">
-                  {currency}
-                </Typography>
-                <Typography variant="body2" color="textSecondary">
-                  {currencyLabel}
-                </Typography>
-              </Button>
-            </Grid>
-          ))}
-        </Grid>
+      <Paper elevation={0} className={classes.section} sx={{ p: 2, bgcolor: 'background.paper' }}>
+        <CurrencyChoice
+          selected={selectedCurrency}
+          disabled={settingsLoading}
+          onSelect={handleCurrencyChange}
+        />
       </Paper>
 
       <Paper elevation={0} className={classes.section} sx={{ p: 3, bgcolor: 'background.paper' }}>
-        <Typography variant="h4" sx={{ mb: 2 }}>
+        <Typography component="h2" variant="h4" sx={{ mb: 2 }}>
           Choose Your Theme
         </Typography>
         <Typography variant="body1" color="textSecondary" sx={{ mb: 3 }}>
@@ -247,6 +196,7 @@ const Settings = () => {
           {themes.map(themeOption => (
             <Grid key={themeOption}>
               <Button
+                aria-pressed={selectedTheme === themeOption}
                 onClick={() => handleThemeChange(themeOption)}
                 disabled={settingsLoading}
                 className={`${classes.themeButton} ${selectedTheme === themeOption ? 'selected' : ''}`}
