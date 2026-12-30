@@ -174,6 +174,14 @@ export function capturePackedIdbMergeLookupInputs(
   return Object.freeze({ identity: Object.freeze(identity), map: copied })
 }
 
+function selectedOutputTxid(parent: Readonly<PackedIdbCurrentMetadata>, incoming: unknown): string {
+  const txid = parent.fields.txid,
+    actual = incoming == null ? '' : text(incoming)
+  if (txid != null && txid !== '' && actual && actual !== txid && actual !== parent.fields.noSendExpiryReclaimTxid)
+    invalid()
+  return actual || (txid == null ? '' : text(txid))
+}
+
 // Older outputs may lack their own txid. A unique (txid,vout,userId)
 // index alone then misses an output owned by a sibling transaction row.
 // Walk only matching parent keys, never payloads or the whole profile.
@@ -185,11 +193,7 @@ async function checkOutputOwner(
   incoming: unknown,
   signal?: AbortSignal
 ): Promise<void> {
-  const txid = parent.fields.txid,
-    actual = incoming == null ? '' : text(incoming)
-  if (txid != null && txid !== '' && actual && actual !== txid && actual !== parent.fields.noSendExpiryReclaimTxid)
-    invalid()
-  const selected = actual || (txid == null ? '' : text(txid))
+  const selected = selectedOutputTxid(parent, incoming)
   if (!selected) return
   const parents = tx.objectStore('transactions').index('txid_userId'),
     outputs = tx.objectStore('outputs').index('transactionId_vout_userId'),

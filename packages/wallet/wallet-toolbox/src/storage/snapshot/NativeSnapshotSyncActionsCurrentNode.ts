@@ -61,6 +61,10 @@ export function nativeSnapshotSyncActionParents(
   }
   return Object.freeze(ids)
 }
+function checkPriorTarget(previous: number | undefined, target: Brc38ImportEntityTarget | undefined): void {
+  if (previous !== undefined && positive(previous) !== target?.localId) invalid()
+}
+
 /**
  * Resolve only logical row identities. The caller must independently verify
  * the actual current parent generation, storage ownership, and packed data
@@ -109,15 +113,13 @@ export async function selectNativeSyncActionTarget(
     if (incoming.row.txid) target = await select('transactions', { userId, txid: incoming.row.txid })
     if (target?.found !== true && incoming.row.reference)
       target = await select('transactionReference', { userId, reference: incoming.row.reference })
-    const previous = map.transaction.idMap[incoming.row.transactionId]
-    if (previous !== undefined && positive(previous) !== target?.localId) invalid()
+    checkPriorTarget(map.transaction.idMap[incoming.row.transactionId], target)
   } else {
     const { txid, vout, outputId } = incoming.row,
       transactionId = parentIds.transactionId
     if (await conflictingOutpoint(trx, userId, txid, vout, transactionId)) invalid()
     target = await select('outputs', { userId, transactionId, vout })
-    const previous = map.output.idMap[outputId]
-    if (previous !== undefined && positive(previous) !== target.localId) invalid()
+    checkPriorTarget(map.output.idMap[outputId], target)
   }
   return target
 }

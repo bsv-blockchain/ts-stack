@@ -80,6 +80,29 @@ export function planOutputMerge<Binary, Text = string>(
   }
 }
 
+const siblingPageSize = 32
+
+function outpointConflict(): WERR_BAD_REQUEST {
+  return new WERR_BAD_REQUEST('The wallet outpoint belongs to another transaction record.')
+}
+
+async function checkSiblingOutputs(
+  transactionId: number,
+  first: ReadonlyArray<{ transactionId: number }>,
+  next: (offset: number) => Promise<ReadonlyArray<{ transactionId: number }>>,
+  find: (id: number) => Promise<TableOutput | undefined>
+): Promise<void> {
+  let siblings = first
+  for (let offset = siblingPageSize; ; offset += siblingPageSize) {
+    for (const sibling of siblings) {
+      if (sibling.transactionId !== transactionId && (await find(sibling.transactionId)) != null)
+        throw outpointConflict()
+    }
+    if (siblings.length < siblingPageSize) return
+    siblings = await next(offset)
+  }
+}
+
 /** SQL guarantees one vout per transaction row, not per txid. A historical
  * sibling can already own this outpoint, even when its output omitted txid. */
 async function findOutputForMerge(
@@ -89,9 +112,13 @@ async function findOutputForMerge(
   incoming: TableOutput,
   trx?: TrxToken
 ): Promise<TableOutput | undefined> {
-  const limit = 32
   const page = (txid: string, offset: number) =>
-    storage.findTransactions({ partial: { userId, txid }, noRawTx: true, paged: { limit, offset }, trx })
+    storage.findTransactions({
+      partial: { userId, txid },
+      noRawTx: true,
+      paged: { limit: siblingPageSize, offset },
+      trx
+    })
   // A single indexed read normally establishes both parent and siblings.
   // A missing txid, a later page or a reclaim requires the mapped parent too.
   const first = incoming.txid ? await page(incoming.txid, 0) : undefined
@@ -106,22 +133,14 @@ async function findOutputForMerge(
       await storage.findOutputs({ partial: { userId, transactionId: id, vout }, noScript: id !== transactionId, trx })
     )
   if (txid) {
-    const conflict = () => new WERR_BAD_REQUEST('The wallet outpoint belongs to another transaction record.')
-    if (parent.txid && parent.txid !== txid && parent.noSendExpiryReclaimTxid !== txid) throw conflict()
+    if (parent.txid && parent.txid !== txid && parent.noSendExpiryReclaimTxid !== txid) throw outpointConflict()
     const actual = verifyOneOrNone(
       await storage.findOutputs({ partial: { userId, txid, vout }, paged: { limit: 2 }, trx })
     )
-    if (actual && actual.transactionId !== transactionId) throw conflict()
-    let siblings = first ?? (await page(txid, 0))
-    for (let offset = limit; ; offset += limit) {
-      for (const sibling of siblings) {
-        if (sibling.transactionId !== transactionId && (await find(sibling.transactionId)) != null) throw conflict()
-      }
-      if (siblings.length < limit) break
-      siblings = await page(txid, offset)
-    }
+    if (actual && actual.transactionId !== transactionId) throw outpointConflict()
+    await checkSiblingOutputs(transactionId, first ?? (await page(txid, 0)), offset => page(txid, offset), find)
     const stored = actual ?? (await find(transactionId))
-    if (incoming.txid && stored?.txid && incoming.txid !== stored.txid) throw conflict()
+    if (incoming.txid && stored?.txid && incoming.txid !== stored.txid) throw outpointConflict()
     return stored
   }
   return await find(transactionId)

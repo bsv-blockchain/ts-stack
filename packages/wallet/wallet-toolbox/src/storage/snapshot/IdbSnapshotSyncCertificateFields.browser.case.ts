@@ -50,6 +50,94 @@ export async function verifyIdbSnapshotSyncCertificateFields(expiresAt: number):
   await checkFieldPage(expiresAt, true)
   await checkFieldPage(expiresAt, false)
 }
+async function seedReclaimOutputs(
+  sourceStorage: StorageIdb,
+  target: StorageIdb,
+  dates: { created_at: Date; updated_at: Date },
+  updated: Date,
+  text: string,
+  keyText: string,
+  conflictingOutput: boolean
+) {
+  const transaction = { ...dates, status: 'unprocessed' as const, isOutgoing: false, satoshis: 1, description: '' }
+  const actionBytes = Array.from({ length: 70000 }, (_, index) => index % 251),
+    reclaimTxid = '44'.repeat(32),
+    unresolvedTxid = '55'.repeat(32)
+  for (const [sourceId, targetId] of [
+    [26, 8],
+    [27, 9]
+  ]) {
+    await sourceStorage.db!.put('transactions', {
+      ...transaction,
+      updated_at: updated,
+      transactionId: sourceId,
+      userId: 77,
+      reference: 'tx-' + targetId,
+      rawTx: actionBytes,
+      description: text,
+      noSendExpiryState: targetId === 8 ? 'target-won' : 'reclaiming',
+      noSendExpiryReclaimTxid: targetId === 8 ? reclaimTxid : unresolvedTxid,
+      noSendExpiryReclaimDerivationPrefix: keyText
+    })
+    await target.db!.put('transactions', {
+      ...transaction,
+      transactionId: targetId,
+      userId: 1,
+      reference: 'tx-' + targetId,
+      ...(targetId === 8
+        ? {
+            updated_at: new Date('2026-03-01'),
+            noSendExpiryState: 'reclaimed',
+            noSendExpiryReclaimTxid: reclaimTxid,
+            rawTx: [1, 2, 3],
+            description: 'newer ordinary fields'
+          }
+        : {})
+    })
+  }
+  const output = {
+    ...dates,
+    transactionId: 9,
+    userId: 1,
+    outputId: 5,
+    spendable: true,
+    change: true,
+    vout: 0,
+    satoshis: 2,
+    providedBy: 'you-and-storage' as const,
+    purpose: 'change',
+    type: 'P2PKH',
+    outputDescription: '',
+    txid: reclaimTxid
+  }
+  await target.db!.put('outputs', output)
+  await sourceStorage.db!.put('outputs', {
+    ...output,
+    updated_at: updated,
+    userId: 77,
+    transactionId: 27,
+    outputId: 51,
+    txid: conflictingOutput ? unresolvedTxid : reclaimTxid,
+    basketId: 27,
+    lockingScript: actionBytes,
+    outputDescription: text,
+    customInstructions: keyText
+  })
+  await sourceStorage.db!.put('outputs', {
+    ...output,
+    updated_at: updated,
+    userId: 77,
+    transactionId: 27,
+    outputId: 52,
+    vout: 1,
+    txid: unresolvedTxid,
+    basketId: 27,
+    lockingScript: actionBytes,
+    outputDescription: text
+  })
+  return { actionBytes, reclaimTxid, unresolvedTxid }
+}
+
 async function checkFieldPage(expiresAt: number, conflictingOutput: boolean): Promise<void> {
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 120000)
     throw new Error('Original finite certificate component deadline required')
@@ -100,82 +188,15 @@ async function checkFieldPage(expiresAt: number, conflictingOutput: boolean): Pr
       basketId: 27,
       numberOfDesiredUTXOs: 8
     })
-    const transaction = { ...dates, status: 'unprocessed' as const, isOutgoing: false, satoshis: 1, description: '' }
-    const actionBytes = Array.from({ length: 70000 }, (_, index) => index % 251),
-      reclaimTxid = '44'.repeat(32),
-      unresolvedTxid = '55'.repeat(32)
-    for (const [sourceId, targetId] of [
-      [26, 8],
-      [27, 9]
-    ]) {
-      await sourceStorage.db!.put('transactions', {
-        ...transaction,
-        updated_at: updated,
-        transactionId: sourceId,
-        userId: 77,
-        reference: 'tx-' + targetId,
-        rawTx: actionBytes,
-        description: text,
-        noSendExpiryState: targetId === 8 ? 'target-won' : 'reclaiming',
-        noSendExpiryReclaimTxid: targetId === 8 ? reclaimTxid : unresolvedTxid,
-        noSendExpiryReclaimDerivationPrefix: keyText
-      })
-      await target.db!.put('transactions', {
-        ...transaction,
-        transactionId: targetId,
-        userId: 1,
-        reference: 'tx-' + targetId,
-        ...(targetId === 8
-          ? {
-              updated_at: new Date('2026-03-01'),
-              noSendExpiryState: 'reclaimed',
-              noSendExpiryReclaimTxid: reclaimTxid,
-              rawTx: [1, 2, 3],
-              description: 'newer ordinary fields'
-            }
-          : {})
-      })
-    }
-    const output = {
-      ...dates,
-      transactionId: 9,
-      userId: 1,
-      outputId: 5,
-      spendable: true,
-      change: true,
-      vout: 0,
-      satoshis: 2,
-      providedBy: 'you-and-storage' as const,
-      purpose: 'change',
-      type: 'P2PKH',
-      outputDescription: '',
-      txid: reclaimTxid
-    }
-    await target.db!.put('outputs', output)
-    await sourceStorage.db!.put('outputs', {
-      ...output,
-      updated_at: updated,
-      userId: 77,
-      transactionId: 27,
-      outputId: 51,
-      txid: conflictingOutput ? unresolvedTxid : reclaimTxid,
-      basketId: 27,
-      lockingScript: actionBytes,
-      outputDescription: text,
-      customInstructions: keyText
-    })
-    await sourceStorage.db!.put('outputs', {
-      ...output,
-      updated_at: updated,
-      userId: 77,
-      transactionId: 27,
-      outputId: 52,
-      vout: 1,
-      txid: unresolvedTxid,
-      basketId: 27,
-      lockingScript: actionBytes,
-      outputDescription: text
-    })
+    const { actionBytes, reclaimTxid, unresolvedTxid } = await seedReclaimOutputs(
+      sourceStorage,
+      target,
+      dates,
+      updated,
+      text,
+      keyText,
+      conflictingOutput
+    )
     const incomingScript = Array.from({ length: 70000 }, (_, index) => index % 256),
       incomingOffset = 'offset'.repeat(20000),
       commission = { ...dates, satoshis: 3, isRedeemed: false, keyOffset: 'original', lockingScript: [8, 7, 6] }
