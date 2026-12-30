@@ -1,3 +1,4 @@
+import { linkedProofTxid } from '../../schema/entities/retainsTransactionProof'
 import { promiseFromSync } from '../../../utility/promiseFromSync'
 import type { Brc38ImportTargetIndex } from '../../portable/Brc38ImportTargetIndexes'
 import type { SyncMap } from '../../schema/entities/EntityBase'
@@ -50,7 +51,7 @@ import {
   chargeSnapshotJournalAllocation,
   normalizeSnapshotJournalNativeRow,
   readSnapshotJournalNativeEntityRows,
-  countJournalLinkedProof,
+  readJournalLinkedProofTxid,
   type JournalFind,
   snapshotJournalIndexedEntityQuery,
   snapshotJournalNativeFindTable,
@@ -782,10 +783,11 @@ export class SnapshotJournalPreparedEntityMerge {
         const storage = this.storage
         const adapter = new Proxy(storage, {
           get: (target, name) => {
+            if (name === linkedProofTxid) {
+              if (this.table !== 'transactions') invalid()
+              return async (id: number, token: unknown) => await readJournalLinkedProofTxid(trx, id, token, this.budget)
+            }
             if (typeof name !== 'string') return Reflect.get(target, name)
-            if (name === 'countProvenTxs' && this.table === 'transactions')
-              return async (args: Parameters<typeof countJournalLinkedProof>[1]) =>
-                await countJournalLinkedProof(trx, args, this.budget)
             if (name.startsWith('find'))
               return async (args: JournalFind) => {
                 const transaction =

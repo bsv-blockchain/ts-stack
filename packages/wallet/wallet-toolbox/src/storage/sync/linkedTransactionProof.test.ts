@@ -56,10 +56,13 @@ function block(lockTime: number) {
 
 describe.each(['SQLite', 'IndexedDB'])('%s completion during synchronization', kind => {
   test.each([
-    { status: 'unproven', mismatch: false },
-    { status: 'failed', mismatch: false },
-    { status: 'unproven', mismatch: true }
-  ] as const)('newer $status replica, mismatched link: $mismatch', async ({ status, mismatch }) => {
+    { status: 'unproven', mismatch: false, mixed: false },
+    { status: 'failed', mismatch: false, mixed: false },
+    { status: 'unproven', mismatch: true, mixed: false },
+    { status: 'failed', mismatch: false, mixed: true },
+    { status: 'unproven', mismatch: false, mixed: true },
+    { status: 'failed', mismatch: true, mixed: true }
+  ] as const)('$status mismatch=$mismatch mixed=$mixed', async ({ status, mismatch, mixed }) => {
     const storage = fixture(kind)
     try {
       await storage.migrate('sync proof fixture', '11'.repeat(32))
@@ -67,7 +70,9 @@ describe.each(['SQLite', 'IndexedDB'])('%s completion during synchronization', k
       const { user } = await storage.findOrInsertUser(identityKey)
       const auth = { identityKey, userId: user.userId }
       const proof = block(1)
-      const provenTxId = await storage.insertProvenTx(mismatch ? block(2) : proof)
+      const linked = mismatch ? block(2) : { ...proof }
+      if (mixed) linked.txid = linked.txid.slice(0, 32).toUpperCase() + linked.txid.slice(32)
+      const provenTxId = await storage.insertProvenTx(linked)
       const local: TableTransaction = {
         transactionId: 0,
         userId: user.userId,
@@ -95,7 +100,8 @@ describe.each(['SQLite', 'IndexedDB'])('%s completion during synchronization', k
             transactionId: 8,
             userId: 9,
             updated_at: after,
-            reference: 'Y29weQ==',
+            reference: mixed ? local.reference : 'Y29weQ==',
+            txid: mixed ? (status === 'failed' ? proof.txid : proof.txid.toUpperCase()) : local.txid,
             description: 'Updated',
             status,
             provenTxId: undefined
@@ -150,7 +156,9 @@ test.each([false, true])(
       const original = await source.findOrInsertUser(identityKey)
       const copy = await destination.findOrInsertUser(identityKey)
       const proof = block(1)
-      const provenTxId = await destination.insertProvenTx(mismatch ? block(2) : proof)
+      const linked = mismatch ? block(2) : { ...proof }
+      linked.txid = linked.txid.slice(0, 32).toUpperCase() + linked.txid.slice(32)
+      const provenTxId = await destination.insertProvenTx(linked)
       const shared = {
         transactionId: 0,
         reference: 'bG9jYWw=',
@@ -162,6 +170,7 @@ test.each([false, true])(
       }
       await source.insertTransaction({
         ...shared,
+        txid: proof.txid,
         status: 'unproven',
         userId: original.user.userId,
         description: 'Updated',

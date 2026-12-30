@@ -121,9 +121,9 @@ function mergeOrdinaryTransactionProperties<Binary, Text>(
   if (!retainsTransactionProof(target, incoming)) {
     target.status = incoming.status
     target.provenTxId = mappedProvenTxId(incoming, syncMap)
+    target.txid = incoming.txid
   }
   target.satoshis = incoming.satoshis
-  target.txid = incoming.txid
   target.description = incoming.description
   target.rawTx = incoming.rawTx
   target.inputBEEF = incoming.inputBEEF

@@ -93,6 +93,14 @@ describe.each(['SQLite', 'IndexedDB'])('%s legacy transaction sync', kind => {
     const map = createSyncMap()
     map.transaction.idMap[10] = parent
     const incoming = { ...row, userId: 90, transactionId: 10, outputId: 99, txid: reclaim }
+    // Retaining a proof across case variants does not authorize a different
+    // payment under this parent or a change to the original output.
+    await expect(
+      EntityOutput.mergeFind(storage, userId, { ...incoming, txid: 'aB'.repeat(32), spendable: true }, map)
+    ).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+    expect(await storage.findOutputs({ partial: { userId } })).toMatchObject([
+      { transactionId: parent, txid: target, spendable: false }
+    ])
     await expect(EntityOutput.mergeFind(storage, userId, incoming, map)).rejects.toMatchObject({
       code: 'WERR_BAD_REQUEST'
     })

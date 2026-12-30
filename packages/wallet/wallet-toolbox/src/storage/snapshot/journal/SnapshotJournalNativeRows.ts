@@ -1,3 +1,4 @@
+import { readLinkedProofTxid } from '../../schema/linkedProofTxid'
 import type { SnapshotJournalFieldDescriptor } from './SnapshotJournalFieldTypes'
 import { readSnapshotJournalPointFields } from './SnapshotJournalFieldSql'
 import { hashSnapshotJournalOwnedPointFields } from './SnapshotJournalOwnedRowFingerprint'
@@ -596,42 +597,18 @@ async function outputParents(
   return rows
 }
 
-/** This is the sole count used by transaction proof retention. Check the
- * actual proof primary key on the writer and never read its path or bytes. */
-export async function countJournalLinkedProof(
+/** Restrict proof retention to one primary key and the actual writer. */
+export async function readJournalLinkedProofTxid(
   k: Knex,
-  args: { partial: { provenTxId?: number }; txids?: string[]; trx?: unknown },
+  id: number,
+  token: unknown,
   budget: SnapshotJournalAllocationBudget
-): Promise<number> {
-  const {
-    txids,
-    partial: { provenTxId }
-  } = args
-  if (
-    !k.isTransaction ||
-    args.trx !== k ||
-    Object.keys(args.partial).length !== 1 ||
-    !Number.isSafeInteger(provenTxId) ||
-    Number(provenTxId) < 1 ||
-    !txids ||
-    txids.length < 1 ||
-    txids.length > 2 ||
-    !txids.every(txid => /^[0-9a-f]{64}$/i.test(txid))
-  )
-    invalid()
+): Promise<string | undefined> {
+  if (!k.isTransaction || token !== k || !Number.isSafeInteger(id) || id < 1) invalid()
   const mysql = ['mysql', 'mysql2'].includes(String(k.client.config.client))
   await verifyPrimaryKey(k, 'proven_txs', ['provenTxId'], mysql)
   chargeSnapshotJournalAllocation(budget, 4096)
-  const query = k('proven_txs').where({ provenTxId }).whereIn('txid', txids).limit(2)
-  if (mysql) query.forUpdate().noWait()
-  const rows: Array<{ txid: unknown }> = await query.select(
-    k.raw(
-      mysql
-        ? 'CASE WHEN OCTET_LENGTH(txid)=64 THEN txid END AS txid'
-        : "CASE WHEN typeof(txid)='text' AND length(CAST(txid AS BLOB))=64 THEN txid END AS txid"
-    )
-  )
-  return rows.length === 1 && typeof rows[0].txid === 'string' && txids.includes(rows[0].txid) ? 1 : 0
+  return await readLinkedProofTxid(k, id, true)
 }
 
 export async function readSnapshotJournalNativeEntityRows(

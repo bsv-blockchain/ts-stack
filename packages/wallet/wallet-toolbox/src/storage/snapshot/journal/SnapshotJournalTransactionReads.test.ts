@@ -1,3 +1,4 @@
+import { linkedProofTxid } from '../../schema/entities/retainsTransactionProof'
 import type { Knex } from 'knex'
 import { createSyncMap } from '../../schema/entities/EntityBase'
 import { EntityOutput } from '../../schema/entities/EntityOutput'
@@ -6,7 +7,7 @@ import type { TableOutput, TableTransaction } from '../../schema/tables'
 import { installBrc38ImportTargetIndexes } from '../../portable/Brc38ImportTargetIndexes'
 import { previewDestinationFixture } from '../../portable/Brc38ImportPreviewFixture'
 import {
-  countJournalLinkedProof,
+  readJournalLinkedProofTxid,
   type JournalFind,
   readSnapshotJournalNativeEntityRows,
   verifySnapshotJournalEntityIndexes
@@ -56,7 +57,7 @@ describe('bounded journal reads for the ordinary transaction and output merger',
     })
     await target.storage.insertProvenTx({
       provenTxId: 1,
-      txid,
+      txid: txid.slice(0, 32).toUpperCase() + txid.slice(32),
       height: 1,
       index: 0,
       rawTx: [1],
@@ -83,9 +84,8 @@ describe('bounded journal reads for the ordinary transaction and output merger',
     const budget = { remaining: 1 << 21 }
     return new Proxy(target.storage, {
       get: (storage, name) => {
-        if (name === 'countProvenTxs')
-          return async (args: Parameters<typeof countJournalLinkedProof>[1]) =>
-            await countJournalLinkedProof(trx, args, budget)
+        if (name === linkedProofTxid)
+          return async (id: number, token: unknown) => await readJournalLinkedProofTxid(trx, id, token, budget)
         if (name === 'findTransactions' || name === 'findOutputs')
           return async (args: JournalFind) =>
             await readSnapshotJournalNativeEntityRows(
@@ -119,16 +119,9 @@ describe('bounded journal reads for the ordinary transaction and output merger',
       await expect(
         EntityTransaction.mergeFind(reader(trx, incoming.reference, 1), userId, incoming, map, trx)
       ).rejects.toThrow()
-      expect(
-        await countJournalLinkedProof(
-          trx,
-          { partial: { provenTxId: 1 }, txids: ['f'.repeat(64)], trx },
-          { remaining: 4096 }
-        )
-      ).toBe(0)
-      await expect(
-        countJournalLinkedProof(trx, { partial: { provenTxId: 1 }, txids: [txid] }, { remaining: 4096 })
-      ).rejects.toThrow()
+      expect(await readJournalLinkedProofTxid(trx, 2, trx, { remaining: 4096 })).toBeUndefined()
+      await expect(readJournalLinkedProofTxid(trx, 1, undefined, { remaining: 4096 })).rejects.toThrow()
+      await expect(readJournalLinkedProofTxid(trx, 1, trx, { remaining: 1 })).rejects.toThrow()
     })
     const rows = await target.storage.findTransactions({ partial: { userId, txid } })
     expect(rows).toHaveLength(60)

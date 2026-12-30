@@ -254,6 +254,71 @@ describe('actual authenticated thirteen-table merge application', () => {
     expect(source?.txid).toBe(proof.txid.toUpperCase())
     expect(original).toContain(proof.txid.toUpperCase())
   })
+  test.each(['matching', 'mixed', 'unrelated'])(
+    'private merge verifies local proof identity before retention (%s)',
+    async variant => {
+      await open(
+        data => {
+          for (const table of brc38ImportTableOrder) if (table !== 'transactions') data.tables[table] = []
+          const incoming = data.tables.transactions[0]
+          delete incoming.provenTxId
+          incoming.status = 'unproven'
+          incoming.description = 'new description'
+        },
+        async () => {
+          await target.storage.insertProvenTx({
+            provenTxId: 11,
+            txid:
+              variant === 'unrelated' ? 'f'.repeat(64) : proof.txid.slice(0, 32).toUpperCase() + proof.txid.slice(32),
+            rawTx: proof.tx.toBinary(),
+            merklePath: proof.path.toBinary(),
+            height: 100,
+            index: 0,
+            blockHash: asString(doubleSha256BE(proof.header)),
+            merkleRoot: proof.txid,
+            created_at: new Date(0),
+            updated_at: new Date(0)
+          })
+          await target.storage.insertTransaction({
+            transactionId: 41,
+            userId: 7,
+            created_at: new Date(0),
+            updated_at: new Date(0),
+            reference: 'archive-ref',
+            txid: variant === 'mixed' ? proof.txid : proof.txid.toUpperCase(),
+            isOutgoing: true,
+            satoshis: 5,
+            description: 'previous',
+            status: 'completed',
+            provenTxId: 11
+          })
+        }
+      )
+      const before = await readReceipt()
+      const previous = await target.k('transactions').first()
+      if (variant === 'unrelated') {
+        await expect(commit(1)).rejects.toThrow('stored proof')
+        expect(await readReceipt()).toEqual(before)
+        expect(await target.k('transactions')).toEqual([previous])
+        expect(await target.k('brc38_import_ids')).toHaveLength(0)
+        return
+      }
+      const receipt = await commit(1)
+      expect(await commit(1)).toEqual(receipt)
+      expect(receipt.state).toBe('COMPLETE')
+      expect(await target.k('transactions')).toMatchObject([
+        {
+          transactionId: 41,
+          userId: 7,
+          txid: previous.txid,
+          provenTxId: 11,
+          status: 'completed',
+          description: 'new description'
+        }
+      ])
+      expect(proof.isValidRootForHeight).not.toHaveBeenCalled()
+    }
+  )
   test('lost acknowledgement replays the exact page without another proof write, epoch increment or map charge', async () => {
     await open()
     const first = await commit(1),

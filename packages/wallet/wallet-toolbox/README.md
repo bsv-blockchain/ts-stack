@@ -20,8 +20,14 @@ the same account, balance and history after reopening.
 
 When a newer copy of the same transaction arrives without a proof, sync keeps
 a completed action and its proof link if the local proof matches the transaction
-ID. Other metadata can still change. A mismatched link stops the page before
-its checkpoint advances. The monitor handles chain reorganizations separately.
+ID. For an action already matched by the provider, hexadecimal letter case
+does not change proof identity. The local transaction ID keeps its spelling.
+Other metadata can still change. A mismatched link stops the page before its
+checkpoint advances. The monitor handles chain reorganizations separately.
+
+Proof checks do not broaden the provider's transaction or output indexes.
+If copies differ in both reference and transaction ID spelling, do not assume
+they will match. Reconcile the original rows and outputs before resuming.
 
 ### Resuming a backup with historical transactions
 

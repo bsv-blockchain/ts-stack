@@ -3,7 +3,22 @@ import type { TrxToken } from '../../../sdk/WalletStorage.interfaces'
 import type { TableTransaction } from '../tables/TableTransaction'
 import type { EntityStorage } from './EntityBase'
 
+// Internal hook for bounded SQL adapters. Other providers retain their
+// existing primary-key reader. No wallet or remote API changes are needed.
+export const linkedProofTxid = Symbol('linkedProofTxid')
+
 type ProofLink = Pick<TableTransaction, 'status' | 'txid' | 'provenTxId' | 'updated_at'>
+
+/** Only case may differ. Do not normalize malformed or opaque identifiers. */
+export function sameProofTxid(left: unknown, right: unknown): boolean {
+  return (
+    typeof left === 'string' &&
+    typeof right === 'string' &&
+    /^[0-9a-f]{64}$/i.test(left) &&
+    /^[0-9a-f]{64}$/i.test(right) &&
+    left.toLowerCase() === right.toLowerCase()
+  )
+}
 
 /** A newer copy without its own proof cannot invalidate a completed action.
  * Writers must first match the link against their own proof index. */
@@ -18,30 +33,25 @@ export function retainsTransactionProof(
     current.provenTxId != null &&
     Number.isSafeInteger(current.provenTxId) &&
     current.provenTxId > 0 &&
-    current.txid !== undefined &&
-    /^[0-9a-f]{64}$/i.test(current.txid) &&
-    current.txid === incoming.txid
+    sameProofTxid(current.txid, incoming.txid)
   )
-}
-
-// Sync can canonicalize proof identifiers while retaining the original
-// spelling on transaction rows.
-export function proofIdentifiers(txid: string): string[] {
-  const canonical = txid.toLowerCase()
-  return txid === canonical ? [txid] : [txid, canonical]
 }
 
 /** Check the exact local link inside the caller's transaction. */
 export async function checkRetainedTransactionProof(
-  storage: Pick<EntityStorage, 'countProvenTxs'>,
+  storage: Pick<EntityStorage, 'findProvenTxById'> & {
+    [linkedProofTxid]?: (id: number, trx?: TrxToken) => Promise<string | undefined>
+  },
   current: ProofLink,
   incoming: ProofLink,
   trx?: TrxToken
 ): Promise<void> {
   if (!retainsTransactionProof(current, incoming)) return
   const { provenTxId, txid } = current
-  const txids = proofIdentifiers(txid)
-  if ((await storage.countProvenTxs({ partial: { provenTxId }, txids, trx })) !== 1) {
+  const linked = storage[linkedProofTxid]
+    ? await storage[linkedProofTxid](provenTxId, trx)
+    : (await storage.findProvenTxById(provenTxId, trx))?.txid
+  if (!sameProofTxid(linked, txid)) {
     throw new WERR_INVALID_OPERATION('The stored proof does not match the completed transaction.')
   }
 }
