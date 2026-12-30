@@ -1,3 +1,4 @@
+import { up as addDeliveryNonce } from '../migrations/2026-12-30-001-delivery-nonce.js'
 import { createServer, type Server as HttpServer } from 'node:http'
 import { MessageBoxClient } from '@bsv/message-box-client'
 import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
@@ -42,6 +43,7 @@ async function createSchema(database: Knex): Promise<void> {
     table.text('body').notNullable()
     table.timestamp('expires_at').nullable()
   })
+  await addDeliveryNonce(database)
 
   await database.schema.createTable('message_permissions', table => {
     table.increments('id').primary()

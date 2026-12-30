@@ -13,8 +13,10 @@ The standalone lock selects `@fastify/busboy` 3.2.2 within its existing
 transitive dependency range, addressing
 [GHSA-xjh9-v7x6-24jw](https://github.com/advisories/GHSA-xjh9-v7x6-24jw) and
 [GHSA-x8mw-p69m-v3mx](https://github.com/advisories/GHSA-x8mw-p69m-v3mx).
-No service API, request ceiling, runtime requirement or database migration
-changes. Use the frozen lock and the protected container release process;
+The dependency update alone leaves the service API, request ceilings, runtime
+requirements and schema unchanged. The conditional acknowledgement feature
+requires the [delivery migration](#acknowledging-a-specific-delivery).
+Use the frozen lock and the protected container release process;
 existing deployed images receive the fix only through a separately authorized
 image promotion.
 
@@ -23,10 +25,9 @@ for all runtime ceilings, BRC-105 pricing, capacity evidence, and HPA prerequisi
 
 ## Privacy Notice
 
-Message Box encrypts message content end to end between sender and recipient,
-so the host operator cannot read what you send. Private keys never leave your
-wallet, and the server returns messages only after it authenticates the
-recipient's identity key.
+Encrypt sensitive content in the sending client before submitting a message.
+The relay stores the body supplied by the client. Authentication limits access
+to the recipient's inbox but does not encrypt a plaintext body.
 
 To deliver messages, the operator can still see some metadata: when messages
 are sent and received, message size, and which identity keys (pseudonyms)
@@ -100,6 +101,34 @@ BRC-103-authenticated routes:
 
 `ROUTING_PREFIX` prefixes HTTP routes in deployments that mount the service
 below a path.
+
+### Acknowledging a specific delivery
+
+An ID can be reused after deletion and can name different messages on
+different relays. To acknowledge exactly the delivery you processed, send
+`{"messageBox":"inbox","includeAckRevision":true}` to `/listMessages`.
+For each processed message, send only
+`{"expectedMessage":{"messageId":"…","ackRevision":"…"}}` to
+`/acknowledgeMessage` on the same authenticated relay. Use the exact ID and
+opaque revision from the listing. Each insertion gets a new revision, even
+when the replacement has the same ID, content and timestamps. The revision
+identifies a delivery and grants no access.
+
+A missing or changed delivery returns HTTP 409 without deleting anything.
+Refresh the inbox and check the new delivery independently. Never retry a
+failed conditional acknowledgement with just the ID. Older relays omit the
+revision and reject an `expectedMessage`-only request. Existing
+`{"messageIds":["…"]}` requests still delete by ID unconditionally for the
+authenticated recipient. Do not combine the two forms.
+
+**Roll out the server first.** Back up the database and apply
+`2026-12-30-001-delivery-nonce` before starting the new code. Embedded hosts
+must run this migration too. The nullable column accepts older writers.
+An opt-in list assigns a stored nonce to any unbound rows in its query batch.
+Ordinary lists stay read-only. Upgrade every replica before enabling conditional
+acknowledgements in clients. Remove any draft server that used a content-only
+fingerprint. On rollback, keep the column and migration history and use an
+image that recognizes both. See the [upgrade checks](./DEPLOYING.md#delivery-revisions).
 
 ## Public-service edge policy
 
