@@ -12,7 +12,7 @@
 import { Response } from 'express'
 import { AuthRequest } from '@bsv/auth-express-middleware'
 import { log } from '../utils/logger.js'
-import { messageAckRevision } from '../utils/messageAck.js'
+import { bindLegacyDeliveries, messageAckRevision } from '../utils/messageAck.js'
 import { runtimeDeps } from '../runtimeDeps.js'
 import {
   listQueryBatchSize,
@@ -215,13 +215,22 @@ async function readMessagePage(
         this.whereNull('expires_at').orWhere('expires_at', '>', new Date())
       })
     if (messageId !== undefined) query.andWhere({ messageId })
-    const messageRows = await query
+    if (includeAckRevision) query.select('delivery_nonce')
+    const page = query
       .select('messageId', 'body', 'sender', 'created_at', 'updated_at')
       .orderBy('created_at', 'asc')
       .orderBy('messageId', 'asc')
       .limit(take)
       .offset(accumulator.queryOffset)
 
+    let messageRows = await page
+    if (includeAckRevision) {
+      const legacy = messageRows.filter(row => row.delivery_nonce == null).map(row => row.messageId)
+      if (legacy.length > 0) {
+        await bindLegacyDeliveries(runtimeDeps.knex, identityKey, messageBoxId, legacy)
+        messageRows = await page.clone()
+      }
+    }
     if (messageRows.length === 0) break
     const appendResult = appendMessageRows(
       accumulator,

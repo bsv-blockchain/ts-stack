@@ -12,7 +12,7 @@
 import { Response } from 'express'
 import { AuthRequest } from '@bsv/auth-express-middleware'
 import { Logger } from '../utils/logger.js'
-import { messageAckRevision } from '../utils/messageAck.js'
+import { hasDeliveryNonce, messageAckRevision } from '../utils/messageAck.js'
 import { runtimeDeps } from '../runtimeDeps.js'
 import { readMessageBoxResourceConfig } from '../config/resources.js'
 import {
@@ -47,16 +47,29 @@ async function acknowledgeIfCurrent(
     // doing a separate unlocked SELECT would allow a replacement in between.
     const row = await trx('messages')
       .where(key)
-      .select('messageId', 'messageBoxId', 'body', 'sender', 'created_at', 'updated_at')
+      .select(
+        'messageId',
+        'messageBoxId',
+        'body',
+        'sender',
+        'created_at',
+        'updated_at',
+        'delivery_nonce'
+      )
       .forUpdate()
       .first()
     if (
       row?.messageId !== expected.messageId ||
+      !hasDeliveryNonce(row) ||
       messageAckRevision(recipient, row.messageBoxId, row) !== expected.ackRevision
     ) {
       return false
     }
-    return (await trx('messages').where(key).del()) === 1
+    return (
+      (await trx('messages')
+        .where({ ...key, delivery_nonce: row.delivery_nonce })
+        .del()) === 1
+    )
   })
 }
 

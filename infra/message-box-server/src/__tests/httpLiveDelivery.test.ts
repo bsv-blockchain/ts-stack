@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { up as addDeliveryNonce } from '../migrations/2026-12-30-001-delivery-nonce.js'
 import { createServer, type Server as HttpServer } from 'node:http'
 import express from 'express'
 import request from 'supertest'
@@ -41,6 +43,7 @@ async function createSchema(database: Knex): Promise<void> {
     table.text('body').notNullable()
     table.timestamp('expires_at').nullable()
   })
+  await addDeliveryNonce(database)
   await database.schema.createTable('message_permissions', table => {
     table.increments('id').primary()
     table.string('recipient').notNullable()
@@ -273,6 +276,80 @@ describe('HTTP sendMessage live delivery', () => {
       await host.ack(ack).expect(200, { status: 'success' })
       await host.ack(ack).expect(409)
       expect((await host.list(listing)).body.messages).toEqual([])
+    })
+
+    it('rejects a stale acknowledgement after a byte-identical reinsertion in the same clock tick', async () => {
+      const host = relay(database)
+      const fixed = { created_at: new Date(1234567890000), updated_at: new Date(1234567890000) }
+      const insert = async () => {
+        await host.send('same').expect(200)
+        await database('messages').where({ messageId }).update(fixed)
+        return (await host.list(listing).expect(200)).body.messages[0]
+      }
+
+      const first = await insert()
+      await host.ack(legacyAck).expect(200)
+      const second = await insert()
+      const stale = { expectedMessage: { messageId, ackRevision: first.ackRevision } }
+      await host.ack(stale).expect(409)
+      expect(second.ackRevision).not.toBe(first.ackRevision)
+      expect(second).toEqual({ ...first, ackRevision: second.ackRevision })
+      expect((await host.list(listing)).body.messages).toEqual([second])
+      await host
+        .ack({ expectedMessage: { messageId, ackRevision: second.ackRevision } })
+        .expect(200)
+    })
+
+    it('binds legacy deliveries once and refuses a prior fingerprint or an unbound replacement', async () => {
+      const host = relay(database)
+      await host.send('legacy').expect(200)
+      const row = await database('messages').where({ messageId }).first()
+      const { delivery_nonce, ...legacy } = row
+      expect(delivery_nonce).toMatch(/^[0-9a-f]{64}$/)
+      const old = createHash('sha256')
+        .update(
+          JSON.stringify([
+            'message-box-ack-v1',
+            recipient,
+            row.messageBoxId,
+            messageId,
+            row.sender,
+            row.body,
+            row.created_at,
+            row.updated_at
+          ])
+        )
+        .digest('hex')
+      const stale = { expectedMessage: { messageId, ackRevision: old } }
+      await host.ack(stale).expect(409)
+
+      // Simulate a mixed deployment. A pre-upgrade writer inserts no nonce.
+      await host.ack(legacyAck).expect(200)
+      await database('messages').insert(legacy)
+      await host.ack(stale).expect(409)
+      const plain = (await host.list({ messageBox: BOX }).expect(200)).body.messages[0]
+      expect(plain).not.toHaveProperty('delivery_nonce')
+      expect(plain).not.toHaveProperty('ackRevision')
+      expect((await database('messages').first()).delivery_nonce).toBeNull()
+
+      const [a, b] = await Promise.all([
+        host.list(listing).expect(200),
+        host.list(listing).expect(200)
+      ])
+      const bound = a.body.messages[0]
+      expect(bound).toEqual({ ...plain, ackRevision: expect.stringMatching(/^[0-9a-f]{64}$/) })
+      expect(b.body.messages).toEqual([bound])
+      await host.ack(stale).expect(409)
+      await host.ack(legacyAck).expect(200)
+      await database('messages').insert(legacy)
+      const prior = { expectedMessage: { messageId, ackRevision: bound.ackRevision } }
+      await host.ack(prior).expect(409)
+      const current = (await host.list(listing).expect(200)).body.messages[0]
+      expect(current.ackRevision).not.toBe(bound.ackRevision)
+      await host.ack(prior).expect(409)
+      await host
+        .ack({ expectedMessage: { messageId, ackRevision: current.ackRevision } })
+        .expect(200)
     })
 
     it('keeps independent relay deliveries with the same id distinct', async () => {

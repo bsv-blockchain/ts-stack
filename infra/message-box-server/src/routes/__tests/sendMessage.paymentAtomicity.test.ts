@@ -1,3 +1,4 @@
+import { up as addDeliveryNonce } from '../../migrations/2026-12-30-001-delivery-nonce.js'
 import { Beef, P2PKH, PrivateKey, ProtoWallet, PublicKey, Script, Transaction } from '@bsv/sdk'
 import type { Response } from 'express'
 import knexFactory, { type Knex } from 'knex'
@@ -117,6 +118,7 @@ async function createDatabase(): Promise<Knex> {
     table.text('body').notNullable()
     table.timestamp('expires_at').nullable()
   })
+  await addDeliveryNonce(database)
   await database.schema.createTable('message_permissions', table => {
     table.increments('id').primary()
     table.string('recipient').notNullable()
