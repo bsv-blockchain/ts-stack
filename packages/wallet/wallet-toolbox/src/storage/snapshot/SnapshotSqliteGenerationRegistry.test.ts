@@ -8,6 +8,7 @@ import {
   progress,
   names,
   addSnapshotSqliteSourceIndexes,
+  removeSnapshotSqliteSourceIndexes,
   readPlan,
   validateInstalled
 } from '../schema/snapshotSqliteIndexGeneration'
@@ -170,6 +171,43 @@ test('owned source and auxiliary index additions preserve rows and rebind only t
         sql: statements[1]
       })
     })
+    expect(await k('tx_labels').orderBy('txLabelId')).toEqual(rows)
+  } finally {
+    await source.destroy()
+  }
+})
+
+test('owned source index removal rebinds exactly one index and rejects unrelated drops', async () => {
+  const { k, source } = fixture()
+  try {
+    await source.migrate('removable-index', 'synthetic-removable-index')
+    await seed(source, 1)
+    const before = await readPlan(k)
+    const rows = await k('tx_labels').orderBy('txLabelId')
+    const definition = 'CREATE INDEX test_source_removable ON tx_labels (label)'
+    await k.transaction(async trx => {
+      await addSnapshotSqliteSourceIndexes(trx, [definition], async () => await trx.raw(definition))
+    })
+    const installed = await readPlan(k)
+    await expect(
+      k.transaction(
+        async trx =>
+          await removeSnapshotSqliteSourceIndexes(trx, [definition], async () => {
+            await trx.raw('DROP INDEX test_source_removable')
+            await trx.raw('DROP INDEX brc38_import_target_txLabels')
+          })
+      )
+    ).rejects.toThrow('unowned schema object')
+    expect((await readPlan(k)).source).toBe(installed.source)
+    await k.transaction(async trx => {
+      await removeSnapshotSqliteSourceIndexes(
+        trx,
+        [definition],
+        async () => await trx.raw('DROP INDEX test_source_removable')
+      )
+      await validateInstalled(trx, await readPlan(trx))
+    })
+    expect((await readPlan(k)).source).toBe(before.source)
     expect(await k('tx_labels').orderBy('txLabelId')).toEqual(rows)
   } finally {
     await source.destroy()

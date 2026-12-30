@@ -841,9 +841,9 @@ test('complete native journal owns compact key trees and refuses an extra attach
       } finally {
         trx.removeListener('query', observe)
       }
-      // Captured independently from the unchanged pre-optimization native
-      // fixture. Source JSON, ordering and exact source binding stay identical.
-      expect(before.source).toBe('5cdc6870cb7ce1440b02c78f41708c012ecaca6d56f1141befc448e939345f96')
+      // The paging indexes are part of the bound native source inventory.
+      // Pin the new deterministic digest so an unreviewed schema change still fails.
+      expect(before.source).toBe('652d1ef7a75c0754102a8f0895409a004bac127a27c78bf0c09370aaf17432ce')
       expect(transfers).toHaveLength(0)
       expect(before.complete).toBe(true)
       const witnessTables = [

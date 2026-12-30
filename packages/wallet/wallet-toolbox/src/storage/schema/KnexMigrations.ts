@@ -1,4 +1,5 @@
 import { promiseFromSync } from '../../utility/promiseFromSync'
+import { addSnapshotSqliteSourceIndexes, removeSnapshotSqliteSourceIndexes } from './snapshotSqliteIndexGeneration'
 import {
   SNAPSHOT_ARCHIVE_PACKET_LABEL_MIGRATION,
   widenSnapshotArchivePacketLabels,
@@ -118,6 +119,7 @@ export const PREPARED_BEEF_MIGRATION = '2026-08-31-001 add prepared beef artifac
 export const BRC177_NO_SEND_EXPIRY_MIGRATION = '2026-08-30-001 add brc177 nosend expiry state'
 
 export const WALLET_SYNC_SOURCE_INDEX_MIGRATION = '2026-08-17-001 add wallet sync source indexes'
+export const OUTPUT_OUTPOINT_INDEX_MIGRATION = '2026-12-09-002 add outputs outpoint index'
 export const INTERNALIZE_RECEIPT_MIGRATION = '2026-10-13-001 coordinate wallet receipt ownership'
 
 interface Migration {
@@ -506,6 +508,60 @@ export class KnexMigrations implements MigrationSource<string> {
       async down() {
         // Intentionally irreversible. Restoring 32-satoshi liquidity units on
         // rollback would actively re-fragment wallets that already migrated.
+      }
+    }
+
+    migrations[OUTPUT_OUTPOINT_INDEX_MIGRATION] = {
+      // MySQL commits index DDL independently; SQLite owns one explicit writer
+      // so snapshot and journal source bindings advance atomically with the index.
+      config: { transaction: false },
+      async up(knex) {
+        // Outpoint lookups (createAction, internalizeAction, action batches)
+        // otherwise scan every output. txid is nearly unique, so one index
+        // serves both the per-user and the cross-user lookups.
+        const dbtype = await determineDBType(knex)
+        const indexName = 'idx_outputs_txid_vout_user'
+        if (await hasIndex(knex, dbtype, 'outputs', indexName)) return
+        if (dbtype === 'SQLite') {
+          const sql = 'CREATE INDEX idx_outputs_txid_vout_user ON outputs (txid, vout, userId)'
+          await knex.transaction(
+            async trx =>
+              await migrateSnapshotJournalSqliteSourceAddition(
+                trx,
+                async () => await addSnapshotSqliteSourceIndexes(trx, [sql], async () => await trx.raw(sql)),
+                trx.client.config.migrations
+              )
+          )
+        } else {
+          await knex.schema.alterTable('outputs', table => {
+            table.index(['txid', 'vout', 'userId'], indexName)
+          })
+        }
+      },
+      async down(knex) {
+        const dbtype = await determineDBType(knex)
+        const indexName = 'idx_outputs_txid_vout_user'
+        if (!(await hasIndex(knex, dbtype, 'outputs', indexName))) return
+        if (dbtype === 'SQLite') {
+          const sql = 'CREATE INDEX idx_outputs_txid_vout_user ON outputs (txid, vout, userId)'
+          await knex.transaction(
+            async trx =>
+              await migrateSnapshotJournalSqliteSourceAddition(
+                trx,
+                async () =>
+                  await removeSnapshotSqliteSourceIndexes(
+                    trx,
+                    [sql],
+                    async () => await trx.raw('DROP INDEX idx_outputs_txid_vout_user')
+                  ),
+                trx.client.config.migrations
+              )
+          )
+        } else {
+          await knex.schema.alterTable('outputs', table => {
+            table.dropIndex(['txid', 'vout', 'userId'], indexName)
+          })
+        }
       }
     }
 
@@ -1194,6 +1250,25 @@ export const MONITOR_STATE_MIGRATION = '2026-11-19-001 durable wallet monitor st
 export async function dropMonitorStateForDataDeletion(knex: Knex): Promise<void> {
   await knex.schema.dropTableIfExists('monitor_checkpoints')
   await knex.schema.dropTableIfExists('monitor_confirmed_spends')
+}
+
+/**
+ * @returns true when `tableName` already has an index named `indexName`.
+ */
+async function hasIndex(knex: Knex, dbtype: DBType, tableName: string, indexName: string): Promise<boolean> {
+  if (dbtype === 'MySQL') {
+    const [rows] = (await knex.raw('SHOW INDEX FROM ?? WHERE Key_name = ?', [tableName, indexName])) as [unknown[]]
+    return rows.length > 0
+  }
+  if (dbtype === 'Postgres') {
+    const r = await knex.raw(
+      'SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND tablename = ? AND indexname = ?',
+      [tableName, indexName]
+    )
+    return (r.rows as unknown[]).length > 0
+  }
+  const rows = await knex('sqlite_master').where({ type: 'index', tbl_name: tableName, name: indexName })
+  return rows.length > 0
 }
 
 /**
