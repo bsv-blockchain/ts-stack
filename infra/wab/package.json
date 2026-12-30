@@ -2,7 +2,7 @@
   "name": "@bsv/wab-server",
   "author": "BSV Association",
   "private": true,
-  "version": "1.8.28",
+  "version": "1.8.29",
   "overrides": {
     "gaxios": "7.3.0",
     "js-yaml": "3.15.2",
@@ -27,8 +27,8 @@
     "test:coverage": "jest --coverage"
   },
   "dependencies": {
-    "@bsv/sdk": "^4.4.0",
-    "@bsv/wallet-toolbox": "^3.1.0",
+    "@bsv/sdk": "^4.5.0",
+    "@bsv/wallet-toolbox": "^3.2.0",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.222.0",
     "@opentelemetry/auto-instrumentations-node": "^0.80.0",

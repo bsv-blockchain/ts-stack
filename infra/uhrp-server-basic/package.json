@@ -1,6 +1,6 @@
 {
   "name": "@bsv/uhrp-lite",
-  "version": "0.1.64",
+  "version": "0.1.65",
   "overrides": {
     "gaxios": "7.3.0",
     "glob@>=10.0.0 <14.0.6": "14.0.6",
@@ -37,8 +37,8 @@
   "dependencies": {
     "@bsv/auth-express-middleware": "^2.4.0",
     "@bsv/payment-express-middleware": "^2.3.0",
-    "@bsv/sdk": "^4.4.0",
-    "@bsv/wallet-toolbox-client": "^3.1.0",
+    "@bsv/sdk": "^4.5.0",
+    "@bsv/wallet-toolbox-client": "^3.2.0",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.222.0",
     "@opentelemetry/auto-instrumentations-node": "^0.80.0",
