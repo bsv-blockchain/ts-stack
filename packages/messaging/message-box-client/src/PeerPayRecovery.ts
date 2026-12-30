@@ -15,7 +15,7 @@ import { validateWalletResult } from '@bsv/sdk/wallet/WalletResultValidation'
 import { encryptedBodyFits } from './messageBodySize.js'
 import { MessageBoxClient } from './MessageBoxClient.js'
 import { transportWallet } from './Utils/transportWallet.js'
-import { serializePaymentNotice } from './Utils/paymentNotice.js'
+import { receiptInbox, serializePaymentNotice } from './Utils/paymentNotice.js'
 import type { IncomingPayment, PaymentToken } from './PeerPayClient.js'
 import { normalizeMessageBoxHost } from './host.js'
 
@@ -112,7 +112,6 @@ export interface PeerPayAcceptance {
 }
 
 const networkPresets = { main: 'mainnet', test: 'testnet', ttn: 'teratestnet' } as const
-const receiptInbox = 'wallet-payment-receipts-v1'
 const maxAtomicBytes = 4 * 1024 * 1024
 const intentPattern = /^wallet-payment-v1-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
@@ -613,7 +612,7 @@ export class PeerPayRecovery {
       },
       this.host
     )
-    if (delivery && (response.status !== 'success' || response.messageId !== messageId))
+    if (response.status !== 'success' || response.messageId !== messageId)
       throw new Error('Unconfirmed receipt delivery')
     // A duplicate or a lost response is inconclusive. Never record an
     // unsent signature as delivery evidence or acknowledge on that basis.

@@ -12,7 +12,7 @@
 
 import { AuthFetch } from '@bsv/sdk/auth/clients/AuthFetch'
 import { createNonce } from '@bsv/sdk/auth/utils/createNonce'
-import { Hash, PublicKey, Utils } from '@bsv/sdk/primitives'
+import { PublicKey } from '@bsv/sdk/primitives'
 import { Beef, BEEF_V1, BEEF_V2, Transaction } from '@bsv/sdk/transaction'
 import { Brc29RemittanceModule } from '@bsv/sdk/remittance/modules/BasicBRC29'
 import {
@@ -54,7 +54,7 @@ import {
 } from './types.js'
 import * as Logger from './Utils/logger.js'
 import { normalizeMessageBoxHost } from './host.js'
-import { serializePaymentNotice } from './Utils/paymentNotice.js'
+import { paymentFingerprint, serializePaymentNotice } from './Utils/paymentNotice.js'
 import { decodePeerPayTransaction } from './Utils/peerPayTransaction.js'
 
 function hexToBytes(hex: string): number[] {
@@ -364,10 +364,6 @@ export function decodePeerPayBody(body: unknown): PaymentToken {
   return normalizePaymentToken(typeof body === 'string' ? JSON.parse(body) : body, true)
 }
 
-function paymentFingerprint(token: PaymentToken): string {
-  return Utils.toHex(Hash.sha256(Utils.toArray(stringifyBRC100(token), 'utf8')))
-}
-
 // Some older senders emitted plain BEEF. Only the last transaction of a
 // complete, unambiguous graph may be upgraded. An Atomic envelope keeps its
 // explicitly declared subject and can never fall back to this path.
@@ -634,6 +630,7 @@ interface PaymentSource {
   sender: string
   fingerprint: string
   paged: boolean
+  fee?: string
   revision?: string
 }
 
@@ -1199,6 +1196,7 @@ export class PeerPayClient extends MessageBoxClient {
       prior.sender !== source.sender ||
       prior.fingerprint !== source.fingerprint ||
       prior.paged !== source.paged ||
+      prior.fee !== source.fee ||
       (prior.revision !== undefined && prior.revision !== source.revision)
     ) {
       this.#legacySelections.set(messageId, null)
@@ -1229,9 +1227,11 @@ export class PeerPayClient extends MessageBoxClient {
   private listedPayment(
     message: PeerMessage,
     overrideHost?: string,
-    paged = false
+    paged = false,
+    fee = this.importedFee(message)
   ): IncomingPayment | null {
-    const payment = paymentFromMessage(message)
+    const payment =
+      message.payment !== undefined && fee === undefined ? null : paymentFromMessage(message)
     const host = this.sourceOfMessage(message) ?? overrideHost ?? this.configuredInboxHost
     if (payment != null) {
       const source = {
@@ -1240,9 +1240,10 @@ export class PeerPayClient extends MessageBoxClient {
         sender: payment.sender,
         fingerprint: paymentFingerprint(payment.token),
         revision: acknowledgementRevision(message),
+        fee,
         paged
       }
-      this.rememberSelection(payment.messageId, message.payment === undefined ? source : null)
+      this.rememberSelection(payment.messageId, source)
       this.paymentSources.set(payment, source)
       this.paymentSources.set(payment.token, source)
     } else {
@@ -1439,12 +1440,15 @@ export class PeerPayClient extends MessageBoxClient {
     const matches =
       source && (source.paged || requirePage)
         ? (await this.listIncomingPaymentsPage({ host: source.host, messageId, limit: 2 })).payments
-        : await this.findIncomingPaymentsByMessageId(messageId, source?.host)
+        : source?.fee !== undefined
+          ? await this.indexedPayments(messageId, source.host, source.fee)
+          : await this.findIncomingPaymentsByMessageId(messageId, source?.host)
     const current = matches.length === 1 ? matches[0] : undefined
     const observed = current && this.paymentSources.get(current)
     if (
       current?.messageId !== messageId ||
       (source && source.host !== observed?.host) ||
+      source?.fee !== observed?.fee ||
       (source?.messageId ?? payment.messageId) !== messageId ||
       (source?.sender ?? payment.sender) !== current.sender ||
       (source?.revision !== undefined && source.revision !== observed?.revision) ||
@@ -1502,7 +1506,12 @@ export class PeerPayClient extends MessageBoxClient {
     messageId: string,
     overrideHost?: string
   ): Promise<IncomingPayment[]> {
-    const requestedMessageId = boundedMessageId(messageId)
+    return await this.indexedPayments(boundedMessageId(messageId), overrideHost)
+  }
+
+  // Only a selected legacy payment can carry proof of a successful fee import.
+  // Re-read the fee without internalizing it again or trusting paymentOutcome.
+  private async indexedPayments(requestedMessageId: string, overrideHost?: string, fee?: string) {
     const messages = await this.listMessagesLite({
       messageBox: this.messageBox,
       host: overrideHost,
@@ -1511,16 +1520,17 @@ export class PeerPayClient extends MessageBoxClient {
       pageSize: 2,
       maxPages: 1
     })
-    if (
-      messages.length !== 1 ||
-      messages[0].messageId !== requestedMessageId ||
-      messages[0].payment !== undefined
-    ) {
+    const paymentData = messages[0]?.payment
+    const matchesFee =
+      fee === undefined
+        ? paymentData === undefined
+        : paymentData !== undefined && paymentFingerprint(paymentData) === fee
+    if (messages.length !== 1 || messages[0].messageId !== requestedMessageId || !matchesFee) {
       if (messages.length > 0 || this.#legacySelections.has(requestedMessageId))
         this.rememberSelection(requestedMessageId, null)
       return []
     }
-    const payment = this.listedPayment(messages[0], overrideHost)
+    const payment = this.listedPayment(messages[0], overrideHost, false, fee)
     return payment == null ? [] : [payment]
   }
 

@@ -1931,3 +1931,180 @@ test.each(['wrong ID', 'refused', 'journal unavailable', 'wrong sender evidence'
     expect(acknowledge).not.toHaveBeenCalled()
   }
 )
+
+describe('relay storage evidence', () => {
+  test.each(['accept', 'receipt only'])(
+    '%s requires the exact receipt result before recording delivery or acknowledging',
+    async mode => {
+      const { issue, accept, send, page, credits, credit, receipts, acknowledge, payee, inbox } =
+        await receiptOnlyFixture()
+      credits.push(credit)
+      send.mockRestore()
+      const read = page.getMockImplementation()!
+      const deliver = mode === 'accept' ? accept : issue
+      const posts: string[] = []
+      let result = 'missing'
+      page.mockImplementation(async (url, options) => {
+        if (url !== host + '/sendMessage') return await read(url, options)
+        const { message } = JSON.parse(String(options?.body))
+        posts.push(message.messageId)
+        const row = {
+          recipient: result === 'wrong recipient' ? recipient : sender,
+          messageId: result === 'wrong id' ? id : message.messageId
+        }
+        return Response.json(
+          {
+            status: 'success',
+            messageId: message.messageId,
+            ...(result === 'missing'
+              ? {}
+              : { results: result === 'duplicate' ? [row, row] : [row] })
+          },
+          { headers: { 'x-bsv-auth-identity-key': sender } }
+        )
+      })
+      for (result of ['missing', 'wrong recipient', 'wrong id', 'duplicate']) {
+        expect(await deliver()).toEqual({ credit, receiptSent: false, acknowledged: false })
+        expect(receipts.size).toBe(0)
+        expect(acknowledge).not.toHaveBeenCalled()
+        expect(inbox.has('payment_inbox')).toBe(true)
+      }
+      result = 'matching'
+      expect(await deliver()).toEqual({
+        credit,
+        receiptSent: true,
+        acknowledged: mode === 'accept'
+      })
+      expect(posts).toHaveLength(5)
+      expect(new Set(posts).size).toBe(1)
+      expect(receipts.has(posts[0])).toBe(true)
+      expect(acknowledge).toHaveBeenCalledTimes(mode === 'accept' ? 1 : 0)
+      expect(payee.internalizeAction).not.toHaveBeenCalled()
+    }
+  )
+})
+
+async function paidLegacyDelivery() {
+  const { row, payee, fetch, acknowledge } = await creditedDelivery()
+  jest.mocked(MessageBoxClient.prototype.listMessagesLite).mockRestore()
+  acknowledge.mockRestore()
+  const client = new PeerPayClient({ walletClient: payee, messageBoxHost: host })
+  const envelope = {
+    message: row.body,
+    payment: {
+      tx: [1, 2, 3, 4],
+      outputs: [
+        {
+          outputIndex: 0,
+          protocol: 'wallet payment',
+          paymentRemittance: {
+            derivationPrefix: 'cHJlZml4',
+            derivationSuffix: 'c3VmZml4',
+            senderIdentityKey: sender
+          }
+        }
+      ]
+    }
+  }
+  row.body = JSON.stringify(envelope)
+  const request = fetch.getMockImplementation()!
+  fetch.mockImplementation(async (...args) => {
+    const response = await request(...args)
+    const payload = JSON.parse(await response.text())
+    jest.spyOn(response, 'json').mockResolvedValue(payload)
+    return response
+  })
+  const acks = () => fetch.mock.calls.filter(([url]) => url === host + '/acknowledgeMessage')
+  return { client, row, envelope, payee, acks }
+}
+
+describe('legacy paid envelope', () => {
+  test.each(['conditional', 'old relay', 'ID only', 'reject'])(
+    'uses the fee import once and checks the same notice again (%s)',
+    async mode => {
+      const { client, row, payee, acks } = await paidLegacyDelivery()
+      if (mode === 'old relay') delete row.ackRevision
+      const [notice] = await client.listIncomingPayments(host)
+      expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+      if (mode === 'reject') await client.rejectPayment(notice)
+      else await client.acceptPayment(mode === 'ID only' ? idOnly : notice)
+      expect(payee.internalizeAction).toHaveBeenCalledTimes(mode === 'reject' ? 1 : 2)
+      expect(payee.createAction).not.toHaveBeenCalled()
+      expect(acks()).toHaveLength(1)
+      const body = JSON.parse(String(acks()[0][1]?.body))
+      expect(body).toEqual(
+        mode === 'old relay'
+          ? { messageIds: [id] }
+          : { expectedMessage: { messageId: id, ackRevision: row.ackRevision } }
+      )
+    }
+  )
+
+  test.each(['changed fee', 'no fee', 'failed fee', 'new revision', 'detached'])(
+    'keeps the notice without settling or returning after %s',
+    async fault => {
+      const { client, row, envelope, payee, acks } = await paidLegacyDelivery()
+      if (fault === 'failed fee')
+        payee.internalizeAction.mockRejectedValueOnce(new Error('offline'))
+      const notices = await client.listIncomingPayments(host)
+      if (fault === 'failed fee') {
+        expect(notices).toEqual([])
+        await expect(client.acceptPayment(idOnly)).rejects.toThrow()
+      } else {
+        if (fault === 'changed fee') {
+          envelope.payment.tx[0]++
+          row.body = JSON.stringify(envelope)
+        }
+        if (fault === 'no fee') row.body = envelope.message
+        if (fault === 'new revision') row.ackRevision = 'aa'.repeat(32)
+        const notice = fault === 'detached' ? JSON.parse(JSON.stringify(notices[0])) : notices[0]
+        await expect(client.acceptPayment(notice)).rejects.toThrow()
+      }
+      expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+      expect(payee.createAction).not.toHaveBeenCalled()
+      expect(acks()).toHaveLength(0)
+    }
+  )
+
+  test('indexed and paged reads leave the extra payment untouched', async () => {
+    const { client, payee, acks } = await paidLegacyDelivery()
+    expect(await client.findIncomingPaymentsByMessageId(id, host)).toEqual([])
+    expect(await client.listIncomingPaymentsPage({ host })).toMatchObject({
+      payments: [],
+      skipped: 1
+    })
+    expect(payee.internalizeAction).not.toHaveBeenCalled()
+    expect(acks()).toHaveLength(0)
+  })
+})
+
+test('duplicate paid notices keep each relay source but import the same fee only once per listing', async () => {
+  const { client, payee, acks } = await paidLegacyDelivery()
+  const other = 'https://elsewhere.example.org'
+  jest.spyOn(client, 'queryAdvertisements').mockResolvedValue([{ host: other }] as never)
+  const notices = await client.listIncomingPayments()
+  expect(notices).toHaveLength(2)
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(1)
+  await expect(client.acceptPayment(idOnly)).rejects.toThrow('Re-list')
+  await client.acceptPayment(notices[0])
+  expect(payee.internalizeAction).toHaveBeenCalledTimes(2)
+  expect(acks()).toHaveLength(1)
+})
+
+test('a live notice cannot claim a fee that the client never imported', async () => {
+  const { client, row, envelope, payee, acks } = await paidLegacyDelivery()
+  const listen = jest.spyOn(client, 'listenForLiveMessages').mockResolvedValue()
+  const onPayment = jest.fn()
+  await client.listenForLivePayments({ onPayment })
+  const message = { ...row, created_at: '', updated_at: '' }
+  listen.mock.calls[0][0].onMessage(message)
+  listen.mock.calls[0][0].onMessage({
+    ...message,
+    body: envelope.message,
+    payment: envelope.payment,
+    paymentOutcome: 'internalized'
+  })
+  expect(onPayment).not.toHaveBeenCalled()
+  expect(payee.internalizeAction).not.toHaveBeenCalled()
+  expect(acks()).toHaveLength(0)
+})

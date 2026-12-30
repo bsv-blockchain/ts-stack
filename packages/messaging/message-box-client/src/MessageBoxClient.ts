@@ -22,6 +22,7 @@
  * @license Open BSV License
  */
 
+import { paymentFingerprint, receiptInbox } from './Utils/paymentNotice.js'
 import { transportWallet } from './Utils/transportWallet.js'
 import { MAX_MESSAGE_BODY_BYTES } from './messageBodySize.js'
 import { AuthFetch } from '@bsv/sdk/auth/clients/AuthFetch'
@@ -832,11 +833,14 @@ function validateMultiQuoteResult(
 function validateSendResponse(
   value: unknown,
   recipient: PubKeyHex,
-  messageId: string
+  messageId: string,
+  requireResult = false
 ): SendMessageResponse {
   const record = safeResponseRecord(value, 'Message Box send response')
   if (record.status !== 'success') throw new Error('Message Box server rejected the message.')
-  if (record.results !== undefined) {
+  // A generic success can confirm an ordinary legacy send, but cannot authorize
+  // removing a payment from the recipient's inbox.
+  if (requireResult || record.results !== undefined) {
     assertSafeDataGraph(record.results, 'Message Box send results')
     if (!Array.isArray(record.results) || record.results.length !== 1) {
       throw new TypeError('Message Box send response must describe exactly one result.')
@@ -1019,6 +1023,12 @@ export class MessageBoxClient {
   private unpaidTransport?: AuthFetch
   private readonly sourceHosts = new WeakMap<PeerMessage, string>()
   private readonly pendingPaymentAcks = new Map<string, { host: string; revision: string }>()
+  private readonly importedFees = new WeakMap<PeerMessage, string>()
+
+  /** Bind a paid notice to the exact fee accepted by this client, never to a relay status field. */
+  protected importedFee(message: PeerMessage): string | undefined {
+    return this.importedFees.get(message)
+  }
 
   /** Relay observed by this client. Never trust a host supplied by a message body. */
   protected sourceOfMessage(message: PeerMessage): string | undefined {
@@ -2538,7 +2548,12 @@ export class MessageBoxClient {
         throw new Error(`Message Box send failed with HTTP ${response.status}${reason}.`)
       }
 
-      const validatedResponse = validateSendResponse(parsedResponse, snapshot.recipient, messageId)
+      const validatedResponse = validateSendResponse(
+        parsedResponse,
+        snapshot.recipient,
+        messageId,
+        snapshot.messageBox === receiptInbox
+      )
       Logger.log('[MB CLIENT] Message successfully sent.')
       return validatedResponse
     } catch (error) {
@@ -3324,9 +3339,23 @@ export class MessageBoxClient {
     const outcomes = new Map<PeerMessage, PeerMessagePaymentOutcome>()
 
     if (shouldAcceptPayments) {
+      // A PeerPay notice can appear on several relays. Share the fee import
+      // within this listing only, retaining each source for an independent ACK.
+      const imports = this.isPaymentInbox(canonicalMessageBox)
+        ? new Map<string, Promise<PeerMessagePaymentOutcome>>()
+        : undefined
       const paymentJobs = parsed.filter(p => p.paymentData != null)
       await this.mapWithConcurrency(paymentJobs, 2, async p => {
-        outcomes.set(p.message, await this.internalizeRecipientPayment(p))
+        if (imports && p.paymentData) {
+          const fee = paymentFingerprint(p.paymentData)
+          const job = imports.get(fee) ?? this.internalizeRecipientPayment(p)
+          imports.set(fee, job)
+          const outcome = await job
+          if (outcome === 'internalized') this.importedFees.set(p.message, fee)
+          outcomes.set(p.message, outcome)
+        } else {
+          outcomes.set(p.message, await this.internalizeRecipientPayment(p))
+        }
         return null
       })
     }

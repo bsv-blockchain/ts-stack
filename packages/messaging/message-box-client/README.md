@@ -436,6 +436,15 @@ payment instead. Do the same for IDs beyond the limit. A relay can assign an
 old ID to another payment, so never reconstruct a prior decision from an ID
 alone. Full payment calls and listings require no additional wallet reads.
 
+**Older messages with a recipient fee.** `listIncomingPayments` imports the
+fee before offering the payment. An identical fee on multiple relays is
+imported once per listing. Use the returned payment with the same client's
+`acceptPayment` or `rejectPayment`. Both methods check the original relay,
+notice and fee again without repeating the fee import. A failed import,
+missing fee or change to the fee leaves the original in the inbox. The
+read-only indexed and paged APIs continue to skip paid envelopes. Use
+idempotent wallet imports across separate listings or devices.
+
 On receipt, PeerPay upgrades legacy plain BEEF v1 and v2 only for one complete
 transaction graph rooted at the final transaction. Explicit Atomic BEEF keeps
 its declared subject. Settlement still checks the BRC-29 recipient script,
@@ -717,7 +726,10 @@ original behavior.
 implements `PeerPayReceiptJournal`. Use durable, protected storage on the
 recipient. Key records by the normalized relay host, payment message box,
 intent ID and receipt message ID. Save the exact record only after the relay
-confirms receipt storage. On retry, the client reads the accepted credit again,
+confirms receipt storage. The authenticated response must include exactly
+one `results` entry matching the receipt recipient and message ID. A generic
+HTTP success or top-level ID alone leaves the original in the inbox.
+On retry, the client reads the accepted credit again,
 checks the record and verifies the recipient's own signature against the
 original. It can then retry acknowledgement without sending a second receipt.
 A failed local save leaves the payment in the inbox even if the relay accepted
