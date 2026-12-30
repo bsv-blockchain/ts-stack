@@ -65,9 +65,8 @@ async function outputProofKey(
 ): Promise<string | undefined> {
   const parent = await storage.findTransactionById(output.transactionId, trx, true)
   if (
-    !parent ||
+    parent?.status !== 'completed' ||
     parent.userId !== output.userId ||
-    parent.status !== 'completed' ||
     parent.provenTxId == null ||
     !Number.isSafeInteger(parent.provenTxId) ||
     parent.provenTxId <= 0 ||
