@@ -417,21 +417,22 @@ export class WalletStorageManager implements sdk.WalletStorage {
   private async initializeAvailable(): Promise<TableSettings> {
     if (this._isAvailable) return (this._active as ManagedStorage).settings as TableSettings
 
-    this._active = undefined
-    this._backups = []
-    this._conflictingActives = []
-
     if (this._stores.length < 1) {
       throw new WERR_INVALID_PARAMETER('active', 'valid. Must add active storage provider to wallet.')
     }
 
-    const backups: ManagedStorage[] = []
     // Read all network settings before registering users on any managed store.
     await this.preflightManagedNetworks()
-    for (const store of this._stores) {
-      await this.ensureStoreAvailable(store)
-      this.selectActiveFromStore(store, backups)
-    }
+    for (const store of this._stores) await this.ensureStoreAvailable(store)
+    return this.publishSelection()
+  }
+
+  private publishSelection(): TableSettings {
+    this._active = undefined
+    this._backups = []
+    this._conflictingActives = []
+    const backups: ManagedStorage[] = []
+    for (const store of this._stores) this.selectActiveFromStore(store, backups)
 
     // Partition backups into proper backups vs conflicting actives.
     const si = (this._active as unknown as ManagedStorage).settings?.storageIdentityKey
@@ -934,12 +935,30 @@ export class WalletStorageManager implements sdk.WalletStorage {
       if (this._services != null) provider.setServices(this._services)
       const store = new ManagedStorage(provider)
       store.settings = settings
+      // A failed registration must never join the graph or invalidate a working
+      // selection. Finish provider I/O before publishing membership and auth.
+      await this.ensureStoreAvailable(store)
+      this.assertWalletChain(settings)
+      if (
+        store.user?.identityKey !== this._authId.identityKey ||
+        !Number.isSafeInteger(store.user.userId) ||
+        store.user.userId < 1
+      )
+        throw new WERR_INVALID_OPERATION('Provider did not return the requested wallet user')
       this._stores.push(store)
-      this._isAvailable = false
-      await this.makeAvailable()
+      this.publishSelection()
     }
-    if (this._stores.length === 0) await add()
-    else await this.withAccess(add)
+    if (this._stores.length === 0) {
+      // withAccess needs an existing active provider. Serialize first registrations
+      // on its queue too, then recheck after taking ownership.
+      const release = await this.accessQueue.acquire('exclusive')
+      try {
+        if (this._stores.length === 0) return await add()
+      } finally {
+        release()
+      }
+    }
+    await this.withAccess(add)
   }
 
   /** Restart registration of an explicitly selected, durably activated browser

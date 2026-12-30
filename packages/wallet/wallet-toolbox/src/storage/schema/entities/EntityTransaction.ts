@@ -1,3 +1,4 @@
+import { WERR_BAD_REQUEST } from '../../../sdk/WERR_errors'
 import { TransactionStatus } from '../../../sdk/types'
 import { TrxToken } from '../../../sdk/WalletStorage.interfaces'
 import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility/utilityHelpers'
@@ -560,7 +561,27 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
     // hasn't learned its txid yet.
     let ef: TableTransaction | undefined
     if (ei.txid) {
-      ef = verifyOneOrNone(await storage.findTransactions({ partial: { txid: ei.txid, userId }, trx }))
+      const matches = await storage.findTransactions({ partial: { txid: ei.txid, userId }, paged: { limit: 2 }, trx })
+      if (matches.length > 1) {
+        // Historical wallets may have several actions with one txid. Resolve
+        // only an exact reference in this profile and transaction. Recheck
+        // strings after SQL lookup because the collation can ignore case.
+        const mapped = syncMap.transaction.idMap[ei.transactionId]
+        const exact = ei.reference
+          ? verifyOneOrNone(
+              await storage.findTransactions({ partial: { userId, txid: ei.txid, reference: ei.reference }, trx })
+            )
+          : undefined
+        if (
+          exact == null ||
+          exact.reference !== ei.reference ||
+          exact.txid !== ei.txid ||
+          exact.userId !== userId ||
+          (mapped !== undefined && mapped !== exact.transactionId)
+        )
+          throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
+        ef = exact
+      } else ef = matches[0]
     }
     if (ef == null && ei.reference) {
       ef = verifyOneOrNone(await storage.findTransactions({ partial: { reference: ei.reference, userId }, trx }))

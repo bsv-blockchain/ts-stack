@@ -252,8 +252,18 @@ export async function prepareIdbSnapshotSyncActions(
             : { table, row: snapshotSyncOutputMetadata(fields, extents) },
         identity: PackedIdbMergeIdentity =
           action.table === 'transactions'
-            ? { table: action.table, txid: action.row.txid, reference: action.row.reference }
-            : { table: action.table, transactionId: action.row.transactionId, vout: action.row.vout },
+            ? {
+                table: action.table,
+                transactionId: action.row.transactionId,
+                txid: action.row.txid,
+                reference: action.row.reference
+              }
+            : {
+                table: action.table,
+                transactionId: action.row.transactionId,
+                txid: action.row.txid,
+                vout: action.row.vout
+              },
         allowance = working.claim(8192 + 8 * 65536)
       let previous: { current?: Readonly<PackedIdbCurrentMetadata>; parents: Readonly<Record<string, number>> }
       try {

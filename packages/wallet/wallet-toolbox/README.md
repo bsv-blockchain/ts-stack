@@ -2,6 +2,11 @@
 
 ## Switching the primary store
 
+An unsuccessful `addWalletStorageProvider` leaves the manager's previous
+selection intact. Check `getStores()` and `isActiveEnabled` before continuing.
+Retry registration when the provider is available. Registration alone does
+not confirm that a backup has synchronized.
+
 Keep both stores connected until `await manager.setActive(storageIdentityKey)`
 completes. On the legacy sync path, the manager checks the actual selection on
 each provider. While switching, it copies wallet data without merging the user
@@ -17,6 +22,19 @@ When a newer copy of the same transaction arrives without a proof, sync keeps
 a completed action and its proof link if the local proof matches the transaction
 ID. Other metadata can still change. A mismatched link stops the page before
 its checkpoint advances. The monitor handles chain reorganizations separately.
+
+### Resuming a backup with historical transactions
+
+Older stores can contain more than one local action for the same transaction.
+If that happens, sync checks the original action reference in the destination
+profile. It never selects a row by position, amount or date. A single match
+by transaction ID still supports copies created independently.
+
+If the reference is missing, conflicts with a saved mapping, or another
+action owns the same output, keep the source, destination and checkpoint.
+Compare the original actions before resuming. Do not recreate the payment
+or delete previous records to get past a failed page. Verify a restore into
+a separate location before replacing an existing wallet.
 
 ## Optional durable profile state (2.18.0 source candidate)
 

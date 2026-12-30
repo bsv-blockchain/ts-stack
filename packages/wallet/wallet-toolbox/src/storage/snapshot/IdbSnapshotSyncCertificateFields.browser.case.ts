@@ -45,6 +45,12 @@ async function refused(action: () => Promise<unknown>): Promise<void> {
  * tests one component, not portable archive authentication, all-table replica
  * completion, funded restore/spend or production readiness. */
 export async function verifyIdbSnapshotSyncCertificateFields(expiresAt: number): Promise<void> {
+  // Run the original mismatched-output case before the valid metadata merge.
+  // Each has its own databases and both share the original time budget.
+  await checkFieldPage(expiresAt, true)
+  await checkFieldPage(expiresAt, false)
+}
+async function checkFieldPage(expiresAt: number, conflictingOutput: boolean): Promise<void> {
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 120000)
     throw new Error('Original finite certificate component deadline required')
   const identityKey = '02' + '11'.repeat(32),
@@ -152,7 +158,7 @@ export async function verifyIdbSnapshotSyncCertificateFields(expiresAt: number):
       userId: 77,
       transactionId: 27,
       outputId: 51,
-      txid: unresolvedTxid,
+      txid: conflictingOutput ? unresolvedTxid : reclaimTxid,
       basketId: 27,
       lockingScript: actionBytes,
       outputDescription: text,
@@ -275,6 +281,24 @@ export async function verifyIdbSnapshotSyncCertificateFields(expiresAt: number):
       maxRows: 3,
       maxBytes: 262144
     })
+    if (conflictingOutput) {
+      // One local slot is occupied by a different explicit outpoint. Never
+      // copy the other transaction's script or advance the journal for it.
+      const before = await target.db!.get('outputs', 5)
+      const fixed = source
+      await refused(async () => {
+        const attempt = await destination.prepareOutputs(cp, outputPage, fixed)
+        try {
+          await attempt.apply()
+        } finally {
+          await attempt.close()
+        }
+      })
+      same(await destination.checkpoint(identityKey, 'source'), cp)
+      same(await target.db!.get('outputs', 5), before)
+      same(await target.db!.count('outputs'), 1)
+      return
+    }
     prepared = await destination.prepareOutputs(cp, outputPage, source)
     const outputOutcome = await prepared.apply()
     same(outputOutcome.inserts, 1)

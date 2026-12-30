@@ -50,6 +50,8 @@ import {
   chargeSnapshotJournalAllocation,
   normalizeSnapshotJournalNativeRow,
   readSnapshotJournalNativeEntityRows,
+  countJournalLinkedProof,
+  type JournalFind,
   snapshotJournalIndexedEntityQuery,
   snapshotJournalNativeFindTable,
   verifySnapshotJournalEntityIndexes,
@@ -348,6 +350,7 @@ async function prepareOrdinaryFieldReuse(
         const rows = await snapshotJournalIndexedEntityQuery(trx, lookup.index, lookup.partial).select(
           trx.raw('1 AS present')
         )
+        if (rows.length > 1 && lookup.index === 'transactions') return undefined
         if (rows.length > 1) invalid()
         if (rows.length === 1)
           return Object.freeze({ index: lookup.index, partial: Object.freeze({ ...lookup.partial }) })
@@ -392,6 +395,7 @@ async function prepareOrdinaryFieldReuse(
             length
           ])
         )
+      if (rows.length > 1 && lookup.index === 'transactions') return undefined
       if (rows.length > 1) invalid()
       if (rows.length === 0 || rows[0].payload === null) return undefined
       if (!(rows[0].payload instanceof Uint8Array) || rows[0].payload.length !== length) invalid()
@@ -779,9 +783,26 @@ export class SnapshotJournalPreparedEntityMerge {
         const adapter = new Proxy(storage, {
           get: (target, name) => {
             if (typeof name !== 'string') return Reflect.get(target, name)
+            if (name === 'countProvenTxs' && this.table === 'transactions')
+              return async (args: Parameters<typeof countJournalLinkedProof>[1]) =>
+                await countJournalLinkedProof(trx, args, this.budget)
             if (name.startsWith('find'))
-              return async (args: { partial: Readonly<Record<string, string | number>>; trx?: unknown }) => {
-                const rows = await readSnapshotJournalNativeEntityRows(trx, storage, name, args, this.budget)
+              return async (args: JournalFind) => {
+                const transaction =
+                  this.table === 'transactions' && name === 'findTransactions'
+                    ? {
+                        reference: this.row.reference,
+                        mapped: map.transaction.idMap[Number(this.row.transactionId)]
+                      }
+                    : undefined
+                const rows = await readSnapshotJournalNativeEntityRows(
+                  trx,
+                  storage,
+                  name,
+                  args,
+                  this.budget,
+                  transaction
+                )
                 if (snapshotJournalNativeFindTable(name) === this.table && rows.length === 1) {
                   await observeCurrent(rows[0])
                 }
