@@ -289,6 +289,14 @@ function SpendingAuthorizationEditor({ app, onEmptyList }: Readonly<Omit<Props, 
     },
     [manager, limit, input, units.key, review]
   )
+  const finishSave = async (read: number) => {
+    if (!active.current) return
+    setReview(undefined)
+    setInput('')
+    if (loading.current === read) await refresh()
+    submitting.current = false
+    if (active.current) setSaving(false)
+  }
   const save = async () => {
     const removing = review === 'revoke'
     if (!manager || !identity || !limit || submitting.current) return
@@ -332,13 +340,7 @@ function SpendingAuthorizationEditor({ app, onEmptyList }: Readonly<Omit<Props, 
       if (id === revision.current)
         toast.error('Check the current spending limit before trying again.')
     } finally {
-      if (active.current) {
-        setReview(undefined)
-        setInput('')
-        if (loading.current === read) await refresh()
-        submitting.current = false
-        setSaving(false)
-      }
+      await finishSave(read)
     }
   }
 
