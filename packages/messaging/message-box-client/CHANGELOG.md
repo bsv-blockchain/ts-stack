@@ -216,6 +216,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.10.1] - 2026-12-29
+
+- Recover a pending Message Box host advertisement from its original wallet output after a lost response. Repeated requests avoid funding a second advertisement while discovery catches up.
+
+  Migration: No consumer migration is required. Use the same wallet and host when checking an interrupted request. Recovery waits for a verified route if the wallet cannot provide the original transaction.
+
 ## [2.10.0] - 2026-12-28
 
 - PeerPay can check a recipient inbox before funding and exchange payment notices with wallets using either derivation layout. Relay fees, payment reloads and acknowledgements stay on the selected route. Use listIncomingPaymentsPage to read one authenticated relay page without settling payments or authorizing relay spend. Zero-budget sends and quotes block relay payments even on older SDKs. Live acknowledgements match the original send by ID. A legacy storage switch copies wallet data separately from conditional primary changes on each store.

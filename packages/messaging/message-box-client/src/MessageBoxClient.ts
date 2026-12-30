@@ -84,6 +84,9 @@ import {
 const DEFAULT_MAINNET_HOST = 'https://message-box-us-1.bsvb.tech'
 const DEFAULT_TESTNET_HOST = DEFAULT_MAINNET_HOST
 const MAX_SERVER_IDENTITY_PINS = 32
+const advertisingWallets = new WeakSet<WalletInterface>()
+const UNCONFIRMED_ADVERTISEMENT =
+  'Could not confirm the original Message Box advertisement. Check its status before trying again.'
 const MAX_ADVERTISEMENT_OUTPUTS = 256
 const MAX_ADVERTISEMENT_BEEF_BYTES = 32 * 1024 * 1024
 const MAX_MESSAGE_BOX_BYTES = 128
@@ -167,6 +170,21 @@ interface BatchSendSnapshot {
   bodyForHmac: string
   bodyForWire: string
   maximumPayment?: number
+}
+
+function confirmedAdvertisement(
+  routes: AdvertisementToken[],
+  host: string,
+  txid: string,
+  index: number
+): { txid: string } {
+  if (
+    routes.length === 0 ||
+    routes.some(route => route.host !== host || route.txid !== txid || route.outputIndex !== index)
+  ) {
+    throw new Error(UNCONFIRMED_ADVERTISEMENT)
+  }
+  return { txid }
 }
 
 function isPlainObjectPrototype(prototype: object | null): boolean {
@@ -2942,8 +2960,8 @@ export class MessageBoxClient {
     }
   }
 
-  private async advertisementOutpoints(): Promise<Set<string>> {
-    const spendable = new Set<string>()
+  private async advertisementOutpoints(): Promise<Map<string, number>> {
+    const spendable = new Map<string, number>()
     const seen = new Set<string>()
     const limit = 1000
     let total: number | undefined
@@ -2956,7 +2974,7 @@ export class MessageBoxClient {
       if (total !== page.totalOutputs || page.outputs.length > limit) break
       for (const output of page.outputs) {
         seen.add(output.outpoint)
-        if (output.spendable) spendable.add(output.outpoint)
+        if (output.spendable) spendable.set(output.outpoint, seen.size - 1)
       }
       offset += page.outputs.length
       if (seen.size !== offset) break
@@ -2966,11 +2984,49 @@ export class MessageBoxClient {
     throw new Error('Cannot verify all existing Message Box advertisements.')
   }
 
-  private async spendableAdvertisements(identityKey: string): Promise<AdvertisementToken[]> {
-    const tokens = await this.queryAdvertisements(identityKey, undefined, { requireComplete: true })
-    const available = await this.advertisementOutpoints()
-    // One revocation input per outpoint, even if several lookups returned the same proof.
-    return tokens.filter(token => available.delete(`${token.txid}.${token.outputIndex}`))
+  // A lost reply can leave a funded local outpoint that has not reached
+  // discovery. Read only its original transaction, never fund a replacement.
+  private async recoverAdvertisement(
+    identity: string,
+    host: string,
+    outpoint: string,
+    offset: number
+  ): Promise<{ txid: string }> {
+    const match = /^([0-9a-f]{64})\.(0|[1-9]\d{0,9})$/i.exec(outpoint)
+    if (!match) throw new Error(UNCONFIRMED_ADVERTISEMENT)
+    const txid = match[1].toLowerCase()
+    const index = Number(match[2])
+    const page = await this.walletClient.listOutputs(
+      { basket: 'overlay advertisements', limit: 1, offset, include: 'entire transactions' },
+      this.originator
+    )
+    const [item] = page.outputs
+    if (
+      page.outputs.length !== 1 ||
+      item.outpoint !== outpoint ||
+      item.spendable !== true ||
+      item.satoshis !== 1 ||
+      !page.BEEF?.length ||
+      page.BEEF.length > MAX_ADVERTISEMENT_BEEF_BYTES
+    ) {
+      throw new Error(UNCONFIRMED_ADVERTISEMENT)
+    }
+    const tx = Beef.fromBinaryStrict(page.BEEF).findAtomicTransaction(txid)
+    if (tx?.outputs[index]?.satoshis !== 1 || tx.id('hex') !== txid)
+      throw new Error(UNCONFIRMED_ADVERTISEMENT)
+    const ad = await this.verifyAdvertisement(
+      new ProtoWallet('anyone'),
+      identity,
+      tx.toBEEF(),
+      index
+    )
+    if (normalizeOverlayMessageBoxHost(ad.host) !== host) throw new Error(UNCONFIRMED_ADVERTISEMENT)
+    const publisher = new TopicBroadcaster(['tm_messagebox'], { networkPreset: this.networkPreset })
+    const result = await publisher.broadcast(tx)
+    if (result.status !== 'success' || result.txid !== txid)
+      throw new Error(UNCONFIRMED_ADVERTISEMENT)
+    const routes = await this.queryAdvertisements(identity, undefined, { requireComplete: true })
+    return confirmedAdvertisement(routes, host, txid, index)
   }
 
   /**
@@ -3000,12 +3056,45 @@ export class MessageBoxClient {
     Logger.log('[MB CLIENT] Starting anointHost...')
     host = normalizeMessageBoxHost(host)
 
+    if (advertisingWallets.has(this.walletClient))
+      throw new Error('Already updating a Message Box advertisement.')
+    advertisingWallets.add(this.walletClient)
+    try {
+      return await this.advertise(host)
+    } finally {
+      advertisingWallets.delete(this.walletClient)
+    }
+  }
+
+  private async advertise(host: string): Promise<{ txid: string }> {
     const identityKey = await this.getIdentityKey()
-    const tokensToSpend = await this.spendableAdvertisements(identityKey)
-    if (tokensToSpend.length === 1 && tokensToSpend[0].host === host) {
-      return { txid: tokensToSpend[0].txid }
+    const tokens = await this.queryAdvertisements(identityKey, undefined, { requireComplete: true })
+    const available = await this.advertisementOutpoints()
+    // One revocation input per outpoint, even if several lookups returned the same proof.
+    const tokensToSpend = tokens.filter(token =>
+      available.delete(`${token.txid}.${token.outputIndex}`)
+    )
+    // One indexed match cannot resolve a second, local-only advertising action.
+    if (available.size > 0) {
+      if (available.size !== 1 || tokensToSpend.length > 0)
+        throw new Error(UNCONFIRMED_ADVERTISEMENT)
+      const [[outpoint, offset]] = available
+      return await this.recoverAdvertisement(identityKey, host, outpoint, offset)
     }
 
+    if (tokensToSpend.length === 1 && tokensToSpend[0].host === host) {
+      // A sender sees every verified route, even one this wallet cannot spend.
+      const { txid, outputIndex } = tokensToSpend[0]
+      return confirmedAdvertisement(tokens, host, txid, outputIndex)
+    }
+    return await this.fundAdvertisement(host, identityKey, tokensToSpend)
+  }
+
+  private async fundAdvertisement(
+    host: string,
+    identityKey: string,
+    tokensToSpend: AdvertisementToken[]
+  ): Promise<{ txid: string }> {
     const fields: number[][] = [toArray(identityKey, 'hex'), toArray(host, 'utf8')]
     const pushdrop = new PushDrop(this.walletClient, this.originator)
     const script = await pushdrop.lock(fields, [1, 'messagebox advertisement'], '1', 'anyone', true)

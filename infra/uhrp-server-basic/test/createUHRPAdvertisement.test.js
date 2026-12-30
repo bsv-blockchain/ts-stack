@@ -7,6 +7,7 @@ const {
   ProtoWallet,
   Script,
   SHIPBroadcaster,
+  StorageUtils,
   Transaction
 } = require('@bsv/sdk')
 
@@ -80,6 +81,18 @@ test('returns an authenticated bound advertisement after positive overlay acknow
   expect(mockWallet.signAction).toHaveBeenCalledTimes(1)
 })
 
+test('advertises a CHIRP root at its committed-object location, as the commit route asks', async () => {
+  const root = StorageUtils.getURLForHash(valid.hash)
+  const result = await createUHRPAdvertisementWithResult({
+    ...valid,
+    objectIdentifier: root,
+    url: `https://files.example/chirp/v1/${root}/objects/${root}`,
+    contentType: 'application/vnd.bsv.chirp-node'
+  })
+  expect(result.broadcastResult.status).toBe('success')
+  expect(result.txid).toMatch(/^[0-9a-f]{64}$/)
+})
+
 test('exposes a broadcast failure to CHIRP callers and fails the legacy success wrapper closed', async () => {
   const broadcastResult = {
     status: 'error',
@@ -93,7 +106,7 @@ test('exposes a broadcast failure to CHIRP callers and fails the legacy success 
 })
 
 test('rejects malformed advertisement fields before asking the wallet to create an action', async () => {
-  await expect(
-    createUHRPAdvertisementWithResult({ ...valid, hash: [1, 2, 3] })
-  ).rejects.toThrow('Invalid UHRP advertisement')
+  await expect(createUHRPAdvertisementWithResult({ ...valid, hash: [1, 2, 3] })).rejects.toThrow(
+    'Invalid UHRP advertisement'
+  )
 })

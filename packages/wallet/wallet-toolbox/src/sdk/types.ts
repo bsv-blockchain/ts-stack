@@ -171,11 +171,23 @@ export type TransactionDisputeSource = 'arcSSE' | 'reconcile' | 'storage'
  * A dispute describes a rejection by the network. A transaction that the wallet
  * itself declared invalid, for example for a proof that never arrived, is not one.
  *
- * A dispute is not final. A later valid proof, or the double spend review of the
- * monitor, can restore the transaction. No callback withdraws a dispute: the
- * transaction leaves `Wallet.listTransactionDisputes` when the review starts, and
- * `onTransactionProven` fires for its txid if a proof arrives. If the review
- * finds no proof, `onTransactionDisputed` fires again with the original rejection.
+ * A dispute without `final` is open. A later valid proof, or the double spend
+ * review of the monitor, can restore the transaction. No callback withdraws a
+ * dispute: the transaction leaves `Wallet.listTransactionDisputes` when the
+ * review starts, and `onTransactionProven` fires for its txid if a proof
+ * arrives. If the review finds no proof, `onTransactionDisputed` fires again
+ * with the original rejection.
+ *
+ * A dispute over an input ends in one of two ways. A valid proof of the
+ * transaction ends it in favour of the transaction. The final verdict ends it
+ * against the transaction: the monitor found another transaction that spends
+ * one of the same inputs, and that transaction is mined at least
+ * `MonitorOptions.disputeFinalDepth` blocks deep (100 by default). The monitor
+ * then reports the dispute once more with `final: true` and `winnerTxid`.
+ *
+ * That depth is practical finality, not proof. A valid proof of the wallet's
+ * transaction still restores it after a final verdict, and `onTransactionProven`
+ * fires for its txid.
  */
 export interface TransactionDispute {
   txid: string
@@ -194,6 +206,18 @@ export interface TransactionDispute {
   ancestorTxid?: string
   /** ISO 8601 time at which the wallet recorded the verdict. */
   when?: string
+  /**
+   * True when the wallet declared the rejection final: `winnerTxid` spends an
+   * input of this transaction and is mined at least `MonitorOptions.disputeFinalDepth`
+   * blocks deep. Absent while the dispute is open.
+   */
+  final?: true
+  /**
+   * With `final`: the mined transaction that spends an input of this
+   * transaction. The wallet checked its bytes and its proof. It is also in
+   * `competingTxs`.
+   */
+  winnerTxid?: string
 }
 
 /**

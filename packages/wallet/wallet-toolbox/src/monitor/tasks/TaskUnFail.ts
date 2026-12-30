@@ -3,6 +3,7 @@ import { WalletError } from '../../sdk/WalletError'
 import { StorageReqWrite } from '../../storage/StorageReqWrite'
 import { WERR_NOT_ACTIVE } from '../../sdk/WERR_errors'
 import { Monitor } from '../Monitor'
+import { hasFinalDispute } from '../disputeFinality'
 import { WalletMonitorTask, captureMonitorReqWrite } from './WalletMonitorTask'
 import { TableProvenTxReq } from '../../storage/schema/tables'
 import { EntityProvenTxReq } from '../../storage/schema/entities'
@@ -19,7 +20,9 @@ import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
  * 3. determine if any inputs match user's existing outputs and if so update spentBy and spendable of those outputs.
  * 4. set the txs outputs to spendable
  *
- * If it fails (to find a merklePath), returns the req status to 'invalid'.
+ * A failed proof returns a request under review to 'invalid'. The dispute
+ * monitor may also pass an already invalid request directly to `unfail`.
+ * A failed retry leaves that request and its rejection history unchanged.
  */
 export class TaskUnFail extends WalletMonitorTask {
   static readonly taskName = 'UnFail'
@@ -100,14 +103,20 @@ export class TaskUnFail extends WalletMonitorTask {
     log += `reqId ${reqApi.provenTxReqId} txid ${reqApi.txid}: `
     const writes = await captureMonitorReqWrite(this, [req.txid])
     await writes?.assertCurrent()
-    const r = await this.monitor.services.getMerklePath(req.txid)
+    const r = await this.monitor.services.getMerklePath(req.txid).catch((error: unknown) => {
+      if (req.status !== 'invalid' || WalletError.fromUnknown(error).code === 'WERR_NOT_ACTIVE') throw error
+      return undefined
+    })
     try {
-      if (r.merklePath == null || r.header == null) throw new Error('No proof was returned.')
+      if (r?.merklePath == null || r.header == null) throw new Error('No proof was returned.')
       if (req.rawTx == null || asString(doubleSha256BE(req.rawTx)) !== req.txid.toLowerCase()) {
         throw new Error('The request transaction bytes do not match its txid.')
       }
       await authenticateMerklePathResult(req.txid, r, this.monitor.chaintracks, false, false)
     } catch {
+      // Polling an already rejected input dispute must not change the
+      // request or publish a second rejection while a proof is unavailable.
+      if (req.status === 'invalid') return { log: log + 'proof unavailable or rejected; remains invalid\n' }
       req.status = 'invalid'
       req.addHistoryNote({ what: 'unfailProofRejected' }, true)
       log += "proof unavailable or rejected; returned to status 'invalid'\n"
@@ -130,7 +139,8 @@ export class TaskUnFail extends WalletMonitorTask {
         throw new WERR_NOT_ACTIVE('Unfail observation lost its captured primary profiles')
       // The review did not disprove the rejection. The transaction left the
       // wallet's dispute list while it was under review, so report it again.
-      if (rejected != null) this.monitor.reportDisputedReq(rejected)
+      // A final verdict was reported once and is not reported again.
+      if (rejected != null && !hasFinalDispute(rejected)) this.monitor.reportDisputedReq(rejected)
       return { log }
     }
     this.authenticatedRequests.add(req)

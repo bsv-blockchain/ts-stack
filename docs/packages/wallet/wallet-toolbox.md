@@ -4,7 +4,7 @@ title: '@bsv/wallet-toolbox'
 kind: package
 domain: wallet
 npm: '@bsv/wallet-toolbox'
-version: '3.0.2'
+version: '3.2.0'
 last_updated: '2026-12-22'
 last_verified: '2026-12-22'
 review_cadence_days: 30
@@ -365,6 +365,19 @@ exponential backoff. A UTXO review cancels a lookup at its deadline, so the
 lookup sends no further requests, and retries a timed-out or failed lookup once
 before it reports the output as unknown. Rate limiting is never evidence that an
 output is spent.
+
+A wallet host configures the WhatsOnChain provider that `Services` builds with
+`WalletServicesOptions.whatsOnChainConfig`. Its `url` replaces the public API
+base URL for the chain and requires HTTPS except on localhost; `httpClient` and
+`requestTimeoutMsecs` reach the provider as given. The API key stays in
+`whatsOnChainApiKey` and is sent to the configured `url`, so that endpoint must be
+trusted with it. A `requestGate` given there is used instead of the shared
+keyless scheduler, at the header-by-hash and chain-info reads and the keyless
+UTXO-status reads. With `gateEveryRequest: true`, the host's gate, or the shared
+scheduler for keyless traffic when the host gives none, is awaited before every
+WhatsOnChain request start, retries included, with or without an API key. In
+that mode, cancelling a UTXO lookup also stops its request in flight. Without
+`whatsOnChainConfig`, endpoints and pacing are unchanged.
 
 The configured remote ChainTracks service is authoritative for chain view, but
 its response representation is still adversarially validated. HTTP reads have

@@ -429,7 +429,7 @@ describe('MessageBoxClient financial and send authority', () => {
     })
   })
 
-  it('uses multiple bounded basket pages and reuses a single live, spendable advertisement', async () => {
+  it('uses bounded basket pages, ignores spent rows and reuses one live, spendable advertisement', async () => {
     const { client, wallet } = clientWithWallet()
     const txid = '12'.repeat(32)
     const ad = {
@@ -444,7 +444,7 @@ describe('MessageBoxClient financial and send authority', () => {
       .fn<WalletInterface['listOutputs']>()
       .mockResolvedValueOnce({
         totalOutputs: 2,
-        outputs: [{ outpoint: '34'.repeat(32) + '.0', spendable: true, satoshis: 1 }]
+        outputs: [{ outpoint: '34'.repeat(32) + '.0', spendable: false, satoshis: 1 }]
       })
       .mockResolvedValueOnce({
         totalOutputs: 2,

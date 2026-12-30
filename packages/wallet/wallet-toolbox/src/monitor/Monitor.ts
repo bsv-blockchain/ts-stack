@@ -22,6 +22,7 @@ import { TaskNoSendExpiry } from './tasks/TaskNoSendExpiry'
 import { TaskUnFail } from './tasks/TaskUnFail'
 import { TaskReviewUtxos } from './tasks/TaskReviewUtxos'
 import { TaskReviewDoubleSpends } from './tasks/TaskReviewDoubleSpends'
+import { TaskFinalizeDisputes } from './tasks/TaskFinalizeDisputes'
 import { TaskReconcilePendingTransactions } from './tasks/TaskReconcilePendingTransactions'
 import { TaskReviewProvenTxs } from './tasks/TaskReviewProvenTxs'
 import { TaskCleanupActionBatches } from './tasks/TaskCleanupActionBatches'
@@ -33,8 +34,13 @@ import { BlockHeader, WalletServices } from '../sdk/WalletServices.interfaces'
 import { Services } from '../services/Services'
 import { ChaintracksClientApi } from '../services/chaintracker/chaintracks/Api/ChaintracksClientApi'
 import { safeDiagnostic } from '../services/chaintracker/chaintracks/util/safeDiagnostic'
-import { copyValidatedMonitorHeader, requireMonitorInteger, validateMonitorOptions } from './monitorValidation'
-import { transactionDisputeFromReq } from './transactionDispute'
+import {
+  copyValidatedMonitorHeader,
+  MAX_MONITOR_HEIGHT,
+  requireMonitorInteger,
+  validateMonitorOptions
+} from './monitorValidation'
+import { DEFAULT_DISPUTE_FINAL_DEPTH, transactionDisputeFromReq } from './transactionDispute'
 
 export type MonitorStorage = WalletStorageManager
 export type MonitorStartupTaskMode = 'none' | 'default' | 'multiuser' | 'alltoother'
@@ -133,15 +139,33 @@ export interface MonitorOptions {
    *
    * After a restart, `Wallet.listTransactionDisputes` returns the same data from storage.
    *
-   * A dispute is not final, and no callback withdraws it. The monitor reviews a
+   * A dispute without `final` is open, and no callback withdraws it. The monitor reviews a
    * double spend: while it does, the transaction is not in
    * `Wallet.listTransactionDisputes`. If the review finds a valid proof, the
    * monitor restores the transaction and `onTransactionProven` fires for its
    * txid. If the review finds none, this callback fires again with the original
    * rejection. An application that showed a warning must clear it on
    * `onTransactionProven`, and must show it again on a repeated call.
+   *
+   * A dispute over an input ends with a final verdict when another
+   * transaction that spends one of the same inputs is mined at least
+   * `disputeFinalDepth` blocks deep. This callback then fires once more for the
+   * txid, with `final: true` and `winnerTxid`. After that call the monitor does
+   * not report the rejection again. A valid proof of the transaction still
+   * restores it, and `onTransactionProven` fires.
    */
   onTransactionDisputed?: (dispute: TransactionDispute) => Promise<void>
+
+  /**
+   * The depth, in blocks, at which the monitor takes a mined transaction as
+   * immutable and declares a dispute with it final. The block that holds the
+   * transaction counts as depth 1. Default: 100
+   * (`DEFAULT_DISPUTE_FINAL_DEPTH`). An integer from 1 through 2147483647.
+   *
+   * The depth is practical finality, not proof: a lower value makes a final
+   * verdict more likely to be reversed by a reorganization of the chain.
+   */
+  disputeFinalDepth?: number
 }
 
 /**
@@ -192,6 +216,9 @@ export class Monitor {
   onTransactionProven?: (txStatus: ProvenTransactionStatus) => Promise<void>
   onTransactionStatusChanged?: (txid: string, newStatus: string) => Promise<void>
   onTransactionDisputed?: (dispute: TransactionDispute) => Promise<void>
+
+  /** The depth at which a competing transaction ends a dispute. See `MonitorOptions.disputeFinalDepth`. */
+  readonly disputeFinalDepth: number
 
   /**
    * Resolves once the optional Chaintracks subscriptions have been registered.
@@ -249,6 +276,12 @@ export class Monitor {
     this.onTransactionBroadcasted = options.onTransactionBroadcasted
     this.onTransactionStatusChanged = options.onTransactionStatusChanged
     this.onTransactionDisputed = options.onTransactionDisputed
+    this.disputeFinalDepth = requireMonitorInteger(
+      options.disputeFinalDepth ?? DEFAULT_DISPUTE_FINAL_DEPTH,
+      'disputeFinalDepth',
+      1,
+      MAX_MONITOR_HEIGHT
+    )
 
     this.applyStartupTaskMode(options.startupTaskMode ?? 'none')
   }
@@ -363,6 +396,7 @@ export class Monitor {
       new TaskReorg(this),
       new TaskReviewUtxos(this),
       new TaskReviewDoubleSpends(this),
+      new TaskFinalizeDisputes(this),
       new TaskReconcilePendingTransactions(this),
       new TaskReviewProvenTxs(this),
       new TaskCleanupActionBatches(this),
@@ -390,6 +424,7 @@ export class Monitor {
       new TaskReviewStatus(this),
       new TaskReorg(this),
       new TaskReviewDoubleSpends(this),
+      new TaskFinalizeDisputes(this),
       new TaskReconcilePendingTransactions(this),
       new TaskReviewProvenTxs(this),
       new TaskCleanupActionBatches(this),
@@ -419,6 +454,7 @@ export class Monitor {
       new TaskReviewConfirmedSpends(this),
       new TaskReorg(this),
       new TaskReviewDoubleSpends(this),
+      new TaskFinalizeDisputes(this),
       new TaskReconcilePendingTransactions(this),
       new TaskReviewProvenTxs(this),
       new TaskCleanupActionBatches(this),

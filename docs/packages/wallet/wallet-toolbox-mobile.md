@@ -3,7 +3,7 @@ id: pkg-wallet-toolbox-mobile
 title: '@bsv/wallet-toolbox-mobile'
 kind: package
 domain: wallet
-version: '3.0.2'
+version: '3.2.0'
 last_updated: '2026-12-22'
 last_verified: '2026-12-22'
 review_cadence_days: 30

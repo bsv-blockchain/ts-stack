@@ -30,6 +30,12 @@
   opt-in and redacted, and return an unchallenged HTTP 503 after ambiguous
   wallet or replay-store failures so a client is not induced to spend twice.
 
+## [0.4.0] - 2026-12-29
+
+- Pass a BRC-100 originator from 402-pay wallet calls, defaulting to the payment URL host and accepting an optional caller originator.
+
+  Migration: No consumer migration is required. Existing callers keep working; wallets now receive the URL host instead of a scheme-prefixed origin. Callers may pass originator to identify the paying application.
+
 ## [0.3.7] - 2026-12-20
 
 - The test toolchains use patched Vitest 4.1.12 or 5.1.2 with matching coverage packages. This changes development dependencies only.
