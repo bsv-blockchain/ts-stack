@@ -107,6 +107,88 @@ function SpendingSummary({
 const decimal =
   new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal')?.value ?? '.'
 
+type Review = 'lower' | 'revoke'
+
+function canSubmit(review: Review | undefined, limit: Limit, valid: boolean, lower: boolean) {
+  if (review === 'revoke') return !!limit.token
+  return valid && lower === (review === 'lower')
+}
+
+function LimitField({
+  units,
+  unit,
+  current,
+  hasLimit,
+  input,
+  result,
+  valid,
+  lower,
+  onEdit,
+  pasteError,
+  onReview
+}: Readonly<{
+  units: ReturnType<typeof paymentUnits>
+  unit: string
+  current: number
+  hasLimit: boolean
+  input: string
+  result: ReturnType<typeof transferAmount>
+  valid: boolean
+  lower: boolean
+  onEdit: (input: string, invalidPaste: boolean) => void
+  pasteError: boolean
+  onReview: () => void
+}>) {
+  const fieldId = useId()
+  const { amount } = result
+  let help = input ? result.error : undefined
+  if (amount !== undefined)
+    help =
+      amount === current
+        ? 'This is already the monthly limit.'
+        : `Monthly limit of ${amount.toLocaleString()} ${unit}.`
+  if (pasteError) help = 'Enter one amount on a single line.'
+  return units.supported ? (
+    <Box
+      sx={{
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1fr)',
+        gap: 1,
+        overflowWrap: 'anywhere'
+      }}
+    >
+      <Typography component="label" htmlFor={fieldId}>
+        {hasLimit ? 'Enter new limit' : 'Enter limit'} in {units.label}
+      </Typography>
+      <TextField
+        id={fieldId}
+        value={input}
+        size="small"
+        inputProps={{ inputMode: units.precision ? 'decimal' : 'numeric' }}
+        onChange={e => onEdit(e.target.value, false)}
+        onPaste={e => {
+          if (/[\r\n]/.test(e.clipboardData.getData('text'))) {
+            e.preventDefault()
+            onEdit('', true)
+          }
+        }}
+        error={pasteError || (!!input && !!result.error)}
+        helperText={help}
+        FormHelperTextProps={{ 'aria-live': 'polite', sx: { mx: 0 } }}
+      />
+      {input !== '' && (
+        <Button variant="contained" disabled={!valid} sx={{ minHeight: 44 }} onClick={onReview}>
+          {lower ? 'Review lower limit' : 'Review limit'}
+        </Button>
+      )}
+    </Box>
+  ) : (
+    <Typography role="status">
+      Choose a currency in Settings before setting a limit. For British pounds, select GBP.
+    </Typography>
+  )
+}
+
 function SpendingAuthorizationEditor({ app, onEmptyList }: Readonly<Omit<Props, 'limit'>>) {
   const { managers, spendingRequests, settings, activeProfile, network, adminOriginator } =
     useContext(WalletContext)
@@ -114,14 +196,13 @@ function SpendingAuthorizationEditor({ app, onEmptyList }: Readonly<Omit<Props, 
   const identity = activeProfile?.identityKey
   const rates = useContext(ExchangeRateContext)
   const units = paymentUnits(settings?.currency, network, rates)
-  const fieldId = useId()
   const unit = network === 'testnet' ? 'test sats' : 'sats'
   const [limit, setLimit] = useState<Limit>()
   const [failed, setFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [input, setInput] = useState('')
   const [pasteError, setPasteError] = useState(false)
-  const [review, setReview] = useState<'lower' | 'revoke'>()
+  const [review, setReview] = useState<Review>()
   const [expired, setExpired] = useState('')
   const token = limit?.token
   const current = token?.authorizedAmount ?? 0
@@ -211,7 +292,7 @@ function SpendingAuthorizationEditor({ app, onEmptyList }: Readonly<Omit<Props, 
   const save = async () => {
     const removing = review === 'revoke'
     if (!manager || !identity || !limit || submitting.current) return
-    if (removing ? !token : !valid || lower !== (review === 'lower')) return
+    if (!canSubmit(review, limit, valid, lower)) return
     submitting.current = true
     setSaving(true)
     const id = revision.current
@@ -271,62 +352,24 @@ function SpendingAuthorizationEditor({ app, onEmptyList }: Readonly<Omit<Props, 
     return (
       <SpendingProgress message={saving ? 'Updating spending limit…' : 'Loading spending limit…'} />
     )
-  let help = input ? result.error : undefined
-  if (amount !== undefined)
-    help =
-      amount === current
-        ? 'This is already the monthly limit.'
-        : `Monthly limit of ${amount.toLocaleString()} ${unit}.`
-  if (pasteError) help = 'Enter one amount on a single line.'
-  const editor = units.supported ? (
-    <Box
-      sx={{
-        display: 'grid',
-        gridTemplateColumns: 'minmax(0, 1fr)',
-        gap: 1,
-        overflowWrap: 'anywhere'
+  const editor = (
+    <LimitField
+      units={units}
+      unit={unit}
+      current={current}
+      hasLimit={!!token}
+      input={input}
+      result={result}
+      valid={valid}
+      lower={lower}
+      onEdit={(value, invalidPaste) => {
+        setReview(undefined)
+        setPasteError(invalidPaste)
+        setInput(value)
       }}
-    >
-      <Typography component="label" htmlFor={fieldId}>
-        {token ? 'Enter new limit' : 'Enter limit'} in {units.label}
-      </Typography>
-      <TextField
-        id={fieldId}
-        value={input}
-        size="small"
-        inputProps={{ inputMode: units.precision ? 'decimal' : 'numeric' }}
-        onChange={e => {
-          setReview(undefined)
-          setPasteError(false)
-          setInput(e.target.value)
-        }}
-        onPaste={e => {
-          if (/[\r\n]/.test(e.clipboardData.getData('text'))) {
-            e.preventDefault()
-            setReview(undefined)
-            setInput('')
-            setPasteError(true)
-          }
-        }}
-        error={pasteError || (!!input && !!result.error)}
-        helperText={help}
-        FormHelperTextProps={{ 'aria-live': 'polite', sx: { mx: 0 } }}
-      />
-      {input !== '' && (
-        <Button
-          variant="contained"
-          disabled={!valid}
-          sx={{ minHeight: 44 }}
-          onClick={() => (lower ? setReview('lower') : void save())}
-        >
-          {lower ? 'Review lower limit' : 'Review limit'}
-        </Button>
-      )}
-    </Box>
-  ) : (
-    <Typography role="status">
-      Choose a currency in Settings before setting a limit. For British pounds, select GBP.
-    </Typography>
+      pasteError={pasteError}
+      onReview={() => (lower ? setReview('lower') : void save())}
+    />
   )
   return (
     <>
