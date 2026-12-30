@@ -149,8 +149,8 @@ export function draftWallet(
     },
     // Even older SDK peers may request cleanup after a lost signing reply.
     // Keep the original action recoverable until it has been reconciled.
-    async abortAction(args, originator) {
-      return signing ? { aborted: false } : wallet.abortAction(args, originator)
+    abortAction(args, originator) {
+      return signing ? Promise.resolve({ aborted: false }) : wallet.abortAction(args, originator)
     }
   }
 }
