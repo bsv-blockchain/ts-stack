@@ -1431,18 +1431,26 @@ export class PeerPayClient extends MessageBoxClient {
     return { source, legacy, token: fields?.token }
   }
 
+  private async relistPayment(
+    messageId: string,
+    source: PaymentSource | undefined,
+    requirePage: boolean
+  ) {
+    if (source && (source.paged || requirePage)) {
+      const page = await this.listIncomingPaymentsPage({ host: source.host, messageId, limit: 2 })
+      return page.payments
+    }
+    if (source?.fee !== undefined) return this.indexedPayments(messageId, source.host, source.fee)
+    return this.findIncomingPaymentsByMessageId(messageId, source?.host)
+  }
+
   private async verifiedIncomingPayment(
     payment: IncomingPayment,
     messageId: string,
     requirePage = false
   ) {
     const { source, legacy, token } = this.paymentSelection(payment, messageId)
-    const matches =
-      source && (source.paged || requirePage)
-        ? (await this.listIncomingPaymentsPage({ host: source.host, messageId, limit: 2 })).payments
-        : source?.fee !== undefined
-          ? await this.indexedPayments(messageId, source.host, source.fee)
-          : await this.findIncomingPaymentsByMessageId(messageId, source?.host)
+    const matches = await this.relistPayment(messageId, source, requirePage)
     const current = matches.length === 1 ? matches[0] : undefined
     const observed = current && this.paymentSources.get(current)
     if (
