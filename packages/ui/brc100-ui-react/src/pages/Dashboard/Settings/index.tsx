@@ -172,7 +172,7 @@ const Settings = () => {
 
       {settingsLoading && (
         <Box sx={{ width: '100%', mb: 2 }}>
-          <LinearProgress />
+          <LinearProgress aria-label="Saving preferences" />
         </Box>
       )}
 
