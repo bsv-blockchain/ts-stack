@@ -15,8 +15,8 @@ import { validateWalletResult } from '@bsv/sdk/wallet/WalletResultValidation'
 import { encryptedBodyFits } from './messageBodySize.js'
 import { MessageBoxClient } from './MessageBoxClient.js'
 import { transportWallet } from './Utils/transportWallet.js'
-import { serializePaymentNotice } from './Utils/paymentNotice.js'
-import type { PaymentToken } from './PeerPayClient.js'
+import { receiptInbox, serializePaymentNotice } from './Utils/paymentNotice.js'
+import type { IncomingPayment, PaymentToken } from './PeerPayClient.js'
 import { normalizeMessageBoxHost } from './host.js'
 
 /** Exact network tag in the signed receipt. A testnet wallet can serve more than one test chain. */
@@ -112,7 +112,6 @@ export interface PeerPayAcceptance {
 }
 
 const networkPresets = { main: 'mainnet', test: 'testnet', ttn: 'teratestnet' } as const
-const receiptInbox = 'wallet-payment-receipts-v1'
 const maxAtomicBytes = 4 * 1024 * 1024
 const intentPattern = /^wallet-payment-v1-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
@@ -229,9 +228,19 @@ async function credited(
   return true
 }
 
+class RecoveryTransport extends MessageBoxClient {
+  protected override isPaymentInbox(): boolean {
+    return true
+  }
+
+  async acknowledgeOriginal(messageId: string, host: string, revision: string): Promise<string> {
+    return await this.acknowledgeInboxMessage(messageId, host, revision)
+  }
+}
+
 /** A fresh transport per operation keeps cached wallet identities out of recovery. */
 export class PeerPayRecovery {
-  readonly transport: MessageBoxClient
+  readonly transport: RecoveryTransport
   readonly host: string
 
   constructor(
@@ -248,7 +257,7 @@ export class PeerPayRecovery {
         'PeerPay test network requires a currentNetwork reader to distinguish test from ttn'
       )
     this.host = normalizeMessageBoxHost(host)
-    this.transport = new MessageBoxClient({
+    this.transport = new RecoveryTransport({
       walletClient: transportWallet(wallet),
       host: this.host,
       originator,
@@ -565,7 +574,8 @@ export class PeerPayRecovery {
     credit: PeerPayCredit,
     id: string,
     messageBox: string,
-    journal?: PeerPayReceiptJournal
+    journal?: PeerPayReceiptJournal,
+    delivery?: { client: MessageBoxClient; verify: () => Promise<void> }
   ): Promise<PeerPayReceipt | undefined> {
     await this.identity(credit.recipient)
     const request = receiptRequest(credit, id)
@@ -581,6 +591,7 @@ export class PeerPayRecovery {
         !(await this.verifyReceiptSignature(request, credit.sender, prior.signature, true))
       )
         throw new Error('Mismatched PeerPay delivery evidence')
+      await delivery?.verify()
       return
     }
     if (journal) await this.identity(credit.recipient)
@@ -590,7 +601,8 @@ export class PeerPayRecovery {
     )
     const { signature } = validateWalletResult('createSignature', result)
     await this.identity(credit.recipient)
-    await this.transport.sendMessage(
+    await delivery?.verify()
+    const response = await (delivery?.client ?? this.transport).sendMessage(
       {
         messageId,
         recipient: credit.sender,
@@ -600,9 +612,58 @@ export class PeerPayRecovery {
       },
       this.host
     )
+    if (response.status !== 'success' || response.messageId !== messageId)
+      throw new Error('Unconfirmed receipt delivery')
     // A duplicate or a lost response is inconclusive. Never record an
     // unsent signature as delivery evidence or acknowledge on that basis.
     return { ...key, signature: Array.from(signature) }
+  }
+
+  async sendReceipt(
+    credit: PeerPayCredit,
+    id: string,
+    messageBox: string,
+    receipts: PeerPayReceiptJournal | undefined,
+    client: MessageBoxClient,
+    verify: () => Promise<void>
+  ): Promise<boolean> {
+    try {
+      const delivered = await this.ensureReceipt(credit, id, messageBox, receipts, {
+        client,
+        verify
+      })
+      if (delivered) await receipts?.save(delivered)
+      await this.identity(credit.recipient)
+      return true
+    } catch {
+      // Confirmed credit survives an interrupted receipt or journal write.
+      return false
+    }
+  }
+
+  /** Independently derive the recipient output before comparing wallet credit. */
+  async incomingCredit(
+    incoming: IncomingPayment,
+    messageBox: string,
+    recipient: string
+  ): Promise<PeerPayCredit> {
+    const { network, host } = this
+    const { messageId: id, sender, token } = incoming
+    const { amount } = token
+    const { txid, outputIndex } = await this.original(
+      { id, network, host, recipient, sender, amount },
+      token,
+      messageBox,
+      true
+    )
+    return { network, recipient, sender, amount, txid, outputIndex }
+  }
+
+  async requireCredit(credit: PeerPayCredit, readCredits: PeerPayCreditReader): Promise<void> {
+    if (!(await credited(readCredits, credit))) {
+      throw new Error('PeerPay credit not confirmed. Keep the original message.')
+    }
+    await this.identity(credit.recipient)
   }
 
   async accept(
@@ -610,14 +671,14 @@ export class PeerPayRecovery {
     credit: PeerPayCredit,
     readCredits: PeerPayCreditReader,
     internalize: () => Promise<unknown>,
+    acknowledge: () => Promise<string>,
     messageBox: string,
     receipts?: PeerPayReceiptJournal
   ): Promise<PeerPayAcceptance> {
     if (!(await credited(readCredits, credit))) {
       await this.identity(credit.recipient)
       await internalize()
-      if (!(await credited(readCredits, credit)))
-        throw new Error('PeerPay credit not confirmed. Keep the original message.')
+      await this.requireCredit(credit, readCredits)
     }
     const result = { credit, receiptSent: false, acknowledged: false }
     try {
@@ -625,7 +686,7 @@ export class PeerPayRecovery {
       result.receiptSent = true
       if (delivered) await receipts?.save(delivered)
       await this.identity(credit.recipient)
-      const status = await this.transport.acknowledgeMessage({ messageIds: [id], host: this.host })
+      const status = await acknowledge()
       result.acknowledged = status === 'success'
     } catch {
       // A failure after confirmed custody cannot undo the credit. Retain the
