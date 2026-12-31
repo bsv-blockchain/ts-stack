@@ -1678,6 +1678,24 @@ that contain unrelated BEEF branches. The wallet restricts either form to the
 declared transaction and its recursive dependencies before independently
 validating every transaction, proof, and BRC-29 payment output.
 
+An exact BRC-38 restore can retain separate history references to one payment.
+When replaying an ordinary wallet payment against those references,
+`internalizeAction` can acknowledge the existing, proven deposit with
+`accepted: true`, `isMerge: true` and `satoshis: 0`. The active wallet,
+original description, proof and entire unspent output set must agree.
+The replay preserves both references and credits nothing again. If the
+request is ambiguous, check the original receipt before attempting any
+further action. A rejected replay does not establish a failed payment.
+
+SQLite and IndexedDB can index different spellings of a transaction ID
+separately. Before crediting an ordinary wallet payment, the provider must
+check the active user's transaction and output indexes and the original
+output parent, including when a restored parent has no transaction ID.
+Existing spent outputs also prevent a new credit for the same outpoint.
+A different output from the transaction can still be received once.
+A conflicting spelling or an incomplete lookup stops the receipt without
+adding a second credit. Resolve the stored history before retrying.
+
 The experimental local `getBrc197InternalizationCapabilities()` and
 `internalizeBrc197Action()` extension accepts the literal fixed-child remittance
 for the optional BRC-197 exemplar through the complete wallet ownership pipeline.
