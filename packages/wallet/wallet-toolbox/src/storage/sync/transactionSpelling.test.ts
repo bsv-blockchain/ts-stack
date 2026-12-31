@@ -1,3 +1,4 @@
+import { transactionSpellingsKnex } from '../schema/transactionSpellingsKnex'
 import 'fake-indexeddb/auto'
 import { randomUUID } from 'node:crypto'
 import { deleteDB } from 'idb'
@@ -123,5 +124,25 @@ test('a separately bundled local adapter must identify only alternatives for thi
     }
   } finally {
     await storage.destroy()
+  }
+})
+
+test('folding SQLite transaction ranges return each physical spelling once', async () => {
+  const db = knex({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  try {
+    await db.raw('CREATE TABLE transactions(userId INTEGER,txid TEXT COLLATE NOCASE)')
+    await db.raw('CREATE INDEX idx_transactions_user_txid ON transactions(userId,txid)')
+    await db('transactions').insert([
+      { userId: 1, txid: txid.toUpperCase() },
+      { userId: 1, txid: txid.toUpperCase() },
+      { userId: 2, txid: mixed }
+    ])
+    expect(await transactionSpellingsKnex(db, 1, txid, 'idx_transactions_user_txid')).toEqual([txid.toUpperCase()])
+    await db('transactions').insert({ userId: 1, txid: mixed })
+    expect((await transactionSpellingsKnex(db, 1, txid, 'idx_transactions_user_txid')).sort()).toEqual(
+      [txid.toUpperCase(), mixed].sort()
+    )
+  } finally {
+    await db.destroy()
   }
 })
