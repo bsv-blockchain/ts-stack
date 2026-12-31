@@ -1,3 +1,4 @@
+import { readLinkedProofTxid } from '../../schema/linkedProofTxid'
 import type { SnapshotJournalFieldDescriptor } from './SnapshotJournalFieldTypes'
 import { readSnapshotJournalPointFields } from './SnapshotJournalFieldSql'
 import { hashSnapshotJournalOwnedPointFields } from './SnapshotJournalOwnedRowFingerprint'
@@ -521,20 +522,132 @@ async function rawSlice(
   return undefined
 }
 
+export type JournalFind = {
+  partial: Readonly<Record<string, string | number>>
+  trx?: unknown
+  noRawTx?: boolean
+  noScript?: boolean
+  paged?: { limit: number; offset?: number }
+}
+
+/** Only parent identity is needed during an output merge. Never hydrate the
+ * raw payloads for a page of siblings. Scope each lookup to the actual SQL
+ * transaction, verified indexes and destination profile. */
+async function outputParents(
+  k: Knex,
+  args: JournalFind,
+  budget: SnapshotJournalAllocationBudget,
+  mysql: boolean
+): Promise<Array<Record<string, unknown>>> {
+  const { userId, transactionId, txid } = args.partial
+  if (Object.keys(args.partial).length !== 2 || !Number.isSafeInteger(userId) || Number(userId) < 1) invalid()
+  let query: Knex.QueryBuilder
+  if (transactionId !== undefined) {
+    if (!Number.isSafeInteger(transactionId) || Number(transactionId) < 1 || args.paged) invalid()
+    await verifyPrimaryKey(k, 'transactions', ['transactionId'], mysql)
+    query = k('transactions').where({ userId, transactionId }).limit(2)
+  } else {
+    const { limit, offset = 0 } = args.paged ?? {}
+    if (
+      !txid ||
+      typeof txid !== 'string' ||
+      limit === undefined ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 32 ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > 256
+    )
+      invalid()
+    query = snapshotJournalIndexedEntityQuery(k, 'transactions', { userId, txid })
+      .orderBy('transactionId')
+      .limit(limit)
+      .offset(offset)
+  }
+  if (mysql) query.forUpdate().noWait()
+  const cell = (field: string) =>
+    k.raw(
+      mysql
+        ? "CASE WHEN ?? IS NULL THEN '' WHEN OCTET_LENGTH(??)<=64 THEN ?? END AS ??"
+        : "CASE WHEN ?? IS NULL THEN '' WHEN typeof(??)='text' AND length(CAST(?? AS BLOB))<=64 THEN ?? END AS ??",
+      mysql ? [field, field, field, field] : [field, field, field, field, field]
+    )
+  // Reserve the largest single projection before it crosses the SQL boundary.
+  const reserved = 4096 * (args.paged?.limit ?? 2)
+  chargeSnapshotJournalAllocation(budget, reserved)
+  const rows: Array<Record<string, unknown>> = await query.select(
+    'transactionId',
+    'userId',
+    cell('txid'),
+    cell('noSendExpiryReclaimTxid')
+  )
+  budget.remaining += reserved - 4096 * rows.length
+  if ((transactionId !== undefined && rows.length > 1) || (args.paged?.offset ?? 0) + rows.length > 257) invalid()
+  for (const row of rows) {
+    if (
+      !Number.isSafeInteger(row.transactionId) ||
+      Number(row.transactionId) < 1 ||
+      row.userId !== userId ||
+      typeof row.txid !== 'string' ||
+      typeof row.noSendExpiryReclaimTxid !== 'string'
+    )
+      invalid()
+  }
+  return rows
+}
+
+/** Restrict proof retention to one primary key and the actual writer. */
+export async function readJournalLinkedProofTxid(
+  k: Knex,
+  id: number,
+  token: unknown,
+  budget: SnapshotJournalAllocationBudget
+): Promise<string | undefined> {
+  if (!k.isTransaction || token !== k || !Number.isSafeInteger(id) || id < 1) invalid()
+  const mysql = ['mysql', 'mysql2'].includes(String(k.client.config.client))
+  await verifyPrimaryKey(k, 'proven_txs', ['provenTxId'], mysql)
+  chargeSnapshotJournalAllocation(budget, 4096)
+  return await readLinkedProofTxid(k, id, true)
+}
+
 export async function readSnapshotJournalNativeEntityRows(
   k: Knex,
   storage: StorageKnex,
   method: string,
-  args: { partial: Readonly<Record<string, string | number>>; trx?: unknown },
-  budget: SnapshotJournalAllocationBudget
+  args: JournalFind,
+  budget: SnapshotJournalAllocationBudget,
+  transaction?: { reference: unknown; mapped?: number }
 ): Promise<Array<Record<string, unknown>>> {
   const table = methods[method]
   if (table === undefined || args.trx !== k || !k.isTransaction) invalid()
-  const index = findIndex(table, args.partial)
   const mysql = ['mysql', 'mysql2'].includes(String(k.client.config.client))
+  if (table === 'transactions' && args.noRawTx) return await outputParents(k, args, budget, mysql)
+  let key = args.partial,
+    index = findIndex(table, key)
+  // Reject a sibling outpoint from an existence probe alone. No large field
+  // or unrelated ownership preimage is needed on this failing path.
+  if (table === 'outputs' && args.noScript && index === 'outputs') {
+    const exists = snapshotJournalIndexedEntityQuery(k, index, key)
+    if (mysql) exists.forUpdate().noWait()
+    chargeSnapshotJournalAllocation(budget, 512)
+    if ((await exists.select('outputId')).length !== 0) invalid()
+    return []
+  }
+  if (index === 'transactions' && transaction) {
+    const hits = snapshotJournalIndexedEntityQuery(k, index, key)
+    if (mysql) hits.forUpdate().noWait()
+    chargeSnapshotJournalAllocation(budget, 512)
+    const rows = await hits.select('transactionId')
+    if (rows.length > 1) {
+      if (typeof transaction.reference !== 'string' || !transaction.reference) invalid()
+      index = 'transactionReference'
+      key = { userId: key.userId, reference: transaction.reference }
+    }
+  }
   const fields = await columns(k, brc38ImportTargetIndexes[index][0], mysql)
   const query = () => {
-    const result = snapshotJournalIndexedEntityQuery(k, index, args.partial)
+    const result = snapshotJournalIndexedEntityQuery(k, index, key)
     if (mysql) result.forUpdate().noWait()
     return result
   }
@@ -556,7 +669,8 @@ export async function readSnapshotJournalNativeEntityRows(
       ? brc38NativePackedTextWalletRowCharge(k as Knex.Transaction, textTable!, fields, baseCharge)
       : baseCharge
   const sizes: Array<{ bytes: unknown }> = await query().select(k.raw('? AS bytes', [rowCharge]))
-  if (sizes.length > 1) invalid()
+  const exact = key !== args.partial
+  if (sizes.length > 1 || (exact && sizes.length === 0)) invalid()
   if (sizes.length === 0) return []
   if (sizes[0].bytes === null) invalid()
   chargeSnapshotJournalAllocation(budget, Number(sizes[0].bytes))
@@ -566,6 +680,15 @@ export async function readSnapshotJournalNativeEntityRows(
   if (packed) await hydrateBrc38NativePackedWalletRows(k, physicalTable as Brc38NativePackedWalletTable, rows)
   if (text) await hydrateBrc38NativePackedTextWalletRows(k, textTable!, rows)
   const row = normalizeSnapshotJournalNativeRow(storage, table, rows[0], budget)
+  if (
+    transaction &&
+    ((transaction.mapped !== undefined && transaction.mapped !== row.transactionId) ||
+      (exact &&
+        (row.txid !== args.partial.txid ||
+          row.userId !== args.partial.userId ||
+          row.reference !== transaction.reference)))
+  )
+    invalid()
   if (typeof row.txid === 'string' && row.txid !== '') {
     if (table === 'transactions' && row.rawTx === undefined) row.rawTx = await rawSlice(k, row.txid, budget)
     else if (

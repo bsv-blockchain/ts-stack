@@ -5,6 +5,7 @@ import { Beef, ListOutputsResult, WalletOutput } from '@bsv/sdk'
 import { StorageProvider } from '../StorageProvider'
 import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { TableOutput } from '../schema/tables/TableOutput'
+import { includeOutputTransaction } from '../schema/entities/retainsTransactionProof'
 import {
   specOpBasketPrefixOutputs,
   specOpInvalidChange,
@@ -53,9 +54,7 @@ async function hydrateBasketPrefixOutput(
     await s.validateOutputScript(output)
     if (output.lockingScript != null) walletOutput.lockingScript = asString(output.lockingScript)
   }
-  if (vargs.includeTransactions && output.txid != null && beef.findTxid(output.txid) == null) {
-    await s.getValidBeefForKnownTxid(output.txid, beef, undefined, vargs.knownTxids)
-  }
+  if (vargs.includeTransactions) await includeOutputTransaction(s, output, beef, vargs.knownTxids)
   return walletOutput
 }
 
