@@ -4028,13 +4028,8 @@ export class Brc38PublishedProfileNode {
     return await captureBrc38ProfilePhysicalIdentity(this.directory, wallet)
   }
   async #finishInventoryRetirement(grant: Brc38ProfileCreationGrant): Promise<void> {
-    if (this.#retired === undefined) {
-      await this.#wallet?.destroy()
-      await this.#db.destroy()
-      if (!this.directory.endsWith('.retired')) await rename(this.directory, grant.directory + '.retired')
-      this.#retired = grant.directory + '.retired'
-      await syncDirectory(join(this.directory, '..'))
-    }
+    // The shared cleanup helper checks both paths and reacquires this exact
+    // kernel before its first rename. Cached owners may not rename earlier.
     await this.close()
     await finishBrc38ProfileRetirement(grant)
   }

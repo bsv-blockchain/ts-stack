@@ -58,6 +58,10 @@ function ownerDatabase(directory: string): Knex {
     }
   })
 }
+function assertBoundWallet(names: readonly string[], physical: Brc38ProfilePhysicalIdentity): void {
+  if (physical.wallet === undefined && names.some(name => name === 'wallet.sqlite' || name === 'wallet.sqlite-journal'))
+    throw new Error('Retiring profile contains an unbound wallet')
+}
 async function removeEmptyRetiredDirectory(
   directory: string,
   originalExists: boolean,
@@ -91,8 +95,7 @@ export async function finishBrc38ProfileRetirement(grant: Brc38ProfileCreationGr
   const current = originalExists ? grant.directory : directory
   await assertBrc38RetiringProfilePhysicalIdentity(current, physical)
   const names = await contents(current, maximumPhysicalBytes)
-  if (physical.wallet === undefined && names.includes('wallet.sqlite'))
-    throw new Error('Retiring profile contains an unbound wallet')
+  assertBoundWallet(names, physical)
   if (!names.includes('owner.sqlite')) {
     await removeEmptyRetiredDirectory(directory, originalExists, names)
     return
@@ -113,14 +116,15 @@ export async function finishBrc38ProfileRetirement(grant: Brc38ProfileCreationGr
     if (rows.length !== 1 || rows[0]?.binding !== grant.bindingSha256)
       throw new Error('Retiring profile kernel binding differs')
     await assertBrc38RetiringProfilePhysicalIdentity(current, physical)
+    assertBoundWallet(await contents(current, maximumPhysicalBytes), physical)
     if (originalExists) {
+      if (await exists(directory)) throw new Error('Ambiguous profile retirement paths')
       await rename(current, directory)
       await syncPrivateDirectory(join(directory, '..'))
     }
     await assertBrc38RetiringProfilePhysicalIdentity(directory, physical)
     const ownedNames = await contents(directory, maximumPhysicalBytes)
-    if (physical.wallet === undefined && ownedNames.includes('wallet.sqlite'))
-      throw new Error('Retiring profile contains an unbound wallet')
+    assertBoundWallet(ownedNames, physical)
     await removeRetiredPayload(directory, physical)
     await syncPrivateDirectory(directory)
     await db.raw('ROLLBACK').connection(connection)
