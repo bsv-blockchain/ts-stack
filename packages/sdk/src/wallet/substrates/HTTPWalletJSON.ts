@@ -554,7 +554,7 @@ export default class HTTPWalletJSON implements WalletInterface {
     ) {
       throw new WalletSessionError()
     }
-    if (response.status === 400 && Object.prototype.hasOwnProperty.call(data, 'isError')) {
+    if (response.status === 400 && Object.hasOwn(data, 'isError')) {
       const walletError = deserializeWalletError(data, call, bindingRequest)
       if (walletError !== undefined) throw walletError
       data.message = 0
