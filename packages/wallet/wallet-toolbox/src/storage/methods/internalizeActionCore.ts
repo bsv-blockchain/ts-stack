@@ -25,9 +25,15 @@ import {
 import { TableOutput } from '../schema/tables/TableOutput'
 import { TableOutputBasket } from '../schema/tables/TableOutputBasket'
 import { TableTransaction } from '../schema/tables/TableTransaction'
-import { WERR_INTERNAL, WERR_INVALID_PARAMETER, WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
+import { WERR_BAD_REQUEST, WERR_INTERNAL, WERR_INVALID_PARAMETER, WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
 import { canonicalizeAtomicBeef } from '../../utility/canonicalizeAtomicBeef'
-import { randomBytesBase64, verifyId, verifyOne, verifyOneOrNone } from '../../utility/utilityHelpers'
+import {
+  optionalArraysEqual,
+  randomBytesBase64,
+  verifyId,
+  verifyOne,
+  verifyOneOrNone
+} from '../../utility/utilityHelpers'
 import { TransactionStatus } from '../../sdk/types'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
 import {
@@ -36,6 +42,7 @@ import {
 } from '../../services/chaintracker/chaintracks/util/blockHeaderUtilities'
 import { TableProvenTx } from '../schema/tables/TableProvenTx'
 import { isManagedChangeOutput } from './managedChange'
+import { sameSyncProof, validateSyncProof } from './validateSyncProof'
 import type { FundingRecoveryCommit } from '../fundingRecovery/FundingRecoveryCommit'
 import {
   BRC197_INTERNALIZATION_PROFILE,
@@ -246,9 +253,10 @@ export async function internalizeActionCore(
     )
   }
   await ctx.asyncSetup()
-
-  if (ctx.isMerge) await ctx.mergedInternalize()
-  else await ctx.newInternalize()
+  if (!ctx.acknowledged) {
+    if (ctx.isMerge) await ctx.mergedInternalize()
+    else await ctx.newInternalize()
+  }
 
   await write.assertCurrent()
   return ctx.r
@@ -274,6 +282,10 @@ interface WalletPaymentX extends WalletPayment {
   ignore: boolean
 }
 
+function requireReceiptMatch(ok: unknown): asserts ok {
+  if (!ok) throw new WERR_BAD_REQUEST('Cannot uniquely match the original payment.')
+}
+
 class InternalizeActionContext {
   /** result to be returned */
   r: StorageInternalizeActionResult
@@ -295,6 +307,7 @@ class InternalizeActionContext {
   walletPayments: WalletPaymentX[]
   /** outputs this call transitioned spendable=true → false (for rollback) */
   spentInputs: SpentInputTransition[]
+  acknowledged = false
   retryExistingTransaction = false
   userId: number
   vargs: ValidInternalizeActionArgs
@@ -406,13 +419,201 @@ class InternalizeActionContext {
     })
   }
 
-  private async loadExistingTransaction(trx?: TrxToken, retryNewReceipt = this.receipt?.retryNew): Promise<void> {
-    this.etx = verifyOneOrNone(
-      await this.storage.findTransactions({
-        partial: { userId: this.userId, txid: this.txid },
+  private async validateReceiptProof(previous: TableTransaction[]): Promise<TableProvenTx> {
+    // The existing proof must verify outside the ownership transaction.
+    // Re-read and compare it before completing the ordinary receipt claim.
+    const proofId = previous[0].provenTxId
+    requireReceiptMatch(proofId && previous.every(row => row.provenTxId === proofId))
+    const retained = await this.storage.findProvenTxById(proofId)
+    requireReceiptMatch(
+      retained && retained.txid === this.txid && optionalArraysEqual(retained.rawTx, this.tx.toBinary())
+    )
+    const incoming = this.ab.findBump(this.txid)
+    requireReceiptMatch(!incoming || optionalArraysEqual(retained.merklePath, incoming.toBinary()))
+    const expected = { ...retained, rawTx: Array.from(retained.rawTx), merklePath: Array.from(retained.merklePath) }
+    await validateSyncProof(this.storage, expected)
+    return expected
+  }
+
+  private async verifyReceiptOwner(trx: TrxToken): Promise<void> {
+    const user = await this.storage.findUserByIdentityKey(this.auth.identityKey, trx)
+    requireReceiptMatch(
+      user &&
+        user.userId === this.userId &&
+        user.identityKey === this.auth.identityKey &&
+        user.activeStorage === this.storage.getSettings().storageIdentityKey
+    )
+    const partial = { userId: this.userId }
+    const basket = verifyOne(await this.storage.findOutputBaskets({ partial: { ...partial, name: 'default' }, trx }))
+    requireReceiptMatch(
+      basket.name === 'default' &&
+        basket.userId === this.userId &&
+        basket.basketId === this.changeBasket.basketId &&
+        !basket.isDeleted
+    )
+  }
+
+  private async readReceiptHistory(
+    previous: TableTransaction[],
+    expected: TableProvenTx,
+    trx: TrxToken
+  ): Promise<TableTransaction[]> {
+    const proofId = expected.provenTxId
+    const partial = { userId: this.userId }
+    const expectedCount = previous.length
+    const paged = { limit: expectedCount + 1 }
+    const aliases = await this.storage.findTransactions({ partial: { ...partial, txid: this.txid }, paged, trx })
+    const ids = new Set(aliases.map(row => row.transactionId))
+    requireReceiptMatch(
+      aliases.length === expectedCount &&
+        expectedCount > 1 &&
+        ids.size === aliases.length &&
+        previous.every(row => ids.has(row.transactionId)) &&
+        new Set(aliases.map(row => row.reference)).size === aliases.length
+    )
+    const total = this.walletPayments.reduce((sum, payment) => sum + (payment.txo.satoshis ?? 0), 0)
+    requireReceiptMatch(
+      Number.isSafeInteger(total) &&
+        total > 0 &&
+        aliases.every(
+          row =>
+            row.userId === this.userId &&
+            row.txid === this.txid &&
+            row.status === 'completed' &&
+            row.reference &&
+            row.provenTxId === proofId &&
+            row.isOutgoing === false &&
+            row.satoshis === total &&
+            !row.noSendExpiryState &&
+            !row.noSendExpiryMode &&
+            !row.noSendExpiryReclaimTxid &&
+            optionalArraysEqual(row.rawTx, expected.rawTx)
+        )
+    )
+    const proof = await this.storage.findProvenTxById(proofId, trx)
+    requireReceiptMatch(
+      proof && proof.provenTxId === proofId && proof.txid === this.txid && sameSyncProof(proof, expected)
+    )
+
+    // Compare independent index paths. The physical proof also catches a
+    // sibling using a different txid spelling on binary-index providers.
+    const linked = await this.storage.findTransactions({
+      partial: { ...partial, provenTxId: proofId },
+      noRawTx: true,
+      paged,
+      trx
+    })
+    requireReceiptMatch(
+      linked.length === aliases.length &&
+        new Set(linked.map(row => row.transactionId)).size === ids.size &&
+        linked.every(row => ids.has(row.transactionId) && row.txid === this.txid)
+    )
+    return aliases
+  }
+
+  private async readReceiptOutputs(aliases: TableTransaction[], count: number, trx: TrxToken): Promise<TableOutput[]> {
+    const owned: TableOutput[] = []
+    await internalizeInSeries(aliases, async ({ transactionId }) => {
+      // transactionId is a local primary key, already bound to this user.
+      // Use the physical index to include historical rows missing txid.
+      const outputs = await this.storage.findOutputs({
+        partial: { transactionId },
+        paged: { limit: count - owned.length + 1 },
         trx
       })
+      for (const output of outputs) owned.push(output)
+      requireReceiptMatch(owned.length <= count)
+    })
+    requireReceiptMatch(
+      owned.length === count && owned.every(row => row.userId === this.userId && row.txid === this.txid)
     )
+    return owned
+  }
+
+  private async verifyReceiptOutputs(
+    aliases: TableTransaction[],
+    claims: Map<number, WalletPaymentX>,
+    trx: TrxToken
+  ): Promise<void> {
+    const partial = { userId: this.userId }
+    const owned = await this.readReceiptOutputs(aliases, claims.size, trx)
+    const parent = aliases.find(row => row.transactionId === owned[0].transactionId)
+    requireReceiptMatch(parent && parent.description === this.vargs.description)
+    await internalizeInSeries(owned, async item => {
+      const payment = claims.get(item.vout)
+      const row = verifyOne(
+        await this.storage.findOutputs({
+          partial: { ...partial, txid: this.txid, vout: item.vout },
+          paged: { limit: 2 },
+          trx
+        })
+      )
+      requireReceiptMatch(
+        payment &&
+          row &&
+          row.outputId === item.outputId &&
+          row.userId === this.userId &&
+          row.transactionId === parent.transactionId &&
+          row.txid === this.txid &&
+          row.vout === item.vout &&
+          row.satoshis === payment.txo.satoshis &&
+          row.satoshis > 0 &&
+          row.spendable &&
+          row.spentBy == null &&
+          row.basketId === this.changeBasket.basketId &&
+          isManagedChangeOutput(row) &&
+          row.senderIdentityKey === payment.senderIdentityKey &&
+          row.derivationPrefix === payment.derivationPrefix &&
+          row.derivationSuffix === payment.derivationSuffix &&
+          optionalArraysEqual(row.lockingScript, payment.txo.lockingScript.toBinary())
+      )
+      claims.delete(item.vout)
+    })
+    requireReceiptMatch(claims.size === 0)
+  }
+
+  /** Exact archive history can contain several actions for a single payment.
+   * Only acknowledge a fully evidenced, already owned ordinary deposit.
+   * Never send this case into normal label, ownership, input or balance writes. */
+  private async acknowledgeRestoredReceipt(previous: TableTransaction[]): Promise<void> {
+    requireReceiptMatch(
+      this.auth.isActive !== false &&
+        this.walletPayments.length > 0 &&
+        !this.basketInsertions.length &&
+        !this.vargs.labels.length
+    )
+    const claims = new Map(this.walletPayments.map(payment => [payment.vout, payment]))
+    requireReceiptMatch(claims.size === this.walletPayments.length)
+
+    const expected = await this.validateReceiptProof(previous)
+    await this.write.transaction(async trx => {
+      await this.receipt?.assertActive(trx)
+      await this.verifyReceiptOwner(trx)
+      const aliases = await this.readReceiptHistory(previous, expected, trx)
+      await this.verifyReceiptOutputs(aliases, claims, trx)
+      await this.receipt?.complete(trx)
+    })
+    this.isMerge = true
+    this.acknowledged = true
+  }
+
+  private async loadExistingTransaction(trx?: TrxToken, retryNewReceipt = this.receipt?.retryNew): Promise<void> {
+    const existing = await this.storage.findTransactions({ partial: { userId: this.userId, txid: this.txid }, trx })
+    const ordinary = trx === undefined && this.profile === null && !retryNewReceipt
+    if (existing.length > 1 && ordinary) {
+      await this.acknowledgeRestoredReceipt(existing)
+      return
+    }
+    this.etx = verifyOneOrNone(existing)
+    if (ordinary && this.etx?.status === 'completed' && this.etx.provenTxId && this.walletPayments.length) {
+      const linked = await this.storage.findTransactions({
+        partial: { userId: this.userId, provenTxId: this.etx.provenTxId },
+        noRawTx: true,
+        paged: { limit: 2 },
+        trx
+      })
+      requireReceiptMatch(linked.length <= 1)
+    }
     const allowedStatuses: TransactionStatus[] = ['completed', 'unproven', 'sending', 'nosend']
     if (retryNewReceipt) allowedStatuses.push('failed')
     if (trx !== undefined) allowedStatuses.push('unprocessed')
@@ -528,6 +729,7 @@ class InternalizeActionContext {
     )
     this.baskets = {}
     await this.loadExistingTransaction(trx, retryNewReceipt)
+    if (this.acknowledged) return
     await this.linkExistingOutputs(trx)
     await this.validateBasketMerges(trx)
     this.computeWalletPaymentBalance()
