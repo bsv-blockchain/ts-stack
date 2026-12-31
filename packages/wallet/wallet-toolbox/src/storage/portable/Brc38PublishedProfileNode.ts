@@ -73,6 +73,7 @@ import {
   type Brc38ComposedDatabaseImagePolicy
 } from './Brc38ComposedDatabaseImageNode'
 import type { Brc38ProfilePhysicalIdentity } from './Brc38ProfilePhysicalIdentityNode'
+import { finishBrc38ProfileRetirement } from './Brc38ProfileRetirementNode'
 import {
   assertNoBrc38NativeBackend,
   readBrc38NativeBackend,
@@ -4006,17 +4007,38 @@ export class Brc38PublishedProfileNode {
   get ownershipReleased(): boolean {
     return this.#ownerReleased
   }
+  /** Capture deletion authority before the inventory commits retirement. */
+  async inventoryRetirementPhysicalIdentity(
+    inventory: Brc38ProfileInventoryBinding,
+    bindingSha256: string,
+    withdrawal: boolean
+  ): Promise<Brc38ProfilePhysicalIdentity> {
+    await this.assertInventoryBinding(inventory, bindingSha256)
+    if (this.#retired !== undefined) throw new Error('Original retirement receipt must precede deletion')
+    if ((await this.#readCatalogRow()).state !== (withdrawal ? 'READY' : 'RECEIVING'))
+      throw new Error('Profile cleanup state differs')
+    await this.#physical()
+    const wallet = await privateFile(join(this.directory, 'wallet.sqlite'), pages(this.#fixed.limits) * 8192).then(
+      () => true,
+      cause => {
+        if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return false
+        throw cause
+      }
+    )
+    return await captureBrc38ProfilePhysicalIdentity(this.directory, wallet)
+  }
+  async #finishInventoryRetirement(grant: Brc38ProfileCreationGrant): Promise<void> {
+    // The shared cleanup helper checks both paths and reacquires this exact
+    // kernel before its first rename. Cached owners may not rename earlier.
+    await this.close()
+    await finishBrc38ProfileRetirement(grant)
+  }
   async discardIncompleteOwned(grant: Brc38ProfileCreationGrant): Promise<void> {
     await assertBrc38ProfileRetirementGrant(grant)
     if (this.directory !== grant.directory && this.directory !== grant.directory + '.retired')
       throw new Error('Profile retirement directory differs')
     if (this.#retired === undefined) await this.assertInventoryBinding(grant.inventory, grant.bindingSha256)
-    if (this.directory.endsWith('.retired')) {
-      if ((await this.status()).state !== 'RECEIVING') throw new Error('Only incomplete retirement can be recovered')
-      await this.#db.destroy()
-      this.#retired = this.directory
-    }
-    await this.#discardIncomplete(grant.directory + '.retired')
+    await this.#finishInventoryRetirement(grant)
   }
   /** Only the genuine root's durable withdrawal can remove an inactive v3
    * READY copy. ACTIVE, a native backend/claim, or an exposed provider refuses. */
@@ -4038,11 +4060,7 @@ export class Brc38PublishedProfileNode {
         throw new Error('Only inactive READY composition may be withdrawn')
       await assertNoBrc38NativeBackend(this.#db)
     }
-    if (this.directory.endsWith('.retired')) {
-      await this.#db.destroy()
-      this.#retired = this.directory
-    }
-    await this.#discardIncomplete(grant.directory + '.retired', true)
+    await this.#finishInventoryRetirement(grant)
   }
   static async assertInactiveComposedWithdrawal(
     profile: Brc38PublishedProfileNode,

@@ -1,3 +1,8 @@
+import { finishBrc38ProfileRetirement } from './Brc38ProfileRetirementNode'
+import {
+  validBrc38ProfilePhysicalIdentity,
+  type Brc38ProfilePhysicalIdentity
+} from './Brc38ProfilePhysicalIdentityNode'
 import { promiseFromSync } from '../../utility/promiseFromSync'
 import {
   requirePrivatePath,
@@ -95,6 +100,7 @@ export interface Brc38ProfileInventoryCapacity {
   readonly maximumPhysicalBytes: number
 }
 interface Fixed {
+  retirementPhysicalIdentity?: Brc38ProfilePhysicalIdentity
   inventory: Brc38ProfileInventoryBinding
   binding: Brc38StagingBinding
   bindingSha256: string
@@ -150,6 +156,9 @@ async function exists(filename: string): Promise<boolean> {
 }
 async function syncDirectory(directory: string): Promise<void> {
   await syncPrivateDirectory(directory)
+}
+async function requireProfilePathsRemoved(original: string, retired: string): Promise<void> {
+  if ((await exists(original)) || (await exists(retired))) throw new Error('Profile physical cleanup remains required')
 }
 function database(directory: string): Knex {
   return createKnex({
@@ -1057,6 +1066,12 @@ export class Brc38ProfileInventoryNode {
     integer(entry.expiresAt, 1)
     integer(entry.maximumPhysicalBytes, 1048576)
     const fixed = JSON.parse(entry.fixedJson) as Fixed
+    if (
+      fixed.retirementPhysicalIdentity !== undefined &&
+      (!['retiring', 'withdrawing'].includes(entry.state) ||
+        !validBrc38ProfilePhysicalIdentity(fixed.retirementPhysicalIdentity, false))
+    )
+      throw new Error('Profile inventory retirement receipt differs')
     integer(fixed.limits.maximumRows, 1, 1000000000)
     integer(fixed.limits.maximumLogicalBytes, 1)
     integer(fixed.limits.maximumPhysicalBytes, 1048576)
@@ -1480,16 +1495,23 @@ export class Brc38ProfileInventoryNode {
     })) as boolean
   }
   async #collect(importId: string, bindingSha256: string): Promise<boolean> {
-    const entry = await this.#entry(importId, bindingSha256)
+    let entry = await this.#entry(importId, bindingSha256)
     if (entry.state === 'published') return false
     if (entry.state === 'reserved' && Date.now() < entry.expiresAt)
       throw new Error('Original profile reservation has not expired')
     const original = join(this.directory, entry.id),
       retired = original + '.retired'
+    const durableRetirement = this.#fixed(entry).retirementPhysicalIdentity
     let profile = this.#profiles.get(entry.id)
-    if (profile?.ownershipReleased) profile = undefined
-    if (profile !== undefined || (await exists(join(original, 'owner.sqlite'))) || (await exists(retired)))
-      profile = await this.#claim(entry)
+    if (durableRetirement !== undefined) {
+      await profile?.close()
+      this.#profiles.delete(entry.id)
+      profile = undefined
+    } else {
+      if (profile?.ownershipReleased) profile = undefined
+      if (profile !== undefined || (await exists(join(original, 'owner.sqlite'))) || (await exists(retired)))
+        profile = await this.#claim(entry)
+    }
     if (
       entry.state !== 'withdrawing' &&
       profile !== undefined &&
@@ -1499,18 +1521,41 @@ export class Brc38ProfileInventoryNode {
       await this.#acknowledge(entry, profile)
       return false
     }
+    const retirementPhysicalIdentity =
+      durableRetirement ??
+      (profile === undefined
+        ? undefined
+        : await profile.inventoryRetirementPhysicalIdentity(
+            this.#inventory(entry.id),
+            entry.bindingSha256,
+            entry.state === 'withdrawing'
+          ))
+    const nextFixed = {
+        ...this.#fixed(entry),
+        ...(retirementPhysicalIdentity === undefined ? {} : { retirementPhysicalIdentity })
+      },
+      fixedJson = JSON.stringify(nextFixed)
+    if (Buffer.byteLength(fixedJson) > 8192) throw new Error('Profile retirement receipt exceeds its fixed bound')
     await this.#exclusive(async (trx, entries) => {
       const actual = entries.find(value => value.id === entry.id)
       if (actual?.fixedSha256 !== entry.fixedSha256 || actual.state === 'published')
         throw new Error('Profile collection state differs')
-      if (entry.state !== 'withdrawing')
-        await trx('profile_inventory').where({ id: entry.id }).update({ state: 'retiring' })
+      const state = entry.state === 'withdrawing' ? 'withdrawing' : 'retiring'
+      await trx('profile_inventory')
+        .where({ id: entry.id })
+        .update({ state, fixedJson, fixedSha256: hash(fixedJson) })
     })
+    entry = await this.#entry(importId, bindingSha256)
     await this.#exclusive(async (trx, entries) => {
       const state = entry.state === 'withdrawing' ? 'withdrawing' : 'retiring'
       if (entries.find(value => value.id === entry.id)?.state !== state)
         throw new Error('Profile retirement state differs')
-      if (profile === undefined && (await exists(original))) await this.#removeUnclaimedPartial(original)
+      if (profile === undefined && this.#fixed(entry).retirementPhysicalIdentity !== undefined) {
+        const grant = await (
+          state === 'withdrawing' ? createBrc38ProfileWithdrawalGrant : createBrc38ProfileRetirementGrant
+        )(trx, this.directory, this.#inventory(entry.id), entry.bindingSha256)
+        await finishBrc38ProfileRetirement(grant)
+      } else if (profile === undefined && (await exists(original))) await this.#removeUnclaimedPartial(original)
       if (profile !== undefined) {
         const grant = await (
           state === 'withdrawing' ? createBrc38ProfileWithdrawalGrant : createBrc38ProfileRetirementGrant
@@ -1518,8 +1563,7 @@ export class Brc38ProfileInventoryNode {
         if (state === 'withdrawing') await profile.discardInactiveComposedOwned(grant)
         else await profile.discardIncompleteOwned(grant)
       }
-      if ((await exists(original)) || (await exists(retired)))
-        throw new Error('Profile physical cleanup remains required')
+      await requireProfilePathsRemoved(original, retired)
       await syncDirectory(this.directory)
       if ((await trx('profile_inventory').where({ id: entry.id, state }).delete()) !== 1)
         throw new Error('Profile retirement charge changed')

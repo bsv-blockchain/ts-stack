@@ -1,6 +1,11 @@
+import { createHash } from 'node:crypto'
 import type { Knex } from 'knex'
 import { join, resolve } from 'node:path'
 import { requireBrc38ImportSqliteTransaction } from './Brc38ImportJournalSchema'
+import {
+  validBrc38ProfilePhysicalIdentity,
+  type Brc38ProfilePhysicalIdentity
+} from './Brc38ProfilePhysicalIdentityNode'
 import type { Brc38PublishedProfileNode, Brc38ProfileInventoryBinding } from './Brc38PublishedProfileNode'
 
 export interface Brc38ProfileCreationGrant {
@@ -135,4 +140,56 @@ export function assertBrc38InventoryActivation(
 ): void {
   if (inventory !== undefined && JSON.stringify(ready.get(profile)) !== JSON.stringify(inventory))
     throw new Error('Managed profile requires its actual durable inventory acknowledgement')
+}
+
+/** Read the exact durable cleanup receipt through the genuine live inventory
+ * writer. Caller-supplied coordinates or physical metadata grant no deletion. */
+export async function readBrc38ProfileRetirementReceipt(
+  grant: Brc38ProfileCreationGrant
+): Promise<{ physical: Brc38ProfilePhysicalIdentity; maximumPhysicalBytes: number }> {
+  const retirement = retirements.get(grant),
+    withdrawal = withdrawals.get(grant),
+    actual = retirement ?? withdrawal
+  if (actual === undefined) throw new Error('An actual profile cleanup grant is required')
+  await registered(
+    actual.trx,
+    join(grant.directory, '..'),
+    grant.inventory,
+    grant.bindingSha256,
+    retirement === undefined ? 'withdrawing' : 'retiring'
+  )
+  const rows = await actual
+    .trx('profile_inventory')
+    .where({ id: grant.inventory.profileId })
+    .select(
+      actual.trx.raw('CASE WHEN length(CAST(fixedJson AS BLOB)) <= 8192 THEN fixedJson ELSE NULL END AS fixedJson'),
+      'fixedSha256',
+      actual.trx.raw(
+        "CASE WHEN typeof(maximumPhysicalBytes)='integer' THEN maximumPhysicalBytes ELSE NULL END AS maximumPhysicalBytes"
+      )
+    )
+    .limit(2)
+  if (rows.length !== 1 || typeof rows[0]?.fixedJson !== 'string')
+    throw new Error('Durable profile cleanup receipt is absent')
+  if (createHash('sha256').update(rows[0].fixedJson).digest('hex') !== rows[0].fixedSha256)
+    throw new Error('Durable profile cleanup receipt hash differs')
+  const fixed = JSON.parse(rows[0].fixedJson) as {
+    retirementPhysicalIdentity?: unknown
+    inventory?: unknown
+    bindingSha256?: unknown
+  }
+  if (
+    fixed.bindingSha256 !== grant.bindingSha256 ||
+    JSON.stringify(fixed.inventory) !== JSON.stringify(grant.inventory)
+  )
+    throw new Error('Durable profile cleanup binding differs')
+  const physical = fixed.retirementPhysicalIdentity,
+    maximumPhysicalBytes = Number(rows[0].maximumPhysicalBytes)
+  if (
+    !validBrc38ProfilePhysicalIdentity(physical, false) ||
+    !Number.isSafeInteger(maximumPhysicalBytes) ||
+    maximumPhysicalBytes < 1048576
+  )
+    throw new Error('Durable profile cleanup receipt differs')
+  return { physical, maximumPhysicalBytes }
 }
