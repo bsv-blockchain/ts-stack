@@ -127,7 +127,11 @@ export async function conflictingOutpoint(
       .limit(2)
     if (occupied.length > 1 || (occupied.length === 1 && occupied[0].mismatch !== 0)) return true
   }
-  const keys = outputTxidKeys(known, parent)
+  const spellings = await transactionSpellingsKnex(trx, userId, known, brc38ImportTargetIndexName('transactions', trx))
+  // Two additional spellings establish ambiguous historical ownership. A
+  // partial scan cannot authorize a second output for the same outpoint.
+  if (spellings.length > 1) return true
+  const keys = [...new Set([...outputTxidKeys(known, parent), ...spellings])]
   const rows: Array<{ id: unknown }> = await trx
     .from(trx.raw('?? INDEXED BY ??', ['outputs', brc38ImportTargetIndexName('reclaimOutput', trx)]))
     .where({ userId, vout })

@@ -159,6 +159,19 @@ describe('bounded journal reads for the ordinary transaction and output merger',
       { transactionId: 60, provenTxId: 1, status: 'completed' }
     ])
   })
+  test('sees a differently spelled sibling whose child omitted its txid', async () => {
+    const mixed = 'Aa'.repeat(32)
+    await target.storage.updateTransaction(59, { txid: mixed })
+    await target.storage.insertOutput({ ...output, userId, outputId: 1, transactionId: 59, txid: undefined })
+    await target.k.transaction(async trx => {
+      const map = createSyncMap()
+      map.transaction.idMap[100] = 60
+      const adapter = reader(trx, incoming.reference)
+      await expect(EntityOutput.mergeFind(adapter, userId, output, map, trx)).rejects.toThrow()
+      await expect(EntityOutput.mergeFind(adapter, userId, { ...output, txid: undefined }, map, trx)).rejects.toThrow()
+      expect((await EntityOutput.mergeFind(adapter, userId, { ...output, vout: 1 }, map, trx)).found).toBe(false)
+    })
+  })
   test('sees implicit sibling outpoints on later pages with no raw payload lookup', async () => {
     await target.storage.insertOutput({ ...output, userId, outputId: 1, transactionId: 59, txid: undefined })
     await target.k.transaction(async trx => {

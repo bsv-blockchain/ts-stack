@@ -1,6 +1,7 @@
 import { WERR_BAD_REQUEST } from '../../../sdk/WERR_errors'
 import type { TrxToken } from '../../../sdk/WalletStorage.interfaces'
 import type { EntityStorage } from './EntityBase'
+import type { TableTransaction } from '../tables/TableTransaction'
 import { isHexTxid, sameProofTxid } from './retainsTransactionProof'
 
 /** Private, key-only probe on the caller's transaction. A spelling is not an
@@ -48,15 +49,27 @@ async function readLegacySpellings(
     const limit = Math.min(128, total - seen.size)
     const rows = await storage.findTransactions({ ...args, paged: { offset: seen.size, limit } })
     if (rows.length !== limit) invalid()
-    for (const row of rows) {
-      const id = row.transactionId
-      if (!Number.isSafeInteger(id) || id < 1 || seen.has(id) || row.userId !== userId) invalid()
-      seen.add(id)
-      if (row.txid && row.txid !== txid && sameProofTxid(row.txid, txid)) matches.add(row.txid)
-      if (matches.size === 2) return [...matches]
-    }
+    if (collectLegacySpellings(rows, userId, txid, seen, matches)) return [...matches]
   }
   const overflow = await storage.findTransactions({ ...args, paged: { offset: total, limit: 1 } })
   if (overflow.length || (await storage.countTransactions(args)) !== total) invalid()
   return [...matches]
+}
+
+function collectLegacySpellings(
+  rows: readonly TableTransaction[],
+  userId: number,
+  txid: string,
+  seen: Set<number>,
+  matches: Set<string>
+): boolean {
+  for (const row of rows) {
+    const id = row.transactionId
+    if (!Number.isSafeInteger(id) || id < 1 || seen.has(id) || row.userId !== userId)
+      throw new WERR_BAD_REQUEST('Cannot verify the stored transaction identity.')
+    seen.add(id)
+    if (row.txid && row.txid !== txid && sameProofTxid(row.txid, txid)) matches.add(row.txid)
+    if (matches.size === 2) return true
+  }
+  return false
 }

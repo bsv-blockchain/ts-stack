@@ -164,6 +164,30 @@ describe('native transaction identity selection within the pinned SQLite view', 
     expect(await target.k('outputs')).toHaveLength(2)
   })
 
+  test('a third sibling spelling with an omitted child txid still owns the outpoint', async () => {
+    const mixed = 'aA'.repeat(32)
+    await target.storage.insertTransaction({
+      ...transaction,
+      transactionId: 77,
+      txid: mixed,
+      reference: 'mixed sibling'
+    })
+    await target.storage.insertOutput({
+      ...output(4).row,
+      userId,
+      transactionId: 77,
+      outputId: 70,
+      satoshis: 10,
+      providedBy: 'storage'
+    })
+    const map = createSyncMap()
+    map.transaction.idMap[901] = 23
+    await expect(select(output(4, same), map)).rejects.toThrow('natural identity')
+    await expect(select(output(4), map)).rejects.toThrow('natural identity')
+    expect(await target.k('outputs')).toHaveLength(1)
+    expect((await select(output(5, same), map))?.found).toBe(false)
+  })
+
   test('never treats an incomplete search of legacy parents as proof of a new credit', async () => {
     const map = createSyncMap()
     map.transaction.idMap[901] = 23

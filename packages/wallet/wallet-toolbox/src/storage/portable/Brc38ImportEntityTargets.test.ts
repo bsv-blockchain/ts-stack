@@ -154,7 +154,7 @@ describe('actual bounded indexed identities for all thirteen native import entit
       expect(reads.filter(value => value.sql.includes('brc38_import_target_reclaimOutput'))).toHaveLength(1)
       expect(
         reads.filter(value => !siblingCheck(value) && !value.sql.includes('brc38_import_target_reclaimOutput'))
-      ).toHaveLength(13)
+      ).toHaveLength(14)
       for (const read of reads) {
         expect(read.sql).toMatch(/limit \?/)
         expect(read.bindings.at(-1)).toBe(siblingCheck(read) ? 257 : 2)

@@ -218,7 +218,7 @@ async function checkOutputOwner(
     JSON.stringify(outpoints.keyPath) !== '["txid","vout","userId"]'
   )
     invalid()
-  // Both spellings share a single budget for the indexed sibling walk.
+  // All checked spellings share one budget for the indexed sibling walk.
   let siblings = 0
   async function checkSiblings(key: string): Promise<void> {
     let cursor = await parents.openKeyCursor([key, userId])
@@ -234,7 +234,13 @@ async function checkOutputOwner(
   }
   // An explicit reclaim output can belong to a parent with a different txid.
   // Check its owner even when the incoming row has no txid of its own.
-  for (const key of outputTxidKeys(selected, parent.fields.txid == null ? undefined : text(parent.fields.txid))) {
+  const spellings = await transactionSpellingsIdb(parents, userId, selected)
+  if (spellings.length > 1) invalid()
+  const keys = new Set([
+    ...outputTxidKeys(selected, parent.fields.txid == null ? undefined : text(parent.fields.txid)),
+    ...spellings
+  ])
+  for (const key of keys) {
     const owner = await outpoints.getKey([key, vout, userId])
     if (owner !== undefined && owner !== (await outputs.getKey([parent.key, vout, userId]))) invalid()
     await checkSiblings(key)
