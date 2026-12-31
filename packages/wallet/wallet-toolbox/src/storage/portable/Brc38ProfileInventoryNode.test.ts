@@ -307,9 +307,11 @@ describe('actual durable profile inventory admission, recovery and retirement', 
       const name = (await readdir(directory)).find(value => value !== 'profile-inventory.sqlite')!,
         retired = join(directory, name + '.retired')
       const actualRm = fs.rm,
-        removal = jest.spyOn(fs, 'rm').mockImplementationOnce(async (...args) => {
-          await fs.chmod(retired, 0o500)
-          return await actualRm(...args)
+        removal = jest.spyOn(fs, 'rm').mockImplementation(async (...args) => {
+          const result = await actualRm(...args)
+          if (String(args[0]) === join(retired, 'profile.sqlite'))
+            throw Object.assign(new Error('synthetic cleanup after catalog unlink'), { code: 'EACCES' })
+          return result
         })
       const now = jest.spyOn(Date, 'now').mockReturnValue(selected.admission.expiresAt + 1)
       try {
@@ -321,7 +323,7 @@ describe('actual durable profile inventory admission, recovery and retirement', 
         }
         expect(['EACCES', 'EPERM']).toContain((cause as NodeJS.ErrnoException).code)
         removal.mockRestore()
-        await fs.chmod(retired, 0o700)
+        await expect(lstat(join(retired, 'profile.sqlite'))).rejects.toMatchObject({ code: 'ENOENT' })
         expect(await root.usage()).toEqual({
           profiles: 1,
           published: 0,
