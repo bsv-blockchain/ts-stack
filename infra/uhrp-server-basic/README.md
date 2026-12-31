@@ -102,6 +102,15 @@ commit-membership index; tune `CHIRP_COMMIT_CACHE_ROOTS`,
 deployment's root cardinality and memory budget. Existing UHRP routes and
 storage behavior are unchanged.
 
+A successful commit returns the public HTTPS location
+`/chirp/v1/<root>/objects/<root>`. The signed advertisement binds both
+identifiers to the root hash. After upgrading, commit a small test closure
+and compare the bytes from that URL with the staged root. The image needs
+no storage migration. Rolling back to a host that accepts only `/cdn/`
+advertisements will break CHIRP commits and renewals. If a paid commit
+failed, reconcile the original payment before retrying. Reusing an active
+root avoids another advertisement, but payment happens before this route.
+
 Staging is deliberately bounded before a paid commit: by default the host
 allows 1,024 active sessions, eight per authenticated identity, and 4,096
 objects per session, while preserving 1 GiB of filesystem headroom. Configure

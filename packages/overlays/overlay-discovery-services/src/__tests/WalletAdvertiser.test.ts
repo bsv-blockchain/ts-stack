@@ -252,6 +252,17 @@ describe('WalletAdvertiser', () => {
     expect(returned.outputs[0].lockingScript.toHex()).toBe(action.outputs![0].lockingScript)
   })
 
+  it('funds each SHIP and SLAP output with the single satoshi required by SDK discovery', async () => {
+    const advertiser = await initializedAdvertiser()
+    const result = await advertiser.createAdvertisements([
+      { protocol: 'SHIP', topicOrServiceName: 'tm_meter' },
+      { protocol: 'SLAP', topicOrServiceName: 'ls_meter' }
+    ])
+
+    expect(result.topics).toEqual(['tm_ship', 'tm_slap'])
+    expect(Transaction.fromBEEF(result.beef).outputs.map(output => output.satoshis)).toEqual([1, 1])
+  })
+
   it('rejects invalid, cross-protocol, duplicate, sparse, and accessor-backed creation data', async () => {
     const advertiser = await initializedAdvertiser()
     await expect(

@@ -69,6 +69,7 @@ import type { ProposalRouteOptions } from './ProposalHTTPPorts.js'
 import { Wallet, WalletSigner, WalletStorageManager, Services } from '@bsv/wallet-toolbox-client'
 import { createAuthMiddleware, type AuthRequest } from '@bsv/auth-express-middleware'
 import { ArcadeProvider, isTerminalArcStatus, type ArcadeMerkleProof } from './ArcadeProvider.js'
+import { classifyBroadcastFailures, definitiveRejection } from './NetworkAcceptance.js'
 import { ProviderChainBroadcaster, type NamedBroadcaster } from './ProviderChainBroadcaster.js'
 import { ChaintracksProvider } from './ChaintracksProvider.js'
 import {
@@ -178,6 +179,8 @@ export interface EngineConfig {
   logTime?: boolean
   logPrefix?: string
   throwOnBroadcastFailure?: boolean
+  /** Require a matching network acceptance from built-in Arcade and ARC broadcasters. */
+  requireNetworkAcceptance?: boolean
   overlayBroadcastFacilitator?: OverlayBroadcastFacilitator
   suppressDefaultSyncAdvertisements?: boolean
   topicAnchorHeaderResolver?: TopicAnchorHeaderResolver
@@ -1541,6 +1544,7 @@ export default class OverlayExpress {
     for (const key of [
       'logTime',
       'throwOnBroadcastFailure',
+      'requireNetworkAcceptance',
       'suppressDefaultSyncAdvertisements',
       'enableBASMSync',
       'reorgStreamAllowPrivateHosts'
@@ -1792,11 +1796,16 @@ export default class OverlayExpress {
 
   /** Build the configured transaction propagation provider chain. */
   private buildBroadcaster(): Broadcaster | undefined {
+    const strict = this.engineConfig.requireNetworkAcceptance === true
+    if (strict && this.engineConfig.throwOnBroadcastFailure === false) {
+      throw new TypeError('Network acceptance requires throwOnBroadcastFailure')
+    }
     const providers: NamedBroadcaster[] = []
     const callbackUrl = `https://${this.advertisableFQDN}/arc-ingest`
 
     if (typeof this.arcadeUrl === 'string' && this.arcadeUrl.length > 0) {
       this.arcadeProvider = new ArcadeProvider(this.arcadeUrl, {
+        requireNetworkAcceptance: strict,
         apiKey: this.arcadeApiKey,
         callbackUrl,
         callbackToken: this.arcCallbackToken,
@@ -1813,19 +1822,37 @@ export default class OverlayExpress {
 
     if (this.network !== 'ttn' && typeof this.arcApiKey === 'string' && this.arcApiKey.length > 0) {
       const arcUrl = this.network === 'test' ? 'https://arc-test.taal.com' : 'https://arc.taal.com'
-      providers.push({
-        name: 'ARC',
-        broadcaster: new ARC(arcUrl, {
-          apiKey: this.arcApiKey,
-          callbackUrl,
-          callbackToken: this.arcCallbackToken
-        })
-      })
+      const config = {
+        apiKey: this.arcApiKey,
+        callbackUrl,
+        callbackToken: this.arcCallbackToken
+      }
+      // ARC exposes the same wire format under /v1. In strict mode inspect
+      // the raw status before older SDK adapters discard unrecognized fields.
+      const broadcaster = strict
+        ? new ArcadeProvider(arcUrl + '/v1', {
+            ...config,
+            deploymentId: 'ts-sdk-' + randomBytes(16).toString('hex'),
+            requireNetworkAcceptance: true
+          })
+        : new ARC(arcUrl, config)
+      providers.push({ name: 'ARC', broadcaster })
     }
 
+    return this.selectBroadcaster(providers, strict)
+  }
+
+  private selectBroadcaster(
+    providers: NamedBroadcaster[],
+    strict: boolean
+  ): Broadcaster | undefined {
+    if (strict && providers.length === 0) {
+      throw new TypeError('Network acceptance requires a configured Arcade or ARC provider')
+    }
     if (providers.length === 0) return undefined
-    if (providers.length === 1) return providers[0].broadcaster
-    return new ProviderChainBroadcaster(providers)
+    if (!strict && providers.length === 1) return providers[0].broadcaster
+    const chain = new ProviderChainBroadcaster(providers)
+    return strict ? classifyBroadcastFailures(chain) : chain
   }
 
   private ensureArcadeProvider(): ArcadeProvider | undefined {
@@ -2449,6 +2476,9 @@ export default class OverlayExpress {
       throw new PublicRequestError('Provider callback is missing txid')
     }
     if (isTerminalArcStatus(txStatus, extraInfo)) {
+      if (this.engineConfig.requireNetworkAcceptance && !definitiveRejection(req.body)) {
+        return res.status(202).json({ status: 'success', message: 'Awaiting network verdict' })
+      }
       const report = await (engine as BASMCapableEngine).evictAppliedTransaction(txid, {
         topic: typeof topic === 'string' ? topic : undefined,
         reason: `${txStatus ?? ''} ${extraInfo ?? ''}`.trim()
@@ -3039,8 +3069,10 @@ export default class OverlayExpress {
           }
         } catch (error) {
           this.logger.error(chalk.red(`Error in /submit: error=${serializeErrorForLog(error)}`))
+          const code = isRecord(error) && isRecord(error.more) ? error.more.submitCode : undefined
           return res.status(400).json({
             status: 'error',
+            ...(code === 'broadcast-refused' || code === 'broadcast-unavailable' ? { code } : {}),
             message: publicErrorMessage(error)
           })
         }

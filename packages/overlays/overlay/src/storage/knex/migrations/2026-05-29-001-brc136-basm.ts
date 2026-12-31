@@ -3,7 +3,7 @@ import type { Knex } from 'knex'
 function binaryLargeType(knex: Knex): string {
   const client = String(knex.client.config.client ?? '').toLowerCase()
   if (client.includes('mysql')) return 'longblob'
-  if (client.includes('pg')) return 'bytea'
+  if (client.includes('pg') || client.startsWith('postgres')) return 'bytea'
   return 'blob'
 }
 
@@ -105,17 +105,35 @@ export async function down(knex: Knex): Promise<void> {
   await knex.schema.dropTableIfExists('topic_block_anchors')
 
   await knex.schema.table('applied_transactions', table => {
-    table.dropIndex(['topic', 'blockHeight', 'blockHash', 'blockIndex'], 'idx_applied_transactions_topic_height')
+    table.dropIndex(
+      ['topic', 'blockHeight', 'blockHash', 'blockIndex'],
+      'idx_applied_transactions_topic_height'
+    )
     table.dropIndex(['topic', 'proven', 'firstSeenHeight'], 'idx_applied_transactions_unproven')
   })
 
-  for (const column of ['updatedAt', 'merkleRoot', 'blockIndex', 'blockHash', 'blockHeight', 'merklePath', 'rawTx']) {
+  for (const column of [
+    'updatedAt',
+    'merkleRoot',
+    'blockIndex',
+    'blockHash',
+    'blockHeight',
+    'merklePath',
+    'rawTx'
+  ]) {
     if (await knex.schema.hasColumn('transactions', column)) {
       await knex.schema.table('transactions', table => table.dropColumn(column))
     }
   }
 
-  for (const column of ['proven', 'firstSeenHeight', 'merkleRoot', 'blockIndex', 'blockHash', 'blockHeight']) {
+  for (const column of [
+    'proven',
+    'firstSeenHeight',
+    'merkleRoot',
+    'blockIndex',
+    'blockHash',
+    'blockHeight'
+  ]) {
     if (await knex.schema.hasColumn('applied_transactions', column)) {
       await knex.schema.table('applied_transactions', table => table.dropColumn(column))
     }
