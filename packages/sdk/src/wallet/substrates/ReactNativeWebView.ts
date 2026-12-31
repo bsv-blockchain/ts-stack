@@ -5,6 +5,16 @@ import { CallType } from './WalletWireCalls.js'
 import { InvokableWalletBase } from './InvokableWalletBase.js'
 import { normalizeBRC100WalletByteFields, stringifyBRC100 } from '../BRC100ByteEncoding.js'
 import { validateWalletResult } from '../WalletResultValidation.js'
+import { WalletInterface } from '../Wallet.interfaces.js'
+import {
+  WALLET_SESSION_PROTOCOL,
+  WalletSessionError,
+  WalletSessionExpectation,
+  WalletSessionResult,
+  WalletSessionUnsupportedError,
+  validateWalletSessionRequest,
+  validateWalletSessionResult
+} from '../WalletSession.js'
 
 type ReactNativeWindow = Window & {
   ReactNativeWebView: {
@@ -15,6 +25,7 @@ type ReactNativeWindow = Window & {
 const MAX_PENDING_REACT_NATIVE_INVOCATIONS = 1024
 const MAX_REACT_NATIVE_RESPONSE_TIMEOUT_MS = 60 * 60 * 1000
 const MAX_REACT_NATIVE_MESSAGE_BYTES = 256 * 1024 * 1024
+const WALLET_SESSION_NEGOTIATION_TIMEOUT_MS = 5_000
 
 /**
  * Facilitates wallet operations over cross-document messaging.
@@ -36,6 +47,8 @@ export default class ReactNativeWebView extends InvokableWalletBase {
   private readonly domain: string
   private readonly responseTimeout?: number
   private pendingInvocations = 0
+  private session?: WalletSessionResult
+  private sessionPostMessage?: (message: string) => void
 
   constructor(domain: string = '*', responseTimeout?: number) {
     super()
@@ -77,6 +90,40 @@ export default class ReactNativeWebView extends InvokableWalletBase {
     args: any,
     bindingRequest: unknown
   ): Promise<any> {
+    return await this.transmit(call, args, bindingRequest)
+  }
+
+  /** Negotiate the optional provider-side profile binding without changing ordinary calls. */
+  async bindSession(expected: WalletSessionExpectation): Promise<WalletInterface> {
+    const request = validateWalletSessionRequest({ protocol: WALLET_SESSION_PROTOCOL, ...expected })
+    if (this.session !== undefined) {
+      if (
+        this.session.expiresAt <= Date.now() ||
+        request.identityKey !== this.session.identityKey ||
+        request.network !== this.session.network
+      )
+        throw new WalletSessionError()
+      return this
+    }
+    const bridge = (globalThis.window as unknown as ReactNativeWindow).ReactNativeWebView
+    const postMessage = bridge.postMessage.bind(bridge)
+    const bound = new ReactNativeWebView(this.domain, this.responseTimeout)
+    const result = await this.transmit('walletSession', request, undefined, postMessage)
+    const session = validateWalletSessionResult(result, request)
+    bound.session = session
+    bound.sessionPostMessage = postMessage
+    return bound
+  }
+
+  private async transmit(
+    call: CallType | 'walletSession',
+    args: any,
+    bindingRequest: unknown,
+    negotiationPostMessage?: (message: string) => void
+  ): Promise<any> {
+    if (this.session !== undefined && this.session.expiresAt <= Date.now()) {
+      throw new WalletSessionError()
+    }
     if (this.pendingInvocations >= MAX_PENDING_REACT_NATIVE_INVOCATIONS) {
       throw new Error('React Native wallet pending invocation limit reached.')
     }
@@ -159,6 +206,21 @@ export default class ReactNativeWebView extends InvokableWalletBase {
           ) {
             reject(new Error('Invalid React Native wallet error response.'))
           } else {
+            if (
+              call === 'walletSession' &&
+              (data.errorCode === 'WALLET_SESSION_UNSUPPORTED' ||
+                data.description === 'Unsupported method.')
+            ) {
+              reject(new WalletSessionUnsupportedError())
+              return
+            }
+            if (
+              (this.session !== undefined || call === 'walletSession') &&
+              data.errorCode === 'WALLET_SESSION_CHANGED'
+            ) {
+              reject(new WalletSessionError())
+              return
+            }
             const isAssignedCode =
               data.code >= walletErrors.unsupportedAction && data.code <= walletErrors.abortRefused
             const description = isAssignedCode ? data.description : 'Wallet operation failed'
@@ -168,8 +230,12 @@ export default class ReactNativeWebView extends InvokableWalletBase {
           }
         } else {
           try {
-            const result = normalizeBRC100WalletByteFields(data.result)
-            resolve(validateWalletResult(call, result, bindingRequest))
+            if (call === 'walletSession') {
+              resolve(data.result)
+            } else {
+              const result = normalizeBRC100WalletByteFields(data.result)
+              resolve(validateWalletResult(call, result, bindingRequest))
+            }
           } catch (error) {
             reject(error)
           }
@@ -178,23 +244,32 @@ export default class ReactNativeWebView extends InvokableWalletBase {
       try {
         globalThis.window.addEventListener('message', listener)
         listenerRegistered = true
-        if (this.responseTimeout !== undefined) {
+        const responseTimeout =
+          this.responseTimeout ??
+          (call === 'walletSession' ? WALLET_SESSION_NEGOTIATION_TIMEOUT_MS : undefined)
+        if (responseTimeout !== undefined) {
           timeoutHandle = setTimeout(() => {
             cleanup()
             reject(new Error('React Native wallet response timed out.'))
-          }, this.responseTimeout)
+          }, responseTimeout)
         }
         const message = stringifyBRC100({
           type: 'CWI',
           isInvocation: true,
           id,
           call,
-          args
+          args,
+          ...(this.session === undefined ? {} : { walletSession: this.session.sessionToken })
         })
         if (toUint8Array(message, 'utf8').length > MAX_REACT_NATIVE_MESSAGE_BYTES) {
           throw new Error('React Native wallet request exceeds the maximum permitted size.')
         }
-        ;(globalThis.window as unknown as ReactNativeWindow).ReactNativeWebView.postMessage(message)
+        const postMessage = negotiationPostMessage ?? this.sessionPostMessage
+        if (postMessage !== undefined) postMessage(message)
+        else
+          (globalThis.window as unknown as ReactNativeWindow).ReactNativeWebView.postMessage(
+            message
+          )
       } catch (error) {
         cleanup()
         reject(error)

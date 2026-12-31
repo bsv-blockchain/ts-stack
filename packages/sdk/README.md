@@ -8,6 +8,13 @@ BSV BLOCKCHAIN | Software Development Kit for JavaScript and TypeScript
 
 Welcome to the BSV Blockchain Libraries Project, the comprehensive TypeScript SDK designed to provide an updated and unified layer for developing scalable applications on the BSV Blockchain. This SDK addresses the limitations of previous tools by offering a fresh, peer-to-peer approach, adhering to SPV, and ensuring privacy and scalability.
 
+## Optional profile-bound wallet sessions
+
+`WalletClient.bindSession({ identityKey, network })` negotiates a provider-scoped
+wallet for consequential operations. Ordinary calls and legacy providers remain
+compatible. Applications requesting affinity handle unsupported providers before
+starting an action. See the [wallet session contract and provider example](docs/wallet-sessions.md).
+
 ## Plain HTTP 400 wallet errors
 
 `HTTPWalletJSON` keeps the typed `isError` path for integer wallet-error codes,

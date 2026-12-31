@@ -38,6 +38,13 @@ import {
 import { snapshotWalletResultRequest, validateWalletResult } from '../WalletResultValidation.js'
 import calls, { CallType } from './WalletWireCalls.js'
 import { validateWalletArgs } from '../WalletArgumentValidation.js'
+import {
+  WALLET_SESSION_PROTOCOL,
+  WalletSessionExpectation,
+  WalletSessionProvider,
+  WalletSessionUnsupportedError,
+  validateWalletSessionRequest
+} from '../WalletSession.js'
 
 declare const window: {
   CWI?: WalletInterface
@@ -48,6 +55,7 @@ declare const window: {
  */
 export default class WindowCWISubstrate implements WalletInterface {
   private readonly CWI: WalletInterface
+  private readonly sessionProvider: WalletInterface
   constructor() {
     if (typeof window !== 'object') {
       throw new TypeError('The window.CWI substrate requires a global window object.')
@@ -58,6 +66,7 @@ export default class WindowCWISubstrate implements WalletInterface {
       )
     }
     const boundCWI = window.CWI
+    this.sessionProvider = boundCWI
     this.CWI = new Proxy(boundCWI, {
       get(target, property, receiver) {
         const value = Reflect.get(target, property, receiver)
@@ -82,6 +91,20 @@ export default class WindowCWISubstrate implements WalletInterface {
     request?: unknown
   ): Promise<T> {
     return validateWalletResult(call, await pending, request)
+  }
+
+  /** Ask the captured provider to bind subsequent calls to the reviewed profile. */
+  async bindSession(
+    expected: WalletSessionExpectation,
+    originator?: OriginatorDomainNameStringUnder250Bytes
+  ): Promise<WalletInterface> {
+    const request = validateWalletSessionRequest({ protocol: WALLET_SESSION_PROTOCOL, ...expected })
+    const provider = this.sessionProvider as WalletInterface & Partial<WalletSessionProvider>
+    if (typeof provider.bindSession !== 'function') throw new WalletSessionUnsupportedError()
+    return await provider.bindSession(
+      { identityKey: request.identityKey, network: request.network },
+      originator
+    )
   }
 
   async createAction(
