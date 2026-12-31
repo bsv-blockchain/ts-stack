@@ -9,7 +9,12 @@ import {
   verifyBrc38ImportTargetIndexes,
   type Brc38ImportTargetIndex
 } from './Brc38ImportTargetIndexes'
-import { conflictingOutpoint, exactTransactionId, parentTransactionTxid } from './Brc38TransactionIdentity'
+import {
+  alternateTransactionTarget,
+  conflictingOutpoint,
+  exactTransactionId,
+  parentTransactionTxid
+} from './Brc38TransactionIdentity'
 import { canonicalPortableChunks } from './CanonicalPortableChunks'
 import { SnapshotResourceLimitError } from '../snapshot/SnapshotResourceLimitError'
 import { runInSeries } from '../../utility/runInSeries'
@@ -224,6 +229,18 @@ async function transactionTarget(
       return Object.freeze({ table: 'transactions', index: 'transactionReference', key: exact, found: true, localId })
     })
     if (target.found) return target
+    const alternate = await alternateTransactionTarget(trx, userId, key.txid, string(row.reference), invalid)
+    if (alternate) {
+      const actual = Object.freeze({ userId, txid: alternate.txid })
+      charge(actual)
+      return Object.freeze({
+        table: 'transactions',
+        index: 'transactions',
+        key: actual,
+        found: true,
+        localId: alternate.localId
+      })
+    }
     missed = target
   }
   if (string(row.reference) !== '') {

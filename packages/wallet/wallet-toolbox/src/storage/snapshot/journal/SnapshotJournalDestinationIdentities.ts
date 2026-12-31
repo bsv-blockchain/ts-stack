@@ -3,6 +3,7 @@ import {
   requireSnapshotJournalCapturedFrame
 } from './SnapshotJournalCapturedIdentities'
 import type { Knex } from 'knex'
+import { alternateTransactionTarget } from '../../portable/Brc38TransactionIdentity'
 import { WERR_INVALID_OPERATION } from '../../../sdk/WERR_errors'
 import { createSyncMap, type SyncMap } from '../../schema/entities/EntityBase'
 import type { SnapshotJournalCapturedIdentity } from './SnapshotJournalCapturedIdentities'
@@ -171,6 +172,27 @@ export async function verifySnapshotJournalDestinationIdentity(
       if (mapped !== undefined && mapped !== association.localId) invalid()
       repeatedTxid = true
       continue
+    }
+    if (candidate.index === 'transactions' && natural.tableId === 0 && natural.txid && rows[0]?.txid !== natural.txid) {
+      // A folding collation may return a single differently spelled key on
+      // the first query. Verify its physical ID and reference just like a
+      // fallback after a binary exact-key miss.
+      const hit = rows[0]?.txid
+      if (rows.length && typeof hit !== 'string') invalid()
+      const alternate = await alternateTransactionTarget(
+        k,
+        userId,
+        natural.txid,
+        natural.reference ?? '',
+        invalid,
+        typeof hit === 'string' ? hit : undefined
+      )
+      if (alternate) {
+        const mapped = map.transaction.idMap[reference.incomingId]
+        if (alternate.localId !== association.localId || (mapped !== undefined && mapped !== alternate.localId))
+          invalid()
+        return true
+      }
     }
     if (rows.length === 0) continue
     if (

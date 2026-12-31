@@ -1,3 +1,7 @@
+import { outputSpelling } from './schema/entities/outputSpelling'
+import { outputSpellingsIdb } from './schema/outputSpellingsIdb'
+import { transactionSpelling } from './schema/entities/transactionSpelling'
+import { transactionSpellingsIdb } from './schema/transactionSpellingsIdb'
 import { recoverInputProofs } from './methods/recoverInputProofs'
 import {
   parseSnapshotSyncContentPosition,
@@ -2539,6 +2543,21 @@ export class StorageIdb extends StorageProvider implements WalletStorageProvider
       }
     })
     return ids.length === 0
+  }
+
+  async [outputSpelling](userId: number, txid: string, vout: number, trx?: TrxToken): Promise<string[]> {
+    const tx = this.toDbTrx(['outputs'], 'readonly', trx)
+    const keys = await outputSpellingsIdb(tx.objectStore('outputs').index('txid_vout_userId'), userId, txid, vout)
+    if (trx === undefined) await tx.done
+    return keys
+  }
+
+  async [transactionSpelling](userId: number, txid: string, trx?: TrxToken): Promise<string[]> {
+    const tx = this.toDbTrx(['transactions'], 'readonly', trx)
+    const index = tx.objectStore('transactions').index('txid_userId')
+    const keys = await transactionSpellingsIdb(index, userId, txid)
+    if (trx === undefined) await tx.done
+    return keys
   }
 
   async findTransactions(

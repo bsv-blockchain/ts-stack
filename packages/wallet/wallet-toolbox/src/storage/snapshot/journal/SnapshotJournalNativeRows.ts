@@ -1,3 +1,5 @@
+import { outputSpellingsKnex } from '../../schema/outputSpellingsKnex'
+import { transactionSpellingsKnex } from '../../schema/transactionSpellingsKnex'
 import { readLinkedProofTxid } from '../../schema/linkedProofTxid'
 import type { SnapshotJournalFieldDescriptor } from './SnapshotJournalFieldTypes'
 import { readSnapshotJournalPointFields } from './SnapshotJournalFieldSql'
@@ -595,6 +597,40 @@ async function outputParents(
       invalid()
   }
   return rows
+}
+
+/** Probe output keys on the retained writer before adding any outpoint. */
+export async function readJournalOutputSpellings(
+  k: Knex,
+  userId: number,
+  txid: string,
+  vout: number,
+  token: unknown,
+  budget: SnapshotJournalAllocationBudget
+): Promise<string[]> {
+  if (
+    !k.isTransaction ||
+    token !== k ||
+    !Number.isSafeInteger(userId) ||
+    userId < 1 ||
+    !Number.isSafeInteger(vout) ||
+    vout < 0
+  )
+    invalid()
+  chargeSnapshotJournalAllocation(budget, 4096)
+  return await outputSpellingsKnex(k, userId, txid, vout, brc38ImportTargetIndexName('reclaimOutput', k))
+}
+
+export async function readJournalTransactionSpellings(
+  k: Knex,
+  userId: number,
+  txid: string,
+  token: unknown,
+  budget: SnapshotJournalAllocationBudget
+): Promise<string[]> {
+  if (!k.isTransaction || token !== k || !Number.isSafeInteger(userId) || userId < 1) invalid()
+  chargeSnapshotJournalAllocation(budget, 4096)
+  return await transactionSpellingsKnex(k, userId, txid, brc38ImportTargetIndexName('transactions', k))
 }
 
 /** Restrict proof retention to one primary key and the actual writer. */

@@ -63,6 +63,13 @@ describe('actual native merge and independently durable original provenance', ()
       errors = results.flatMap(result => (result.status === 'rejected' ? [result.reason] : []))
     if (errors.length !== 0) throw new AggregateError(errors, 'Merge provenance fixture retains physical cleanup')
   })
+  // The legacy oracle still runs importBRC38/processSyncChunk. Its fresh
+  // historical schema must install the ordinary lookup trees before binding
+  // its manually owned journal generation, just as the native target does.
+  // Do not migrate or change source metadata after that generation is bound.
+  async function legacyDestinationFixture() {
+    return await previewDestinationFixture(installBrc38ImportTargetIndexes)
+  }
   async function localUser(storage: typeof target.storage) {
     await storage.insertUser({
       userId: 7,
@@ -147,7 +154,7 @@ describe('actual native merge and independently durable original provenance', ()
     { page: 2, failure: 'unfinished' }
   ])('portable merge stops on a $failure acknowledgement for page $page', async ({ page, failure }) => {
     await open()
-    const legacy = await previewDestinationFixture()
+    const legacy = await legacyDestinationFixture()
     cleanup.push(async () => await legacy.close())
     await localUser(legacy.storage)
     jest.spyOn(legacy.storage, 'getServices').mockReturnValue(proof.services)
@@ -172,7 +179,7 @@ describe('actual native merge and independently durable original provenance', ()
         for (const row of data.tables[table]) if (Object.hasOwn(row, 'userId')) row.userId = 8
     })
     const beforeUser = await target.k('users'),
-      legacy = await previewDestinationFixture()
+      legacy = await legacyDestinationFixture()
     cleanup.push(async () => await legacy.close())
     await localUser(legacy.storage)
     jest.spyOn(legacy.storage, 'getServices').mockReturnValue(proof.services)
@@ -205,7 +212,7 @@ describe('actual native merge and independently durable original provenance', ()
       for (const table of brc38ImportTableOrder) data.tables[table] = []
     })
     const start = Date.now(),
-      legacy = await previewDestinationFixture()
+      legacy = await legacyDestinationFixture()
     cleanup.push(async () => await legacy.close())
     await localUser(legacy.storage)
     const randomReference = jest.spyOn(utilityHelpers, 'randomBytesBase64').mockReturnValue('AAECAwQFBgcICQoL')
@@ -254,7 +261,7 @@ describe('actual native merge and independently durable original provenance', ()
         2097152,
         1
       )
-      const legacy = await previewDestinationFixture()
+      const legacy = await legacyDestinationFixture()
       cleanup.push(async () => await legacy.close())
       await localUser(legacy.storage)
       jest.spyOn(legacy.storage, 'getServices').mockReturnValue(proof.services)
@@ -296,7 +303,7 @@ describe('actual native merge and independently durable original provenance', ()
     const names = count === 1 ? ['old source name'] : ['old source name', 'original source', 'another old name'],
       setup = async (storage: typeof target.storage) => await existingSource(storage, names)
     await open(undefined, 2097152, 128, setup)
-    const legacy = await previewDestinationFixture()
+    const legacy = await legacyDestinationFixture()
     cleanup.push(async () => await legacy.close())
     await localUser(legacy.storage)
     await setup(legacy.storage)
@@ -328,7 +335,7 @@ describe('actual native merge and independently durable original provenance', ()
     const before = await receipt(),
       rows = await target.k('sync_states'),
       users = await target.k('users'),
-      legacy = await previewDestinationFixture()
+      legacy = await legacyDestinationFixture()
     cleanup.push(async () => await legacy.close())
     await localUser(legacy.storage)
     await existingSource(legacy.storage, names)

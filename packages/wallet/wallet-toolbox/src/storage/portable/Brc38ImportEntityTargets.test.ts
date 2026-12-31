@@ -151,10 +151,10 @@ describe('actual bounded indexed identities for all thirteen native import entit
       const reads = queries.filter(value => value.sql.includes('INDEXED BY'))
       const siblingCheck = (value: { sql: string }) => value.sql.includes('EXISTS(SELECT 1 FROM outputs')
       expect(reads.filter(siblingCheck)).toHaveLength(1)
-      expect(reads.filter(value => value.sql.includes('brc38_import_target_reclaimOutput'))).toHaveLength(1)
+      expect(reads.filter(value => value.sql.includes('brc38_import_target_reclaimOutput'))).toHaveLength(2)
       expect(
         reads.filter(value => !siblingCheck(value) && !value.sql.includes('brc38_import_target_reclaimOutput'))
-      ).toHaveLength(13)
+      ).toHaveLength(14)
       for (const read of reads) {
         expect(read.sql).toMatch(/limit \?/)
         expect(read.bindings.at(-1)).toBe(siblingCheck(read) ? 257 : 2)
@@ -172,6 +172,36 @@ describe('actual bounded indexed identities for all thirteen native import entit
     expect((await target.k('output_tags_map').first()).isDeleted).toBe(1)
     expect(await target.k('users')).toHaveLength(1)
   })
+  test('merge finds only one alternative hex spelling and uses its actual key including zero local ID', async () => {
+    const value = page('transactions')
+    if (value.table !== 'transactions') throw new Error('Transaction missing')
+    const stored = 'B4cA'.repeat(16)
+    await target.k('transactions').where({ transactionId: 0 }).update({ txid: stored })
+    const data: Brc38PreparedImportData = {
+      ...value,
+      rows: [{ ...value.rows[0], reference: 'other-local', txid: stored.toLowerCase() }]
+    }
+    const before = await target.k('transactions').orderBy('transactionId')
+    expect((await prepare(data))[0]).toMatchObject({
+      found: true,
+      localId: 0,
+      index: 'transactions',
+      key: { userId: 7, txid: stored }
+    })
+    await expect(prepare(data, 120)).rejects.toThrow('budget')
+    expect(await target.k('transactions').orderBy('transactionId')).toEqual(before)
+    await target.k('transactions').insert({
+      ...native(value.rows[0]),
+      transactionId: -99,
+      provenTxId: 0,
+      userId: 7,
+      reference: 'other-local',
+      txid: 'other'
+    })
+    delete map.transaction.idMap[value.rows[0].transactionId]
+    await expect(prepare(data)).rejects.toThrow('identity')
+  })
+
   test('transaction matching prefers stable txid over local reference and retains reference fallback for pre-broadcast rows', async () => {
     const value = page('transactions')
     if (value.table !== 'transactions') throw new Error('Transaction missing')

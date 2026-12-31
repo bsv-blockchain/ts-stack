@@ -1,9 +1,11 @@
+import { outputSpellingsIdb } from './schema/outputSpellingsIdb'
 import type { StorageIdb } from './StorageIdb'
 import { getPackedIdbConnection } from './idbPackedConnection'
 import { packedIdbKey, packedIdbPositive, type PackedIdbTransaction } from './idbPackedFields'
 import { readPackedIdbCurrentMetadata, type PackedIdbCurrentMetadata } from './idbPackedCurrentMetadata'
 import { createSyncMap, type SyncMap } from './schema/entities/EntityBase'
 import { outputTxidKeys, sameOutputTxid } from './schema/entities/retainsTransactionProof'
+import { transactionSpellingsIdb } from './schema/transactionSpellingsIdb'
 import { SnapshotResourceLimitError } from './snapshot/SnapshotResourceLimitError'
 
 /** Natural identity only. A selector contains no payload or fabricated DTO. IDs
@@ -217,7 +219,7 @@ async function checkOutputOwner(
     JSON.stringify(outpoints.keyPath) !== '["txid","vout","userId"]'
   )
     invalid()
-  // Both spellings share a single budget for the indexed sibling walk.
+  // All checked spellings share one budget for the indexed sibling walk.
   let siblings = 0
   async function checkSiblings(key: string): Promise<void> {
     let cursor = await parents.openKeyCursor([key, userId])
@@ -233,7 +235,16 @@ async function checkOutputOwner(
   }
   // An explicit reclaim output can belong to a parent with a different txid.
   // Check its owner even when the incoming row has no txid of its own.
-  for (const key of outputTxidKeys(selected, parent.fields.txid == null ? undefined : text(parent.fields.txid))) {
+  const spellings = await transactionSpellingsIdb(parents, userId, selected)
+  if (spellings.length > 1) invalid()
+  const outputKeys = await outputSpellingsIdb(outpoints, userId, selected, vout)
+  if (outputKeys.length > 1) invalid()
+  const keys = new Set([
+    ...outputTxidKeys(selected, parent.fields.txid == null ? undefined : text(parent.fields.txid)),
+    ...spellings,
+    ...outputKeys
+  ])
+  for (const key of keys) {
     const owner = await outpoints.getKey([key, vout, userId])
     if (owner !== undefined && owner !== (await outputs.getKey([parent.key, vout, userId]))) invalid()
     await checkSiblings(key)
@@ -412,6 +423,17 @@ export async function findPackedIdbMergeMetadata(
       key = await lookup(indexName, indexPath, indexUnique, query)
     }
   }
+  let alternate: string | undefined
+  if (key === undefined && !ambiguous && identity.table === 'transactions' && typeof identity.txid === 'string') {
+    const variants = await transactionSpellingsIdb(store.index('txid_userId'), userId, identity.txid)
+    if (variants.length > 1) invalid()
+    alternate = variants[0]
+    if (alternate) {
+      key = await lookup('txid_userId', ['txid', 'userId'], false, [alternate, userId])
+      const referenceKey = fallback ? await lookup('reference', 'reference', true, fallback) : undefined
+      if (key === undefined || (referenceKey !== undefined && referenceKey !== key)) invalid()
+    }
+  }
   if (key === undefined && storeName === 'transactions' && fallback)
     key = await lookup('reference', 'reference', true, fallback)
   if (expectedId !== undefined && key !== expectedId) invalid()
@@ -439,6 +461,7 @@ export async function findPackedIdbMergeMetadata(
     !sameOutputTxid(identity.txid, result.fields.txid)
   )
     invalid()
+  if (alternate && result?.fields.txid !== alternate) invalid()
   if (
     ambiguous &&
     (result === undefined || result.fields.txid !== identity.txid || result.fields.reference !== fallback)

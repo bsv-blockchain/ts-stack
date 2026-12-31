@@ -1,3 +1,5 @@
+import { outputSpelling } from '../../schema/entities/outputSpelling'
+import { transactionSpelling } from '../../schema/entities/transactionSpelling'
 import { linkedProofTxid } from '../../schema/entities/retainsTransactionProof'
 import type { Knex } from 'knex'
 import { createSyncMap } from '../../schema/entities/EntityBase'
@@ -8,6 +10,8 @@ import { installBrc38ImportTargetIndexes } from '../../portable/Brc38ImportTarge
 import { previewDestinationFixture } from '../../portable/Brc38ImportPreviewFixture'
 import {
   readJournalLinkedProofTxid,
+  readJournalTransactionSpellings,
+  readJournalOutputSpellings,
   type JournalFind,
   readSnapshotJournalNativeEntityRows,
   verifySnapshotJournalEntityIndexes
@@ -84,6 +88,12 @@ describe('bounded journal reads for the ordinary transaction and output merger',
     const budget = { remaining: 1 << 21 }
     return new Proxy(target.storage, {
       get: (storage, name) => {
+        if (name === outputSpelling)
+          return async (owner: number, id: string, vout: number, token: unknown) =>
+            await readJournalOutputSpellings(trx, owner, id, vout, token, budget)
+        if (name === transactionSpelling)
+          return async (owner: number, id: string, token: unknown) =>
+            await readJournalTransactionSpellings(trx, owner, id, token, budget)
         if (name === linkedProofTxid)
           return async (id: number, token: unknown) => await readJournalLinkedProofTxid(trx, id, token, budget)
         if (name === 'findTransactions' || name === 'findOutputs')
@@ -103,6 +113,31 @@ describe('bounded journal reads for the ordinary transaction and output merger',
       }
     })
   }
+  test('resolves a changed spelling and reference only under the same writer and bounded allocation', async () => {
+    const stored = 'bC'.repeat(32)
+    await target.storage.insertTransaction({
+      ...incoming,
+      userId,
+      transactionId: 61,
+      reference: 'owned',
+      txid: stored,
+      rawTx: [1]
+    })
+    const candidate = { ...incoming, txid: stored.toLowerCase(), reference: 'copy' }
+    await target.k.transaction(async trx => {
+      await verifySnapshotJournalEntityIndexes(trx)
+      const adapter = reader(trx, candidate.reference)
+      const found = await EntityTransaction.mergeFind(adapter, userId, candidate, createSyncMap(), trx)
+      expect(found.eo.id).toBe(61)
+      await expect(
+        readJournalTransactionSpellings(trx, userId, stored, undefined, { remaining: 4096 })
+      ).rejects.toThrow()
+      await expect(readJournalTransactionSpellings(trx, userId, stored, trx, { remaining: 128 })).rejects.toThrow(
+        'capacity'
+      )
+    })
+  })
+
   test('same user and reference select only the original action and its linked proof', async () => {
     await target.k.transaction(async trx => {
       await verifySnapshotJournalEntityIndexes(trx)
@@ -129,6 +164,53 @@ describe('bounded journal reads for the ordinary transaction and output merger',
       { transactionId: 60, provenTxId: 1, status: 'completed' }
     ])
   })
+  test('sees a differently spelled sibling whose child omitted its txid', async () => {
+    const mixed = 'Aa'.repeat(32)
+    await target.storage.updateTransaction(59, { txid: mixed })
+    await target.storage.insertOutput({ ...output, userId, outputId: 1, transactionId: 59, txid: undefined })
+    await target.k.transaction(async trx => {
+      const map = createSyncMap()
+      map.transaction.idMap[100] = 60
+      const adapter = reader(trx, incoming.reference)
+      await expect(EntityOutput.mergeFind(adapter, userId, output, map, trx)).rejects.toThrow()
+      await expect(EntityOutput.mergeFind(adapter, userId, { ...output, txid: undefined }, map, trx)).rejects.toThrow()
+      expect((await EntityOutput.mergeFind(adapter, userId, { ...output, vout: 1 }, map, trx)).found).toBe(false)
+    })
+  })
+  test.each([false, true])(
+    'a differently spelled reclaimed outpoint cannot be added twice, reverse=%s',
+    async reverse => {
+      const upper = txid.toUpperCase()
+      await target.storage.updateTransaction(59, {
+        txid: 'b'.repeat(64),
+        noSendExpiryReclaimTxid: upper,
+        noSendExpiryState: 'reclaimed'
+      })
+      const firstParent = reverse ? 60 : 59
+      const secondParent = reverse ? 59 : 60
+      const firstKey = reverse ? txid : upper
+      const secondKey = reverse ? upper : txid
+      await target.storage.insertOutput({ ...output, userId, outputId: 1, transactionId: firstParent, txid: firstKey })
+      await target.k.transaction(async trx => {
+        const map = createSyncMap()
+        map.transaction.idMap[100] = secondParent
+        const adapter = reader(trx, incoming.reference)
+        await expect(
+          EntityOutput.mergeFind(adapter, userId, { ...output, txid: secondKey }, map, trx)
+        ).rejects.toThrow()
+        expect(
+          (await EntityOutput.mergeFind(adapter, userId, { ...output, txid: secondKey, vout: 1 }, map, trx)).found
+        ).toBe(false)
+        await expect(
+          readJournalOutputSpellings(trx, userId, secondKey, 0, undefined, { remaining: 4096 })
+        ).rejects.toThrow()
+        await expect(readJournalOutputSpellings(trx, userId, secondKey, 0, trx, { remaining: 1 })).rejects.toThrow(
+          'capacity'
+        )
+      })
+      expect(await target.k('outputs')).toHaveLength(1)
+    }
+  )
   test('sees implicit sibling outpoints on later pages with no raw payload lookup', async () => {
     await target.storage.insertOutput({ ...output, userId, outputId: 1, transactionId: 59, txid: undefined })
     await target.k.transaction(async trx => {

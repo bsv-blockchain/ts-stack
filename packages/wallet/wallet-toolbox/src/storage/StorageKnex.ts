@@ -1,3 +1,7 @@
+import { outputSpelling } from './schema/entities/outputSpelling'
+import { outputSpellingsKnex } from './schema/outputSpellingsKnex'
+import { transactionSpelling } from './schema/entities/transactionSpelling'
+import { transactionSpellingsKnex } from './schema/transactionSpellingsKnex'
 import { linkedProofTxid } from './schema/entities/retainsTransactionProof'
 import { recoverInputProofs } from './methods/recoverInputProofs'
 import { readLinkedProofTxid } from './schema/linkedProofTxid'
@@ -3970,6 +3974,14 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
 
   override async countProvenTxs(args: FindProvenTxsArgs): Promise<number> {
     return await this.getCount(this.findProvenTxsQuery(args))
+  }
+
+  async [outputSpelling](userId: number, txid: string, vout: number, trx?: TrxToken): Promise<string[]> {
+    return await outputSpellingsKnex(this.toDb(trx), userId, txid, vout, 'brc38_import_target_reclaimOutput')
+  }
+
+  async [transactionSpelling](userId: number, txid: string, trx?: TrxToken): Promise<string[]> {
+    return await transactionSpellingsKnex(this.toDb(trx), userId, txid)
   }
 
   async [linkedProofTxid](provenTxId: number, trx?: TrxToken): Promise<string | undefined> {

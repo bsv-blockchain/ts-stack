@@ -1,3 +1,5 @@
+import { outputSpellingsKnex } from '../schema/outputSpellingsKnex'
+import { brc38ImportTargetIndexName } from '../portable/Brc38ImportTargetIndexes'
 import { knex, type Knex } from 'knex'
 import { createSyncMap } from '../schema/entities/EntityBase'
 import { installBrc38ImportTargetIndexes } from '../portable/Brc38ImportTargetIndexes'
@@ -95,6 +97,40 @@ describe('native transaction identity selection within the pinned SQLite view', 
     expect(await target.k('transactions')).toHaveLength(5)
   })
 
+  test('resolves a differently spelled transaction and reference through the admitted index', async () => {
+    const mixed = 'bB'.repeat(32)
+    const reads: Array<{ sql: string; bindings: readonly Knex.RawBinding[] }> = []
+    reader.on('query', query => {
+      if (query.sql.includes('lower(txid)')) reads.push(query)
+    })
+    const before = await target.k('transactions').orderBy('transactionId')
+    expect(await select(incoming('independent', mixed))).toMatchObject({
+      found: true,
+      localId: 24,
+      key: { userId, txid: other }
+    })
+    expect(reads).toHaveLength(1)
+    const [probe] = reads
+    const plans: Array<{ detail: string }> = await reader.raw('EXPLAIN QUERY PLAN ' + probe.sql, [...probe.bindings])
+    expect(
+      plans.some(row => /SEARCH transactions USING COVERING INDEX brc38_import_target_transactions/.test(row.detail))
+    ).toBe(true)
+    expect(plans.some(row => /SCAN transactions/.test(row.detail))).toBe(false)
+    const map = createSyncMap()
+    map.transaction.idMap[901] = 21
+    await expect(select(incoming('independent', mixed), map)).rejects.toThrow('natural identity')
+    await expect(select(incoming('first', mixed))).rejects.toThrow('natural identity')
+    await expect(select(incoming('unknown', same.toUpperCase()))).rejects.toThrow('natural identity')
+    expect(await target.k('transactions').orderBy('transactionId')).toEqual(before)
+    await target.storage.insertTransaction({
+      ...transaction,
+      transactionId: 26,
+      reference: 'also',
+      txid: other.toUpperCase()
+    })
+    await expect(select(incoming('independent', mixed))).rejects.toThrow('natural identity')
+  })
+
   test('preserves a known or implicit outpoint with a different parent and allows a distinct vout', async () => {
     const map = createSyncMap()
     map.transaction.idMap[901] = 23
@@ -129,6 +165,81 @@ describe('native transaction identity selection within the pinned SQLite view', 
     await expect(select(output(2, same), map)).rejects.toThrow('natural identity')
     expect(await target.k('outputs')).toHaveLength(2)
   })
+
+  test('a third sibling spelling with an omitted child txid still owns the outpoint', async () => {
+    const mixed = 'aA'.repeat(32)
+    await target.storage.insertTransaction({
+      ...transaction,
+      transactionId: 77,
+      txid: mixed,
+      reference: 'mixed sibling'
+    })
+    await target.storage.insertOutput({
+      ...output(4).row,
+      userId,
+      transactionId: 77,
+      outputId: 70,
+      satoshis: 10,
+      providedBy: 'storage'
+    })
+    const map = createSyncMap()
+    map.transaction.idMap[901] = 23
+    await expect(select(output(4, same), map)).rejects.toThrow('natural identity')
+    await expect(select(output(4), map)).rejects.toThrow('natural identity')
+    expect(await target.k('outputs')).toHaveLength(1)
+    expect((await select(output(5, same), map))?.found).toBe(false)
+  })
+
+  test('alternate output keys use the covering index and respect owner and vout', async () => {
+    const original = output(14, same.toUpperCase()).row
+    await target.storage.insertOutput({ ...original, userId: 8, transactionId: 25, outputId: 80 })
+    await target.storage.insertOutput({ ...original, userId, transactionId: 24, outputId: 81, vout: 15 })
+    const queries: Array<{ sql: string; bindings: readonly Knex.RawBinding[] }> = []
+    reader.on('query', query => {
+      if (query.sql.startsWith('select') && query.sql.includes('lower(txid)') && query.sql.includes('from `outputs`'))
+        queries.push(query)
+    })
+    const read = async (txid = same, vout = 14) =>
+      await reader.transaction(
+        async trx =>
+          await outputSpellingsKnex(trx, userId, txid, vout, brc38ImportTargetIndexName('reclaimOutput', trx))
+      )
+    expect(await read()).toEqual([])
+    await target.storage.insertOutput({ ...original, userId, transactionId: 23, outputId: 82 })
+    expect(await read()).toEqual([same.toUpperCase()])
+    expect(await read('opaque')).toEqual([])
+    expect(await read('0'.repeat(64))).toEqual([])
+    for (const probe of queries) {
+      expect(probe.sql).toMatch(/^select distinct txid COLLATE BINARY AS txid/)
+      const plans: Array<{ detail: string }> = await reader.raw('EXPLAIN QUERY PLAN ' + probe.sql, [...probe.bindings])
+      expect(
+        plans.some(row => /SEARCH outputs USING COVERING INDEX brc38_import_target_reclaimOutput/.test(row.detail))
+      ).toBe(true)
+      expect(plans.some(row => /SCAN outputs/.test(row.detail))).toBe(false)
+    }
+  })
+
+  test.each([false, true])(
+    'a reclaim output cannot create another spelling of an owned outpoint, reverse=%s',
+    async reverse => {
+      const reclaim = same.toUpperCase()
+      await target.storage.updateTransaction(24, { noSendExpiryReclaimTxid: reclaim, noSendExpiryState: 'reclaimed' })
+      const firstParent = reverse ? 23 : 24
+      const secondParent = reverse ? 24 : 23
+      const firstKey = reverse ? same : reclaim
+      const secondKey = reverse ? reclaim : same
+      const first = output(8, firstKey).row
+      await target.storage.insertOutput({ ...first, userId, transactionId: firstParent, outputId: 70 })
+      const map = createSyncMap()
+      map.transaction.idMap[901] = secondParent
+      await expect(select(output(8, secondKey), map)).rejects.toThrow('natural identity')
+      expect((await select(output(9, secondKey), map))?.found).toBe(false)
+      const own = createSyncMap()
+      own.transaction.idMap[901] = firstParent
+      expect((await select(output(8, firstKey), own))?.localId).toBe(70)
+      expect(await target.k('outputs')).toHaveLength(1)
+    }
+  )
 
   test('never treats an incomplete search of legacy parents as proof of a new credit', async () => {
     const map = createSyncMap()

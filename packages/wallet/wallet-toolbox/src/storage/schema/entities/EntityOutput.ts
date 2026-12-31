@@ -4,6 +4,8 @@ import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility
 import { TableOutput } from '../tables/TableOutput'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
 import { outputTxidKeys, sameOutputTxid } from './retainsTransactionProof'
+import { otherOutputSpellings } from './outputSpelling'
+import { otherTransactionSpellings } from './transactionSpelling'
 
 /** A missing foreign basket is an incoherent sync chunk, not an unbasketed output. */
 function mappedBasketId(basketId: number | undefined, syncMap: SyncMap): number | undefined {
@@ -87,6 +89,10 @@ function outpointConflict(): WERR_BAD_REQUEST {
   return new WERR_BAD_REQUEST('The wallet outpoint belongs to another transaction record.')
 }
 
+function assertOutputOwner(actual: TableOutput | undefined, transactionId: number): void {
+  if (actual && actual.transactionId !== transactionId) throw outpointConflict()
+}
+
 async function checkSiblingOutputs(
   transactionId: number,
   first: ReadonlyArray<{ transactionId: number }>,
@@ -136,12 +142,19 @@ async function findOutputForMerge(
   if (!txid) return await find(transactionId)
   if (parent.txid && !sameOutputTxid(parent.txid, txid) && parent.noSendExpiryReclaimTxid !== txid)
     throw outpointConflict()
+  const spellings = await otherTransactionSpellings(storage, userId, txid, trx)
+  // The probe returns at most two distinct alternatives. Two means there
+  // may be further aliases, so absence from those keys cannot prove ownership.
+  if (spellings.length > 1) throw outpointConflict()
+  const outputKeys = await otherOutputSpellings(storage, userId, txid, vout, trx)
+  if (outputKeys.length > 1) throw outpointConflict()
+  const keys = new Set([...outputTxidKeys(txid, parent.txid), ...spellings, ...outputKeys])
   let stored: TableOutput | undefined
-  for (const key of outputTxidKeys(txid, parent.txid)) {
+  for (const key of keys) {
     const actual = verifyOneOrNone(
       await storage.findOutputs({ partial: { userId, txid: key, vout }, paged: { limit: 2 }, trx })
     )
-    if (actual && actual.transactionId !== transactionId) throw outpointConflict()
+    assertOutputOwner(actual, transactionId)
     stored ??= actual
     await checkSiblingOutputs(
       transactionId,

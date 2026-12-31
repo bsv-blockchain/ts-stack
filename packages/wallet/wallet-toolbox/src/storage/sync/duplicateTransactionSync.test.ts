@@ -62,6 +62,78 @@ describe.each(['SQLite', 'IndexedDB'])('%s legacy transaction sync', kind => {
         .id
     ).toBe(unsigned)
   })
+  test('different spelling cannot override a mapped id, another reference owner, or several local actions', async () => {
+    const key = 'c1'.repeat(32)
+    const local = { ...transaction(userId, 'bG9jYWwy'), txid: key.toUpperCase() }
+    const first = await storage.insertTransaction({ ...local })
+    const conflict = await storage.insertTransaction({ ...transaction(userId, 'b3duZXIy'), txid: 'ca'.repeat(32) })
+    const incoming = { ...transaction(90, 'bmV3Mg=='), txid: key, transactionId: 52 }
+    const resolve = (reference: string, mapped?: number) => {
+      const map = createSyncMap()
+      if (mapped) map.transaction.idMap[incoming.transactionId] = mapped
+      return EntityTransaction.mergeFind(storage, userId, { ...incoming, reference }, map)
+    }
+    expect((await resolve(incoming.reference, first)).eo.id).toBe(first)
+    await expect(resolve(incoming.reference, conflict)).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+    await expect(resolve('b3duZXIy')).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+    await storage.insertTransaction({ ...local, reference: 'c2Vjb25kMg==' })
+    await expect(resolve(incoming.reference)).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+    await storage.insertTransaction({ ...local, txid: 'C1c1'.repeat(16), reference: 'dGhpcmQy' })
+    await expect(resolve(incoming.reference)).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+  })
+
+  test('a missing output ID cannot hide an outpoint under another transaction spelling', async () => {
+    const storage = fixture(kind)
+    try {
+      await storage.migrate('spelling outpoint fixture', '11'.repeat(32))
+      await storage.makeAvailable()
+      const userId = (await storage.findOrInsertUser(identityKey)).user.userId
+      const key = 'cd12'.repeat(16)
+      const mixed = 'cD12'.repeat(16)
+      const selected = await storage.insertTransaction({ ...transaction(userId, 'c2VsZWN0ZWQ='), txid: key })
+      const sibling = await storage.insertTransaction({ ...transaction(userId, 'c3BlbGxpbmc='), txid: mixed })
+      const row: TableOutput = {
+        created_at,
+        updated_at: created_at,
+        userId,
+        transactionId: sibling,
+        outputId: 0,
+        vout: 0,
+        satoshis: 500,
+        change: false,
+        spendable: true,
+        outputDescription: 'Original',
+        type: 'custom',
+        providedBy: 'you',
+        purpose: 'test',
+        lockingScript: [81]
+      }
+      await storage.insertOutput({ ...row })
+      const map = createSyncMap()
+      map.transaction.idMap[100] = selected
+      const incoming = { ...row, outputId: 101, userId: 90, transactionId: 100, txid: key }
+      const before = await storage.findOutputs({ partial: { userId } })
+      await expect(EntityOutput.mergeFind(storage, userId, incoming, map)).rejects.toMatchObject({
+        code: 'WERR_BAD_REQUEST'
+      })
+      expect(await storage.findOutputs({ partial: { userId } })).toEqual(before)
+      await expect(EntityOutput.mergeFind(storage, userId, { ...incoming, vout: 1 }, map)).resolves.toMatchObject({
+        found: false
+      })
+      await storage.insertTransaction({ ...transaction(userId, 'bW9yZTE='), txid: key.toUpperCase() })
+      await expect(EntityOutput.mergeFind(storage, userId, { ...incoming, vout: 1 }, map)).rejects.toMatchObject({
+        code: 'WERR_BAD_REQUEST'
+      })
+      await storage.insertTransaction({ ...transaction(userId, 'bW9yZTI='), txid: 'Cd12'.repeat(16) })
+      await expect(EntityOutput.mergeFind(storage, userId, { ...incoming, vout: 1 }, map)).rejects.toMatchObject({
+        code: 'WERR_BAD_REQUEST'
+      })
+    } finally {
+      await storage.destroy()
+      if (storage instanceof StorageIdb) await deleteDB(storage.dbName)
+    }
+  })
+
   test('the mapped parent cannot reuse a stored output for a different reclaim outpoint', async () => {
     const target = 'ef'.repeat(32)
     const reclaim = 'cd'.repeat(32)

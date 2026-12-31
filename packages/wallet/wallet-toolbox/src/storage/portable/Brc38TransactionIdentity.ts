@@ -1,6 +1,53 @@
+import { outputSpellingsKnex } from '../schema/outputSpellingsKnex'
+import { transactionSpellingsKnex } from '../schema/transactionSpellingsKnex'
 import type { Knex } from 'knex'
 import { isHexTxid, outputTxidKeys, sameOutputTxid } from '../schema/entities/retainsTransactionProof'
 import { brc38ImportTargetIndexName } from './Brc38ImportTargetIndexes'
+
+/** Only for a missed transaction key during merge. Preserve the real key
+ * for the next indexed read. An exact archive restore never takes this path. */
+export async function alternateTransactionTarget(
+  trx: Knex,
+  userId: number,
+  txid: string,
+  reference: string,
+  invalid: () => never,
+  foldedHit?: string
+): Promise<{ txid: string; localId: number } | undefined> {
+  if (!trx.isTransaction) invalid()
+  const index = brc38ImportTargetIndexName('transactions', trx)
+  const aliases = foldedHit ? [foldedHit] : await transactionSpellingsKnex(trx, userId, txid, index)
+  if (!aliases.length) return undefined
+  if (aliases.length !== 1 || !isHexTxid(txid) || !sameOutputTxid(aliases[0], txid) || aliases[0] === txid) invalid()
+  const stored = aliases[0]
+  const remote = ['mysql', 'mysql2'].includes(String(trx.client.config.client))
+  const read = async (name: string, partial: { txid: string } | { reference: string }) => {
+    const q = trx
+      .from(trx.raw(remote ? '?? FORCE INDEX (??)' : '?? INDEXED BY ??', ['transactions', name]))
+      .where({ userId, ...partial })
+      .select(
+        trx.raw(
+          remote
+            ? 'CASE WHEN CAST(txid AS BINARY)=CAST(? AS BINARY) THEN transactionId END AS id'
+            : "CASE WHEN typeof(transactionId)='integer' AND txid COLLATE BINARY=? THEN transactionId END AS id",
+          [stored]
+        )
+      )
+      .limit(2)
+    if (remote) q.forUpdate().noWait()
+    const rows: Array<{ id: unknown }> = await q
+    if (!rows.length) return undefined
+    if (rows.length !== 1 || typeof rows[0].id !== 'number' || !Number.isSafeInteger(rows[0].id)) invalid()
+    return rows[0].id
+  }
+  const localId = await read(index, { txid: stored })
+  if (localId === undefined) invalid()
+  if (reference) {
+    const claimed = await read(brc38ImportTargetIndexName('transactionReference', trx), { reference })
+    if (claimed !== undefined && claimed !== localId) invalid()
+  }
+  return { txid: stored, localId }
+}
 
 /** A repeated transaction ID does not identify a destination. Resolve the
  * reference independently under the same pinned reader and user. Check both
@@ -81,7 +128,19 @@ export async function conflictingOutpoint(
       .limit(2)
     if (occupied.length > 1 || (occupied.length === 1 && occupied[0].mismatch !== 0)) return true
   }
-  const keys = outputTxidKeys(known, parent)
+  const spellings = await transactionSpellingsKnex(trx, userId, known, brc38ImportTargetIndexName('transactions', trx))
+  // Two additional spellings establish ambiguous historical ownership. A
+  // partial scan cannot authorize a second output for the same outpoint.
+  if (spellings.length > 1) return true
+  const outputSpellings = await outputSpellingsKnex(
+    trx,
+    userId,
+    known,
+    vout,
+    brc38ImportTargetIndexName('reclaimOutput', trx)
+  )
+  if (outputSpellings.length > 1) return true
+  const keys = [...new Set([...outputTxidKeys(known, parent), ...spellings, ...outputSpellings])]
   const rows: Array<{ id: unknown }> = await trx
     .from(trx.raw('?? INDEXED BY ??', ['outputs', brc38ImportTargetIndexName('reclaimOutput', trx)]))
     .where({ userId, vout })
