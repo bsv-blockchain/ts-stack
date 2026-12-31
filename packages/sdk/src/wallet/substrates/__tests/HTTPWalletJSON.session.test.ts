@@ -135,6 +135,14 @@ describe('optional HTTP wallet sessions', () => {
     expect(getNetwork).toHaveBeenCalledTimes(1)
   })
 
+  it('forwards the caller originator to a custom wire session provider', async () => {
+    const scoped = new HTTPWalletJSON('app.example')
+    const bindSession = jest.fn().mockResolvedValue(scoped)
+    const wire = new WalletWireTransceiver({ bindSession } as never)
+    await new WalletClient(wire, 'app.example').bindSession(expected)
+    expect(bindSession).toHaveBeenCalledWith(expect.objectContaining(expected), 'app.example')
+  })
+
   it.each([undefined, null, 'auto', 'json-api', 7])(
     'refuses malformed scoped provider%s without rediscovery',
     async scoped => {

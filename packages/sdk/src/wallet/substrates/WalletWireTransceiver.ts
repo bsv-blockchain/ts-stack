@@ -112,10 +112,13 @@ export default class WalletWireTransceiver implements WalletInterface {
 
   readonly #certificateProfiles = new WeakMap<WalletWire, Promise<boolean>>()
 
-  async bindSession(expected: WalletSessionExpectation): Promise<WalletInterface> {
+  async bindSession(
+    expected: WalletSessionExpectation,
+    originator?: OriginatorDomainNameStringUnder250Bytes
+  ): Promise<WalletInterface> {
     const provider = this.wire as WalletWire & Partial<WalletSessionProvider>
     if (typeof provider.bindSession !== 'function') throw new WalletSessionUnsupportedError()
-    return await provider.bindSession(expected)
+    return await provider.bindSession(expected, originator)
   }
 
   async #supportsCertificateCompatibility(
