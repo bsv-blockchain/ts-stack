@@ -4,7 +4,10 @@ import { knex, type Knex } from 'knex'
 import { StorageClient } from '../remoting/StorageClient'
 import { StorageClient as StorageMobile } from '../remoting/StorageMobile'
 import { snapshotHttpFixture } from '../../../test/utils/snapshotArchiveHttpFixtures'
-import { KnexMigrations } from '../schema/KnexMigrations'
+import { KnexMigrations, SNAPSHOT_JOURNAL_DESTINATION_MIGRATION } from '../schema/KnexMigrations'
+import { previewDestinationFixture } from '../portable/Brc38ImportPreviewFixture'
+import { installBrc38ImportTargetIndexes } from '../portable/Brc38ImportTargetIndexes'
+import { migrateBeforeSnapshotJournal } from '../../../test/utils/snapshotJournalHistoricalFixture'
 import { otherOutputSpellings } from '../schema/entities/outputSpelling'
 import { readGenerationIndexState } from '../schema/snapshotSqliteIndexState'
 import { readSnapshotJournalSqliteGeneration } from '../snapshot/journal/SnapshotJournalSqliteGeneration'
@@ -189,6 +192,51 @@ test('ordinary migration cannot refresh a stale source binding after unrelated o
     }
     const valid = new StorageClient(f.wallet, url, { serverIdentityKey: f.serverIdentityKey })
     await expect(valid.makeAvailable()).resolves.toMatchObject({ chain: 'test' })
+  } finally {
+    await f.close()
+  }
+})
+
+test('a historical ordinary provider gains its output lookup through normal migration before use', async () => {
+  const k = knex({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  const storage = new StorageKnex({ ...StorageProvider.createStorageBaseOptions('test'), knex: k, snapshotSync: true })
+  try {
+    await migrateBeforeSnapshotJournal(storage, 'historical ordinary provider', 'historical-provider')
+    expect(await k('sqlite_master').where('name', 'brc38_import_target_reclaimOutput')).toEqual([])
+    await storage.migrate('historical ordinary provider', 'historical-provider')
+    await storage.makeAvailable()
+    const userId = await addOutput(storage, '02' + '11'.repeat(32))
+    expect(await otherOutputSpellings(storage, userId, txid, 0)).toEqual([txid.toUpperCase()])
+    expect((await k('sqlite_master').where('name', 'brc38_import_target_reclaimOutput').first('sql')).sql).toBe(
+      'CREATE INDEX brc38_import_target_reclaimOutput ON outputs (userId, txid, vout)'
+    )
+    expect(await readGenerationIndexState(k)).toBe('v2')
+  } finally {
+    await storage.destroy()
+  }
+})
+
+test('the legacy portable-merge oracle installs output indexes before binding its frozen generation', async () => {
+  const f = await previewDestinationFixture(installBrc38ImportTargetIndexes)
+  try {
+    const k = f.k
+    const migrationNames = (await k('knex_migrations').orderBy('name')).map(row => row.name)
+    expect(migrationNames.every(name => name < SNAPSHOT_JOURNAL_DESTINATION_MIGRATION)).toBe(true)
+    expect(migrationNames).toContain('2026-10-01-999 private import indexes fixture')
+    expect((await k('sqlite_master').where('name', 'brc38_import_target_reclaimOutput').first('sql')).sql).toBe(
+      'CREATE INDEX brc38_import_target_reclaimOutput ON outputs (userId, txid, vout)'
+    )
+    const userId = await addOutput(f.storage, '02' + '11'.repeat(32))
+    const objects = await catalog(k)
+    const generation = await k('snapshot_index_generation_v2')
+    const journal = await k('snapshot_journal_generation')
+    const rows = await k('outputs')
+    expect(await otherOutputSpellings(f.storage, userId, txid, 0)).toEqual([txid.toUpperCase()])
+    expect(await catalog(k)).toEqual(objects)
+    expect(await k('snapshot_index_generation_v2')).toEqual(generation)
+    expect(await k('snapshot_journal_generation')).toEqual(journal)
+    expect(await k('outputs')).toEqual(rows)
+    expect(await readGenerationIndexState(k)).toBe('v2')
   } finally {
     await f.close()
   }
