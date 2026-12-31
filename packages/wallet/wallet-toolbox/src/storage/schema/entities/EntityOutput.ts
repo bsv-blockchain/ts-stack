@@ -89,6 +89,10 @@ function outpointConflict(): WERR_BAD_REQUEST {
   return new WERR_BAD_REQUEST('The wallet outpoint belongs to another transaction record.')
 }
 
+function assertOutputOwner(actual: TableOutput | undefined, transactionId: number): void {
+  if (actual && actual.transactionId !== transactionId) throw outpointConflict()
+}
+
 async function checkSiblingOutputs(
   transactionId: number,
   first: ReadonlyArray<{ transactionId: number }>,
@@ -150,7 +154,7 @@ async function findOutputForMerge(
     const actual = verifyOneOrNone(
       await storage.findOutputs({ partial: { userId, txid: key, vout }, paged: { limit: 2 }, trx })
     )
-    if (actual && actual.transactionId !== transactionId) throw outpointConflict()
+    assertOutputOwner(actual, transactionId)
     stored ??= actual
     await checkSiblingOutputs(
       transactionId,
