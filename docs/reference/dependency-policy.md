@@ -276,6 +276,22 @@ advisory reminder and the provenance policy accepted the install. No public
 npm package changes, and this source change does not release packages or
 deploy service images.
 
+## December 30 workspace and service lock refresh
+
+[Engine.IO Client 6.6.9](https://github.com/socketio/socket.io/releases/tag/engine.io-client%406.6.9)
+accepts the current `ws` 8.x patch. Both the workspace and Message Box now
+resolve [8.23.4](https://github.com/websockets/ws/releases/tag/8.23.4)
+without an override. Metro stays on the [7.x maintenance line](https://github.com/websockets/ws/releases/tag/7.5.16).
+Keep the existing public API ranges and use the updated lockfiles.
+
+The workspace and WAB resolve `js-yaml` 3.15.3 without a selector.
+The workspace also takes 4.3.3. The isolated OpenAPI generator still
+requires a substitution because Redocly 1.34.17 pins 4.2.0.
+Use 4.3.3 there and check the generated types for drift.
+The [YAML advisory](https://github.com/advisories/GHSA-2xrw-5p2q-h55j)
+and [WebSocket advisory](https://github.com/advisories/GHSA-rx28-c24h-x234)
+apply independently to each dependency graph.
+
 ## December 2 ws and tar advisory repair
 
 [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
@@ -289,14 +305,9 @@ and Message Box take it in place of 2.5.8. Six infrastructure locks select
 [GHSA-v36f-rjg3-3v46](https://github.com/advisories/GHSA-v36f-rjg3-3v46) and
 [GHSA-9g4r-f5gq-qjrr](https://github.com/advisories/GHSA-9g4r-f5gq-qjrr).
 
-Two paths have no compatible upstream release:
+The Engine.IO client substitution was retired on December 30. The tar
+compatibility constraint below still applies.
 
-- `engine.io-client` 6.6.8, its newest release, constrains `ws` to `~8.21.0`.
-  The workspace selector `engine.io-client>ws` and the Message Box override
-  `engine.io-client: { ws }` select 8.23.1, the release that `engine.io`
-  6.6.13 already uses. The `ws` 8 client API is unchanged. Exception:
-  `engine-io-client-ws-advisory-override`. Remove the selector when
-  `engine.io-client` declares a range that admits `ws` 8.23.0 or newer.
 - `sqlite3` 6.0.1 and `node-gyp` 12 and 13 constrain `tar` to `^7`. The
   [GHSA-mhqm-9wj8-w7r4](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4)
   symlink-escape family and the related PAX parser advisories are fixed only
@@ -461,7 +472,7 @@ retains the middleware API used here; Node and Express peer requirements fit the
 existing toolchain. Only that importer reference is added to the generated lock.
 No package resolution, production route, runtime dependency or wallet graph changes.
 
-The combined workspace and standalone registries carry 34 registered dependency overrides, including:
+The combined workspace and standalone registries carry 31 registered dependency overrides, including:
 
 - Express/body-parser, Superagent and Stryker's typed-rest-client can retain
   older qs releases. The workspace sets the patched 6.16.1 floor so that
@@ -469,9 +480,6 @@ The combined workspace and standalone registries carry 34 registered dependency 
 - Vite's PostCSS graph can select `nanoid` releases below the current patched
   3.x boundary, so the workspace selects 3.3.18 until that graph resolves it
   natively.
-- Jest's Istanbul reporting chain and the standalone WAB server can still
-  select `js-yaml` 3.15.1. The workspace and WAB lock select the compatible
-  3.15.2 security release until those parent ranges advance naturally.
 
 These substitutions are verified through their affected Jest, mutation,
 documentation, and build paths and have owners, evidence, review dates, and

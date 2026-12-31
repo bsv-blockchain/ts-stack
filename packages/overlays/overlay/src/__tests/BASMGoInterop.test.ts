@@ -145,6 +145,25 @@ function startGoHost(goRoot: string): ChildProcessWithoutNullStreams {
   return child
 }
 
+// The Go fixture listens on HTTP loopback. Keep BASMRemote's HTTPS endpoint
+// contract and route only this test's POSTs to the address from waitForUrls.
+function goFixtureRemote(address: string): BASMRemote {
+  const fixture = new URL(address)
+  if (fixture.protocol !== 'http:' || fixture.hostname !== '127.0.0.1' || !fixture.port) {
+    throw new Error('Expected the Go loopback fixture')
+  }
+  const origin = 'https://basm-go.example'
+  return new BASMRemote(origin, TOPIC, async (input, init) => {
+    const request = new URL(String(input))
+    if (request.origin !== origin || init?.method !== 'POST') {
+      throw new Error('Unexpected BASM fixture request')
+    }
+    const target = new URL(fixture)
+    target.pathname = request.pathname
+    return await fetch(target, { ...init, redirect: 'error' })
+  })
+}
+
 const goRoot = resolveGoWorktree()
 const describeInterop = goRoot === undefined ? describe.skip : describe
 const suiteName =
@@ -169,7 +188,7 @@ describeInterop(suiteName, () => {
   })
 
   it('exchanges the five BRC-136 read methods over credential-free HTTP', async () => {
-    const remote = new BASMRemote(readyURL, TOPIC)
+    const remote = goFixtureRemote(readyURL)
     const tip = await remote.requestTopicAnchorTip()
     const range = await remote.requestTopicAnchorRange(0, 0)
     const admitted = await remote.requestAdmittedList(0, GENESIS_BLOCK)
@@ -216,9 +235,7 @@ describeInterop(suiteName, () => {
     expect(cors.ok).toBe(true)
     expect(cors.headers.get('access-control-allow-origin')).toBe('*')
 
-    await expect(
-      new BASMRemote(unsupportedURL, TOPIC).requestTopicAnchorTip()
-    ).rejects.toMatchObject({
+    await expect(goFixtureRemote(unsupportedURL).requestTopicAnchorTip()).rejects.toMatchObject({
       code: 'BASM_UNSUPPORTED'
     })
   }, 30000)

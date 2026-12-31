@@ -152,6 +152,65 @@ export async function verifyPackedIdbBoundedNaturalMergeLookup(expiresAt: number
       'add'
     )
     await refused(() => lookup({ table: 'transactions', txid: 'same-tx', reference: 'first-reference' }))
+    // A legacy selector without a source row ID still cannot disambiguate.
+    // A first copy can prove an exact reference even beyond the two-key probe.
+    await storage.writeStagedStorageRow(
+      'transactions',
+      { ...dates, transactionId: 33, userId: 1, txid: 'same-tx', reference: 'third-reference' },
+      {},
+      'add'
+    )
+    const exact = { table: 'transactions', transactionId: 101, txid: 'same-tx', reference: 'first-reference' } as const
+    same((await lookup(exact))?.key, 11)
+    same((await lookup({ ...exact, transactionId: 103, reference: 'third-reference' }))?.key, 33)
+    for (const reference of ['', undefined, 'absent', 'FIRST-reference', 'foreign-reference', 'incoming-reference'])
+      await refused(() => lookup({ ...exact, reference }))
+    await refused(() => lookup({ ...exact, reference: 'ambiguous' }))
+    await refused(() => lookup(exact, foreignMap))
+    await refused(() => lookup(exact, map, 1, 1))
+    await storage.writeStagedStorageRow(
+      'transactions',
+      { ...dates, transactionId: 34, userId: 1, txid: 'origin', reference: 'held', noSendExpiryReclaimTxid: 'reclaim' },
+      {},
+      'add'
+    )
+    const reclaimMap = createSyncMap()
+    reclaimMap.transaction.idMap[101] = 34
+    same(await lookup({ table: 'outputs', transactionId: 101, txid: 'reclaim', vout: 0 }, reclaimMap), undefined)
+    await storage.writeStagedStorageRow(
+      'outputs',
+      { ...dates, outputId: 45, transactionId: 34, userId: 1, txid: 'reclaim', vout: 0 },
+      {},
+      'add'
+    )
+    same((await lookup({ table: 'outputs', transactionId: 101, txid: 'reclaim', vout: 0 }, reclaimMap))?.key, 45)
+    await refused(() => lookup({ table: 'outputs', transactionId: 101, txid: 'origin', vout: 0 }, reclaimMap))
+    // A reclaim can have its own parent as well as an explicit outpoint on
+    // the original transaction. Neither representation can create a second credit.
+    await storage.writeStagedStorageRow(
+      'transactions',
+      { ...dates, transactionId: 35, userId: 1, txid: 'reclaim', reference: 'reclaim-row' },
+      {},
+      'add'
+    )
+    const otherParent = createSyncMap()
+    otherParent.transaction.idMap[101] = 35
+    await refused(() => lookup({ table: 'outputs', transactionId: 101, vout: 0 }, otherParent))
+    await refused(() => lookup({ table: 'outputs', transactionId: 101, txid: 'reclaim', vout: 0 }, otherParent))
+    same(await lookup({ table: 'outputs', transactionId: 101, vout: 1 }, otherParent), undefined)
+    same((await lookup({ table: 'outputs', transactionId: 101, txid: 'reclaim', vout: 0 }, reclaimMap))?.key, 45)
+    await storage.db!.delete('transactions', 35)
+    await storage.db!.delete('outputs', 45)
+    await storage.db!.delete('transactions', 34)
+    const siblingMap = createSyncMap()
+    siblingMap.transaction.idMap[101] = 33
+    // The existing output at index zero has no txid of its own. Its parent
+    // still proves another row already holds this outpoint.
+    await refused(() => lookup({ table: 'outputs', transactionId: 101, vout: 0 }, siblingMap))
+    await refused(() => lookup({ table: 'outputs', transactionId: 101, txid: 'other-tx', vout: 0 }))
+    same((await lookup({ table: 'outputs', transactionId: 101, txid: 'same-tx', vout: 0 }))?.key, 12)
+    same(await lookup({ table: 'outputs', transactionId: 101, vout: 1 }, siblingMap), undefined)
+    await storage.db!.delete('transactions', 33)
     await storage.db!.delete('transactions', 32)
     await storage.writeStagedStorageRow(
       'certificates',
