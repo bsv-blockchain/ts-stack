@@ -291,6 +291,34 @@ describe('actual durable profile inventory admission, recovery and retirement', 
       reservedPhysicalBytes: 11534336
     })
   })
+  test('retained owner refuses an existing retirement directory before the first rename', async () => {
+    const selected = await source(),
+      { root, directory } = await inventory()
+    const failure = jest
+      .spyOn(selected.store, 'copyCompletedNativeRestore')
+      .mockRejectedValueOnce(new Error('synthetic copy interruption'))
+    try {
+      await expect(root.publish(selected.store, selected.admission)).rejects.toThrow('copy interruption')
+    } finally {
+      failure.mockRestore()
+    }
+    const name = (await readdir(directory)).find(value => value !== 'profile-inventory.sqlite')!,
+      original = join(directory, name),
+      retired = original + '.retired'
+    await mkdir(retired, { mode: 0o700 })
+    const before = [await lstat(original), await lstat(retired)],
+      usage = await root.usage(),
+      now = jest.spyOn(Date, 'now').mockReturnValue(selected.admission.expiresAt + 1)
+    try {
+      await expect(root.collect(selected.importId, selected.bindingSha256)).rejects.toThrow('Ambiguous')
+      const after = [await lstat(original), await lstat(retired)]
+      expect(after.map(value => [value.dev, value.ino])).toEqual(before.map(value => [value.dev, value.ino]))
+      expect(await root.usage()).toEqual(usage)
+      expect(await readdir(retired)).toEqual([])
+    } finally {
+      now.mockRestore()
+    }
+  })
   test.each(['retained native owner', 'fresh native owner'] as const)(
     'actual filesystem cleanup failure retains the charge and tracked retirement for retry with %s',
     async owner => {
