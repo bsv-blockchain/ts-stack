@@ -4,9 +4,9 @@
   "sourceRevision": "f9137ff037c6d608019d04b4e2f984812b0385b7",
   "tracker": "https://github.com/bsv-blockchain/ts-stack/issues/324",
   "workspace": {
-    "projects": 62,
-    "packageAreaProjects": 56,
-    "publicPackages": 46,
+    "projects": 63,
+    "packageAreaProjects": 57,
+    "publicPackages": 47,
     "privatePackageAreaProjects": 10
   },
   "ci": {
