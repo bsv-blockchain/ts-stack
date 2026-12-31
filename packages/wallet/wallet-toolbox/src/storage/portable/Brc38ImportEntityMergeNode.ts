@@ -1,4 +1,4 @@
-import { linkedProofTxid } from '../schema/entities/retainsTransactionProof'
+import { linkedProofTxid, isHexTxid } from '../schema/entities/retainsTransactionProof'
 import { promiseFromSync } from '../../utility/promiseFromSync'
 import { readLinkedProofTxid } from '../schema/linkedProofTxid'
 import {
@@ -509,8 +509,10 @@ function claimIdentities(
   if (target.localId !== undefined) identities.push(JSON.stringify([target.table, target.localId]))
   if (target.table === 'transactions') {
     const transaction = row as Brc38ImportRowTypes['transactions']
-    if (transaction.txid !== undefined && transaction.txid !== '')
-      identities.push(JSON.stringify(['transactionTxid', transaction.txid]))
+    if (transaction.txid !== undefined && transaction.txid !== '') {
+      const id = isHexTxid(transaction.txid) ? transaction.txid.toLowerCase() : transaction.txid
+      identities.push(JSON.stringify(['transactionTxid', id]))
+    }
     if (transaction.reference !== '') identities.push(JSON.stringify(['transactionReference', transaction.reference]))
   }
   if (identities.some(identity => seen.has(identity))) throw new Brc38ImportAliasPageError(prefixRows)

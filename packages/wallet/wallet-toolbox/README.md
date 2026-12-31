@@ -31,9 +31,19 @@ transaction IDs match apart from hexadecimal case.
 Other metadata can still change. A mismatched link stops the page before its
 checkpoint advances. The monitor handles chain reorganizations separately.
 
-Proof checks do not broaden the provider's transaction or output indexes.
-If copies differ in both reference and transaction ID spelling, do not assume
-they will match. Reconcile the original rows and outputs before resuming.
+When an exact transaction ID lookup misses, sync checks for a single
+alternative spelling in the same profile. This applies only to complete
+64-character hexadecimal IDs. The local action can have a different
+reference. The lookup does not rewrite the stored ID or repair existing
+duplicates. Exact history restore continues to preserve separate records.
+
+The supplied SQL and IndexedDB providers check their indexes inside the
+current transaction. A separate local storage adapter can implement
+`findTransactionSpellings(userId, txid, trx)` to return up to two distinct
+alternative keys, excluding the requested spelling. Use the caller's
+transaction for that profile. Without this local method, the adapter must
+support consistent paged transaction reads and counts. An incomplete read
+stops the operation. Remote wallet clients require no change.
 
 ### Resuming a backup with historical transactions
 

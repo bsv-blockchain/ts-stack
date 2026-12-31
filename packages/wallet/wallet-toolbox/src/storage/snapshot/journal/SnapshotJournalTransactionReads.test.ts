@@ -1,3 +1,4 @@
+import { transactionSpelling } from '../../schema/entities/transactionSpelling'
 import { linkedProofTxid } from '../../schema/entities/retainsTransactionProof'
 import type { Knex } from 'knex'
 import { createSyncMap } from '../../schema/entities/EntityBase'
@@ -8,6 +9,7 @@ import { installBrc38ImportTargetIndexes } from '../../portable/Brc38ImportTarge
 import { previewDestinationFixture } from '../../portable/Brc38ImportPreviewFixture'
 import {
   readJournalLinkedProofTxid,
+  readJournalTransactionSpellings,
   type JournalFind,
   readSnapshotJournalNativeEntityRows,
   verifySnapshotJournalEntityIndexes
@@ -84,6 +86,9 @@ describe('bounded journal reads for the ordinary transaction and output merger',
     const budget = { remaining: 1 << 21 }
     return new Proxy(target.storage, {
       get: (storage, name) => {
+        if (name === transactionSpelling)
+          return async (owner: number, id: string, token: unknown) =>
+            await readJournalTransactionSpellings(trx, owner, id, token, budget)
         if (name === linkedProofTxid)
           return async (id: number, token: unknown) => await readJournalLinkedProofTxid(trx, id, token, budget)
         if (name === 'findTransactions' || name === 'findOutputs')
@@ -103,6 +108,31 @@ describe('bounded journal reads for the ordinary transaction and output merger',
       }
     })
   }
+  test('resolves a changed spelling and reference only under the same writer and bounded allocation', async () => {
+    const stored = 'bC'.repeat(32)
+    await target.storage.insertTransaction({
+      ...incoming,
+      userId,
+      transactionId: 61,
+      reference: 'owned',
+      txid: stored,
+      rawTx: [1]
+    })
+    const candidate = { ...incoming, txid: stored.toLowerCase(), reference: 'copy' }
+    await target.k.transaction(async trx => {
+      await verifySnapshotJournalEntityIndexes(trx)
+      const adapter = reader(trx, candidate.reference)
+      const found = await EntityTransaction.mergeFind(adapter, userId, candidate, createSyncMap(), trx)
+      expect(found.eo.id).toBe(61)
+      await expect(
+        readJournalTransactionSpellings(trx, userId, stored, undefined, { remaining: 4096 })
+      ).rejects.toThrow()
+      await expect(readJournalTransactionSpellings(trx, userId, stored, trx, { remaining: 128 })).rejects.toThrow(
+        'capacity'
+      )
+    })
+  })
+
   test('same user and reference select only the original action and its linked proof', async () => {
     await target.k.transaction(async trx => {
       await verifySnapshotJournalEntityIndexes(trx)

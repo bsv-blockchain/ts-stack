@@ -4,6 +4,7 @@ import { packedIdbKey, packedIdbPositive, type PackedIdbTransaction } from './id
 import { readPackedIdbCurrentMetadata, type PackedIdbCurrentMetadata } from './idbPackedCurrentMetadata'
 import { createSyncMap, type SyncMap } from './schema/entities/EntityBase'
 import { outputTxidKeys, sameOutputTxid } from './schema/entities/retainsTransactionProof'
+import { transactionSpellingsIdb } from './schema/transactionSpellingsIdb'
 import { SnapshotResourceLimitError } from './snapshot/SnapshotResourceLimitError'
 
 /** Natural identity only. A selector contains no payload or fabricated DTO. IDs
@@ -412,6 +413,17 @@ export async function findPackedIdbMergeMetadata(
       key = await lookup(indexName, indexPath, indexUnique, query)
     }
   }
+  let alternate: string | undefined
+  if (key === undefined && !ambiguous && identity.table === 'transactions' && typeof identity.txid === 'string') {
+    const variants = await transactionSpellingsIdb(store.index('txid_userId'), userId, identity.txid)
+    if (variants.length > 1) invalid()
+    alternate = variants[0]
+    if (alternate) {
+      key = await lookup('txid_userId', ['txid', 'userId'], false, [alternate, userId])
+      const referenceKey = fallback ? await lookup('reference', 'reference', true, fallback) : undefined
+      if (key === undefined || (referenceKey !== undefined && referenceKey !== key)) invalid()
+    }
+  }
   if (key === undefined && storeName === 'transactions' && fallback)
     key = await lookup('reference', 'reference', true, fallback)
   if (expectedId !== undefined && key !== expectedId) invalid()
@@ -439,6 +451,7 @@ export async function findPackedIdbMergeMetadata(
     !sameOutputTxid(identity.txid, result.fields.txid)
   )
     invalid()
+  if (alternate && result?.fields.txid !== alternate) invalid()
   if (
     ambiguous &&
     (result === undefined || result.fields.txid !== identity.txid || result.fields.reference !== fallback)

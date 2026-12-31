@@ -95,6 +95,40 @@ describe('native transaction identity selection within the pinned SQLite view', 
     expect(await target.k('transactions')).toHaveLength(5)
   })
 
+  test('resolves a differently spelled transaction and reference through the admitted index', async () => {
+    const mixed = 'bB'.repeat(32)
+    const reads: Array<{ sql: string; bindings: readonly Knex.RawBinding[] }> = []
+    reader.on('query', query => {
+      if (query.sql.includes('lower(txid)')) reads.push(query)
+    })
+    const before = await target.k('transactions').orderBy('transactionId')
+    expect(await select(incoming('independent', mixed))).toMatchObject({
+      found: true,
+      localId: 24,
+      key: { userId, txid: other }
+    })
+    expect(reads).toHaveLength(1)
+    const [probe] = reads
+    const plans: Array<{ detail: string }> = await reader.raw('EXPLAIN QUERY PLAN ' + probe.sql, [...probe.bindings])
+    expect(
+      plans.some(row => /SEARCH transactions USING COVERING INDEX brc38_import_target_transactions/.test(row.detail))
+    ).toBe(true)
+    expect(plans.some(row => /SCAN transactions/.test(row.detail))).toBe(false)
+    const map = createSyncMap()
+    map.transaction.idMap[901] = 21
+    await expect(select(incoming('independent', mixed), map)).rejects.toThrow('natural identity')
+    await expect(select(incoming('first', mixed))).rejects.toThrow('natural identity')
+    await expect(select(incoming('unknown', same.toUpperCase()))).rejects.toThrow('natural identity')
+    expect(await target.k('transactions').orderBy('transactionId')).toEqual(before)
+    await target.storage.insertTransaction({
+      ...transaction,
+      transactionId: 26,
+      reference: 'also',
+      txid: other.toUpperCase()
+    })
+    await expect(select(incoming('independent', mixed))).rejects.toThrow('natural identity')
+  })
+
   test('preserves a known or implicit outpoint with a different parent and allows a distinct vout', async () => {
     const map = createSyncMap()
     map.transaction.idMap[901] = 23

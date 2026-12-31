@@ -413,28 +413,34 @@ describe('actual authenticated thirteen-table merge application', () => {
       expect(await target.k('users').first()).toMatchObject({ activeStorage: '' })
     }
   )
-  test('accepted transaction aliases split before the writer, keep every source row and map both incoming IDs to the same native entity', async () => {
-    await open(data => {
-      data.tables.transactions.push({
-        ...data.tables.transactions[0],
-        transactionId: 114,
-        reference: 'archive-second',
-        description: 'same transaction alias'
+  test.each([false, true])(
+    'accepted transaction aliases split before the writer, keep every source row and map both incoming IDs to the same native entity (different spelling=%s)',
+    async mixed => {
+      await open(data => {
+        data.tables.transactions.push({
+          ...data.tables.transactions[0],
+          transactionId: 114,
+          txid: mixed ? proof.txid : data.tables.transactions[0].txid,
+          reference: 'archive-second',
+          description: 'same transaction alias'
+        })
+        data.tables.provenTxReqs[0].notify = { transactionIds: [14, 114] }
       })
-      data.tables.provenTxReqs[0].notify = { transactionIds: [14, 114] }
-    })
-    let receipt = await readReceipt()
-    await runInSeries(Array.from({ length: 20 }), async () => {
-      if (receipt.state !== 'COMPLETE') receipt = await commit(receipt.nextRow)
-    })
-    expect(receipt).toMatchObject({ state: 'COMPLETE', nextRow: 15 })
-    expect(await target.k('transactions')).toHaveLength(1)
-    const mappings = await target.k('brc38_import_ids').where({ entity: 'transaction' }).orderBy('incomingId')
-    expect(mappings.map(row => row.incomingId)).toEqual(['114', '14'])
-    expect(new Set(mappings.map(row => row.localId)).size).toBe(1)
-    expect(JSON.parse((await target.k('proven_tx_reqs').first()).notify).transactionIds).toEqual([mappings[0].localId])
-    expect(proof.isValidRootForHeight).toHaveBeenCalledTimes(1)
-  })
+      let receipt = await readReceipt()
+      await runInSeries(Array.from({ length: 20 }), async () => {
+        if (receipt.state !== 'COMPLETE') receipt = await commit(receipt.nextRow)
+      })
+      expect(receipt).toMatchObject({ state: 'COMPLETE', nextRow: 15 })
+      expect(await target.k('transactions')).toHaveLength(1)
+      const mappings = await target.k('brc38_import_ids').where({ entity: 'transaction' }).orderBy('incomingId')
+      expect(mappings.map(row => row.incomingId)).toEqual(['114', '14'])
+      expect(new Set(mappings.map(row => row.localId)).size).toBe(1)
+      expect(JSON.parse((await target.k('proven_tx_reqs').first()).notify).transactionIds).toEqual([
+        mappings[0].localId
+      ])
+      expect(proof.isValidRootForHeight).toHaveBeenCalledTimes(1)
+    }
+  )
   test('two fully chain-validated proofs atomically coalesce the original cache invalidation and worker epoch', async () => {
     await open(
       data => {

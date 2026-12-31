@@ -7,6 +7,7 @@ import { TableOutput } from '../tables/TableOutput'
 import { TableTransaction } from '../tables/TableTransaction'
 import { checkRetainedTransactionProof, retainsTransactionProof } from './retainsTransactionProof'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
+import { otherTransactionSpellings } from './transactionSpelling'
 import { EntityProvenTx } from './EntityProvenTx'
 import { Transaction as BsvTransaction, TransactionInput } from '@bsv/sdk'
 
@@ -544,6 +545,39 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
     return false
   }
 
+  /** An independently recovered wallet can use another reference and a
+   * differently cased transaction ID. Resolve only a single unambiguous
+   * owner in the same transaction. Never normalize the persisted key. */
+  private static async bySpelling(
+    storage: EntityStorage,
+    userId: number,
+    incoming: TableTransaction,
+    syncMap: SyncMap,
+    trx?: TrxToken
+  ): Promise<TableTransaction | undefined> {
+    if (!incoming.txid) return undefined
+    const spellings = await otherTransactionSpellings(storage, userId, incoming.txid, trx)
+    if (!spellings.length) return undefined
+    const txid = spellings[0]
+    const rows = await storage.findTransactions({ partial: { userId, txid }, paged: { limit: 2 }, trx })
+    const row = rows[0]
+    const mapped = syncMap.transaction.idMap[incoming.transactionId]
+    const ref =
+      incoming.reference && incoming.reference !== row?.reference
+        ? verifyOneOrNone(await storage.findTransactions({ partial: { userId, reference: incoming.reference }, trx }))
+        : undefined
+    if (
+      ref !== undefined ||
+      spellings.length !== 1 ||
+      rows.length !== 1 ||
+      row.txid !== txid ||
+      row.userId !== userId ||
+      (mapped !== undefined && mapped !== row.transactionId)
+    )
+      throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
+    return row
+  }
+
   static async mergeFind(
     storage: EntityStorage,
     userId: number,
@@ -581,7 +615,7 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
         )
           throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
         ef = exact
-      } else ef = matches[0]
+      } else ef = matches[0] ?? (await EntityTransaction.bySpelling(storage, userId, ei, syncMap, trx))
     }
     if (ef == null && ei.reference) {
       ef = verifyOneOrNone(await storage.findTransactions({ partial: { reference: ei.reference, userId }, trx }))

@@ -62,6 +62,26 @@ describe.each(['SQLite', 'IndexedDB'])('%s legacy transaction sync', kind => {
         .id
     ).toBe(unsigned)
   })
+  test('different spelling cannot override a mapped id, another reference owner, or several local actions', async () => {
+    const key = 'c1'.repeat(32)
+    const local = { ...transaction(userId, 'bG9jYWwy'), txid: key.toUpperCase() }
+    const first = await storage.insertTransaction({ ...local })
+    const conflict = await storage.insertTransaction({ ...transaction(userId, 'b3duZXIy'), txid: 'ca'.repeat(32) })
+    const incoming = { ...transaction(90, 'bmV3Mg=='), txid: key, transactionId: 52 }
+    const resolve = (reference: string, mapped?: number) => {
+      const map = createSyncMap()
+      if (mapped) map.transaction.idMap[incoming.transactionId] = mapped
+      return EntityTransaction.mergeFind(storage, userId, { ...incoming, reference }, map)
+    }
+    expect((await resolve(incoming.reference, first)).eo.id).toBe(first)
+    await expect(resolve(incoming.reference, conflict)).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+    await expect(resolve('b3duZXIy')).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+    await storage.insertTransaction({ ...local, reference: 'c2Vjb25kMg==' })
+    await expect(resolve(incoming.reference)).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+    await storage.insertTransaction({ ...local, txid: 'C1c1'.repeat(16), reference: 'dGhpcmQy' })
+    await expect(resolve(incoming.reference)).rejects.toMatchObject({ code: 'WERR_BAD_REQUEST' })
+  })
+
   test('the mapped parent cannot reuse a stored output for a different reclaim outpoint', async () => {
     const target = 'ef'.repeat(32)
     const reclaim = 'cd'.repeat(32)

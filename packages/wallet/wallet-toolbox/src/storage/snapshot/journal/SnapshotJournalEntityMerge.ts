@@ -1,3 +1,4 @@
+import { transactionSpelling } from '../../schema/entities/transactionSpelling'
 import { linkedProofTxid } from '../../schema/entities/retainsTransactionProof'
 import { promiseFromSync } from '../../../utility/promiseFromSync'
 import type { Brc38ImportTargetIndex } from '../../portable/Brc38ImportTargetIndexes'
@@ -52,6 +53,7 @@ import {
   normalizeSnapshotJournalNativeRow,
   readSnapshotJournalNativeEntityRows,
   readJournalLinkedProofTxid,
+  readJournalTransactionSpellings,
   type JournalFind,
   snapshotJournalIndexedEntityQuery,
   snapshotJournalNativeFindTable,
@@ -783,6 +785,13 @@ export class SnapshotJournalPreparedEntityMerge {
         const storage = this.storage
         const adapter = new Proxy(storage, {
           get: (target, name) => {
+            if (name === transactionSpelling) {
+              return async (userId: number, txid: string, token: unknown) => {
+                if (this.table !== 'transactions' || userId !== binding.destinationUserId || txid !== this.row.txid)
+                  invalid()
+                return await readJournalTransactionSpellings(trx, userId, txid, token, this.budget)
+              }
+            }
             if (name === linkedProofTxid) {
               if (this.table !== 'transactions') invalid()
               return async (id: number, token: unknown) => await readJournalLinkedProofTxid(trx, id, token, this.budget)

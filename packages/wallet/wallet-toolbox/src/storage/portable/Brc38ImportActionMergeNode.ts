@@ -1,6 +1,7 @@
 import type { Knex } from 'knex'
 import type { StorageKnex } from '../StorageKnex'
 import type { SyncMap } from '../schema/entities/EntityBase'
+import { isHexTxid } from '../schema/entities/retainsTransactionProof'
 import { planTransactionMerge } from '../schema/entities/EntityTransaction'
 import { planOutputMerge } from '../schema/entities/EntityOutput'
 import { transactionPayloadFields, outputPayloadFields } from '../snapshot/SnapshotSyncActionMetadata'
@@ -495,6 +496,11 @@ export async function prepareBrc38ActionMerge(
             : JSON.stringify([current.target.index, current.target.key])
       if (keys.has(key)) throw new Brc38ImportAliasPageError(index)
       keys.add(key)
+      if (incoming.table === 'transactions' && isHexTxid(incoming.row.txid)) {
+        const alias = JSON.stringify(['transactionTxid', incoming.row.txid.toLowerCase()])
+        if (keys.has(alias)) throw new Brc38ImportAliasPageError(index)
+        keys.add(alias)
+      }
       if (
         Object.hasOwn(
           loaded.map[table === 'transactions' ? 'transaction' : 'output'].idMap,

@@ -105,6 +105,39 @@ describe('journal association with repeated transaction IDs', () => {
     await expect(resolve(3, raw, txid)).rejects.toThrow('no longer identifies')
   })
 
+  test('revalidates the stored spelling against the same active owner and association', async () => {
+    await db.raw('DROP TABLE transactions')
+    await db.raw(
+      'CREATE TABLE transactions(transactionId INTEGER PRIMARY KEY, userId INTEGER NOT NULL, txid TEXT, reference TEXT NOT NULL)'
+    )
+    await db.raw('CREATE INDEX ?? ON transactions(userId,txid)', [brc38ImportTargetIndexName('transactions', db)])
+    await db.raw('CREATE INDEX ?? ON transactions(userId,reference)', [
+      brc38ImportTargetIndexName('transactionReference', db)
+    ])
+    await db('transactions').insert([
+      { userId: primary, transactionId: 5, txid: txid.toUpperCase(), reference: 'original' },
+      { userId: foreign, transactionId: 6, txid: 'aA'.repeat(32), reference: 'independent' },
+      { userId: primary, transactionId: 7, txid: 'b'.repeat(64), reference: 'different' }
+    ])
+    expect(await resolve(5, 'independent', txid, 5)).toBe(true)
+    await expect(resolve(5, 'different', txid)).rejects.toThrow('no longer identifies')
+    await expect(resolve(6, 'independent', txid)).rejects.toThrow('no longer identifies')
+    await db('transactions').insert({
+      userId: primary,
+      transactionId: 8,
+      txid: 'aA'.repeat(32),
+      reference: 'ambiguous'
+    })
+    await expect(resolve(5, 'independent', txid)).rejects.toThrow('no longer identifies')
+  })
+
+  test('a single folded match still needs the right reference and physical owner', async () => {
+    const incoming = 'Bb'.repeat(32)
+    expect(await resolve(5, 'independent', incoming, 5)).toBe(true)
+    await expect(resolve(5, 'draft', incoming, 5)).rejects.toThrow('no longer identifies')
+    await expect(resolve(5, 'independent', incoming, 6)).rejects.toThrow('no longer identifies')
+  })
+
   test('preserves single-txid aliases, pre-broadcast fallback and genuinely absent bootstrap', async () => {
     expect(await resolve(5, 'independent', 'b'.repeat(64))).toBe(true)
     expect(await resolve(6, 'draft', 'd'.repeat(64))).toBe(true)

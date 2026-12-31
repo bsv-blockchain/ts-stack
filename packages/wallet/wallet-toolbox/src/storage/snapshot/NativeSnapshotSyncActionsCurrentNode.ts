@@ -1,5 +1,9 @@
 import type { Knex } from 'knex'
-import { conflictingOutpoint, exactTransactionId } from '../portable/Brc38TransactionIdentity'
+import {
+  alternateTransactionTarget,
+  conflictingOutpoint,
+  exactTransactionId
+} from '../portable/Brc38TransactionIdentity'
 import type { StorageKnex } from '../StorageKnex'
 import type { SyncMap } from '../schema/entities/EntityBase'
 import { checkRetainedTransactionProof } from '../schema/entities/retainsTransactionProof'
@@ -110,7 +114,20 @@ export async function selectNativeSyncActionTarget(
     }
   }
   if (incoming.table === 'transactions') {
-    if (incoming.row.txid) target = await select('transactions', { userId, txid: incoming.row.txid })
+    if (incoming.row.txid) {
+      const { txid, reference } = incoming.row
+      target = await select('transactions', { userId, txid })
+      if (!target.found) {
+        const alternate = await alternateTransactionTarget(trx, userId, txid, reference, invalid)
+        if (alternate)
+          target = {
+            ...target,
+            key: { userId, txid: alternate.txid },
+            found: true,
+            localId: positive(alternate.localId)
+          }
+      }
+    }
     if (target?.found !== true && incoming.row.reference)
       target = await select('transactionReference', { userId, reference: incoming.row.reference })
     checkPriorTarget(map.transaction.idMap[incoming.row.transactionId], target)
