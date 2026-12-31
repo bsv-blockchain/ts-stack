@@ -1,0 +1,2474 @@
+{
+  "utxoCount": [
+    {
+      "config": "single-change",
+      "points": [
+        {
+          "eventIndex": 0,
+          "day": 0,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 1,
+          "day": 1,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 2,
+          "day": 2,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 3,
+          "day": 2,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 4,
+          "day": 3,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 5,
+          "day": 4,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 6,
+          "day": 4,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 7,
+          "day": 5,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 8,
+          "day": 6,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 9,
+          "day": 6,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 10,
+          "day": 9,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 11,
+          "day": 9,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 12,
+          "day": 10,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 13,
+          "day": 11,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 14,
+          "day": 13,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 15,
+          "day": 13,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 16,
+          "day": 16,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 17,
+          "day": 16,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 18,
+          "day": 17,
+          "utxoCount": 2,
+          "confirmedUtxoCount": 2
+        },
+        {
+          "eventIndex": 19,
+          "day": 18,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 20,
+          "day": 18,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 21,
+          "day": 19,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 22,
+          "day": 20,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 23,
+          "day": 20,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 24,
+          "day": 23,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 25,
+          "day": 23,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 26,
+          "day": 24,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 27,
+          "day": 25,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 28,
+          "day": 27,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 29,
+          "day": 27,
+          "utxoCount": 3,
+          "confirmedUtxoCount": 3
+        },
+        {
+          "eventIndex": 30,
+          "day": 30,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 31,
+          "day": 30,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 32,
+          "day": 30,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 33,
+          "day": 31,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 34,
+          "day": 31,
+          "utxoCount": 4,
+          "confirmedUtxoCount": 4
+        },
+        {
+          "eventIndex": 35,
+          "day": 32,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 36,
+          "day": 32,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 37,
+          "day": 33,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 38,
+          "day": 34,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 39,
+          "day": 34,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 40,
+          "day": 37,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 41,
+          "day": 37,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 42,
+          "day": 38,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 43,
+          "day": 39,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 44,
+          "day": 41,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 45,
+          "day": 41,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 46,
+          "day": 44,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 47,
+          "day": 44,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 48,
+          "day": 45,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 49,
+          "day": 45,
+          "utxoCount": 5,
+          "confirmedUtxoCount": 5
+        },
+        {
+          "eventIndex": 50,
+          "day": 46,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 51,
+          "day": 46,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 52,
+          "day": 47,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 53,
+          "day": 48,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 54,
+          "day": 48,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 55,
+          "day": 51,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 56,
+          "day": 51,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 57,
+          "day": 52,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 58,
+          "day": 53,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 59,
+          "day": 55,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 60,
+          "day": 55,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 61,
+          "day": 58,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 62,
+          "day": 58,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 63,
+          "day": 59,
+          "utxoCount": 6,
+          "confirmedUtxoCount": 6
+        },
+        {
+          "eventIndex": 64,
+          "day": 60,
+          "utxoCount": 7,
+          "confirmedUtxoCount": 7
+        },
+        {
+          "eventIndex": 65,
+          "day": 60,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 66,
+          "day": 60,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 67,
+          "day": 61,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 68,
+          "day": 61,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 69,
+          "day": 62,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 70,
+          "day": 62,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 71,
+          "day": 65,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 72,
+          "day": 65,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 73,
+          "day": 66,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 74,
+          "day": 67,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 75,
+          "day": 69,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 76,
+          "day": 69,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 77,
+          "day": 72,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 78,
+          "day": 72,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 79,
+          "day": 73,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 80,
+          "day": 74,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 81,
+          "day": 74,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 82,
+          "day": 75,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 83,
+          "day": 76,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 84,
+          "day": 76,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 85,
+          "day": 79,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 86,
+          "day": 79,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 87,
+          "day": 80,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 88,
+          "day": 81,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 89,
+          "day": 83,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 90,
+          "day": 83,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 91,
+          "day": 86,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 92,
+          "day": 86,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 93,
+          "day": 87,
+          "utxoCount": 9,
+          "confirmedUtxoCount": 9
+        },
+        {
+          "eventIndex": 94,
+          "day": 88,
+          "utxoCount": 10,
+          "confirmedUtxoCount": 10
+        },
+        {
+          "eventIndex": 95,
+          "day": 88,
+          "utxoCount": 10,
+          "confirmedUtxoCount": 10
+        },
+        {
+          "eventIndex": 96,
+          "day": 89,
+          "utxoCount": 10,
+          "confirmedUtxoCount": 10
+        }
+      ]
+    },
+    {
+      "config": "default-inventory",
+      "points": [
+        {
+          "eventIndex": 0,
+          "day": 0,
+          "utxoCount": 1,
+          "confirmedUtxoCount": 1
+        },
+        {
+          "eventIndex": 1,
+          "day": 1,
+          "utxoCount": 8,
+          "confirmedUtxoCount": 8
+        },
+        {
+          "eventIndex": 2,
+          "day": 2,
+          "utxoCount": 15,
+          "confirmedUtxoCount": 15
+        },
+        {
+          "eventIndex": 3,
+          "day": 2,
+          "utxoCount": 15,
+          "confirmedUtxoCount": 15
+        },
+        {
+          "eventIndex": 4,
+          "day": 3,
+          "utxoCount": 22,
+          "confirmedUtxoCount": 22
+        },
+        {
+          "eventIndex": 5,
+          "day": 4,
+          "utxoCount": 23,
+          "confirmedUtxoCount": 23
+        },
+        {
+          "eventIndex": 6,
+          "day": 4,
+          "utxoCount": 30,
+          "confirmedUtxoCount": 30
+        },
+        {
+          "eventIndex": 7,
+          "day": 5,
+          "utxoCount": 37,
+          "confirmedUtxoCount": 37
+        },
+        {
+          "eventIndex": 8,
+          "day": 6,
+          "utxoCount": 44,
+          "confirmedUtxoCount": 44
+        },
+        {
+          "eventIndex": 9,
+          "day": 6,
+          "utxoCount": 44,
+          "confirmedUtxoCount": 44
+        },
+        {
+          "eventIndex": 10,
+          "day": 9,
+          "utxoCount": 50,
+          "confirmedUtxoCount": 50
+        },
+        {
+          "eventIndex": 11,
+          "day": 9,
+          "utxoCount": 50,
+          "confirmedUtxoCount": 50
+        },
+        {
+          "eventIndex": 12,
+          "day": 10,
+          "utxoCount": 56,
+          "confirmedUtxoCount": 56
+        },
+        {
+          "eventIndex": 13,
+          "day": 11,
+          "utxoCount": 63,
+          "confirmedUtxoCount": 63
+        },
+        {
+          "eventIndex": 14,
+          "day": 13,
+          "utxoCount": 70,
+          "confirmedUtxoCount": 70
+        },
+        {
+          "eventIndex": 15,
+          "day": 13,
+          "utxoCount": 70,
+          "confirmedUtxoCount": 70
+        },
+        {
+          "eventIndex": 16,
+          "day": 16,
+          "utxoCount": 76,
+          "confirmedUtxoCount": 76
+        },
+        {
+          "eventIndex": 17,
+          "day": 16,
+          "utxoCount": 76,
+          "confirmedUtxoCount": 76
+        },
+        {
+          "eventIndex": 18,
+          "day": 17,
+          "utxoCount": 82,
+          "confirmedUtxoCount": 82
+        },
+        {
+          "eventIndex": 19,
+          "day": 18,
+          "utxoCount": 83,
+          "confirmedUtxoCount": 83
+        },
+        {
+          "eventIndex": 20,
+          "day": 18,
+          "utxoCount": 90,
+          "confirmedUtxoCount": 90
+        },
+        {
+          "eventIndex": 21,
+          "day": 19,
+          "utxoCount": 97,
+          "confirmedUtxoCount": 97
+        },
+        {
+          "eventIndex": 22,
+          "day": 20,
+          "utxoCount": 104,
+          "confirmedUtxoCount": 104
+        },
+        {
+          "eventIndex": 23,
+          "day": 20,
+          "utxoCount": 104,
+          "confirmedUtxoCount": 104
+        },
+        {
+          "eventIndex": 24,
+          "day": 23,
+          "utxoCount": 110,
+          "confirmedUtxoCount": 110
+        },
+        {
+          "eventIndex": 25,
+          "day": 23,
+          "utxoCount": 110,
+          "confirmedUtxoCount": 110
+        },
+        {
+          "eventIndex": 26,
+          "day": 24,
+          "utxoCount": 116,
+          "confirmedUtxoCount": 116
+        },
+        {
+          "eventIndex": 27,
+          "day": 25,
+          "utxoCount": 123,
+          "confirmedUtxoCount": 123
+        },
+        {
+          "eventIndex": 28,
+          "day": 27,
+          "utxoCount": 130,
+          "confirmedUtxoCount": 130
+        },
+        {
+          "eventIndex": 29,
+          "day": 27,
+          "utxoCount": 130,
+          "confirmedUtxoCount": 130
+        },
+        {
+          "eventIndex": 30,
+          "day": 30,
+          "utxoCount": 131,
+          "confirmedUtxoCount": 131
+        },
+        {
+          "eventIndex": 31,
+          "day": 30,
+          "utxoCount": 137,
+          "confirmedUtxoCount": 137
+        },
+        {
+          "eventIndex": 32,
+          "day": 30,
+          "utxoCount": 137,
+          "confirmedUtxoCount": 137
+        },
+        {
+          "eventIndex": 33,
+          "day": 31,
+          "utxoCount": 144,
+          "confirmedUtxoCount": 144
+        },
+        {
+          "eventIndex": 34,
+          "day": 31,
+          "utxoCount": 144,
+          "confirmedUtxoCount": 144
+        },
+        {
+          "eventIndex": 35,
+          "day": 32,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 36,
+          "day": 32,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 37,
+          "day": 33,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 38,
+          "day": 34,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 39,
+          "day": 34,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 40,
+          "day": 37,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 41,
+          "day": 37,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 42,
+          "day": 38,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 43,
+          "day": 39,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 44,
+          "day": 41,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 45,
+          "day": 41,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 46,
+          "day": 44,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 47,
+          "day": 44,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 48,
+          "day": 45,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 49,
+          "day": 45,
+          "utxoCount": 145,
+          "confirmedUtxoCount": 145
+        },
+        {
+          "eventIndex": 50,
+          "day": 46,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 51,
+          "day": 46,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 52,
+          "day": 47,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 53,
+          "day": 48,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 54,
+          "day": 48,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 55,
+          "day": 51,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 56,
+          "day": 51,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 57,
+          "day": 52,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 58,
+          "day": 53,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 59,
+          "day": 55,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 60,
+          "day": 55,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 61,
+          "day": 58,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 62,
+          "day": 58,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 63,
+          "day": 59,
+          "utxoCount": 146,
+          "confirmedUtxoCount": 146
+        },
+        {
+          "eventIndex": 64,
+          "day": 60,
+          "utxoCount": 147,
+          "confirmedUtxoCount": 147
+        },
+        {
+          "eventIndex": 65,
+          "day": 60,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 66,
+          "day": 60,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 67,
+          "day": 61,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 68,
+          "day": 61,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 69,
+          "day": 62,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 70,
+          "day": 62,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 71,
+          "day": 65,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 72,
+          "day": 65,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 73,
+          "day": 66,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 74,
+          "day": 67,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 75,
+          "day": 69,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 76,
+          "day": 69,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 77,
+          "day": 72,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 78,
+          "day": 72,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 79,
+          "day": 73,
+          "utxoCount": 148,
+          "confirmedUtxoCount": 148
+        },
+        {
+          "eventIndex": 80,
+          "day": 74,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 81,
+          "day": 74,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 82,
+          "day": 75,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 83,
+          "day": 76,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 84,
+          "day": 76,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 85,
+          "day": 79,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 86,
+          "day": 79,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 87,
+          "day": 80,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 88,
+          "day": 81,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 89,
+          "day": 83,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 90,
+          "day": 83,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 91,
+          "day": 86,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 92,
+          "day": 86,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 93,
+          "day": 87,
+          "utxoCount": 149,
+          "confirmedUtxoCount": 149
+        },
+        {
+          "eventIndex": 94,
+          "day": 88,
+          "utxoCount": 150,
+          "confirmedUtxoCount": 150
+        },
+        {
+          "eventIndex": 95,
+          "day": 88,
+          "utxoCount": 150,
+          "confirmedUtxoCount": 150
+        },
+        {
+          "eventIndex": 96,
+          "day": 89,
+          "utxoCount": 150,
+          "confirmedUtxoCount": 150
+        }
+      ]
+    }
+  ],
+  "summaries": [
+    {
+      "config": "single-change",
+      "mix": "everyday",
+      "feeRate": 100,
+      "outgoingPayments": 87,
+      "ratio": {
+        "median": 204.714236,
+        "p90": 108094.945946,
+        "max": 249124994.25
+      },
+      "multiInputPayments": 0,
+      "multiInputPercent": 0,
+      "changeOutputs": 87,
+      "totalFees": 2001,
+      "inventoryCreationFees": 0,
+      "inventorySpendFees": 2001,
+      "marginalInventoryInputFees": 0,
+      "shapingTransactions": 0,
+      "replenishPercent": 0,
+      "averageTxBytes": 225.46,
+      "finalUtxoCount": 10,
+      "finalConfirmedUtxoCount": 10
+    },
+    {
+      "config": "default-inventory",
+      "mix": "everyday",
+      "feeRate": 100,
+      "outgoingPayments": 87,
+      "ratio": {
+        "median": 5.371521,
+        "p90": 135.216216,
+        "max": 1666.666667
+      },
+      "multiInputPayments": 7,
+      "multiInputPercent": 8.05,
+      "changeOutputs": 234,
+      "totalFees": 2610,
+      "inventoryCreationFees": 503,
+      "inventorySpendFees": 2107,
+      "marginalInventoryInputFees": 554,
+      "shapingTransactions": 21,
+      "replenishPercent": 24.14,
+      "averageTxBytes": 294.84,
+      "finalUtxoCount": 150,
+      "finalConfirmedUtxoCount": 150
+    }
+  ],
+  "privacy": [
+    {
+      "config": "single-change",
+      "mix": "everyday",
+      "feeRate": 100,
+      "outgoing": [
+        {
+          "heuristic": "round",
+          "transactions": 87,
+          "correct": 62,
+          "abstained": 25,
+          "correctRate": 0.712644,
+          "abstainRate": 0.287356,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 87,
+          "correct": 81,
+          "abstained": 0,
+          "correctRate": 0.931034,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 87,
+          "correct": 0,
+          "abstained": 87,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 87,
+          "correct": 36,
+          "abstained": 0,
+          "correctRate": 0.413793,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 87,
+          "correct": 0,
+          "abstained": 87,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 87,
+          "correct": 87,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        }
+      ],
+      "incoming": [
+        {
+          "heuristic": "round",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 10,
+          "correct": 7,
+          "abstained": 0,
+          "correctRate": 0.7,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        }
+      ],
+      "segments": [
+        {
+          "segment": "beer",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 7,
+              "correct": 7,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 7,
+              "correct": 7,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 7,
+              "correct": 2,
+              "abstained": 0,
+              "correctRate": 0.285714,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 7,
+              "correct": 7,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "big purchase",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "coffee",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 38,
+              "correct": 38,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 38,
+              "correct": 37,
+              "abstained": 0,
+              "correctRate": 0.973684,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 38,
+              "correct": 15,
+              "abstained": 0,
+              "correctRate": 0.394737,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 38,
+              "correct": 38,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "groceries",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 13,
+              "correct": 13,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 13,
+              "correct": 12,
+              "abstained": 0,
+              "correctRate": 0.923077,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 13,
+              "correct": 6,
+              "abstained": 0,
+              "correctRate": 0.461538,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 13,
+              "correct": 13,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "micropayments",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 25,
+              "correct": 10,
+              "abstained": 0,
+              "correctRate": 0.4,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "rent",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 3,
+              "correct": 2,
+              "abstained": 0,
+              "correctRate": 0.666667,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "config": "default-inventory",
+      "mix": "everyday",
+      "feeRate": 100,
+      "outgoing": [
+        {
+          "heuristic": "round",
+          "transactions": 87,
+          "correct": 58,
+          "abstained": 29,
+          "correctRate": 0.666667,
+          "abstainRate": 0.333333,
+          "meanCandidateSize": 1.05,
+          "meanEntropyBits": 0.045977,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 87,
+          "correct": 54,
+          "abstained": 21,
+          "correctRate": 0.62069,
+          "abstainRate": 0.241379,
+          "meanCandidateSize": 2.69,
+          "meanEntropyBits": 0.724138,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 87,
+          "correct": 0,
+          "abstained": 87,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 3.69,
+          "meanEntropyBits": 1.523775,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 87,
+          "correct": 31,
+          "abstained": 0,
+          "correctRate": 0.356322,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 87,
+          "correct": 2,
+          "abstained": 85,
+          "correctRate": 0.022989,
+          "abstainRate": 0.977011,
+          "meanCandidateSize": 3.44,
+          "meanEntropyBits": 1.460418,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 87,
+          "correct": 83,
+          "abstained": 4,
+          "correctRate": 0.954023,
+          "abstainRate": 0.045977,
+          "meanCandidateSize": 1.05,
+          "meanEntropyBits": 0.045977,
+          "randomCorrectRate": 0.40613,
+          "randomEntropyBits": 1.523775
+        }
+      ],
+      "incoming": [
+        {
+          "heuristic": "round",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "largest-is-change",
+          "transactions": 10,
+          "correct": 7,
+          "abstained": 0,
+          "correctRate": 0.7,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "unnecessary-input",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "output-position",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "denomination",
+          "transactions": 10,
+          "correct": 0,
+          "abstained": 10,
+          "correctRate": 0,
+          "abstainRate": 1,
+          "meanCandidateSize": 2,
+          "meanEntropyBits": 1,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        },
+        {
+          "heuristic": "combined",
+          "transactions": 10,
+          "correct": 10,
+          "abstained": 0,
+          "correctRate": 1,
+          "abstainRate": 0,
+          "meanCandidateSize": 1,
+          "meanEntropyBits": 0,
+          "randomCorrectRate": 0.5,
+          "randomEntropyBits": 1
+        }
+      ],
+      "segments": [
+        {
+          "segment": "beer",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 7,
+              "correct": 6,
+              "abstained": 1,
+              "correctRate": 0.857143,
+              "abstainRate": 0.142857,
+              "meanCandidateSize": 1.14,
+              "meanEntropyBits": 0.142857,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 7,
+              "correct": 3,
+              "abstained": 2,
+              "correctRate": 0.428571,
+              "abstainRate": 0.285714,
+              "meanCandidateSize": 3,
+              "meanEntropyBits": 0.857143,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4,
+              "meanEntropyBits": 1.619979,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 7,
+              "correct": 4,
+              "abstained": 0,
+              "correctRate": 0.571429,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 7,
+              "correct": 0,
+              "abstained": 7,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 3.57,
+              "meanEntropyBits": 1.543908,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 7,
+              "correct": 6,
+              "abstained": 1,
+              "correctRate": 0.857143,
+              "abstainRate": 0.142857,
+              "meanCandidateSize": 1.14,
+              "meanEntropyBits": 0.142857,
+              "randomCorrectRate": 0.388889,
+              "randomEntropyBits": 1.619979
+            }
+          ]
+        },
+        {
+          "segment": "big purchase",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 1,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 1,
+              "correct": 1,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "coffee",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 38,
+              "correct": 36,
+              "abstained": 2,
+              "correctRate": 0.947368,
+              "abstainRate": 0.052632,
+              "meanCandidateSize": 1.05,
+              "meanEntropyBits": 0.052632,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 38,
+              "correct": 18,
+              "abstained": 13,
+              "correctRate": 0.473684,
+              "abstainRate": 0.342105,
+              "meanCandidateSize": 3.39,
+              "meanEntropyBits": 1.026316,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.39,
+              "meanEntropyBits": 1.742343,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 38,
+              "correct": 9,
+              "abstained": 0,
+              "correctRate": 0.236842,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 38,
+              "correct": 0,
+              "abstained": 38,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.05,
+              "meanEntropyBits": 1.681819,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 38,
+              "correct": 36,
+              "abstained": 2,
+              "correctRate": 0.947368,
+              "abstainRate": 0.052632,
+              "meanCandidateSize": 1.05,
+              "meanEntropyBits": 0.052632,
+              "randomCorrectRate": 0.366959,
+              "randomEntropyBits": 1.742343
+            }
+          ]
+        },
+        {
+          "segment": "groceries",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 13,
+              "correct": 12,
+              "abstained": 1,
+              "correctRate": 0.923077,
+              "abstainRate": 0.076923,
+              "meanCandidateSize": 1.08,
+              "meanEntropyBits": 0.076923,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 13,
+              "correct": 7,
+              "abstained": 5,
+              "correctRate": 0.538462,
+              "abstainRate": 0.384615,
+              "meanCandidateSize": 3.69,
+              "meanEntropyBits": 1.153846,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.69,
+              "meanEntropyBits": 1.834587,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 13,
+              "correct": 4,
+              "abstained": 0,
+              "correctRate": 0.307692,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 13,
+              "correct": 0,
+              "abstained": 13,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.46,
+              "meanEntropyBits": 1.795373,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 13,
+              "correct": 12,
+              "abstained": 1,
+              "correctRate": 0.923077,
+              "abstainRate": 0.076923,
+              "meanCandidateSize": 1.08,
+              "meanEntropyBits": 0.076923,
+              "randomCorrectRate": 0.350427,
+              "randomEntropyBits": 1.834587
+            }
+          ]
+        },
+        {
+          "segment": "micropayments",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 25,
+              "correct": 0,
+              "abstained": 25,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 2,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 25,
+              "correct": 14,
+              "abstained": 0,
+              "correctRate": 0.56,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 25,
+              "correct": 2,
+              "abstained": 23,
+              "correctRate": 0.08,
+              "abstainRate": 0.92,
+              "meanCandidateSize": 1.92,
+              "meanEntropyBits": 0.92,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 25,
+              "correct": 25,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.5,
+              "randomEntropyBits": 1
+            }
+          ]
+        },
+        {
+          "segment": "rent",
+          "role": "outgoing",
+          "scores": [
+            {
+              "heuristic": "round",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "largest-is-change",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 1,
+              "correctRate": 0,
+              "abstainRate": 0.333333,
+              "meanCandidateSize": 3.33,
+              "meanEntropyBits": 1,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "unnecessary-input",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4.33,
+              "meanEntropyBits": 1.723308,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "output-position",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 0,
+              "correctRate": 0,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "denomination",
+              "transactions": 3,
+              "correct": 0,
+              "abstained": 3,
+              "correctRate": 0,
+              "abstainRate": 1,
+              "meanCandidateSize": 4,
+              "meanEntropyBits": 1.666667,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            },
+            {
+              "heuristic": "combined",
+              "transactions": 3,
+              "correct": 3,
+              "abstained": 0,
+              "correctRate": 1,
+              "abstainRate": 0,
+              "meanCandidateSize": 1,
+              "meanEntropyBits": 0,
+              "randomCorrectRate": 0.37037,
+              "randomEntropyBits": 1.723308
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
