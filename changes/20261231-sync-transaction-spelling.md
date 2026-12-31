@@ -7,4 +7,4 @@ Matches a single historical transaction during backup sync even when two copies 
 
 ## Migration
 
-No schema or API migration is required. Reconcile any existing duplicates before resuming a backup.
+Run the ordinary SQL provider migration to add the covering output identity index. Wallet rows and unique constraints are preserved. IndexedDB needs no schema update. Reconcile existing duplicates before resuming a backup.

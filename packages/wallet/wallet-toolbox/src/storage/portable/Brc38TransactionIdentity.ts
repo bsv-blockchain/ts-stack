@@ -1,3 +1,4 @@
+import { outputSpellingsKnex } from '../schema/outputSpellingsKnex'
 import { transactionSpellingsKnex } from '../schema/transactionSpellingsKnex'
 import type { Knex } from 'knex'
 import { isHexTxid, outputTxidKeys, sameOutputTxid } from '../schema/entities/retainsTransactionProof'
@@ -131,7 +132,15 @@ export async function conflictingOutpoint(
   // Two additional spellings establish ambiguous historical ownership. A
   // partial scan cannot authorize a second output for the same outpoint.
   if (spellings.length > 1) return true
-  const keys = [...new Set([...outputTxidKeys(known, parent), ...spellings])]
+  const outputSpellings = await outputSpellingsKnex(
+    trx,
+    userId,
+    known,
+    vout,
+    brc38ImportTargetIndexName('reclaimOutput', trx)
+  )
+  if (outputSpellings.length > 1) return true
+  const keys = [...new Set([...outputTxidKeys(known, parent), ...spellings, ...outputSpellings])]
   const rows: Array<{ id: unknown }> = await trx
     .from(trx.raw('?? INDEXED BY ??', ['outputs', brc38ImportTargetIndexName('reclaimOutput', trx)]))
     .where({ userId, vout })

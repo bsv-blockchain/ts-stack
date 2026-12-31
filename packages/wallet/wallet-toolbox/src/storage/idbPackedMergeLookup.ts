@@ -1,3 +1,4 @@
+import { outputSpellingsIdb } from './schema/outputSpellingsIdb'
 import type { StorageIdb } from './StorageIdb'
 import { getPackedIdbConnection } from './idbPackedConnection'
 import { packedIdbKey, packedIdbPositive, type PackedIdbTransaction } from './idbPackedFields'
@@ -236,9 +237,12 @@ async function checkOutputOwner(
   // Check its owner even when the incoming row has no txid of its own.
   const spellings = await transactionSpellingsIdb(parents, userId, selected)
   if (spellings.length > 1) invalid()
+  const outputKeys = await outputSpellingsIdb(outpoints, userId, selected, vout)
+  if (outputKeys.length > 1) invalid()
   const keys = new Set([
     ...outputTxidKeys(selected, parent.fields.txid == null ? undefined : text(parent.fields.txid)),
-    ...spellings
+    ...spellings,
+    ...outputKeys
   ])
   for (const key of keys) {
     const owner = await outpoints.getKey([key, vout, userId])

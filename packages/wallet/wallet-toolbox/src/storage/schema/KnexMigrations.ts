@@ -117,6 +117,8 @@ export const MANAGED_CHANGE_POLICY_MIGRATION = '2026-08-10-001 upgrade managed c
 export const PREPARED_BEEF_MIGRATION = '2026-08-31-001 add prepared beef artifacts'
 export const BRC177_NO_SEND_EXPIRY_MIGRATION = '2026-08-30-001 add brc177 nosend expiry state'
 
+export const OUTPUT_SPELLING_INDEX_MIGRATION = '2026-12-31-001 add output identity lookup index'
+
 export const WALLET_SYNC_SOURCE_INDEX_MIGRATION = '2026-08-17-001 add wallet sync source indexes'
 export const INTERNALIZE_RECEIPT_MIGRATION = '2026-10-13-001 coordinate wallet receipt ownership'
 
@@ -506,6 +508,26 @@ export class KnexMigrations implements MigrationSource<string> {
       async down() {
         // Intentionally irreversible. Restoring 32-satoshi liquidity units on
         // rollback would actively re-fragment wallets that already migrated.
+      }
+    }
+
+    migrations[OUTPUT_SPELLING_INDEX_MIGRATION] = {
+      async up(knex) {
+        await knex.schema.alterTable('outputs', table => {
+          table.index(['userId', 'txid', 'vout'], 'idx_outputs_user_txid_vout')
+        })
+      },
+      async down(knex) {
+        if ((await determineDBType(knex)) === 'MySQL') {
+          const result = await knex.raw('SHOW INDEX FROM ?? WHERE Key_name = ?', ['outputs', 'outputs_userid_foreign'])
+          if ((result[0] as unknown[]).length === 0)
+            await knex.schema.alterTable('outputs', table => {
+              table.index(['userId'], 'outputs_userid_foreign')
+            })
+        }
+        await knex.schema.alterTable('outputs', table => {
+          table.dropIndex(['userId', 'txid', 'vout'], 'idx_outputs_user_txid_vout')
+        })
       }
     }
 

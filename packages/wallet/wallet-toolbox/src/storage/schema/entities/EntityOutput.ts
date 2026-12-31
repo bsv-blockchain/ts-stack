@@ -4,6 +4,7 @@ import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility
 import { TableOutput } from '../tables/TableOutput'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
 import { outputTxidKeys, sameOutputTxid } from './retainsTransactionProof'
+import { otherOutputSpellings } from './outputSpelling'
 import { otherTransactionSpellings } from './transactionSpelling'
 
 /** A missing foreign basket is an incoherent sync chunk, not an unbasketed output. */
@@ -141,7 +142,9 @@ async function findOutputForMerge(
   // The probe returns at most two distinct alternatives. Two means there
   // may be further aliases, so absence from those keys cannot prove ownership.
   if (spellings.length > 1) throw outpointConflict()
-  const keys = new Set([...outputTxidKeys(txid, parent.txid), ...spellings])
+  const outputKeys = await otherOutputSpellings(storage, userId, txid, vout, trx)
+  if (outputKeys.length > 1) throw outpointConflict()
+  const keys = new Set([...outputTxidKeys(txid, parent.txid), ...spellings, ...outputKeys])
   let stored: TableOutput | undefined
   for (const key of keys) {
     const actual = verifyOneOrNone(
