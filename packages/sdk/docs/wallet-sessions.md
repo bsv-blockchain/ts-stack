@@ -52,6 +52,14 @@ Stale calls answer HTTP409 and a JSON body with `code: "WALLET_SESSION_CHANGED"`
 Existing local Cicada clients negotiate on the standard companion JSON3321 route;
 wire frames are unchanged. Custom wire providers can supply `bindSession` directly.
 
+Session negotiation retains the validated caller from the start of the operation.
+An HTTP transport with an explicitly configured originator refuses a different
+forwarded caller before I/O. Without a configured originator, it uses the forwarded
+caller. In browsers, the actual browser supplies `Origin`; a forwarded hostname
+never replaces browser-attested headers. The resulting scoped client keeps the
+same caller even if the parent client's `originator` changes during discovery or
+negotiation.
+
 Direct `window.CWI` providers optionally implement `bindSession` with the same
 expected identity/network and return a concrete scoped `WalletInterface`. React
 Native uses the existing CWI request/reply envelope: negotiation is

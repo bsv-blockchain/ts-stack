@@ -32,7 +32,15 @@ export default class HTTPWalletWire implements WalletWire {
   }
 
   /** The standard local Cicada route shares its wallet with the JSON bridge. */
-  async bindSession(expected: WalletSessionExpectation): Promise<HTTPWalletJSON> {
+  async bindSession(
+    expected: WalletSessionExpectation,
+    originator?: string
+  ): Promise<HTTPWalletJSON> {
+    const configured = validateOriginator(this.originator)
+    const caller = validateOriginator(originator)
+    if (configured !== undefined && caller !== undefined && configured !== caller) {
+      throw new Error('Wallet session originator does not match the configured originator')
+    }
     const url = new URL(normalizeWalletHttpBaseUrl(this.baseUrl))
     if (
       url.protocol !== 'http:' ||
@@ -42,9 +50,11 @@ export default class HTTPWalletWire implements WalletWire {
       throw new WalletSessionUnsupportedError()
     }
     url.port = '3321'
-    return await new HTTPWalletJSON(this.originator, url.origin, this.httpClient).bindSession(
-      expected
-    )
+    return await new HTTPWalletJSON(
+      configured ?? caller,
+      url.origin,
+      this.httpClient.bind(this)
+    ).bindSession(expected, caller)
   }
 
   async transmitToWalletUint8Array(message: Uint8Array): Promise<Uint8Array> {

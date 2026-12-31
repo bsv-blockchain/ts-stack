@@ -563,9 +563,17 @@ export default class HTTPWalletJSON implements WalletInterface {
   }
 
   /** Negotiate profile affinity. Missing extension never changes ordinary calls. */
-  async bindSession(expected: WalletSessionExpectation): Promise<HTTPWalletJSON> {
+  async bindSession(
+    expected: WalletSessionExpectation,
+    caller?: OriginatorDomainNameStringUnder250Bytes
+  ): Promise<HTTPWalletJSON> {
     const request = validateWalletSessionRequest({ protocol: WALLET_SESSION_PROTOCOL, ...expected })
-    const originator = this.originator
+    const configured = validateOriginator(this.originator)
+    const forwarded = validateOriginator(caller)
+    if (configured !== undefined && forwarded !== undefined && configured !== forwarded) {
+      throw new Error('Wallet session originator does not match the configured originator')
+    }
+    const originator = configured ?? forwarded
     const baseUrl = normalizeWalletHttpBaseUrl(this.baseUrl)
     const httpClient = this.httpClient.bind(this)
     const bound = new HTTPWalletJSON(originator, baseUrl, httpClient)

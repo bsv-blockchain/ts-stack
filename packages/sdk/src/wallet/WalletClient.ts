@@ -130,6 +130,7 @@ export default class WalletClient implements WalletInterface {
    * Unsupported providers retain every ordinary BRC-100 method.
    */
   async bindSession(expected: WalletSessionExpectation): Promise<WalletClient> {
+    const originator = validateOriginator(this.originator)
     const reviewed = validateWalletSessionRequest({
       protocol: WALLET_SESSION_PROTOCOL,
       ...expected
@@ -137,7 +138,7 @@ export default class WalletClient implements WalletInterface {
     await this.connectToSubstrate()
     const provider = this.substrate as WalletInterface & Partial<WalletSessionProvider>
     if (typeof provider.bindSession !== 'function') throw new WalletSessionUnsupportedError()
-    const scoped = await provider.bindSession(reviewed, this.originator)
+    const scoped = await provider.bindSession(reviewed, originator)
     if (
       scoped === null ||
       typeof scoped !== 'object' ||
@@ -151,7 +152,7 @@ export default class WalletClient implements WalletInterface {
         'WALLET_SESSION_INVALID'
       )
     }
-    return new WalletClient(scoped, this.originator)
+    return new WalletClient(scoped, originator)
   }
 
   async connectToSubstrate(): Promise<void> {

@@ -21,6 +21,80 @@ const receipt = () => ({
 describe('optional HTTP wallet sessions', () => {
   afterEach(() => jest.restoreAllMocks())
 
+  it.each(['json', 'wire'])(
+    'rejects a conflicting configured%s caller before negotiation I/O',
+    async kind => {
+      const fetcher = jest.fn().mockImplementation(async () => Response.json(receipt()))
+      const transport =
+        kind === 'wire'
+          ? new WalletWireTransceiver(new HTTPWalletWire('first.example', undefined, fetcher))
+          : new HTTPWalletJSON('first.example', undefined, fetcher)
+      await expect(
+        new WalletClient(transport, 'second.example').bindSession(expected)
+      ).rejects.toThrow(/originator/i)
+      expect(fetcher).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['json', 'wire'])(
+    'uses the forwarded caller when%s has no configured originator',
+    async kind => {
+      const fetcher = jest
+        .fn()
+        .mockResolvedValueOnce(Response.json(receipt()))
+        .mockImplementation(async () => Response.json({ network: 'mainnet' }))
+      const transport =
+        kind === 'wire'
+          ? new WalletWireTransceiver(new HTTPWalletWire(undefined, undefined, fetcher))
+          : new HTTPWalletJSON(undefined, undefined, fetcher)
+      const scoped = await new WalletClient(transport, 'second.example').bindSession(expected)
+      await expect(scoped.getNetwork({})).resolves.toEqual({ network: 'mainnet' })
+      for (const call of fetcher.mock.calls)
+        expect(call[1].headers).toMatchObject({
+          Origin: 'http://second.example',
+          Originator: 'http://second.example'
+        })
+      expect(scoped.originator).toBe('second.example')
+    }
+  )
+
+  it('captures the validated caller before provider negotiation yields', async () => {
+    let finish!: (wallet: HTTPWalletJSON) => void
+    const scopedTransport = new HTTPWalletJSON('first.example')
+    const bindSession = jest.fn().mockImplementation(
+      () =>
+        new Promise(resolve => {
+          finish = resolve
+        })
+    )
+    const client = new WalletClient({ bindSession } as never, 'first.example')
+    const pending = client.bindSession(expected)
+    await Promise.resolve()
+    client.originator = 'second.example'
+    finish(scopedTransport)
+    const scoped = await pending
+    expect(bindSession).toHaveBeenCalledWith(expect.objectContaining(expected), 'first.example')
+    expect(scoped.originator).toBe('first.example')
+  })
+
+  it('does not read a changed caller after deferred discovery', async () => {
+    const transport = new HTTPWalletJSON('first.example')
+    const bindSession = jest.fn().mockResolvedValue(transport)
+    const client = new WalletClient({ bindSession } as never, 'first.example')
+    let finish!: () => void
+    jest.spyOn(client, 'connectToSubstrate').mockImplementation(
+      () =>
+        new Promise<void>(resolve => {
+          finish = resolve
+        })
+    )
+    const pending = client.bindSession(expected)
+    client.originator = 'second.example'
+    finish()
+    expect((await pending).originator).toBe('first.example')
+    expect(bindSession).toHaveBeenCalledWith(expect.objectContaining(expected), 'first.example')
+  })
+
   it('negotiates once and sends every scoped call with the token on the same route', async () => {
     const fetcher = jest
       .fn()
