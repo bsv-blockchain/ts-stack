@@ -80,6 +80,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.2.13] - 2026-12-31
+
+- Clarifies that TypeScript SDK discovery uses exactly one satoshi per SHIP and SLAP advertisement output. Shows how to submit publication and withdrawal transactions and account for cached routes.
+
+  Migration: No consumer migration is required. Admission, routing and stored advertisements are unchanged.
+
 ## [2.2.12] - 2026-12-20
 
 - Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.

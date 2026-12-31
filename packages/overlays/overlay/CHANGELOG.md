@@ -112,6 +112,20 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.9.0] - 2026-12-31
+
+- GASP completes a graph from the receiver's storage when an unproven output spends an output the receiver already holds. Such an input is not requested from the peer, so it is read from storage when the graph is validated and finalised, instead of failing with "Required input node for unproven parent not found".
+
+  Migration: No consumer migration is required.
+
+- KnexStorage now applies a submission's local writes in one SQL transaction.
+  Lookup callbacks run after successful apply. The optional
+  `onLookupNotificationFailed` hook identifies the service and output to repair
+  without submitting another transaction. Fresh PostgreSQL installations use
+  compatible binary columns and bigint output scores are read without rounding.
+
+  Migration: No consumer migration is required. Use the root Knex client for post-commit callbacks. Injected storage can opt into `withSubmissionTransaction`. Existing partial writes require independent reconciliation.
+
 ## [2.8.3] - 2026-12-10
 
 - Use MongoDB Node.js driver 7.9.1 in the workspace and MongoDB Memory Server 12 for integration tests. This removes driver versions affected by the published SRV validation, operation timeout, and credential handling advisories while preserving the existing MongoDB peer range for consumers.
