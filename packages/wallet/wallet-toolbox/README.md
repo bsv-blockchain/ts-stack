@@ -1673,6 +1673,12 @@ The replay preserves both references and credits nothing again. If the
 request is ambiguous, check the original receipt before attempting any
 further action. A rejected replay does not establish a failed payment.
 
+SQLite and IndexedDB can index different spellings of a transaction ID
+separately. Before crediting an ordinary wallet payment, the provider must
+check the active user's transaction index and the original output parent.
+A conflicting spelling or an incomplete lookup stops the receipt without
+adding a second credit. Resolve the stored history before retrying.
+
 The experimental local `getBrc197InternalizationCapabilities()` and
 `internalizeBrc197Action()` extension accepts the literal fixed-child remittance
 for the optional BRC-197 exemplar through the complete wallet ownership pipeline.

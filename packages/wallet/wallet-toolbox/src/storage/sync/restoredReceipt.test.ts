@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { deleteDB } from 'idb'
 import { knex } from 'knex'
 import { Beef, CachedKeyDeriver, MerklePath, PrivateKey, Transaction, type InternalizeActionArgs } from '@bsv/sdk'
+import { internalizeActionCore } from '../methods/internalizeActionCore'
+import { transactionSpelling } from '../schema/entities/transactionSpelling'
 import { StorageIdb } from '../StorageIdb'
 import { StorageProvider } from '../StorageProvider'
 import { StorageKnex } from '../StorageKnex'
@@ -72,6 +74,24 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
     'different active store',
     'mixed spelling',
     'hidden third action',
+    'all upper case',
+    'atomic upper case',
+    'inconsistent lookup',
+    'undercounted history',
+    'adapter replay',
+    'adapter hidden history',
+    'mixed case history',
+    'mixed proof spelling',
+    'unlinked proof',
+    'absent proof',
+    'unlinked third',
+    'concurrent spelling',
+    'unlinked sibling',
+    'single upper case',
+    'single mixed output',
+    'single missing output txid',
+    'other user',
+    'additional payment',
     'mixed output spelling',
     'missing output txid',
     'stale header',
@@ -93,7 +113,23 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
   ])('reconciles only exact wallet receipt evidence for %s', async scenario => {
     const two = ['two payments', 'omitted output', 'split owners'].includes(scenario)
     const { args, txid, services, identityKey, storageIdentity } = createFixture(two)
-    const accepted = ['ordinary', 'earlier sibling', 'later sibling', 'two payments'].includes(scenario)
+    const single = [
+      'ordinary',
+      'single upper case',
+      'single mixed output',
+      'single missing output txid',
+      'other user',
+      'additional payment'
+    ].includes(scenario)
+    const accepted = [
+      'adapter replay',
+      'ordinary',
+      'earlier sibling',
+      'later sibling',
+      'two payments',
+      'other user',
+      'additional payment'
+    ].includes(scenario)
     const instances: (StorageIdb | StorageKnex)[] = []
     const open = async (source: boolean) => {
       const storage =
@@ -119,7 +155,7 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
       const [output] = await source.findOutputs({ partial: { txid, userId: user.userId } })
       expect(real.status).toBe('completed')
       expect(output).toMatchObject({ transactionId: real.transactionId, vout: 0, satoshis: 500, spendable: true })
-      if (scenario !== 'ordinary') {
+      if (!single) {
         const alias = { ...real, reference: 'bGVnYWN5', description: 'Historical note' }
         if (scenario === 'earlier sibling') {
           await source.updateTransaction(real.transactionId, {
@@ -135,7 +171,7 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
       await importBRC38(destination, original, { mode: 'restore' })
       const before = await exportBRC38(destination, identityKey)
       expect(before.tables).toEqual(original.tables)
-      expect(before.tables.transactions).toHaveLength(scenario === 'ordinary' ? 1 : 2)
+      expect(before.tables.transactions).toHaveLength(single ? 1 : 2)
       const realParent = before.tables.transactions.find(row => row.reference === real.reference)
       expect(before.tables.outputs[0].transactionId).toBe(realParent?.transactionId)
       const sibling = before.tables.transactions.find(row => row.reference !== real.reference)
@@ -166,6 +202,93 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
           break
         case 'different active store':
           await destination.updateUser(user.userId, { activeStorage: PrivateKey.fromRandom().toPublicKey().toString() })
+          break
+        case 'adapter replay':
+        case 'adapter hidden history':
+        case 'undercounted history':
+        case 'inconsistent lookup':
+          Object.defineProperty(destination, transactionSpelling, { value: undefined })
+          Object.defineProperty(destination, 'findTransactionSpellings', { value: undefined })
+          if (scenario === 'inconsistent lookup') {
+            const count = destination.countTransactions.bind(destination)
+            destination.countTransactions = async args => (await count(args)) + (args.trx && args.noRawTx ? 1 : 0)
+          } else if (scenario !== 'adapter replay') {
+            if (scenario === 'undercounted history') {
+              const count = destination.countTransactions.bind(destination)
+              destination.countTransactions = async args => (args.trx && args.noRawTx ? 0 : count(args))
+            }
+            for (const row of before.tables.transactions) {
+              await destination.updateTransaction(Number(row.transactionId), { txid: txid.toUpperCase() })
+            }
+            await destination.updateOutput(oid, { txid: txid.toUpperCase() })
+          }
+          break
+        case 'atomic upper case':
+        case 'all upper case':
+        case 'single upper case':
+        case 'mixed case history':
+        case 'mixed proof spelling':
+        case 'unlinked proof':
+        case 'absent proof': {
+          const spelling =
+            scenario === 'mixed case history' ? txid.replace(/[a-f]/, c => c.toUpperCase()) : txid.toUpperCase()
+          for (const action of before.tables.transactions) {
+            await destination.updateTransaction(Number(action.transactionId), {
+              txid: spelling,
+              ...(scenario === 'unlinked proof' || scenario === 'absent proof'
+                ? { provenTxId: undefined, status: 'unproven' as const }
+                : {})
+            })
+          }
+          await destination.updateOutput(oid, { txid: spelling })
+          if (scenario === 'absent proof') {
+            if (destination instanceof StorageIdb) await destination.db!.delete('proven_txs', real.provenTxId!)
+            else await destination.knex('proven_txs').where({ provenTxId: real.provenTxId }).del()
+            expect(await destination.findProvenTxById(real.provenTxId!)).toBeUndefined()
+          }
+          if (scenario === 'mixed proof spelling')
+            await destination.updateProvenTx(real.provenTxId!, { txid: spelling })
+          break
+        }
+        case 'unlinked third':
+          await destination.insertTransaction({
+            ...real,
+            transactionId: 0,
+            reference: 'dGhpcmQ=',
+            txid: txid.toUpperCase(),
+            provenTxId: undefined
+          })
+          break
+        case 'concurrent spelling': {
+          const header = services.getHeaderForHeight.bind(services)
+          services.getHeaderForHeight = async h => {
+            await destination.updateTransaction(sid, { txid: txid.toUpperCase(), provenTxId: undefined })
+            return await header(h)
+          }
+          break
+        }
+        case 'unlinked sibling':
+          await destination.updateTransaction(sid, { txid: txid.toUpperCase(), provenTxId: undefined })
+          break
+        case 'single mixed output':
+          await destination.updateOutput(oid, { txid: txid.toUpperCase() })
+          break
+        case 'single missing output txid':
+          await destination.updateOutput(oid, { txid: undefined })
+          break
+        case 'other user': {
+          const other = await destination.findOrInsertUser(PrivateKey.fromRandom().toPublicKey().toString())
+          await destination.insertTransaction({
+            ...real,
+            transactionId: 0,
+            userId: other.user.userId,
+            reference: 'b3RoZXJ1c2Vy',
+            txid: txid.toUpperCase()
+          })
+          break
+        }
+        case 'additional payment':
+          args.outputs = [{ ...payment, outputIndex: 1 }]
           break
         case 'mixed spelling':
           await destination.updateTransaction(sid, { txid: txid.toUpperCase() })
@@ -240,26 +363,47 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
       }
       const expected = await exportBRC38(destination, identityKey)
       for (let i = 0; i < 2; i++) {
-        const operation = destination.internalizeAction(auth, JSON.parse(JSON.stringify(args)))
+        const request = JSON.parse(JSON.stringify(args))
+        const operation =
+          scenario === 'atomic upper case'
+            ? internalizeActionCore(destination, auth, request, null, {
+                protocol: 'wallet-funding-recovery-v1',
+                reject: async () => {
+                  throw new Error('Unexpected journal rejection')
+                },
+                commit: async (run, writer) => writer!.transaction(trx => run(trx))
+              })
+            : destination.internalizeAction(auth, request)
         if (!accepted) {
           const mismatch = 'Cannot uniquely match the original payment.'
           const expectedFailure: Record<string, string | RegExp> = {
             'wrong user': /Cannot uniquely match the original payment|authorization error/,
             'different active store': /Cannot uniquely match the original payment|actual active storage provider/,
             'changed proof': /server-verified proof/,
-            'stale header': /server-verified proof/
+            'stale header': /server-verified proof/,
+            'inconsistent lookup': /Cannot verify the stored transaction identity/,
+            'undercounted history': /Cannot verify the stored transaction identity/
           }
           await expect(operation).rejects.toThrow(expectedFailure[scenario] ?? mismatch)
           const actual = await exportBRC38(destination, identityKey)
-          if (scenario === 'stale read') {
+          if (scenario === 'concurrent spelling') {
+            expect(actual.tables.outputs).toEqual(expected.tables.outputs)
+            expect(actual.tables.transactions).toHaveLength(2)
+            expect(actual.tables.transactions.find(row => row.transactionId === sid)?.txid).toBe(txid.toUpperCase())
+          } else if (scenario === 'stale read') {
             expect(actual.tables.outputs[0].satoshis).toBe(501)
             expect(actual.tables.transactions).toEqual(expected.tables.transactions)
           } else expect(actual.tables).toEqual(expected.tables)
           continue
         }
-        expect(await operation).toMatchObject({ accepted: true, isMerge: true, satoshis: 0, txid })
+        expect(await operation).toMatchObject({
+          accepted: true,
+          isMerge: true,
+          satoshis: scenario === 'additional payment' && i === 0 ? 200 : 0,
+          txid
+        })
         const after = await exportBRC38(destination, identityKey)
-        expect(after.tables.outputs).toHaveLength(two ? 2 : 1)
+        expect(after.tables.outputs).toHaveLength(two || scenario === 'additional payment' ? 2 : 1)
         expect(after.tables.outputs[0]).toMatchObject({
           transactionId: realParent?.transactionId,
           satoshis: 500,
@@ -267,7 +411,15 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
           spendable: true
         })
         expect(after.tables.transactions).toHaveLength(before.tables.transactions.length)
-        if (scenario !== 'ordinary') expect(after.tables).toEqual(before.tables)
+        if (scenario === 'additional payment') {
+          expect(after.tables.outputs[1]).toMatchObject({
+            transactionId: realParent?.transactionId,
+            satoshis: 200,
+            vout: 1,
+            spendable: true
+          })
+        }
+        if (!single) expect(after.tables).toEqual(before.tables)
       }
     } finally {
       for (const store of instances) {

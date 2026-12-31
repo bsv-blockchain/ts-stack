@@ -36,6 +36,7 @@ import {
 } from '../../utility/utilityHelpers'
 import { TransactionStatus } from '../../sdk/types'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
+import { otherTransactionSpellings } from '../schema/entities/transactionSpelling'
 import {
   blockHash,
   deserializeBaseBlockHeader
@@ -582,6 +583,7 @@ class InternalizeActionContext {
     const expected = await this.validateReceiptProof(previous)
     await this.write.transaction(async trx => {
       await this.receipt?.assertActive(trx)
+      await this.verifyReceiptIdentity(trx)
       await this.verifyReceiptOwner(trx)
       const aliases = await this.readReceiptHistory(previous, expected, trx)
       await this.verifyReceiptOutputs(aliases, claims, trx)
@@ -589,6 +591,30 @@ class InternalizeActionContext {
     })
     this.isMerge = true
     this.acknowledged = true
+  }
+
+  // An exact index miss does not establish a new deposit. Older providers
+  // preserve the original spelling of the transaction and may omit a
+  // child's txid. Check both identities inside the ownership writer.
+  private async verifyReceiptIdentity(trx: TrxToken): Promise<void> {
+    if (this.profile !== null || !this.walletPayments.length) return
+    const spellings = await otherTransactionSpellings(this.storage, this.userId, this.txid, trx)
+    requireReceiptMatch(spellings.length === 0)
+    const parent = this.etx
+    if (!parent) return
+    requireReceiptMatch(parent.txid === this.txid)
+    await internalizeInSeries(this.walletPayments, async payment => {
+      if (payment.eo) {
+        requireReceiptMatch(payment.eo.transactionId === parent.transactionId && payment.eo.txid === this.txid)
+        return
+      }
+      const outputs = await this.storage.findOutputs({
+        partial: { userId: this.userId, transactionId: parent.transactionId, vout: payment.vout },
+        paged: { limit: 1 },
+        trx
+      })
+      requireReceiptMatch(outputs.length === 0)
+    })
   }
 
   private async loadExistingTransaction(trx?: TrxToken, retryNewReceipt = this.receipt?.retryNew): Promise<void> {
@@ -772,6 +798,7 @@ class InternalizeActionContext {
   ): Promise<StorageInternalizeActionResult> {
     await this.receipt?.assertActive(trx)
     await this.setupStorage(trx, retryNewReceipt)
+    await this.verifyReceiptIdentity(trx)
     const existing = this.etx
     const total = (this.retryExistingTransaction ? 0 : (existing?.satoshis ?? 0)) + this.satoshis
     requireRecovery(Number.isSafeInteger(total), 'Funding recovery transaction balance is not a safe integer')
@@ -1029,6 +1056,7 @@ class InternalizeActionContext {
 
     await this.write.transaction(async trx => {
       await this.receipt?.assertActive(trx)
+      await this.verifyReceiptIdentity(trx)
       await this.addLabels(transactionId, trx)
 
       // Externally-broadcast txs internalized into a pre-existing storage
@@ -1095,6 +1123,7 @@ class InternalizeActionContext {
 
     await this.write.transaction(async trx => {
       await this.receipt?.assertActive(trx)
+      await this.verifyReceiptIdentity(trx)
       if (preparedProven != null) {
         pr.proven = await this.storeResolvedProvenTx(preparedProven, trx)
       }
@@ -1166,6 +1195,7 @@ class InternalizeActionContext {
       // ownership only after it succeeds; proven ownership committed above.
       await this.write.transaction(async trx => {
         await this.receipt?.assertActive(trx)
+        await this.verifyReceiptIdentity(trx)
         if (this.retryExistingTransaction) {
           await this.storage.updateTransaction(transactionId, { status: 'unproven' }, trx)
         }
