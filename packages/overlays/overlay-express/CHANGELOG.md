@@ -109,6 +109,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [2.10.0] - 2026-12-31
+
+- Adds optional network acceptance checks for Arcade and ARC so overlays can defer admission when a provider only acknowledges intake.
+
+  Migration: No consumer migration is required. To opt in, set `requireNetworkAcceptance` on the engine configuration or Arcade provider and keep broadcast failures enabled.
+
 ## [2.9.3] - 2026-12-20
 
 - Fix npm installs with Wallet Toolbox Client 3.x. The React components and permission modules also retain their existing 2.x peer ranges. Amountinator, Wallet Helper, Overlay Discovery Services and Overlay Express now pack the 3.x client as a runtime dependency.

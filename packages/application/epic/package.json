@@ -26,7 +26,7 @@
     "url": "https://github.com/bsv-blockchain/ts-stack/issues"
   },
   "name": "@bsv/epic",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Everett Payment and Invoice Code wallet, protocol and overlay SDK",
   "repository": {
     "type": "git",

@@ -3,7 +3,7 @@ id: pkg-message-box-client
 title: '@bsv/message-box-client'
 kind: package
 domain: messaging
-version: '2.10.1'
+version: '2.11.0'
 source_repo: 'bsv-blockchain/ts-stack'
 last_updated: '2026-12-22'
 last_verified: '2026-12-22'

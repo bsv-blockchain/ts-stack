@@ -4,7 +4,7 @@ title: '@bsv/overlay-discovery-services'
 kind: package
 domain: overlays
 npm: '@bsv/overlay-discovery-services'
-version: '2.2.12'
+version: '2.2.13'
 last_updated: '2026-12-29'
 last_verified: '2026-12-29'
 review_cadence_days: 30

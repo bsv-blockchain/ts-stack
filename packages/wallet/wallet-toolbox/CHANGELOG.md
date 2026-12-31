@@ -304,6 +304,30 @@ This document captures the history of significant changes to the wallet-toolbox 
 The git commit history contains the details but is unable to draw
 attention to changes that materially alter behavior or extend functionality.
 
+## wallet-toolbox 3.2.1
+
+- Keeps completed wallet actions visible as completed when a newer copy of the same transaction lacks the local proof. When older actions share a transaction ID, sync uses the matching original reference and rejects ambiguous records or conflicting outputs before advancing the page. An unavailable backup can be retried without disconnecting a working primary.
+
+  Migration: No consumer migration is required.
+
+- Resume owned incomplete-profile retirement after a filesystem failure removes only part of its catalog or wallet files. Persist the original physical identity before deletion, retain the inventory charge until cleanup finishes, and keep the owner kernel until all payload files are removed. A fresh process can finish the exact tracked retirement without reopening or recreating the removed catalog.
+
+  Migration: No schema migration is required. The existing bounded inventory receipt gains optional retirement metadata when deletion starts. Normal profile opening and activation stay unchanged. Existing damaged retirements without a durable original receipt remain unavailable for automatic deletion and require independent recovery evidence.
+
+- Recognizes a repeated wallet payment after an exact restore retains multiple history references to one proven deposit. Matching an existing receipt preserves the original outputs and adds no new credit. Existing owned outpoints prevent another credit even when the restored transaction has no transaction ID.
+
+  Migration: No consumer migration is required. Keep the original receipt when reconciling an ambiguous payment.
+
+- Matches a single historical transaction during backup sync even when two copies use different action references and different capitalization of the same hexadecimal transaction ID. Conflicting matches stop the merge before another action or output is inserted.
+
+  Migration: SQL and IndexedDB reuse their existing output identity indexes; no new schema migration is needed. Wallet rows, unique constraints and existing snapshot source bindings are preserved. Reconcile existing duplicates before resuming a backup.
+
+- Adds optional provider-negotiated wallet sessions so applications can keep consequential operations on the profile and network the user reviewed. Sessions capture a concrete profile wallet, retain normal permissions, and refuse stale dispatch without falling back to an unbound wallet. A bounded provider registry and HTTP, direct browser, and React Native transport support are included.
+  
+  The Wallet Toolbox mobile build forwards the added public session exports from its peer SDK, retaining the original ESM and CommonJS objects and full runtime export parity.
+
+  Migration: No migration is required for ordinary BRC-100 calls or existing wallet implementations. Applications may explicitly request `WalletClient.bindSession` and handle unsupported providers before starting a consequential operation. Wallet providers adopting the extension must bind the captured permission layer through its concrete wallet dispatch.
+
 ## wallet-toolbox 3.2.0
 
 - Adds a final verdict to the transaction dispute signal. A dispute over an input (`doubleSpend` or `missingInputs`) now has an end state when the wallet's transaction lost: the monitor declares the rejection final when another transaction that spends one of the same inputs is mined at least 100 blocks deep. The new monitor task `TaskFinalizeDisputes` proves the verdict itself. It takes the stored `competingTxs` and the script history of each input only as candidates. It checks that the bytes of a candidate hash to its txid and spend an input of the disputed transaction. It accepts the block of the candidate only with a Merkle proof that the wallet's own chain tracker authenticates, and computes the depth from the chain tip of that chain tracker. The block that holds the transaction counts as depth 1.
