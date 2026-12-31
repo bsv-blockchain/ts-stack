@@ -3977,7 +3977,7 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
   }
 
   async [outputSpelling](userId: number, txid: string, vout: number, trx?: TrxToken): Promise<string[]> {
-    return await outputSpellingsKnex(this.toDb(trx), userId, txid, vout, 'idx_outputs_user_txid_vout')
+    return await outputSpellingsKnex(this.toDb(trx), userId, txid, vout, 'brc38_import_target_reclaimOutput')
   }
 
   async [transactionSpelling](userId: number, txid: string, trx?: TrxToken): Promise<string[]> {
