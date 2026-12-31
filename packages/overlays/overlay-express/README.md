@@ -272,6 +272,26 @@ overlay state unless at least one provider accepts it or returns an already-know
 success. Set it to `false` only for deliberate offline/dev workflows where local
 overlay admission may proceed without current network propagation.
 
+For strict admission, use
+`server.configureEngineParams({ requireNetworkAcceptance: true })` with
+`configureArcade` or `configureArcApiKey` and leave `throwOnBroadcastFailure`
+enabled. Direct `ArcadeProvider` users can set the same option in its constructor.
+The default remains off for compatibility. With the option enabled, each
+provider must report the submitted transaction ID, no competitors and a
+network state of `ACCEPTED_BY_NETWORK`, `SEEN_ON_NETWORK`, `SEEN_MULTIPLE_NODES`,
+`MINED` or `IMMUTABLE`. The strict ARC adapter reads the original status
+from the versioned ARC endpoint. Both adapters can query the same transaction
+once after an intake receipt within the configured request deadline. An
+inconclusive rejection callback leaves the existing overlay data intact.
+An inconclusive response can still fall through to the next configured
+provider with the same signed transaction. On `ERR_NETWORK_ACCEPTANCE_PENDING`,
+check that transaction before retrying. A network observation does not prove
+mining or finality. With strict admission enabled, a failed broadcast at
+`/submit` includes `code` set to `broadcast-refused` for a terminal refusal or
+`broadcast-unavailable` for an inconclusive result. Keep the original transaction
+ID for reconciliation in either case. A refusal alone does not establish
+whether a different provider already propagated the transaction.
+
 ### Faster Script Verification
 
 By default the engine verifies submitted and GASP-synced transactions with the
