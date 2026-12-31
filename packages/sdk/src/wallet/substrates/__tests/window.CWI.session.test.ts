@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import WindowCWISubstrate from '../window.CWI'
 import { WalletInterface } from '../../Wallet.interfaces'
 import { WalletSessionUnsupportedError } from '../../WalletSession'

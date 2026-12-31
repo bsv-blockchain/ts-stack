@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import ReactNativeWebView from '../ReactNativeWebView'
 import { WalletError } from '../../WalletError'
 import {

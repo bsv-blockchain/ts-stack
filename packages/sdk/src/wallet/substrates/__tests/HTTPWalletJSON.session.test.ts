@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import HTTPWalletJSON from '../HTTPWalletJSON.js'
 import HTTPWalletWire from '../HTTPWalletWire.js'
 import WalletWireTransceiver from '../WalletWireTransceiver.js'
