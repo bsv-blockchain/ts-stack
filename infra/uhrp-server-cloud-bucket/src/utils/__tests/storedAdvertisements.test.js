@@ -57,3 +57,9 @@ test('preserves signature, owner-selector, descriptive-tag, and duplicate checks
   mockListOutputs.mockResolvedValue({ outputs: [f.legacy, f.legacy], totalOutputs: 2, BEEF: f.BEEF })
   await expect(listVerifiedAdvertisements({ limit: 2, offset: 0 })).rejects.toThrow('duplicate')
 })
+
+test('an incomplete first page cannot establish the absence of prior advertisement evidence', async () => {
+  mockListOutputs.mockResolvedValue({ outputs: [], totalOutputs: 1 })
+  await expect(listVerifiedAdvertisements({ objectIdentifier: 'abc', limit: 2, offset: 0 }))
+    .rejects.toThrow('malformed UHRP output list')
+})

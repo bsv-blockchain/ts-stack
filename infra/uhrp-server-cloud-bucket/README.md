@@ -71,6 +71,30 @@ The four ownership/lookup tags must match signed metadata. Older insertions
 may lack descriptive name, size, and type tags; their size and type remain
 authenticated in the envelope, and present descriptive tags must agree.
 
+### CDN finalization and retries
+
+When the event carries a generation, the notifier pins both metadata and media
+reads to it and sends the exact decimal string as `objectGeneration`. Older
+callbacks without this field still work but cannot identify a replaced object.
+The signed upload deadline includes five minutes of storage grace. Only the
+original, untouched object can establish a new paid term from that deadline.
+The server records a pending claim in the object's `uhrpfinalization` metadata
+using generation and metageneration preconditions before creating an action.
+An accepted receipt lets retries finish retention without another action.
+Renewal can extend the deadline independently.
+
+Before cutover, drain old notifier invocations and account for prior in-flight
+advertisements. An untouched object without a visible wallet output cannot
+distinguish an old unrecorded attempt from a first delivery. Isolate uncertain
+pre-cutover events for reconciliation. Never run the previous writer against
+objects with claims. Preserve object metadata through backup and restore.
+
+A failed callback with an uncertain result must keep its claim. Check the
+original wallet outpoint and overlay acknowledgement before replaying that
+same notification. The server accepts an existing signed output only after an
+exact overlay match. Missing, conflicting or incomplete evidence returns an
+error. Never clear a pending claim or create a replacement to resolve a timeout.
+
 ## Recover legacy ownership without replacing transactions
 
 The 0.2.45 operator tool can add signed metadata to an existing output without

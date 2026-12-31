@@ -1,8 +1,6 @@
-import { extendObjectRetention } from '../utils/extendObjectRetention'
+import { finalizeUpload, type FinalizedUpload } from '../utils/finalizeUpload'
 import { createGoogleCloudStorage } from '../utils/googleCloudStorage';
-import createUHRPAdvertisement from '../utils/createUHRPAdvertisement';
 import { Request, Response } from 'express';
-import { StorageUtils } from '@bsv/sdk';
 import { log } from '../logger';
 import { timingSafeEqual } from 'node:crypto';
 
@@ -15,13 +13,7 @@ const {
 const storage = createGoogleCloudStorage()
 
 interface AdvertiseRequest extends Request {
-  body: {
-    uhrpUrl: string
-    uploaderIdentityKey: string
-    objectIdentifier: string
-    fileSize: number
-    expiryTime: number
-  }
+  body: FinalizedUpload
 }
 
 interface AdvertiseResponse {
@@ -48,7 +40,10 @@ const advertiseHandler = async (req: AdvertiseRequest, res: Response<AdvertiseRe
   }
 
   try {
-    const expiryTime = Number(req.body.expiryTime) // in seconds
+    const { objectIdentifier } = req.body
+    if (typeof objectIdentifier !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,128}$/.test(objectIdentifier)) {
+      throw new Error('Invalid UHRP object identifier')
+    }
     const hostingOrigin = new URL(
       typeof HOSTING_DOMAIN === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(HOSTING_DOMAIN)
         ? HOSTING_DOMAIN
@@ -60,21 +55,8 @@ const advertiseHandler = async (req: AdvertiseRequest, res: Response<AdvertiseRe
       hostingOrigin.search !== '' || hostingOrigin.hash !== ''
     ) throw new Error('HOSTING_DOMAIN must be a credential-free HTTPS origin')
 
-    await createUHRPAdvertisement({
-      hash: StorageUtils.getHashFromURL(req.body.uhrpUrl),
-      objectIdentifier: req.body.objectIdentifier,
-      url: `${hostingOrigin.origin}/cdn/${req.body.objectIdentifier}`,
-      uploaderIdentityKey: req.body.uploaderIdentityKey,
-      expiryTime,
-      contentLength: req.body.fileSize
-    })
-
-    const storageFile = storage
-    .bucket(GCP_BUCKET_NAME as string)
-    .file(`cdn/${req.body.objectIdentifier}`)
-    
-    await extendObjectRetention(storageFile, expiryTime)
-
+    const name = 'cdn/' + objectIdentifier
+    await finalizeUpload(storage.bucket(GCP_BUCKET_NAME as string).file(name), req.body, hostingOrigin.origin + '/' + name)
     res.status(200).json({ status: 'success' })
   } catch (error) {
     log.error({ operation: 'advertise.handle', outcome: 'error', err: error }, 'Error processing advertisement')
@@ -94,7 +76,8 @@ export default {
     authorization: 'Bearer token in the Authorization header',
     uhrpUrl: 'The UHRP URL string to advertise',
     objectIdentifier: 'The ID of this contract',
-    fileSize: 'The length of the file'
+    fileSize: 'The length of the file',
+    objectGeneration: 'Optional decimal Cloud Storage object generation for this finalization'
   },
   exampleResponse: { status: 'success' },
   errors: ['ERR_UNAUTHORIZED'],
