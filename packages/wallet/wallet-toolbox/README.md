@@ -53,12 +53,11 @@ A local adapter can implement
 alternative-key contract. Existing adapters can use complete, consistent
 paged output reads and counts. Exact keys are checked independently.
 
-The SQL migration `2026-12-31-001 add output identity lookup index` adds
-`idx_outputs_user_txid_vout` on `(userId, txid, vout)`. Run the ordinary
-provider migration before using the new package. It preserves wallet rows
-and unique constraints. Rollback removes only this lookup index. IndexedDB
-uses its existing outpoint index and needs no schema update. Reconcile
-existing duplicate outpoints before retrying an affected backup.
+SQL uses the existing `brc38_import_target_reclaimOutput` covering index on
+`(userId, txid, vout)` installed by the ordinary provider migrations. IndexedDB
+uses its existing outpoint index. No new schema migration is needed, so existing
+snapshot source bindings and capture sessions remain intact. Reconcile existing
+duplicate outpoints before retrying an affected backup.
 
 ### Resuming a backup with historical transactions
 
