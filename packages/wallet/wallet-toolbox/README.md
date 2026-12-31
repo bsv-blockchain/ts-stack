@@ -3367,3 +3367,18 @@ interactor to permit one additional read. This does not repeat verification,
 signing or publication. For a WAB endpoint that explicitly advertises
 `DemoPhone`, choose `DemoPhoneInteractor` on the client. It uses the same E.164
 phone format. The caller chooses the endpoint and method explicitly.
+
+### Interrupted incomplete-profile retirement
+
+Incomplete profile cleanup records its original directory and file identities in
+its existing bounded inventory receipt before removing files. If cleanup fails
+after removing the catalog, a fresh inventory owner resumes that same retirement
+under the actual inventory writer and original owner kernel. The profile remains
+charged until every tracked file and the original directory are gone. No wallet
+copy, receipt or payment is replayed.
+
+Normal profile opening and activation remain strict. Replaced directories or
+files, unexpected paths, linked files and a missing owner with surviving payloads
+refuse cleanup. Legacy partially removed profiles lacking the original durable
+retirement receipt are not automatically adopted or deleted. Preserve their
+source and recovery evidence. No database schema or journal migration is needed.
