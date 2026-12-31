@@ -40,15 +40,22 @@ const advertiser = new WalletAdvertiser(
 )
 await advertiser.init()
 
-// Advertise that we host the tm_identity topic and ls_identity lookup service.
-await advertiser.createAdvertisements([
+// Use an initialized Engine serving both discovery topics.
+const advertisement = await advertiser.createAdvertisements([
   { protocol: 'SHIP', topicOrServiceName: 'tm_identity' },
   { protocol: 'SLAP', topicOrServiceName: 'ls_identity' }
 ])
+await engine.submit(advertisement)
 
 // Recover this identity's current advertisements for reconciliation/revocation.
 const mine = await advertiser.findAllAdvertisements('SHIP')
 ```
+
+Fund **each advertisement output with exactly 1 satoshi**. `WalletAdvertiser`
+does this automatically. If you build the script with `OverlayAdminTokenTemplate`,
+set `satoshis: 1` on the transaction output. A valid script can be indexed at
+another value, but the TypeScript SDK's `SHIPBroadcaster` and `LookupResolver`
+skip those outputs. Check discovery with a fresh client after publication.
 
 The `tm_identity` / `ls_identity` pair discovers attributed identity certificates.
 Advertise it only when the node already hosts that topic and lookup service.
@@ -111,8 +118,18 @@ identity. Use the SHIP/SLAP lookup services to discover other identities.
 
 ```ts
 const mine = await advertiser.findAllAdvertisements('SLAP')
-await advertiser.revokeAdvertisements(mine.filter(a => a.topicOrService === 'ls_identity'))
+const retiring = mine.filter(
+  a => a.domain === 'https://my-overlay.example.com' && a.topicOrService === 'ls_identity'
+)
+if (retiring.length > 0) {
+  await engine.submit(await advertiser.revokeAdvertisements(retiring))
+}
 ```
+
+If you retire a topic too, revoke its SHIP advertisement separately. Check
+the directory for each withdrawn outpoint. Keep the retired route closed
+even after removal. Clients can reuse cached hosts for five minutes by
+default, and a lookup can still contact a stale host during refresh.
 
 ## API
 
