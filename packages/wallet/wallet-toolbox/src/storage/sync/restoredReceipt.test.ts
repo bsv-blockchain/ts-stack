@@ -87,6 +87,7 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
     'unlinked third',
     'concurrent spelling',
     'unlinked sibling',
+    'sibling owns output without txid',
     'single upper case',
     'single mixed output',
     'single missing output txid',
@@ -269,6 +270,13 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
         }
         case 'unlinked sibling':
           await destination.updateTransaction(sid, { txid: txid.toUpperCase(), provenTxId: undefined })
+          break
+        case 'sibling owns output without txid':
+          await destination.updateTransaction(sid, {
+            txid: txid.replace(/[a-f]/, c => c.toUpperCase()),
+            provenTxId: undefined
+          })
+          await destination.updateOutput(oid, { transactionId: sid, txid: undefined })
           break
         case 'single mixed output':
           await destination.updateOutput(oid, { txid: txid.toUpperCase() })
