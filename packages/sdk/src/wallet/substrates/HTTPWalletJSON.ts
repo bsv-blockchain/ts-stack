@@ -574,7 +574,7 @@ export default class HTTPWalletJSON implements WalletInterface {
         'Content-Type': 'application/json',
         ...(origin ? { Origin: origin, Originator: origin } : {})
       },
-      body: JSON.stringify(request)
+        body: stringifyBRC100(request)
     })
     if (response.status === 404 || response.status === 405) {
       await response.body?.cancel()
