@@ -37,6 +37,7 @@ import {
 import { TransactionStatus } from '../../sdk/types'
 import { EntityProvenTxReq } from '../schema/entities/EntityProvenTxReq'
 import { otherTransactionSpellings } from '../schema/entities/transactionSpelling'
+import { otherOutputSpellings } from '../schema/entities/outputSpelling'
 import {
   blockHash,
   deserializeBaseBlockHeader
@@ -583,7 +584,7 @@ class InternalizeActionContext {
     const expected = await this.validateReceiptProof(previous)
     await this.write.transaction(async trx => {
       await this.receipt?.assertActive(trx)
-      await this.verifyReceiptIdentity(trx)
+      await this.verifyReceiptIdentity(trx, new Set(previous.map(row => row.transactionId)))
       await this.verifyReceiptOwner(trx)
       const aliases = await this.readReceiptHistory(previous, expected, trx)
       await this.verifyReceiptOutputs(aliases, claims, trx)
@@ -596,25 +597,76 @@ class InternalizeActionContext {
   // An exact index miss does not establish a new deposit. Older providers
   // preserve the original spelling of the transaction and may omit a
   // child's txid. Check both identities inside the ownership writer.
-  private async verifyReceiptIdentity(trx: TrxToken): Promise<void> {
+  private async verifyReceiptIdentity(trx: TrxToken, restoredParents?: ReadonlySet<number>): Promise<void> {
     if (this.profile !== null || !this.walletPayments.length) return
     const spellings = await otherTransactionSpellings(this.storage, this.userId, this.txid, trx)
     requireReceiptMatch(spellings.length === 0)
     const parent = this.etx
-    if (!parent) return
-    requireReceiptMatch(parent.txid === this.txid)
-    await internalizeInSeries(this.walletPayments, async payment => {
-      if (payment.eo) {
-        requireReceiptMatch(payment.eo.transactionId === parent.transactionId && payment.eo.txid === this.txid)
-        return
-      }
-      const outputs = await this.storage.findOutputs({
-        partial: { userId: this.userId, transactionId: parent.transactionId, vout: payment.vout },
-        paged: { limit: 1 },
-        trx
-      })
-      requireReceiptMatch(outputs.length === 0)
+    if (parent) {
+      const current = verifyOneOrNone(
+        await this.storage.findTransactions({
+          partial: { userId: this.userId, transactionId: parent.transactionId },
+          noRawTx: true,
+          trx
+        })
+      )
+      requireReceiptMatch(current?.userId === this.userId && current.txid === this.txid)
+    }
+    await internalizeInSeries(this.walletPayments, payment => this.verifyReceiptOutput(payment, trx, restoredParents))
+  }
+
+  private async verifyReceiptOutput(
+    payment: WalletPaymentX,
+    trx: TrxToken,
+    restoredParents?: ReadonlySet<number>
+  ): Promise<void> {
+    // An output can retain its original identity after a restore even when
+    // its parent has not learned a txid. Check the owned outpoint first.
+    const variants = await otherOutputSpellings(this.storage, this.userId, this.txid, payment.vout, trx)
+    requireReceiptMatch(variants.length === 0)
+    const exact = await this.storage.findOutputs({
+      partial: { userId: this.userId, txid: this.txid, vout: payment.vout },
+      noScript: true,
+      paged: { limit: 2 },
+      trx
     })
+    requireReceiptMatch(
+      exact.length <= 1 &&
+        exact.every(row => row.userId === this.userId && row.txid === this.txid && row.vout === payment.vout)
+    )
+    if (restoredParents) {
+      // The dedicated acknowledgment path verifies the complete retained
+      // history, proof and original output next, before returning zero credit.
+      requireReceiptMatch(exact.length === 1 && restoredParents.has(exact[0].transactionId))
+      return
+    }
+    const parent = this.etx
+    if (!parent) {
+      requireReceiptMatch(exact.length === 0)
+      return
+    }
+    const physical = await this.storage.findOutputs({
+      partial: { userId: this.userId, transactionId: parent.transactionId, vout: payment.vout },
+      noScript: true,
+      paged: { limit: 2 },
+      trx
+    })
+    const previous = payment.eo
+    if (!previous) {
+      requireReceiptMatch(exact.length === 0 && physical.length === 0)
+      return
+    }
+    requireReceiptMatch(
+      exact.length === 1 &&
+        physical.length === 1 &&
+        exact[0].outputId === previous.outputId &&
+        physical[0].outputId === previous.outputId &&
+        exact[0].transactionId === parent.transactionId &&
+        physical[0].transactionId === parent.transactionId &&
+        physical[0].userId === this.userId &&
+        physical[0].txid === this.txid &&
+        physical[0].vout === payment.vout
+    )
   }
 
   private async loadExistingTransaction(trx?: TrxToken, retryNewReceipt = this.receipt?.retryNew): Promise<void> {

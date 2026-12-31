@@ -61,6 +61,15 @@ function createFixture(two = false) {
 describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact BRC-38 restore', kind => {
   test.each([
     'ordinary',
+    'missing parent txid exact',
+    'missing parent txid upper',
+    'unproven missing parent txid exact',
+    'unproven missing parent txid upper',
+    'spent missing parent txid',
+    'foreign missing parent txid',
+    'different output missing parent txid',
+    'concurrent parent lost txid',
+    'concurrent parent miss outpoint',
     'earlier sibling',
     'later sibling',
     'two payments',
@@ -116,6 +125,15 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
     const { args, txid, services, identityKey, storageIdentity } = createFixture(two)
     const single = [
       'ordinary',
+      'missing parent txid exact',
+      'missing parent txid upper',
+      'unproven missing parent txid exact',
+      'unproven missing parent txid upper',
+      'spent missing parent txid',
+      'foreign missing parent txid',
+      'different output missing parent txid',
+      'concurrent parent lost txid',
+      'concurrent parent miss outpoint',
       'single upper case',
       'single mixed output',
       'single missing output txid',
@@ -123,6 +141,8 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
       'additional payment'
     ].includes(scenario)
     const accepted = [
+      'foreign missing parent txid',
+      'different output missing parent txid',
       'adapter replay',
       'ordinary',
       'earlier sibling',
@@ -167,16 +187,57 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
           await source.updateOutput(output.outputId, { transactionId: parent })
         } else await source.insertTransaction({ ...alias, transactionId: 0 })
       }
+      if (scenario.includes('missing parent txid')) {
+        await source.updateTransaction(real.transactionId, {
+          txid: undefined,
+          ...(scenario.startsWith('unproven') ? { status: 'unproven', provenTxId: undefined } : {})
+        })
+        await source.updateOutput(output.outputId, {
+          txid: scenario.endsWith('upper') ? txid.toUpperCase() : txid,
+          ...(scenario.startsWith('spent') ? { spendable: false, spentBy: real.transactionId } : {})
+        })
+      }
+      if (scenario === 'different output missing parent txid') args.outputs = [{ ...args.outputs[0], outputIndex: 1 }]
+      if (scenario === 'foreign missing parent txid') {
+        const foreign = await source.findOrInsertUser(PrivateKey.fromRandom().toPublicKey().toString())
+        const foreignBasket = await source.findOrInsertOutputBasket(foreign.user.userId, 'default')
+        await source.updateTransaction(real.transactionId, { userId: foreign.user.userId })
+        await source.updateOutput(output.outputId, {
+          userId: foreign.user.userId,
+          basketId: foreignBasket.basketId
+        })
+      }
       const original = await exportBRC38(source, identityKey)
       const destination = await open(false)
       await importBRC38(destination, original, { mode: 'restore' })
       const before = await exportBRC38(destination, identityKey)
       expect(before.tables).toEqual(original.tables)
-      expect(before.tables.transactions).toHaveLength(single ? 1 : 2)
+      expect(before.tables.transactions).toHaveLength(scenario === 'foreign missing parent txid' ? 0 : single ? 1 : 2)
       const realParent = before.tables.transactions.find(row => row.reference === real.reference)
-      expect(before.tables.outputs[0].transactionId).toBe(realParent?.transactionId)
+      if (scenario !== 'foreign missing parent txid')
+        expect(before.tables.outputs[0].transactionId).toBe(realParent?.transactionId)
       const sibling = before.tables.transactions.find(row => row.reference !== real.reference)
       const sid = Number(sibling?.transactionId)
+      if (scenario === 'foreign missing parent txid') {
+        const foreign = await destination.findOrInsertUser(PrivateKey.fromRandom().toPublicKey().toString())
+        const foreignBasket = await destination.findOrInsertOutputBasket(foreign.user.userId, 'default')
+        const foreignParent = await destination.insertTransaction({
+          ...real,
+          transactionId: 0,
+          userId: foreign.user.userId,
+          txid: undefined,
+          provenTxId: undefined,
+          status: 'unproven'
+        })
+        await destination.insertOutput({
+          ...output,
+          outputId: 0,
+          transactionId: foreignParent,
+          userId: foreign.user.userId,
+          basketId: foreignBasket.basketId,
+          txid: txid.toUpperCase()
+        })
+      }
       const oid = output.outputId
       const payment = args.outputs[0]
       switch (scenario) {
@@ -369,6 +430,25 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
           break
         }
       }
+      if (scenario === 'concurrent parent lost txid' || scenario === 'concurrent parent miss outpoint') {
+        const transaction = destination.transaction.bind(destination)
+        let mutate = true
+        if (scenario === 'concurrent parent miss outpoint') {
+          // Setup sees no matching parent. Another writer publishes a physical
+          // outpoint before this receipt takes its ownership lock.
+          await destination.updateTransaction(real.transactionId, { txid: undefined })
+          await destination.updateOutput(oid, { txid: 'ee'.repeat(32) })
+        }
+        destination.transaction = async (run, trx) => {
+          if (!trx && mutate) {
+            mutate = false
+            if (scenario === 'concurrent parent lost txid')
+              await destination.updateTransaction(real.transactionId, { txid: undefined })
+            else await destination.updateOutput(oid, { txid })
+          }
+          return await transaction(run, trx)
+        }
+      }
       const expected = await exportBRC38(destination, identityKey)
       for (let i = 0; i < 2; i++) {
         const request = JSON.parse(JSON.stringify(args))
@@ -382,6 +462,16 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
                 commit: async (run, writer) => writer!.transaction(trx => run(trx))
               })
             : destination.internalizeAction(auth, request)
+        if (scenario === 'different output missing parent txid' && i === 1) {
+          await expect(operation).rejects.toThrow('Cannot uniquely match the original payment.')
+          const after = await exportBRC38(destination, identityKey)
+          expect(after.tables.transactions).toHaveLength(before.tables.transactions.length + 1)
+          expect(after.tables.outputs).toHaveLength(before.tables.outputs.length + 1)
+          expect(after.tables.outputs.reduce((sum, row) => sum + (row.spendable ? Number(row.satoshis) : 0), 0)).toBe(
+            700
+          )
+          continue
+        }
         if (!accepted) {
           const mismatch = 'Cannot uniquely match the original payment.'
           const expectedFailure: Record<string, string | RegExp> = {
@@ -394,7 +484,12 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
           }
           await expect(operation).rejects.toThrow(expectedFailure[scenario] ?? mismatch)
           const actual = await exportBRC38(destination, identityKey)
-          if (scenario === 'concurrent spelling') {
+          if (scenario === 'concurrent parent lost txid' || scenario === 'concurrent parent miss outpoint') {
+            expect(actual.tables.transactions).toHaveLength(expected.tables.transactions.length)
+            expect(actual.tables.outputs).toHaveLength(expected.tables.outputs.length)
+            expect(actual.tables.outputs[0].satoshis).toBe(500)
+            expect(actual.tables.outputs[0].spendable).toBe(true)
+          } else if (scenario === 'concurrent spelling') {
             expect(actual.tables.outputs).toEqual(expected.tables.outputs)
             expect(actual.tables.transactions).toHaveLength(2)
             expect(actual.tables.transactions.find(row => row.transactionId === sid)?.txid).toBe(txid.toUpperCase())
@@ -402,6 +497,18 @@ describe.each(['SQLite', 'IndexedDB'])('%s repeated wallet receipt after exact B
             expect(actual.tables.outputs[0].satoshis).toBe(501)
             expect(actual.tables.transactions).toEqual(expected.tables.transactions)
           } else expect(actual.tables).toEqual(expected.tables)
+          continue
+        }
+        if (scenario === 'foreign missing parent txid' || scenario === 'different output missing parent txid') {
+          const amount = scenario === 'foreign missing parent txid' ? 500 : 200
+          const result = await operation
+          expect(result).toMatchObject({ accepted: true, isMerge: i !== 0, satoshis: i === 0 ? amount : 0, txid })
+          const after = await exportBRC38(destination, identityKey)
+          expect(after.tables.transactions).toHaveLength(before.tables.transactions.length + 1)
+          expect(after.tables.outputs).toHaveLength(before.tables.outputs.length + 1)
+          expect(
+            after.tables.outputs.filter(row => row.txid === txid && row.vout === (amount === 500 ? 0 : 1))
+          ).toHaveLength(1)
           continue
         }
         expect(await operation).toMatchObject({

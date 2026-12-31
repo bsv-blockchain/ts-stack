@@ -1689,7 +1689,10 @@ further action. A rejected replay does not establish a failed payment.
 
 SQLite and IndexedDB can index different spellings of a transaction ID
 separately. Before crediting an ordinary wallet payment, the provider must
-check the active user's transaction index and the original output parent.
+check the active user's transaction and output indexes and the original
+output parent, including when a restored parent has no transaction ID.
+Existing spent outputs also prevent a new credit for the same outpoint.
+A different output from the transaction can still be received once.
 A conflicting spelling or an incomplete lookup stops the receipt without
 adding a second credit. Resolve the stored history before retrying.
 
