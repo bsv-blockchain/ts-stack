@@ -166,18 +166,18 @@ describe('WalletSessionRegistry', () => {
   })
 
   it('limits each origin to eight sessions without evicting a live session', () => {
-    const f = fixture(),
-      session = f.create()
+    const f = fixture()
+    const session = f.registry.create(expected, 'app.example', 'https://app.example:1000')
     for (let i = 1; i < 8; i++) {
-      f.set({ epoch: i + 1 })
-      f.create()
+      f.registry.create(expected, 'app.example', `https://app.example:${1000 + i}`)
     }
-    f.set({ epoch: 9 })
-    expect(() => f.create()).toThrow(expect.objectContaining({ code: 'WALLET_SESSION_LIMIT' }))
-    f.set({ epoch: 1 })
-    expect(f.registry.resolve(session.sessionToken, 'app.example').createAction).toBeInstanceOf(
-      Function
+    expect(() => f.registry.create(expected, 'app.example', 'https://app.example:1008')).toThrow(
+      expect.objectContaining({ code: 'WALLET_SESSION_LIMIT' })
     )
+    expect(
+      f.registry.resolve(session.sessionToken, 'app.example', 'https://app.example:1000')
+        .createAction
+    ).toBeInstanceOf(Function)
     expect(f.create('other.example').sessionToken).toHaveLength(64)
     f.tick(300000)
     expect(f.create().sessionToken).toHaveLength(64)
@@ -187,8 +187,11 @@ describe('WalletSessionRegistry', () => {
     const f = fixture()
     for (let origin = 0; origin < 8; origin++) {
       for (let session = 0; session < 8; session++) {
-        f.set({ epoch: session + 1 })
-        f.create(`app${origin}.example`)
+        f.registry.create(
+          expected,
+          `app${origin}.example`,
+          `https://app${origin}.example:${1000 + session}`
+        )
       }
     }
     expect(() => f.create('another.example')).toThrow(
@@ -196,6 +199,32 @@ describe('WalletSessionRegistry', () => {
     )
     f.tick(300000)
     expect(f.create('another.example').sessionToken).toHaveLength(64)
+  })
+
+  it('reclaims stale contexts across repeated profile changes without waiting for expiry', () => {
+    const f = fixture()
+    const tokens: string[] = []
+    for (let epoch = 1; epoch <= 12; epoch++) {
+      f.set({ epoch })
+      const session = f.create()
+      tokens.push(session.sessionToken)
+      expect(f.registry.resolve(session.sessionToken, 'app.example').createAction).toBeInstanceOf(
+        Function
+      )
+    }
+    for (const token of tokens.slice(0, -1)) {
+      expect(() => f.registry.resolve(token, 'app.example')).toThrow(WalletSessionError)
+    }
+    expect(f.createAction).not.toHaveBeenCalled()
+  })
+
+  it('reclaims sessions from other origins when the active context changes', () => {
+    const f = fixture()
+    const old = f.create('other.example')
+    f.set({ epoch: 2 })
+    f.create()
+    f.set({ epoch: 1 })
+    expect(() => f.registry.resolve(old.sessionToken, 'other.example')).toThrow(WalletSessionError)
   })
 
   it('reuses a live session for repeated requests without extending its expiry', () => {
@@ -301,8 +330,7 @@ describe('WalletSessionRegistry', () => {
     const randomBytes = jest.fn(() => Array(32).fill(1))
     const registry = new WalletSessionRegistry(() => context, { randomBytes })
     registry.create(expected, 'app.example')
-    context.epoch = 2
-    expect(() => registry.create(expected, 'app.example')).toThrow(
+    expect(() => registry.create(expected, 'other.example')).toThrow(
       expect.objectContaining({ code: 'WALLET_SESSION_UNAVAILABLE' })
     )
     expect(randomBytes).toHaveBeenCalledTimes(5)

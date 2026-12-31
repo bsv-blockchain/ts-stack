@@ -79,6 +79,11 @@ export class WalletSessionRegistry {
     if (captured.identityKey !== request.identityKey || captured.network !== request.network) {
       throw new WalletSessionError()
     }
+    // A provider has one active context. Earlier contexts cannot be used again,
+    // so profile changes must not consume capacity until their tokens expire.
+    for (const [token, session] of this.sessions) {
+      if (!this.sameCapture(session.capture, captured)) this.sessions.delete(token)
+    }
 
     let originSessions = 0
     for (const session of this.sessions.values()) {
