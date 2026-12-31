@@ -1,12 +1,14 @@
 import type { Knex } from 'knex'
 
-export async function up (knex: Knex): Promise<void> {
+export async function up(knex: Knex): Promise<void> {
   const client = (knex.client.config.client || '').toLowerCase()
 
   // Create the new transactions table
   await knex.schema.createTable('transactions', table => {
     table.increments()
-    table.specificType('beef', 'longblob')
+    // PostgreSQL maps binary to bytea. Keep existing MySQL and SQLite DDL intact.
+    if (client === 'pg' || client.startsWith('postgres')) table.binary('beef')
+    else table.specificType('beef', 'longblob')
     table.string('txid', 64).unique()
   })
 
@@ -35,7 +37,7 @@ export async function up (knex: Knex): Promise<void> {
   })
 }
 
-export async function down (knex: Knex): Promise<void> {
+export async function down(knex: Knex): Promise<void> {
   const client = (knex.client.config.client || '').toLowerCase()
 
   // Add the beef column back to the outputs table
