@@ -425,9 +425,7 @@ class InternalizeActionContext {
     const proofId = previous[0].provenTxId
     requireReceiptMatch(proofId && previous.every(row => row.provenTxId === proofId))
     const retained = await this.storage.findProvenTxById(proofId)
-    requireReceiptMatch(
-      retained && retained.txid === this.txid && optionalArraysEqual(retained.rawTx, this.tx.toBinary())
-    )
+    requireReceiptMatch(retained?.txid === this.txid && optionalArraysEqual(retained.rawTx, this.tx.toBinary()))
     const incoming = this.ab.findBump(this.txid)
     requireReceiptMatch(!incoming || optionalArraysEqual(retained.merklePath, incoming.toBinary()))
     const expected = { ...retained, rawTx: Array.from(retained.rawTx), merklePath: Array.from(retained.merklePath) }
@@ -438,8 +436,7 @@ class InternalizeActionContext {
   private async verifyReceiptOwner(trx: TrxToken): Promise<void> {
     const user = await this.storage.findUserByIdentityKey(this.auth.identityKey, trx)
     requireReceiptMatch(
-      user &&
-        user.userId === this.userId &&
+      user?.userId === this.userId &&
         user.identityKey === this.auth.identityKey &&
         user.activeStorage === this.storage.getSettings().storageIdentityKey
     )
@@ -491,9 +488,7 @@ class InternalizeActionContext {
         )
     )
     const proof = await this.storage.findProvenTxById(proofId, trx)
-    requireReceiptMatch(
-      proof && proof.provenTxId === proofId && proof.txid === this.txid && sameSyncProof(proof, expected)
-    )
+    requireReceiptMatch(proof?.provenTxId === proofId && proof.txid === this.txid && sameSyncProof(proof, expected))
 
     // Compare independent index paths. The physical proof also catches a
     // sibling using a different txid spelling on binary-index providers.
@@ -550,8 +545,7 @@ class InternalizeActionContext {
       )
       requireReceiptMatch(
         payment &&
-          row &&
-          row.outputId === item.outputId &&
+          row?.outputId === item.outputId &&
           row.userId === this.userId &&
           row.transactionId === parent.transactionId &&
           row.txid === this.txid &&
