@@ -36,7 +36,7 @@ export async function transactionSpellingsKnex(
     const match = ranges.map(range =>
       db
         .from(table)
-        .select('txid')
+        .select(db.raw('txid COLLATE BINARY AS txid'))
         .where({ userId })
         .whereBetween('txid', range)
         .whereRaw(
@@ -45,7 +45,7 @@ export async function transactionSpellingsKnex(
         )
         .distinct()
     )
-    query.unionAll(match)
+    query.union(match)
   } else if (system === 'mysql') {
     // A folding collation can make every range overlap. One OR query with
     // binary grouping sees the original spelling exactly once.

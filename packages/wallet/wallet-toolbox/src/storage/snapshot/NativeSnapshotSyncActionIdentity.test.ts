@@ -210,7 +210,7 @@ describe('native transaction identity selection within the pinned SQLite view', 
     expect(await read('opaque')).toEqual([])
     expect(await read('0'.repeat(64))).toEqual([])
     for (const probe of queries) {
-      expect(probe.sql).toMatch(/^select distinct `txid`/)
+      expect(probe.sql).toMatch(/^select distinct txid COLLATE BINARY AS txid/)
       const plans: Array<{ detail: string }> = await reader.raw('EXPLAIN QUERY PLAN ' + probe.sql, [...probe.bindings])
       expect(
         plans.some(row => /SEARCH outputs USING COVERING INDEX brc38_import_target_reclaimOutput/.test(row.detail))

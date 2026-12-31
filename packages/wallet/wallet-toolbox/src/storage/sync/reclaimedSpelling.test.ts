@@ -1,3 +1,4 @@
+import { outputSpellingsKnex } from '../schema/outputSpellingsKnex'
 import 'fake-indexeddb/auto'
 import { randomUUID } from 'node:crypto'
 import { deleteDB } from 'idb'
@@ -193,5 +194,25 @@ test('legacy output adapters must prove complete owner-scoped pages', async () =
     }
   } finally {
     await storage.destroy()
+  }
+})
+
+test('folding SQLite output ranges return each physical spelling once', async () => {
+  const db = knex({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  try {
+    await db.raw('CREATE TABLE outputs(userId INTEGER,txid TEXT COLLATE NOCASE,vout INTEGER)')
+    await db.raw('CREATE INDEX idx_outputs_user_txid_vout ON outputs(userId,txid,vout)')
+    await db('outputs').insert([
+      { userId: 1, txid: txid.toUpperCase(), vout: 0 },
+      { userId: 1, txid: txid.toUpperCase(), vout: 0 },
+      { userId: 1, txid: 'aB12'.repeat(16), vout: 1 }
+    ])
+    expect(await outputSpellingsKnex(db, 1, txid, 0, 'idx_outputs_user_txid_vout')).toEqual([txid.toUpperCase()])
+    await db('outputs').insert({ userId: 1, txid: 'aB12'.repeat(16), vout: 0 })
+    expect((await outputSpellingsKnex(db, 1, txid, 0, 'idx_outputs_user_txid_vout')).sort()).toEqual(
+      [txid.toUpperCase(), 'aB12'.repeat(16)].sort()
+    )
+  } finally {
+    await db.destroy()
   }
 })

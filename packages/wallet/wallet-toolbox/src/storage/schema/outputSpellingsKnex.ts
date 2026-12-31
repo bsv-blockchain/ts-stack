@@ -20,11 +20,11 @@ export async function outputSpellingsKnex(
   const query = db.queryBuilder()
   if (system === 'sqlite') {
     const table = indexName ? db.raw('?? INDEXED BY ??', ['outputs', indexName]) : 'outputs'
-    query.unionAll(
+    query.union(
       ranges.map(range =>
         db
           .from(table)
-          .select('txid')
+          .select(db.raw('txid COLLATE BINARY AS txid'))
           .where({ userId, vout })
           .whereBetween('txid', range)
           .whereRaw(
