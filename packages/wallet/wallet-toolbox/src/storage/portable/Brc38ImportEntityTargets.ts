@@ -1,5 +1,6 @@
 import type { Knex } from 'knex'
 import type { SyncMap } from '../schema/entities/EntityBase'
+import { isHexTxid } from '../schema/entities/retainsTransactionProof'
 import type { Brc38StageTable } from './Brc38SemanticStage'
 import { requireBrc38ImportSqliteTransaction } from './Brc38ImportJournalSchema'
 import {
@@ -8,6 +9,12 @@ import {
   verifyBrc38ImportTargetIndexes,
   type Brc38ImportTargetIndex
 } from './Brc38ImportTargetIndexes'
+import {
+  alternateTransactionTarget,
+  conflictingOutpoint,
+  exactTransactionId,
+  parentTransactionTxid
+} from './Brc38TransactionIdentity'
 import { canonicalPortableChunks } from './CanonicalPortableChunks'
 import { SnapshotResourceLimitError } from '../snapshot/SnapshotResourceLimitError'
 import { runInSeries } from '../../utility/runInSeries'
@@ -152,7 +159,8 @@ async function find(
   trx: Knex.Transaction,
   table: Brc38StageTable,
   index: Brc38ImportTargetIndex,
-  key: Key
+  key: Key,
+  onAmbiguous?: () => Promise<Brc38ImportEntityTarget>
 ): Promise<Brc38ImportEntityTarget> {
   const id = forms[table].id,
     query = selection(trx, index, key),
@@ -167,7 +175,10 @@ async function find(
             id
           ])
     )
-  if (rows.length > 1) invalid()
+  if (rows.length > 1) {
+    if (!onAmbiguous) invalid()
+    return await onAmbiguous()
+  }
   const target: Brc38ImportEntityTarget = {
     table,
     index,
@@ -207,8 +218,29 @@ async function transactionTarget(
   if (row.txid !== undefined && string(row.txid) !== '') {
     const key = { userId, txid: string(row.txid) }
     charge(key)
-    const target = await find(trx, 'transactions', 'transactions', key)
+    const target = await find(trx, 'transactions', 'transactions', key, async () => {
+      // The first two hits only establish ambiguity. The exact reference may
+      // belong to any row in this group. Never choose by row order.
+      const reference = string(row.reference),
+        exact = Object.freeze({ userId, reference })
+      charge(exact)
+      const localId = await exactTransactionId(trx, userId, key.txid, reference)
+      if (localId === undefined) invalid()
+      return Object.freeze({ table: 'transactions', index: 'transactionReference', key: exact, found: true, localId })
+    })
     if (target.found) return target
+    const alternate = await alternateTransactionTarget(trx, userId, key.txid, string(row.reference), invalid)
+    if (alternate) {
+      const actual = Object.freeze({ userId, txid: alternate.txid })
+      charge(actual)
+      return Object.freeze({
+        table: 'transactions',
+        index: 'transactions',
+        key: actual,
+        found: true,
+        localId: alternate.localId
+      })
+    }
     missed = target
   }
   if (string(row.reference) !== '') {
@@ -225,6 +257,27 @@ async function transactionTarget(
       found: false
     })
   )
+}
+async function checkOutpoint(
+  trx: Knex.Transaction,
+  userId: number,
+  row: Readonly<Record<string, unknown>>,
+  key: Key,
+  charge: (key: Key) => void,
+  page: Map<string, number>
+): Promise<void> {
+  const transactionId = integer(key.transactionId),
+    vout = integer(key.vout),
+    incoming = row.txid == null ? undefined : string(row.txid),
+    txid = incoming || (await parentTransactionTxid(trx, userId, transactionId))
+  if (!txid) return
+  charge({ userId, txid, vout })
+  // Two rows on this page can disagree even when neither has been inserted.
+  const outpoint = JSON.stringify([isHexTxid(txid) ? txid.toLowerCase() : txid, vout]),
+    previous = page.get(outpoint)
+  if (previous !== undefined && previous !== transactionId) invalid()
+  if (await conflictingOutpoint(trx, userId, incoming, vout, transactionId)) invalid()
+  page.set(outpoint, transactionId)
 }
 function checkOwnMapping(
   table: Brc38StageTable,
@@ -274,7 +327,8 @@ export async function prepareBrc38ImportEntityTargets(
   const charge = (key: Key): void => {
       remaining = extent(key, remaining, maximumKeyBytes, signal)
     },
-    prepared: Brc38ImportEntityTarget[] = []
+    prepared: Brc38ImportEntityTarget[] = [],
+    outpoints = new Map<string, number>()
   await runInSeries<Readonly<object>, void>(data.rows, async input => {
     signal?.throwIfAborted()
     const row = input as unknown as Readonly<Record<string, unknown>>,
@@ -283,6 +337,7 @@ export async function prepareBrc38ImportEntityTargets(
     if (data.table === 'transactions') target = await transactionTarget(trx, row, userId, charge)
     else {
       charge(key)
+      if (data.table === 'outputs') await checkOutpoint(trx, userId, row, key, charge, outpoints)
       target = await find(trx, data.table, data.table, key)
     }
     checkOwnMapping(data.table, row, map, target)

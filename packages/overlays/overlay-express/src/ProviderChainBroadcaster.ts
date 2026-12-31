@@ -27,7 +27,7 @@ const TERMINAL_CODES = new Set([
   'MINED_IN_STALE_BLOCK'
 ])
 
-function isTerminalBroadcastFailure (failure: BroadcastFailure): boolean {
+export function isTerminalBroadcastFailure (failure: BroadcastFailure): boolean {
   const code = failure.code.toUpperCase()
   const description = failure.description.toUpperCase()
   if (TERMINAL_CODES.has(code)) return true

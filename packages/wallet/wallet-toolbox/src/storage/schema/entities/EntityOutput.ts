@@ -1,7 +1,9 @@
+import { WERR_BAD_REQUEST } from '../../../sdk/WERR_errors'
 import { StorageProvidedBy, TrxToken } from '../../../sdk/WalletStorage.interfaces'
 import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility/utilityHelpers'
 import { TableOutput } from '../tables/TableOutput'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
+import { outputTxidKeys, sameOutputTxid } from './retainsTransactionProof'
 
 /** A missing foreign basket is an incoherent sync chunk, not an unbasketed output. */
 function mappedBasketId(basketId: number | undefined, syncMap: SyncMap): number | undefined {
@@ -77,6 +79,80 @@ export function planOutputMerge<Binary, Text = string>(
     lockingScript: incoming.lockingScript,
     updated_at: new Date(Math.max(incoming.updated_at.getTime(), current.updated_at.getTime()))
   }
+}
+
+const siblingPageSize = 32
+
+function outpointConflict(): WERR_BAD_REQUEST {
+  return new WERR_BAD_REQUEST('The wallet outpoint belongs to another transaction record.')
+}
+
+async function checkSiblingOutputs(
+  transactionId: number,
+  first: ReadonlyArray<{ transactionId: number }>,
+  next: (offset: number) => Promise<ReadonlyArray<{ transactionId: number }>>,
+  find: (id: number) => Promise<TableOutput | undefined>
+): Promise<void> {
+  let siblings = first
+  for (let offset = siblingPageSize; ; offset += siblingPageSize) {
+    for (const sibling of siblings) {
+      if (sibling.transactionId !== transactionId && (await find(sibling.transactionId)) != null)
+        throw outpointConflict()
+    }
+    if (siblings.length < siblingPageSize) return
+    siblings = await next(offset)
+  }
+}
+
+/** SQL guarantees one vout per transaction row, not per txid. A historical
+ * sibling can already own this outpoint, even when its output omitted txid. */
+async function findOutputForMerge(
+  storage: EntityStorage,
+  userId: number,
+  transactionId: number,
+  incoming: TableOutput,
+  trx?: TrxToken
+): Promise<TableOutput | undefined> {
+  const page = (txid: string, offset: number) =>
+    storage.findTransactions({
+      partial: { userId, txid },
+      noRawTx: true,
+      paged: { limit: siblingPageSize, offset },
+      trx
+    })
+  // A single indexed read normally establishes both parent and siblings.
+  // A missing txid, a later page or a reclaim requires the mapped parent too.
+  const first = incoming.txid ? await page(incoming.txid, 0) : undefined
+  const parent =
+    first?.find(row => row.transactionId === transactionId && row.userId === userId) ??
+    verifyOneOrNone(await storage.findTransactions({ partial: { userId, transactionId }, noRawTx: true, trx }))
+  if (parent == null) throw new WERR_BAD_REQUEST('The wallet output has no matching parent transaction.')
+  const { vout } = incoming
+  const txid = incoming.txid || parent.txid
+  const find = async (id: number) =>
+    verifyOneOrNone(
+      await storage.findOutputs({ partial: { userId, transactionId: id, vout }, noScript: id !== transactionId, trx })
+    )
+  if (!txid) return await find(transactionId)
+  if (parent.txid && !sameOutputTxid(parent.txid, txid) && parent.noSendExpiryReclaimTxid !== txid)
+    throw outpointConflict()
+  let stored: TableOutput | undefined
+  for (const key of outputTxidKeys(txid, parent.txid)) {
+    const actual = verifyOneOrNone(
+      await storage.findOutputs({ partial: { userId, txid: key, vout }, paged: { limit: 2 }, trx })
+    )
+    if (actual && actual.transactionId !== transactionId) throw outpointConflict()
+    stored ??= actual
+    await checkSiblingOutputs(
+      transactionId,
+      key === incoming.txid && first ? first : await page(key, 0),
+      offset => page(key, offset),
+      find
+    )
+  }
+  stored ??= await find(transactionId)
+  if (incoming.txid && stored?.txid && !sameOutputTxid(incoming.txid, stored.txid)) throw outpointConflict()
+  return stored
 }
 
 async function quarantineUnresolvedBrc177Reclaim(
@@ -374,13 +450,8 @@ export class EntityOutput extends EntityBase<TableOutput> {
     syncMap: SyncMap,
     trx?: TrxToken
   ): Promise<{ found: boolean; eo: EntityOutput; eiId: number }> {
-    const transactionId = syncMap.transaction.idMap[ei.transactionId]
-    const ef = verifyOneOrNone(
-      await storage.findOutputs({
-        partial: { userId, transactionId, vout: ei.vout },
-        trx
-      })
-    )
+    const transactionId = verifyId(syncMap.transaction.idMap[verifyId(ei.transactionId)])
+    const ef = await findOutputForMerge(storage, userId, transactionId, ei, trx)
     return {
       found: ef != null,
       eo: new EntityOutput(ef || { ...ei }),

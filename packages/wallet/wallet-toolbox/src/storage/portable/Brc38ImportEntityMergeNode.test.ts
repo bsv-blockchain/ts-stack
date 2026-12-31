@@ -254,6 +254,100 @@ describe('actual authenticated thirteen-table merge application', () => {
     expect(source?.txid).toBe(proof.txid.toUpperCase())
     expect(original).toContain(proof.txid.toUpperCase())
   })
+  test.each(['matching', 'mixed', 'mixed-existing', 'unrelated'])(
+    'private merge verifies local proof identity before retention (%s)',
+    async variant => {
+      await open(
+        data => {
+          for (const table of brc38ImportTableOrder)
+            if (table !== 'transactions' && table !== 'outputs') data.tables[table] = []
+          delete data.tables.outputs[0].basketId
+          const incoming = data.tables.transactions[0]
+          delete incoming.provenTxId
+          incoming.status = 'unproven'
+          incoming.description = 'new description'
+        },
+        async () => {
+          await target.storage.insertProvenTx({
+            provenTxId: 11,
+            txid:
+              variant === 'unrelated' ? 'f'.repeat(64) : proof.txid.slice(0, 32).toUpperCase() + proof.txid.slice(32),
+            rawTx: proof.tx.toBinary(),
+            merklePath: proof.path.toBinary(),
+            height: 100,
+            index: 0,
+            blockHash: asString(doubleSha256BE(proof.header)),
+            merkleRoot: proof.txid,
+            created_at: new Date(0),
+            updated_at: new Date(0)
+          })
+          await target.storage.insertTransaction({
+            transactionId: 41,
+            userId: 7,
+            created_at: new Date(0),
+            updated_at: new Date(0),
+            reference: 'archive-ref',
+            txid: variant.startsWith('mixed') ? proof.txid : proof.txid.toUpperCase(),
+            isOutgoing: true,
+            satoshis: 5,
+            description: 'previous',
+            status: 'completed',
+            provenTxId: 11
+          })
+          if (variant === 'mixed-existing')
+            await target.storage.insertOutput({
+              userId: 7,
+              transactionId: 41,
+              outputId: 17,
+              txid: proof.txid,
+              vout: 0,
+              satoshis: 5,
+              spendable: false,
+              change: true,
+              outputDescription: 'previous',
+              providedBy: 'you',
+              purpose: 'change',
+              type: 'P2PKH',
+              created_at: new Date(0),
+              updated_at: new Date(0)
+            })
+        }
+      )
+      const before = await readReceipt()
+      const previous = await target.k('transactions').first()
+      if (variant === 'unrelated') {
+        await expect(commit(1)).rejects.toThrow('stored proof')
+        expect(await readReceipt()).toEqual(before)
+        expect(await target.k('transactions')).toEqual([previous])
+        expect(await target.k('brc38_import_ids')).toHaveLength(0)
+        return
+      }
+      const receipt = await commit(1)
+      expect(await commit(1)).toEqual(receipt)
+      const last = await commit(2)
+      expect(await commit(2)).toEqual(last)
+      expect(last.state).toBe('COMPLETE')
+      expect(await target.k('outputs')).toMatchObject([
+        {
+          transactionId: 41,
+          vout: 0,
+          txid: variant === 'mixed-existing' ? proof.txid : proof.txid.toUpperCase(),
+          outputDescription: 'original'
+        }
+      ])
+      expect(await target.k('transactions')).toMatchObject([
+        {
+          transactionId: 41,
+          userId: 7,
+          txid: previous.txid,
+          provenTxId: 11,
+          status: 'completed',
+          description: 'new description'
+        }
+      ])
+      expect(proof.isValidRootForHeight).not.toHaveBeenCalled()
+    }
+  )
   test('lost acknowledgement replays the exact page without another proof write, epoch increment or map charge', async () => {
     await open()
     const first = await commit(1),
@@ -266,28 +360,87 @@ describe('actual authenticated thirteen-table merge application', () => {
     expect(JSON.stringify(await target.k('brc38_import_ids'))).toBe(ids)
     expect(proof.isValidRootForHeight).toHaveBeenCalledTimes(1)
   })
-  test('accepted transaction aliases split before the writer, keep every source row and map both incoming IDs to the same native entity', async () => {
-    await open(data => {
-      data.tables.transactions.push({
-        ...data.tables.transactions[0],
-        transactionId: 114,
-        reference: 'archive-second',
-        description: 'same transaction alias'
+  test.each([true, false])(
+    'repeated destination txids preserve siblings and checkpoint on replay (reference present %s)',
+    async match => {
+      await open(
+        data => {
+          for (const table of brc38ImportTableOrder)
+            if (table !== 'transactions' && table !== 'outputs') data.tables[table] = []
+          delete data.tables.transactions[0].provenTxId
+          delete data.tables.outputs[0].basketId
+          if (!match) data.tables.transactions[0].reference = 'unmatched'
+        },
+        async () => {
+          for (const [transactionId, reference] of [
+            [40, 'sibling'],
+            [41, 'archive-ref']
+          ] as const) {
+            await target.storage.insertTransaction({
+              transactionId,
+              userId: 7,
+              created_at: new Date(0),
+              updated_at: new Date(0),
+              reference,
+              txid: proof.txid.toUpperCase(),
+              isOutgoing: true,
+              satoshis: 5,
+              description: 'previous',
+              status: 'completed'
+            })
+          }
+        }
+      )
+      const before = await readReceipt(),
+        previous = await target.k('transactions').orderBy('transactionId')
+      if (!match) {
+        await expect(commit(1)).rejects.toThrow('identity')
+        expect(await readReceipt()).toEqual(before)
+        expect(await target.k('transactions').orderBy('transactionId')).toEqual(previous)
+        expect(await target.k('brc38_import_ids')).toHaveLength(0)
+        return
+      }
+      const first = await commit(1)
+      expect(await commit(1)).toEqual(first)
+      const last = await commit(2)
+      expect(last.state).toBe('COMPLETE')
+      expect(await commit(2)).toEqual(last)
+      expect(await target.k('transactions').orderBy('transactionId')).toEqual([
+        previous[0],
+        expect.objectContaining({ transactionId: 41, reference: 'archive-ref', description: 'original' })
+      ])
+      expect(await target.k('outputs')).toEqual([expect.objectContaining({ transactionId: 41, vout: 0 })])
+      expect(await target.k('users').first()).toMatchObject({ activeStorage: '' })
+    }
+  )
+  test.each([false, true])(
+    'accepted transaction aliases split before the writer, keep every source row and map both incoming IDs to the same native entity (different spelling=%s)',
+    async mixed => {
+      await open(data => {
+        data.tables.transactions.push({
+          ...data.tables.transactions[0],
+          transactionId: 114,
+          txid: mixed ? proof.txid : data.tables.transactions[0].txid,
+          reference: 'archive-second',
+          description: 'same transaction alias'
+        })
+        data.tables.provenTxReqs[0].notify = { transactionIds: [14, 114] }
       })
-      data.tables.provenTxReqs[0].notify = { transactionIds: [14, 114] }
-    })
-    let receipt = await readReceipt()
-    await runInSeries(Array.from({ length: 20 }), async () => {
-      if (receipt.state !== 'COMPLETE') receipt = await commit(receipt.nextRow)
-    })
-    expect(receipt).toMatchObject({ state: 'COMPLETE', nextRow: 15 })
-    expect(await target.k('transactions')).toHaveLength(1)
-    const mappings = await target.k('brc38_import_ids').where({ entity: 'transaction' }).orderBy('incomingId')
-    expect(mappings.map(row => row.incomingId)).toEqual(['114', '14'])
-    expect(new Set(mappings.map(row => row.localId)).size).toBe(1)
-    expect(JSON.parse((await target.k('proven_tx_reqs').first()).notify).transactionIds).toEqual([mappings[0].localId])
-    expect(proof.isValidRootForHeight).toHaveBeenCalledTimes(1)
-  })
+      let receipt = await readReceipt()
+      await runInSeries(Array.from({ length: 20 }), async () => {
+        if (receipt.state !== 'COMPLETE') receipt = await commit(receipt.nextRow)
+      })
+      expect(receipt).toMatchObject({ state: 'COMPLETE', nextRow: 15 })
+      expect(await target.k('transactions')).toHaveLength(1)
+      const mappings = await target.k('brc38_import_ids').where({ entity: 'transaction' }).orderBy('incomingId')
+      expect(mappings.map(row => row.incomingId)).toEqual(['114', '14'])
+      expect(new Set(mappings.map(row => row.localId)).size).toBe(1)
+      expect(JSON.parse((await target.k('proven_tx_reqs').first()).notify).transactionIds).toEqual([
+        mappings[0].localId
+      ])
+      expect(proof.isValidRootForHeight).toHaveBeenCalledTimes(1)
+    }
+  )
   test('two fully chain-validated proofs atomically coalesce the original cache invalidation and worker epoch', async () => {
     await open(
       data => {

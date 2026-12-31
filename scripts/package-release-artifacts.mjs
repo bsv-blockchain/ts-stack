@@ -9,7 +9,7 @@ import process from 'node:process'
 import { promisify } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
-import { pendingInitialEntries } from './release-changes.mjs'
+import { compareVersions, pendingInitialEntries, planRelease } from './release-changes.mjs'
 import { createCommandRunner } from './lib/command-runner.mjs'
 import {
   EXPECTED_LICENSE_SHA256,
@@ -1449,6 +1449,58 @@ async function publishArtifacts(manifestOption, dryRun) {
   if (!dryRun) await appendGitHubOutput('published', manifest.packages.length)
 }
 
+// The caller verifies the exact checkout, package identities and tarball digests.
+// Build a new ledger only after the entire publication is visible in the registry.
+export async function reconciledLedger(ledger, manifest, lookup = registryMetadata) {
+  const { selection, packages } = manifest
+  if (
+    selection.filter !== null ||
+    selection.includePublished !== false ||
+    selection.requestedPackages.length !== 0 ||
+    packages.length === 0 ||
+    selection.artifactCount !== packages.length
+  ) {
+    throw new Error('Expected a completed cascade publication')
+  }
+  const result = structuredClone(ledger)
+  await mapWithConcurrency(packages, PUBLISH_CONCURRENCY, async item => {
+    const { name, version, integrity } = item
+    const entries = result.entries.filter(entry => entry.name === name)
+    if (
+      entries.length !== 1 ||
+      (entries[0].publishedVersion !== null &&
+        compareVersions(entries[0].publishedVersion, version) > 0)
+    ) {
+      throw new Error(`Missing, duplicate or newer baseline for ${name}`)
+    }
+    const record = await lookup(name, version)
+    if (
+      !record.published ||
+      record.name !== name ||
+      record.version !== version ||
+      !integrity ||
+      record.integrity !== integrity
+    ) {
+      throw new Error(`Unexpected registry result for ${name}@${version}`)
+    }
+    entries[0].publishedVersion = version
+    entries[0].releaseType = 'none'
+  })
+  return result
+}
+
+// A held source version may legitimately absorb another change file, but an
+// immutable published version may not. Keep offline planning deterministic.
+export async function requireUnpublishedPlan(plan, lookup = registryMetadata) {
+  await mapWithConcurrency(plan, PUBLISH_CONCURRENCY, async ({ name, version }) => {
+    if ((await lookup(name, version)).published !== false) {
+      throw new Error(
+        `${name}@${version} is already published. Reconcile published baselines before consuming changes.`
+      )
+    }
+  })
+}
+
 async function main(arguments_) {
   const [command, ...options] = arguments_
   if (command === 'stage') {
@@ -1457,6 +1509,18 @@ async function main(arguments_) {
   }
   if (command === 'verify') {
     await verifyArtifacts(options[0])
+    return
+  }
+  if (command === 'reconcile') {
+    const { manifest } = await verifyArtifacts(options[0])
+    const file = path.join(REPOSITORY_ROOT, 'governance/package-release-notes.json')
+    await writeJson(file, await reconciledLedger(await readJson(file), manifest))
+    return
+  }
+  if (command === 'check-plan') {
+    const { plan, errors } = planRelease()
+    if (errors.length > 0) throw new Error(errors.join('\n'))
+    await requireUnpublishedPlan(plan)
     return
   }
   if (command === 'publish') {
@@ -1469,7 +1533,7 @@ async function main(arguments_) {
   throw new Error(
     'usage: package-release-artifacts.mjs ' +
       'stage --output <directory> [--filter <pnpm-filter> | --package <name>] ' +
-      '[--include-published] | verify <manifest> | publish <manifest> [--dry-run]'
+      '[--include-published] | check-plan | reconcile <manifest> | verify <manifest> | publish <manifest> [--dry-run]'
   )
 }
 

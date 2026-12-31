@@ -2,9 +2,9 @@
 id: infra-uhrp-basic
 title: 'UHRP Server (Basic)'
 kind: infra
-version: '0.1.38'
-last_updated: '2026-09-16'
-last_verified: '2026-09-16'
+version: '0.1.64'
+last_updated: '2026-12-29'
+last_verified: '2026-12-29'
 review_cadence_days: 30
 status: beta
 tags: [uhrp, storage, file-server, development, lightweight]
@@ -14,15 +14,11 @@ tags: [uhrp, storage, file-server, development, lightweight]
 
 > A simple, file-system based UHRP (Universal Host Reference Protocol) host server. Stores files locally on disk and provides HTTP endpoints for UHRP data retrieval and storage.
 
-The 0.1.38 source candidate completes the GHSA-v356-28v3-rj46 remediation
-record with exploit-shaped path and HMAC regression coverage, aligns public
-reads with the same canonical CDN root used by uploads, and denies dot-file and
-directory-index static behavior. Valid Base58 object identifiers, upload HMAC
-inputs, and response envelopes are unchanged.
-
-The 0.1.34 image refreshes its Alpine OpenSSL runtime libraries to 3.5.8-r0
-to remediate CVE-2026-14456. Service APIs, storage formats, CHIRP behavior, and
-deployment configuration are unchanged from 0.1.33.
+The host accepts both legacy `/cdn/` locations and the exact committed
+CHIRP root URL in signed advertisement metadata. Verify the public root
+and the wallet receipt after an interrupted commit. A retry can reuse an
+active advertisement, but payment precedes the commit handler. Reconcile
+the first charge before authorizing another request.
 
 ## What it does
 
@@ -40,7 +36,7 @@ be re-advertised before it can be listed or renewed as owned; public UHRP reads
 remain available. Arbitrary public objects are served as sandboxed attachments
 with MIME sniffing disabled.
 
-Clients PUT files with authentication, retrieve files via public GET, and query metadata via POST /lookup.
+Clients authorize an upload, PUT file bytes, retrieve files by public GET and use authenticated GET requests for list and find.
 
 ## When to deploy this
 
@@ -69,6 +65,12 @@ Clients PUT files with authentication, retrieve files via public GET, and query 
 | GET      | /find               | Find authenticated uploader metadata                             |
 | POST     | /renew              | Authenticated ownership/payment renewal                          |
 
+For CHIRP, start a session with `POST /chirp/v1/uploads`. Use PUT or HEAD
+on `/chirp/v1/uploads/:uploadId/objects/:objectIdentifier` to stage or
+check objects, then `POST /chirp/v1/uploads/:uploadId/commit`. Public GET
+and HEAD read `/chirp/v1/:rootIdentifier/objects/:objectIdentifier` once
+the root is committed. See `GET /chirp/v1/openapi.json` for the schema.
+
 ## WebSocket endpoints
 
 None.
@@ -78,7 +80,7 @@ None.
 | Variable                               | Required | Description                                                                                       |
 | -------------------------------------- | -------- | ------------------------------------------------------------------------------------------------- |
 | PRICE_PER_GB_MO                        | No       | Canonical positive-decimal monthly USD price per GB (e.g., `0.03`, maximum `1000000`)             |
-| HOSTING_DOMAIN                         | No       | Public domain for server advertisement (e.g., `localhost:8080` or `https://uhrp.example.com`)     |
+| HOSTING_DOMAIN                         | For CHIRP | Public domain for server advertisement (e.g., `localhost:8080` or `https://uhrp.example.com`)     |
 | BSV_NETWORK                            | No       | `mainnet`, `testnet`, `ttn`, or `teratestnet` (default `mainnet`)                                 |
 | WALLET_STORAGE_URL                     | No       | Wallet storage endpoint for key derivation (e.g., `https://store-us-1.bsvb.tech`)                 |
 | SERVER_PRIVATE_KEY                     | Yes      | 256-bit hex private key for server identity and upload HMAC signing; treat as a high-value secret |
@@ -90,6 +92,7 @@ None.
 | UHRP_UPLOAD_MAX_BODY_BYTES             | No       | Raw `/put` ceiling (default 67108864)                                                             |
 | UHRP_JSON_MAX_BODY_BYTES               | No       | JSON ceiling (default 262144)                                                                     |
 | TRUST_PROXY_HOPS                       | No       | Exact trusted proxy hop count, 0 through 10                                                       |
+| CHIRP_DATA_DIR                         | No       | CHIRP object and session storage (local `data/chirp`, container `/data/chirp`) |
 | CHIRP_MAX_ACTIVE_SESSIONS              | No       | Host-wide active staging-session ceiling (default 1024)                                           |
 | CHIRP_MAX_ACTIVE_SESSIONS_PER_IDENTITY | No       | Active staging-session ceiling per authenticated identity (default 8)                             |
 | CHIRP_MAX_STAGED_OBJECTS_PER_SESSION   | No       | Per-session staged-object ceiling (default 4096)                                                  |
@@ -137,7 +140,7 @@ Files stored in `./public` or configured data directory.
 
 ```bash
 # Build and start
-npm run build && npm start
+npm run build && npm run start:prod
 
 # Or build the repository's digest-pinned, multi-stage Node 24 image
 docker build -t uhrp-lite:local .
@@ -145,6 +148,7 @@ docker run -d \
   -e SERVER_PRIVATE_KEY=<256-bit-hex> \
   -e HOSTING_DOMAIN=https://uhrp.example.com \
   -e HTTP_PORT=8080 \
+  -v chirp_data:/data \
   -v uhrp_data:/app/public \
   -p 8080:8080 \
   uhrp-lite:local
@@ -152,7 +156,8 @@ docker run -d \
 
 The container runs as the unprivileged `node` user and probes `/ready` before
 it is considered healthy. The service remains filesystem-based with no
-external database; mount durable storage at `/app/public`.
+external database; persist both `/app/public` and `/data`.
+Set `HOSTING_DOMAIN` to the public HTTPS origin for production CHIRP commits.
 
 ## Migrations
 
@@ -177,8 +182,8 @@ list, find, or renew operations.
 
 ## Integration with ts-stack
 
-- UHRP clients upload/retrieve files using SERVER_PRIVATE_KEY and HOSTING_DOMAIN
-- Wallet Storage derives keys from SERVER_PRIVATE_KEY, validates optional payments
+- The host uses its server identity to sign advertisements. Clients use their own wallets.
+- The host connects its wallet to Wallet Storage. The payment middleware handles paid requests.
 - Overlay nodes can advertise UHRP hosting capability via overlay
 - No npm package published; standalone reference implementation
 

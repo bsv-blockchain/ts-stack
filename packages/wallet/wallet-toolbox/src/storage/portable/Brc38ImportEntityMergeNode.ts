@@ -1,4 +1,6 @@
+import { linkedProofTxid, isHexTxid } from '../schema/entities/retainsTransactionProof'
 import { promiseFromSync } from '../../utility/promiseFromSync'
+import { readLinkedProofTxid } from '../schema/linkedProofTxid'
 import {
   copyBrc38ImportDecodedValue,
   chargeBrc38ImportDecodedBudget,
@@ -507,8 +509,10 @@ function claimIdentities(
   if (target.localId !== undefined) identities.push(JSON.stringify([target.table, target.localId]))
   if (target.table === 'transactions') {
     const transaction = row as Brc38ImportRowTypes['transactions']
-    if (transaction.txid !== undefined && transaction.txid !== '')
-      identities.push(JSON.stringify(['transactionTxid', transaction.txid]))
+    if (transaction.txid !== undefined && transaction.txid !== '') {
+      const id = isHexTxid(transaction.txid) ? transaction.txid.toLowerCase() : transaction.txid
+      identities.push(JSON.stringify(['transactionTxid', id]))
+    }
     if (transaction.reference !== '') identities.push(JSON.stringify(['transactionReference', transaction.reference]))
   }
   if (identities.some(identity => seen.has(identity))) throw new Brc38ImportAliasPageError(prefixRows)
@@ -592,6 +596,13 @@ export async function prepareBrc38ImportEntityMerge(
       projectHistory(incoming, history[index], map, budget)
       const adapter = new Proxy(storage, {
         get(_target, property) {
+          if (property === linkedProofTxid && operational.table === 'transactions')
+            return async (provenTxId: number, token: unknown) => {
+              const current = old as Brc38ImportRowTypes['transactions'] | undefined
+              if (token !== trx || current?.userId !== scope.userId || current.provenTxId !== provenTxId) invalid()
+              take(budget, 4096)
+              return await readLinkedProofTxid(trx, positive(provenTxId))
+            }
           if (property === 'invalidatePreparedBeefs')
             return () => {
               return promiseFromSync(() => {

@@ -1,6 +1,12 @@
 import type { Knex } from 'knex'
+import {
+  alternateTransactionTarget,
+  conflictingOutpoint,
+  exactTransactionId
+} from '../portable/Brc38TransactionIdentity'
 import type { StorageKnex } from '../StorageKnex'
 import type { SyncMap } from '../schema/entities/EntityBase'
+import { checkRetainedTransactionProof } from '../schema/entities/retainsTransactionProof'
 import {
   brc38ImportTargetIndexName,
   verifyBrc38ImportTargetIndexes,
@@ -59,8 +65,84 @@ export function nativeSnapshotSyncActionParents(
   }
   return Object.freeze(ids)
 }
+function checkPriorTarget(previous: number | undefined, target: Brc38ImportEntityTarget | undefined): void {
+  if (previous !== undefined && positive(previous) !== target?.localId) invalid()
+}
+
+/**
+ * Resolve only logical row identities. The caller must independently verify
+ * the actual current parent generation, storage ownership, and packed data
+ * before applying a row. A mapped ID cannot select a transaction by itself.
+ */
+export async function selectNativeSyncActionTarget(
+  trx: Knex.Transaction,
+  userId: number,
+  incoming: NativeSnapshotSyncAction,
+  map: SyncMap
+): Promise<Brc38ImportEntityTarget | undefined> {
+  const parentIds = nativeSnapshotSyncActionParents(incoming, map)
+  const sql = incoming.table,
+    idName = sql === 'transactions' ? 'transactionId' : 'outputId'
+  let target: Brc38ImportEntityTarget | undefined
+  const select = async (
+    index: Brc38ImportTargetIndex,
+    key: Readonly<Record<string, string | number>>
+  ): Promise<Brc38ImportEntityTarget> => {
+    const rows: Array<{ localId: unknown }> = await trx
+      .from(trx.raw('?? INDEXED BY ??', [sql, brc38ImportTargetIndexName(index, trx)]))
+      .where(key)
+      .select(
+        trx.raw("CASE WHEN typeof(??)='integer' AND ?? BETWEEN 1 AND 9007199254740991 THEN ?? END AS localId", [
+          idName,
+          idName,
+          idName
+        ])
+      )
+      .limit(2)
+    if (rows.length > 1) {
+      if (index !== 'transactions' || incoming.table !== 'transactions' || !incoming.row.txid) invalid()
+      const { txid, reference } = incoming.row,
+        localId = positive(await exactTransactionId(trx, userId, txid, reference))
+      return { table: 'transactions', index: 'transactionReference', key: { userId, reference }, found: true, localId }
+    }
+    return {
+      table: incoming.table,
+      index,
+      key,
+      found: rows.length === 1,
+      ...(rows.length === 0 ? {} : { localId: positive(rows[0].localId) })
+    }
+  }
+  if (incoming.table === 'transactions') {
+    if (incoming.row.txid) {
+      const { txid, reference } = incoming.row
+      target = await select('transactions', { userId, txid })
+      if (!target.found) {
+        const alternate = await alternateTransactionTarget(trx, userId, txid, reference, invalid)
+        if (alternate)
+          target = {
+            ...target,
+            key: { userId, txid: alternate.txid },
+            found: true,
+            localId: positive(alternate.localId)
+          }
+      }
+    }
+    if (target?.found !== true && incoming.row.reference)
+      target = await select('transactionReference', { userId, reference: incoming.row.reference })
+    checkPriorTarget(map.transaction.idMap[incoming.row.transactionId], target)
+  } else {
+    const { txid, vout, outputId } = incoming.row,
+      transactionId = parentIds.transactionId
+    if (await conflictingOutpoint(trx, userId, txid, vout, transactionId)) invalid()
+    target = await select('outputs', { userId, transactionId, vout })
+    checkPriorTarget(map.output.idMap[outputId], target)
+  }
+  return target
+}
+
 /** Native transactions prefer known (profile,txid), falling back to original
- * reference only after a miss. Outputs use actual mapped parent/vout/profile.
+ * reference after a miss or requiring its exact match within a duplicate set.
  * All payloads stay descriptor DATA and actual physical IDs remain private. */
 export async function readNativeSnapshotSyncActionCurrent(
   storage: StorageKnex,
@@ -84,38 +166,8 @@ export async function readNativeSnapshotSyncActionCurrent(
       id
     })),
     parents = await readNativeSnapshotParentFences(trx, userId, selections, signal),
-    sql = incoming.table,
-    idName = sql === 'transactions' ? 'transactionId' : 'outputId'
-  let target: Brc38ImportEntityTarget | undefined
-  const select = async (
-    index: Brc38ImportTargetIndex,
-    key: Readonly<Record<string, string | number>>
-  ): Promise<Brc38ImportEntityTarget> => {
-    const rows: Array<{ localId: unknown }> = await trx
-      .from(trx.raw('?? INDEXED BY ??', [sql, brc38ImportTargetIndexName(index, trx)]))
-      .where(key)
-      .select(
-        trx.raw("CASE WHEN typeof(??)='integer' AND ?? BETWEEN 1 AND 9007199254740991 THEN ?? END AS localId", [
-          idName,
-          idName,
-          idName
-        ])
-      )
-      .limit(2)
-    if (rows.length > 1) invalid()
-    return {
-      table: incoming.table,
-      index,
-      key,
-      found: rows.length === 1,
-      ...(rows.length === 0 ? {} : { localId: positive(rows[0].localId) })
-    }
-  }
-  if (incoming.table === 'transactions') {
-    if (incoming.row.txid) target = await select('transactions', { userId, txid: incoming.row.txid })
-    if (target?.found !== true && incoming.row.reference)
-      target = await select('transactionReference', { userId, reference: incoming.row.reference })
-  } else target = await select('outputs', { userId, transactionId: parentIds.transactionId, vout: incoming.row.vout })
+    target = await selectNativeSyncActionTarget(trx, userId, incoming, map)
+  signal?.throwIfAborted()
   // Empty txid/reference never matches another empty-reference transaction.
   // This is absence DATA, not a fabricated complete wallet row.
   if (target === undefined)
@@ -144,7 +196,7 @@ export async function readNativeSnapshotSyncActionCurrent(
       incoming.table === 'transactions'
         ? { table: 'transactions', row: snapshotSyncTransactionMetadata(field.metadata, extents) }
         : { table: 'outputs', row: snapshotSyncOutputMetadata(field.metadata, extents) },
-    localId = positive(field.metadata[idName]),
+    localId = positive(field.metadata[incoming.table === 'transactions' ? 'transactionId' : 'outputId']),
     clocks: Array<{ revision: unknown; generation: unknown; present: unknown; ceiling: unknown }> = await trx(
       'snapshot_journal_physical'
     )
@@ -158,6 +210,9 @@ export async function readNativeSnapshotSyncActionCurrent(
         trx.raw('(SELECT CAST(ceiling AS TEXT) FROM snapshot_journal_clock WHERE id=1) AS ceiling')
       )
       .limit(2)
+  if (action.table === 'transactions' && incoming.table === 'transactions') {
+    await checkRetainedTransactionProof(storage, action.row, incoming.row, trx)
+  }
   if (clocks.length !== 1 || clocks[0].present !== 1 || localId !== target.localId) invalid()
   const revision = snapshotJournalRevision(clocks[0].revision),
     generation = snapshotJournalRevision(clocks[0].generation)

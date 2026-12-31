@@ -1,12 +1,17 @@
 import { SHA256 } from '@bsv/sdk/primitives/Hash'
 import type { StorageIdb } from '../StorageIdb'
-import { packedIdbCurrentMetadataEqual, type PackedIdbCurrentMetadata } from '../idbPackedCurrentMetadata'
+import {
+  packedIdbCurrentMetadataEqual,
+  readPackedIdbCurrentMetadata,
+  type PackedIdbCurrentMetadata
+} from '../idbPackedCurrentMetadata'
 import type { PackedIdbMergeIdentity } from '../idbPackedMergeLookup'
 import type { PackedIdbStagedField } from '../idbPackedStaging'
 import { packedIdbPositive } from '../idbPackedFields'
 import { Brc38WorkingAllocation, type Brc38WorkingCharge } from '../portable/Brc38WorkingAllocation'
 import { Brc38StagingCleanupError } from '../portable/Brc38StagingCleanupError'
 import type { SyncMap } from '../schema/entities/EntityBase'
+import { sameProofTxid, retainsTransactionProof } from '../schema/entities/retainsTransactionProof'
 import { planTransactionMerge } from '../schema/entities/EntityTransaction'
 import { planOutputMerge } from '../schema/entities/EntityOutput'
 import {
@@ -251,8 +256,18 @@ export async function prepareIdbSnapshotSyncActions(
             : { table, row: snapshotSyncOutputMetadata(fields, extents) },
         identity: PackedIdbMergeIdentity =
           action.table === 'transactions'
-            ? { table: action.table, txid: action.row.txid, reference: action.row.reference }
-            : { table: action.table, transactionId: action.row.transactionId, vout: action.row.vout },
+            ? {
+                table: action.table,
+                transactionId: action.row.transactionId,
+                txid: action.row.txid,
+                reference: action.row.reference
+              }
+            : {
+                table: action.table,
+                transactionId: action.row.transactionId,
+                txid: action.row.txid,
+                vout: action.row.vout
+              },
         allowance = working.claim(8192 + 8 * 65536)
       let previous: { current?: Readonly<PackedIdbCurrentMetadata>; parents: Readonly<Record<string, number>> }
       try {
@@ -324,6 +339,19 @@ export async function prepareIdbSnapshotSyncActions(
             let selected: Action | undefined, quarantineTxid: string | undefined
             if (row.action.table === 'transactions') {
               if (current !== undefined && current.table !== 'transactions') invalid()
+              if (current !== undefined && retainsTransactionProof(current.row, row.action.row)) {
+                const { provenTxId, txid } = current.row
+                const proof = await readPackedIdbCurrentMetadata(
+                  storage,
+                  writer.transaction,
+                  'proven_txs',
+                  provenTxId,
+                  writer.user.userId,
+                  65536,
+                  signal
+                )
+                if (!sameProofTxid(proof?.fields.txid, txid)) invalid()
+              }
               const policy =
                 current === undefined ? undefined : planTransactionMerge(current.row, row.action.row, loaded.map)
               selected =

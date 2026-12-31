@@ -3,8 +3,8 @@ id: about-versioning
 title: 'Versioning Policy'
 kind: meta
 version: '2.0.0'
-last_updated: '2026-11-20'
-last_verified: '2026-11-20'
+last_updated: '2026-12-29'
+last_verified: '2026-12-29'
 review_cadence_days: 30
 status: stable
 tags: [about, versioning, semver, releases]
@@ -214,7 +214,10 @@ on `main`. The supported paths are:
 
 The workflow packs once, produces and scans SBOMs, verifies licenses,
 attestations, provenance, and registry integrity, then opens a reviewed
-post-publication version-sync PR when a cascade changes first-party ranges.
+post-publication version-sync PR after a cascade publishes packages. Its final
+metadata commit updates only the verified npm baselines and migration table.
+Resolve this PR before the next version PR. Version generation checks npm
+before consuming the pending changes and stops if a target is already published.
 Nothing should be published from a maintainer workstation.
 
 See [Dependency and Release Policy](../reference/dependency-policy.md),

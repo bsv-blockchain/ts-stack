@@ -5,8 +5,8 @@ kind: package
 domain: overlays
 npm: '@bsv/overlay-discovery-services'
 version: '2.2.12'
-last_updated: '2026-11-20'
-last_verified: '2026-11-20'
+last_updated: '2026-12-29'
+last_verified: '2026-12-29'
 review_cadence_days: 30
 repo: 'https://github.com/bsv-blockchain/ts-stack/tree/main/packages/overlays/overlay-discovery-services'
 status: stable
@@ -95,7 +95,7 @@ const slapResults = await engine.lookup({
 
 - **SHIPTopicManager & SHIPLookupService** — Service Host Interconnect Protocol for discovering topic hosts
 - **SLAPTopicManager & SLAPLookupService** — Service Lookup Availability Protocol for discovering lookup services
-- **WalletAdvertiser** — Token-based advertiser for certificate-backed advertisements
+- **WalletAdvertiser** — Creates and revokes identity-signed advertisement outputs
 - **Validation utilities** — `isAdvertisableURI()`, `isValidTopicOrServiceName()`, `isTokenSignatureCorrectlyLinked()`
 - **Storage implementations** — MongoDB-backed storage for SHIP and SLAP records
 - **Auto-indexing** — Creates indices on topicName and serviceName for efficient discovery
@@ -132,6 +132,11 @@ const taggedBEEF = await advertiser.createAdvertisements([
 await engine.submit(taggedBEEF)
 ```
 
+`WalletAdvertiser` funds each SHIP and SLAP output with exactly 1 satoshi.
+Use the same amount for custom advertisement outputs. Directory admission
+alone does not mean the SDK will use the endpoint. The broadcaster and
+lookup resolver skip advertisements of any other value.
+
 ### Discover peers via SHIP/SLAP
 
 ```typescript
@@ -142,7 +147,7 @@ const hostDiscovery = await engine.lookup({
     topics: ['tm_btms']
   }
 })
-// Returns a LookupFormula for matching SHIP advertisement outputs.
+// The engine returns matching SHIP advertisement outputs in a LookupAnswer.
 
 const serviceDiscovery = await engine.lookup({
   service: 'ls_slap',
@@ -150,7 +155,7 @@ const serviceDiscovery = await engine.lookup({
     service: 'ls_kvstore'
   }
 })
-// Returns a LookupFormula for matching SLAP advertisement outputs.
+// The engine returns matching SLAP advertisement outputs in a LookupAnswer.
 ```
 
 ## Key concepts
@@ -158,11 +163,11 @@ const serviceDiscovery = await engine.lookup({
 - **SHIP (Service Host Interconnect Protocol)** — Peer discovery for topic managers; hosts advertise which topics they support
 - **SLAP (Service Lookup Availability Protocol)** — Peer discovery for lookup services; nodes advertise which services they provide
 - **Advertisement** — A transaction output containing metadata (URI, public key, topic/service name)
-- **Token-based signing** — Advertisements can be signed/verified using certificate signatures linked to transactions
+- **Token-based signing** — Each signature covers the advertised fields and must match the claimed identity and derived locking key
 - **WalletAdvertiser** — Uses wallet to sign advertisements; verifies signatures are correctly linked to published outputs
 - **Topic naming** — Format `tm_*` (e.g., `tm_hello`, `tm_ship`, `tm_btms`)
 - **Service naming** — Format `ls_*` (e.g., `ls_hello`, `ls_slap`, `ls_btms`)
-- **URI validation** — Must be HTTPS with valid domain (localhost/IPs not advertised in production)
+- **URI validation** — Use a public HTTPS base URL for SDK discovery
 
 ## Security boundaries
 
@@ -201,17 +206,17 @@ const serviceDiscovery = await engine.lookup({
 
 - **SHIP protocol** — Service Host Interconnect Protocol (BSV overlay spec)
 - **SLAP protocol** — Service Lookup Availability Protocol (BSV overlay spec)
-- **Certificate linking** — Token signatures linked to outputs (per BSV wallet authentication standards)
+- **Identity linking** — Token signatures and locking keys are checked against the advertised identity
 - **PushDrop encoding** — Advertisement data stored in PushDrop format
 
 ## Common pitfalls
 
 1. **Explicit registration** — A bare Engine needs caller registration of `tm_ship`/`tm_slap` and their lookup services. OverlayExpress has separate host setup; neither implies automatic BRC189 identity-overlay installation.
 2. **Topic/service naming** — Must follow `tm_*` or `ls_*` pattern; invalid names rejected by validators
-3. **URI format** — Must be valid HTTPS; localhost/IPs not advertised in production
+3. **URI format** — Use a public HTTPS base URL. A custom scheme accepted by a topic manager may require a compatible facilitator.
 4. **Token signature linkage** — Advertiser verifies signature, identity, metadata, one-satoshi output, transaction, and exact outpoint before signing; mismatches fail
-5. **Storage isolation** — SHIP and SLAP have separate storage; wrong service query returns no results
-6. **Bootstrap requirement** — Engine needs at least one SHIP/SLAP tracker URL to bootstrap peer discovery
+5. **Storage isolation** — SHIP and SLAP have separate storage; each lookup service rejects a query for the other service
+6. **Withdrawal** — Submit the revocation, check the index and close the route. Cached clients can still contact a withdrawn host, including during a lookup refresh.
 
 ## Related packages
 

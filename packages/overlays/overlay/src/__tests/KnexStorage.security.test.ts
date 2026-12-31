@@ -1,5 +1,10 @@
 import { Script, Transaction } from '@bsv/sdk'
-import type { Knex } from 'knex'
+import { knex as createKnex, type Knex } from 'knex'
+import { up as createTransactions } from '../storage/knex/migrations/2024-07-17-001-transactions.js'
+import {
+  up as createAnchors,
+  down as removeAnchors
+} from '../storage/knex/migrations/2026-05-29-001-brc136-basm.js'
 import type { Output } from '../Output.js'
 import { BASM_ZERO_HASH } from '../BASM.js'
 import { KnexStorage } from '../storage/knex/KnexStorage.js'
@@ -30,6 +35,7 @@ function mockKnex(configured: Record<string, unknown[]>): { knex: Knex; queries:
       }
     for (const method of [
       'where',
+      'forUpdate',
       'whereIn',
       'whereNotNull',
       'orWhereNull',
@@ -83,6 +89,197 @@ const outputRow = {
 }
 
 describe('KnexStorage security and bounded-query behavior', () => {
+  it('scopes phase-three writes to one connection without enlisting unrelated readers', async () => {
+    const base = mockKnex({ outputs: [outputRow, outputRow] })
+    const tx = mockKnex({ outputs: [1, undefined], applied_transactions: [undefined] })
+    base.knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    const storage = new KnexStorage(base.knex)
+    const submission = storage.withSubmissionTransaction(async () => {
+      await storage.markUTXOAsSpent(txid, 0, topic, '22'.repeat(32))
+      await storage.insertOutput({
+        txid,
+        outputIndex: 0,
+        topic,
+        satoshis: 1,
+        outputScript: [81],
+        outputsConsumed: [],
+        consumedBy: [],
+        spent: false,
+        score: 1
+      })
+      await storage.insertAppliedTransaction({ txid, topic })
+      throw new Error('rollback')
+    })
+    await storage.findOutput(txid, 0)
+    await expect(submission).rejects.toThrow('rollback')
+    await storage.findOutput(txid, 0)
+    expect(base.queries.map(query => query.table)).toEqual(['outputs', 'outputs'])
+    expect(tx.queries.map(query => query.table)).toEqual([
+      'outputs',
+      'outputs',
+      'applied_transactions'
+    ])
+  })
+
+  it.each(['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT'])(
+    'recognizes %s only after finding the exact conflicting row in the outer transaction',
+    async code => {
+      const duplicate = Object.assign(new Error('duplicate'), { code })
+      const { knex } = mockKnex({})
+      const attempt = { txid, topic }
+      const trx = mockKnex({ applied_transactions: [attempt, { ...attempt, topic: 'different' }] })
+      knex.transaction = (async callback => await callback(trx.knex)) as Knex['transaction']
+      trx.knex.transaction = (async () => {
+        throw duplicate
+      }) as Knex['transaction']
+      const storage = new KnexStorage(knex)
+      await expect(storage.claimAppliedTransaction(attempt)).rejects.toThrow(
+        'requires a submission transaction'
+      )
+      await storage.withSubmissionTransaction(async () => {
+        await expect(storage.claimAppliedTransaction(attempt)).resolves.toBe(false)
+        await expect(storage.claimAppliedTransaction(attempt)).rejects.toBe(duplicate)
+      })
+    }
+  )
+
+  it('propagates non-unique database errors and locks ancestor reads in a submission', async () => {
+    const { knex } = mockKnex({})
+    const tx = mockKnex({ outputs: [outputRow] })
+    const failure = Object.assign(new Error('aborted'), { code: '40001' })
+    knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    tx.knex.transaction = (async () => {
+      throw failure
+    }) as Knex['transaction']
+    const storage = new KnexStorage(knex)
+    await expect(
+      storage.withSubmissionTransaction(async () => {
+        await storage.findOutput(txid, 0, topic)
+        await storage.claimAppliedTransaction({ txid, topic })
+      })
+    ).rejects.toBe(failure)
+    expect(callsFor(tx.queries, 'outputs', 'forUpdate')).toHaveLength(1)
+    expect(tx.queries).toHaveLength(1)
+  })
+
+  it('routes claim, consumer links, confirmation metadata and removal through the same transaction', async () => {
+    const base = mockKnex({})
+    const tx = mockKnex({
+      applied_transactions: [undefined, { txid }, undefined, undefined],
+      outputs: [undefined, undefined, undefined, undefined, { count: '0' }]
+    })
+    base.knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    const storage = new KnexStorage(base.knex)
+    const proof = {
+      txid,
+      topic,
+      blockHeight: 123,
+      blockHash: '22'.repeat(32),
+      blockIndex: 1,
+      merkleRoot: '33'.repeat(32)
+    }
+    const consumer = { txid: '44'.repeat(32), outputIndex: 1 }
+    await storage.withSubmissionTransaction(async () => {
+      await expect(storage.claimAppliedTransaction({ ...proof, proven: true })).resolves.toBe(true)
+      await expect(storage.doesAppliedTransactionExist({ txid, topic })).resolves.toBe(true)
+      await storage.updateConsumedBy(txid, 0, topic, [consumer])
+      await storage.updateOutputBlockHeight(txid, 0, topic, proof.blockHeight)
+      await storage.upsertTransactionRecord({ ...proof, rawTx: [81] })
+      await storage.updateAppliedTransactionProof(proof)
+      await storage.deleteOutput(txid, 0, topic)
+      await storage.deleteAppliedTransaction(txid, topic)
+    })
+    expect(base.queries).toHaveLength(0)
+    expect(callsFor(tx.queries, 'applied_transactions', 'insert')).toEqual([
+      [expect.objectContaining({ ...proof, proven: true })]
+    ])
+    expect(callsFor(tx.queries, 'outputs', 'update')).toEqual([
+      ['consumedBy', JSON.stringify([consumer])],
+      ['blockHeight', 123],
+      [{ blockHeight: 123 }]
+    ])
+    expect(callsFor(tx.queries, 'transactions', 'insert')).toEqual([
+      [expect.objectContaining({ txid, rawTx: Buffer.from([81]) })]
+    ])
+    expect(callsFor(tx.queries, 'transactions', 'del')).toHaveLength(1)
+    expect(callsFor(tx.queries, 'applied_transactions', 'del')).toHaveLength(1)
+  })
+
+  it('binds proof, anchor and cursor reads to the submitting connection and releases it afterward', async () => {
+    const host = 'https://example.com'
+    const anchor = {
+      topic,
+      blockHeight: 42,
+      blockHash: '11'.repeat(32),
+      basmRoot: '22'.repeat(32),
+      admittedCount: 1,
+      tac: '33'.repeat(32)
+    }
+    const base = mockKnex({ host_sync_state: [{ since: 1 }] })
+    const tx = mockKnex({
+      topic_block_anchors: [undefined, anchor, anchor],
+      transactions: [
+        [{ txid, rawTx: Buffer.from([81]) }],
+        [{ txid, merklePath: Buffer.from([32]), blockHeight: '42', blockIndex: 0 }]
+      ],
+      host_sync_state: [undefined, { since: 42 }],
+      outputs: [{ ...outputRow, score: undefined }]
+    })
+    base.knex.transaction = (async callback => await callback(tx.knex)) as Knex['transaction']
+    const storage = new KnexStorage(base.knex)
+    await storage.withSubmissionTransaction(async () => {
+      await storage.upsertTopicBlockAnchor(anchor)
+      await expect(storage.findTopicBlockAnchor(topic, 42, anchor.blockHash)).resolves.toEqual(
+        anchor
+      )
+      await expect(storage.findTopicAnchorTip(topic)).resolves.toEqual(anchor)
+      await expect(storage.findRawTransactions([txid])).resolves.toEqual([{ txid, rawTx: '51' }])
+      await expect(storage.findTransactionMerklePaths([txid])).resolves.toEqual([
+        expect.objectContaining({ txid, merklePath: '20', blockHeight: 42, blockIndex: 0 })
+      ])
+      await storage.updateLastInteraction(host, topic, 42)
+      await expect(storage.getLastInteraction(host, topic)).resolves.toBe(42)
+      expect((await storage.findOutput(txid, 0, topic))?.score).toBeUndefined()
+      expect(base.queries).toHaveLength(0)
+    })
+    await expect(storage.getLastInteraction(host, topic)).resolves.toBe(1)
+    expect(callsFor(tx.queries, 'topic_block_anchors', 'onConflict')).toEqual([
+      [['topic', 'blockHeight']]
+    ])
+    expect(callsFor(tx.queries, 'host_sync_state', 'where')).toEqual([[{ host, topic }]])
+  })
+
+  it('reverses the proof migration without dropping BEEF or unrelated columns', async () => {
+    const dropped: string[] = []
+    const indexes: string[] = []
+    const recording = {
+      schema: {
+        dropTableIfExists: async (name: string) => {
+          dropped.push(name)
+        },
+        hasColumn: async () => true,
+        table: async (name: string, fn: (table: unknown) => void) =>
+          fn({
+            dropIndex: (_columns: string[], index: string) => {
+              indexes.push(index)
+            },
+            dropColumn: (column: string) => {
+              dropped.push(name + '.' + column)
+            }
+          })
+      }
+    } as unknown as Knex
+    await removeAnchors(recording)
+    expect(indexes).toEqual([
+      'idx_applied_transactions_topic_height',
+      'idx_applied_transactions_unproven'
+    ])
+    expect(dropped).toContain('transactions.merklePath')
+    expect(dropped).toContain('applied_transactions.firstSeenHeight')
+    expect(dropped).not.toContain('transactions.beef')
+    expect(dropped).not.toContain('transactions')
+  })
+
   it('maps SQL null confirmation heights to absent metadata on every output read', async () => {
     const { knex } = mockKnex({ outputs: [outputRow, [outputRow], [outputRow], [outputRow]] })
     const storage = new KnexStorage(knex)
@@ -97,8 +294,51 @@ describe('KnexStorage security and bounded-query behavior', () => {
     expect(outputRow.blockHeight).toBeNull()
   })
 
-  it('reads a bigint satoshis value returned as a string as a number on every output read', async () => {
-    const row = { ...outputRow, satoshis: '2100000000000000' }
+  it.each([
+    ['pg', 'bytea', 'bytea'],
+    ['postgres', 'bytea', 'bytea'],
+    ['postgresql', 'bytea', 'bytea'],
+    ['mysql2', 'longblob', 'longblob'],
+    ['better-sqlite3', 'longblob', 'blob']
+  ])('generates compatible BEEF and proof storage for %s', async (client, beefType, proofType) => {
+    const dialect = createKnex({ client, useNullAsDefault: true })
+    const sql: string[] = []
+    const capture = (builder: Knex.SchemaBuilder) => {
+      for (const row of builder.toSQL()) sql.push(row.sql.replaceAll(/["`]/g, ''))
+    }
+    const recording = {
+      client: dialect.client,
+      raw: async () => undefined,
+      schema: {
+        createTable: async (table: string, fn: (table: Knex.CreateTableBuilder) => void) =>
+          capture(dialect.schema.createTable(table, fn)),
+        table: async (table: string, fn: (table: Knex.AlterTableBuilder) => void) => {
+          if (table === 'transactions') capture(dialect.schema.table(table, fn))
+        },
+        hasColumn: async () => false,
+        hasTable: async () => true
+      }
+    } as unknown as Knex
+    await createTransactions(recording)
+    await createAnchors(recording)
+    const schema = sql.join(' ')
+    expect(schema).toContain('beef ' + beefType)
+    expect(schema).toContain('rawTx ' + proofType)
+    expect(schema).toContain('merklePath ' + proofType)
+  })
+
+  it.each(['9007199254740992', '-1', '1.1', '1e3', ' ', '01', Number.MAX_SAFE_INTEGER + 1])(
+    'rejects unsafe or malformed output score %p',
+    async score => {
+      const { knex } = mockKnex({ outputs: [{ ...outputRow, score }] })
+      await expect(new KnexStorage(knex).findOutput(txid, 0)).rejects.toThrow(
+        'score must be a non-negative safe integer'
+      )
+    }
+  )
+
+  it('reads bigint satoshis and scores as exact numbers on every output read', async () => {
+    const row = { ...outputRow, satoshis: '2100000000000000', score: '9007199254740991' }
     const { knex } = mockKnex({ outputs: [row, [row], [row], [row]] })
     const storage = new KnexStorage(knex)
     const single = await storage.findOutput(txid, 0)
@@ -107,6 +347,7 @@ describe('KnexStorage security and bounded-query behavior', () => {
     const topicOutputs = await storage.findUTXOsForTopic(topic)
     for (const output of [single, ...batch, ...transaction, ...topicOutputs]) {
       expect(output?.satoshis).toBe(2_100_000_000_000_000)
+      expect(output?.score).toBe(Number.MAX_SAFE_INTEGER)
     }
   })
 

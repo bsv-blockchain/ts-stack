@@ -1,10 +1,13 @@
+import { WERR_BAD_REQUEST } from '../../../sdk/WERR_errors'
 import { TransactionStatus } from '../../../sdk/types'
 import { TrxToken } from '../../../sdk/WalletStorage.interfaces'
 import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility/utilityHelpers'
 import { brc177NoSendExpiryStateRank } from '../../../utility/brc177NoSendExpiry'
 import { TableOutput } from '../tables/TableOutput'
 import { TableTransaction } from '../tables/TableTransaction'
+import { checkRetainedTransactionProof, retainsTransactionProof } from './retainsTransactionProof'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
+import { otherTransactionSpellings } from './transactionSpelling'
 import { EntityProvenTx } from './EntityProvenTx'
 import { Transaction as BsvTransaction, TransactionInput } from '@bsv/sdk'
 
@@ -116,10 +119,12 @@ function mergeOrdinaryTransactionProperties<Binary, Text>(
   target.version = incoming.version
   target.lockTime = incoming.lockTime
   target.isOutgoing = incoming.isOutgoing
-  target.status = incoming.status
-  target.provenTxId = mappedProvenTxId(incoming, syncMap)
+  if (!retainsTransactionProof(target, incoming)) {
+    target.status = incoming.status
+    target.provenTxId = mappedProvenTxId(incoming, syncMap)
+    target.txid = incoming.txid
+  }
   target.satoshis = incoming.satoshis
-  target.txid = incoming.txid
   target.description = incoming.description
   target.rawTx = incoming.rawTx
   target.inputBEEF = incoming.inputBEEF
@@ -540,6 +545,39 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
     return false
   }
 
+  /** An independently recovered wallet can use another reference and a
+   * differently cased transaction ID. Resolve only a single unambiguous
+   * owner in the same transaction. Never normalize the persisted key. */
+  private static async bySpelling(
+    storage: EntityStorage,
+    userId: number,
+    incoming: TableTransaction,
+    syncMap: SyncMap,
+    trx?: TrxToken
+  ): Promise<TableTransaction | undefined> {
+    if (!incoming.txid) return undefined
+    const spellings = await otherTransactionSpellings(storage, userId, incoming.txid, trx)
+    if (!spellings.length) return undefined
+    const txid = spellings[0]
+    const rows = await storage.findTransactions({ partial: { userId, txid }, paged: { limit: 2 }, trx })
+    const row = rows[0]
+    const mapped = syncMap.transaction.idMap[incoming.transactionId]
+    const ref =
+      incoming.reference && incoming.reference !== row?.reference
+        ? verifyOneOrNone(await storage.findTransactions({ partial: { userId, reference: incoming.reference }, trx }))
+        : undefined
+    if (
+      ref !== undefined ||
+      spellings.length !== 1 ||
+      rows.length !== 1 ||
+      row.txid !== txid ||
+      row.userId !== userId ||
+      (mapped !== undefined && mapped !== row.transactionId)
+    )
+      throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
+    return row
+  }
+
   static async mergeFind(
     storage: EntityStorage,
     userId: number,
@@ -557,7 +595,27 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
     // hasn't learned its txid yet.
     let ef: TableTransaction | undefined
     if (ei.txid) {
-      ef = verifyOneOrNone(await storage.findTransactions({ partial: { txid: ei.txid, userId }, trx }))
+      const matches = await storage.findTransactions({ partial: { txid: ei.txid, userId }, paged: { limit: 2 }, trx })
+      if (matches.length > 1) {
+        // Historical wallets may have several actions with one txid. Resolve
+        // only an exact reference in this profile and transaction. Recheck
+        // strings after SQL lookup because the collation can ignore case.
+        const mapped = syncMap.transaction.idMap[ei.transactionId]
+        const exact = ei.reference
+          ? verifyOneOrNone(
+              await storage.findTransactions({ partial: { userId, txid: ei.txid, reference: ei.reference }, trx })
+            )
+          : undefined
+        if (
+          exact == null ||
+          exact.reference !== ei.reference ||
+          exact.txid !== ei.txid ||
+          exact.userId !== userId ||
+          (mapped !== undefined && mapped !== exact.transactionId)
+        )
+          throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
+        ef = exact
+      } else ef = matches[0] ?? (await EntityTransaction.bySpelling(storage, userId, ei, syncMap, trx))
     }
     if (ef == null && ei.reference) {
       ef = verifyOneOrNone(await storage.findTransactions({ partial: { reference: ei.reference, userId }, trx }))
@@ -585,6 +643,7 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
   ): Promise<boolean> {
     const prepared = planTransactionMerge(this.api, ei, syncMap)
     if (prepared === undefined) return false
+    await checkRetainedTransactionProof(storage, this.api, ei, trx)
     Object.assign(this.api, prepared.row)
     // Knex serialization mutates its update object. Keep this entity's Date
     // and byte-array representation intact for any subsequent sync merge in

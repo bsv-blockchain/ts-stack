@@ -376,6 +376,12 @@ jobs:
           git fetch origin "$SYNC_BRANCH:refs/remotes/origin/$SYNC_BRANCH" || true
           git switch --force-create "$SYNC_BRANCH" "$GITHUB_SHA"
 
+          # Validate the released commit and prepare the two ledger files before
+          # the dependency refresh. These files never enter the image commit.
+          node scripts/package-release-artifacts.mjs reconcile "$MANIFEST"
+          pnpm install --filter @bsv/ts-stack --frozen-lockfile --ignore-scripts
+          pnpm docs:packages
+
           pnpm sync-versions
           pnpm install --lockfile-only --ignore-scripts
 
@@ -417,18 +423,24 @@ jobs:
 
           node scripts/generate-stack-facts.mjs
 
-          if git diff --quiet; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pnpm-lock.yaml docs/reference/stack-facts.md 'packages/**/package.json' 'infra/**/package.json' 'infra/**/package-lock.json'
-          git commit -m "chore: sync published workspace versions"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync published workspace versions"
+          fi
+          echo "image-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-          echo "branch=$SYNC_BRANCH" >> "$GITHUB_OUTPUT"
+          git add governance/package-release-notes.json docs/reference/package-api-migrations.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: record verified npm publications"
+          fi
+          if git diff --quiet "$GITHUB_SHA" HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "branch=$SYNC_BRANCH" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Push version sync branch
         if: steps.sync.outputs.changed == 'true'
@@ -443,7 +455,7 @@ jobs:
       # nothing changed, otherwise its single generated sync child.
       - name: Resolve infrastructure image source
         id: source
-        run: echo "source-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: echo "source-sha=${{ steps.sync.outputs.image-sha }}" >> "$GITHUB_OUTPUT"
 
       - name: Open version sync PR
         if: steps.sync.outputs.changed == 'true'
@@ -458,17 +470,15 @@ jobs:
 
           - Tracker or issue: protected release run ${GITHUB_RUN_ID}
           - Program gate(s) advanced: published-version reconciliation and reproducible OCI release inputs
-          - Why this change is needed: synchronize first-party package floors and standalone infrastructure locks after protected npm publication.
+          - Why this change is needed: record verified npm publications and synchronize dependency ranges and infrastructure locks where needed.
           - Explicitly out of scope: product behavior beyond consuming the already-reviewed package artifacts.
-          - Exact head SHA reviewed: generated sync commit; hosted checks bind validation to the PR head.
+          - Generated PR head: \`$(git rev-parse HEAD)\`. The image source is \`${{ steps.sync.outputs.image-sha }}\`.
 
           ## Impact
 
-          - [x] No public package source or manifest changed
-          - [x] Infrastructure source, dependency, image, or deployment configuration changed
-          - [x] Security-sensitive boundary changed
-
-          Affected services and intended patch versions are the changed infra package manifests in this PR.
+          The metadata commit reconciles verified npm versions and the migration table.
+          When a dependency sync was needed, its separate commit records the exact
+          workspace ranges, infrastructure locks and affected service versions.
 
           ## Verification
 
@@ -479,7 +489,7 @@ jobs:
           - Lint/typecheck delta: Pending hosted affected-graph validation.
           - Browser/mobile/packed-consumer evidence: The protected release passed package, clean-consumer, browser, and mobile verification before publication.
           - Performance or bundle-size delta: No product source or bundle composition changed.
-          - [x] I self-reviewed the complete diff for correctness, security, compatibility, public API, artifacts, dependencies, docs, and operations
+          - [ ] Independent review of the generated diff, dependencies, documentation and release evidence
           - [ ] All applicable checks are terminal and successful on the exact head; any scope-based skip is expected and validated by the merge gate
 
           ## Security and dependencies
@@ -492,11 +502,11 @@ jobs:
 
           - Release notes and necessity: The protected release already validated the coordinated package release notes and migration guidance.
           - Runtime, build, and peer compatibility: The release verified the governed Node, browser, mobile, runtime, and peer-dependency contracts.
-          - Deduplicated lockfile: Workspace and standalone npm locks were regenerated once from the published first-party versions without lifecycle scripts.
+          - Deduplicated lockfile: Any changed locks were regenerated from the published versions with lifecycle scripts disabled.
           - Audit and CodeQL: The release rejected high and critical package findings; exact-head CodeQL runs on this PR.
-          - Package and consumer tests: The release passed full builds, typecheck, package artifacts, clean consumers, browser, mobile, registry signatures, provenance, and reconciliation.
+          - Package and consumer tests: Prepublication checks passed. Registry integrity matches the release manifest. Final hosted release verification is pending.
           - Bundle and performance impact: No bundle composition changed; affected releases retain their documented compatibility contracts.
-          - Affected public package versions: Derived from the published workspace manifests synchronized by this exact commit.
+          - Affected public package versions: See the published versions in the release manifest. Workspace ranges change only when a dependency sync is needed.
 
           ## Release and operations
 
@@ -505,7 +515,9 @@ jobs:
           - [x] Image/SBOM/provenance/deployment/rollback impact is documented by the protected infrastructure release
           - [x] Documentation, changelog, migration, and operational guidance are current
 
-          The protected infrastructure release builds Linux/amd64 images, rejects high and critical findings, publishes immutable GHCR tags, and attaches SBOM, provenance, and signature evidence after merge. Existing immutable tags remain the rollback path.
+          The protected release uses the pinned image source, checks affected images,
+          and publishes immutable GHCR tags with SBOM, provenance and signature evidence.
+          Existing immutable tags remain the rollback path.
 
           ## Release note
 
@@ -513,7 +525,7 @@ jobs:
           {
             "schemaVersion": 1,
             "packages": "none",
-            "summary": "Synchronize infrastructure dependencies and record the protected release. No additional npm package is published by this reconciliation.",
+            "summary": "Record verified npm baselines and synchronize affected infrastructure dependencies without another npm publication.",
             "migration": "none"
           }
           \`\`\`

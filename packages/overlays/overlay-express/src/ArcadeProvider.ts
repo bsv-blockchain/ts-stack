@@ -1,5 +1,10 @@
 import { BroadcastFailure, Broadcaster, BroadcastResponse, MerklePath, Transaction } from '@bsv/sdk'
 import {
+  definitiveRejection,
+  hasNetworkAcceptance,
+  pendingAcceptance
+} from './NetworkAcceptance.js'
+import {
   MAX_PROVIDER_ERROR_BYTES,
   MAX_PROVIDER_JSON_BYTES,
   assertBoundedHex,
@@ -23,6 +28,8 @@ export interface ArcadeProviderConfig {
   fetch?: typeof fetch
   /** Permit HTTP/private endpoints only for isolated local development. */
   allowPrivateHosts?: boolean
+  /** Require a matching network verdict. Resolve intake once with a read-only lookup. */
+  requireNetworkAcceptance?: boolean
   requestTimeoutMs?: number
 }
 
@@ -103,6 +110,12 @@ function snapshotArcadeConfig(config: ArcadeProviderConfig): Readonly<ArcadeProv
   if (value.allowPrivateHosts !== undefined && typeof value.allowPrivateHosts !== 'boolean') {
     throw new TypeError('Arcade allowPrivateHosts must be a boolean')
   }
+  if (
+    value.requireNetworkAcceptance !== undefined &&
+    typeof value.requireNetworkAcceptance !== 'boolean'
+  ) {
+    throw new TypeError('Arcade requireNetworkAcceptance must be a boolean')
+  }
   if (value.fetch !== undefined && typeof value.fetch !== 'function') {
     throw new TypeError('Arcade fetch must be a function')
   }
@@ -157,6 +170,7 @@ function snapshotArcadeConfig(config: ArcadeProviderConfig): Readonly<ArcadeProv
     deploymentId,
     headers,
     fetch: value.fetch,
+    requireNetworkAcceptance: value.requireNetworkAcceptance,
     allowPrivateHosts: value.allowPrivateHosts,
     requestTimeoutMs: value.requestTimeoutMs
   })
@@ -180,6 +194,7 @@ function parseDescription(data: unknown, fallback: string): string {
 function validateArcadeResponse(value: unknown, expectedTxid?: string): ArcadeTxResponse {
   if (!isRecord(value)) throw new TypeError('Arcade returned an invalid response object')
   const response = value as ArcadeTxResponse
+  if (value.competingTxs === null) delete response.competingTxs
   if (response.txid !== undefined) {
     assertHash(response.txid, 'Arcade response txid')
     if (expectedTxid !== undefined && response.txid.toLowerCase() !== expectedTxid.toLowerCase()) {
@@ -273,18 +288,46 @@ export class ArcadeProvider implements Broadcaster {
   async broadcast(tx: Transaction): Promise<BroadcastResponse | BroadcastFailure> {
     const rawTx = rawTxForArcade(tx)
     const expectedTxid = tx.id('hex')
+    if (!this.config.requireNetworkAcceptance) return this.post(rawTx, expectedTxid)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs)
+    try {
+      return await Promise.race([
+        this.post(rawTx, expectedTxid, controller.signal),
+        new Promise<BroadcastFailure>(resolve => {
+          controller.signal.addEventListener(
+            'abort',
+            () => resolve(pendingAcceptance(expectedTxid)),
+            { once: true }
+          )
+        })
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async post(
+    rawTx: string,
+    expectedTxid: string,
+    signal?: AbortSignal
+  ): Promise<BroadcastResponse | BroadcastFailure> {
     try {
       const response = await fetchWithDeadline(
         this.fetcher,
         `${this.baseUrl}/tx`,
         {
           method: 'POST',
+          signal,
           headers: this.requestHeaders(),
           body: JSON.stringify({ rawTx })
         },
         this.requestTimeoutMs
       )
       const data = await this.readResponse(response, expectedTxid)
+      if (signal !== undefined) {
+        return await this.strictOutcome(response, data, expectedTxid, signal, true)
+      }
       if (!response.ok) {
         const failure: BroadcastFailure = {
           status: 'error',
@@ -336,6 +379,7 @@ export class ArcadeProvider implements Broadcaster {
         competingTxs: data?.competingTxs
       }
     } catch (error: unknown) {
+      if (signal !== undefined) return pendingAcceptance(expectedTxid)
       return {
         status: 'error',
         code: '500',
@@ -343,6 +387,58 @@ export class ArcadeProvider implements Broadcaster {
         more: { provider: this.name, terminal: false }
       }
     }
+  }
+
+  private async strictOutcome(
+    response: Response,
+    data: ArcadeTxResponse | undefined,
+    txid: string,
+    signal: AbortSignal,
+    canQuery: boolean
+  ): Promise<BroadcastResponse | BroadcastFailure> {
+    // readResponse already verified every supplied ID against the submitted ID.
+    if (!data?.txid || signal.aborted) return pendingAcceptance(txid)
+    const { txStatus, extraInfo, competingTxs } = data
+    // HTTP errors can carry authoritative rejection evidence only on ARC's
+    // documented validation routes. Never infer a verdict from an outage.
+    if (
+      !response.ok &&
+      response.status !== 400 &&
+      (response.status < 460 || response.status > 476)
+    ) {
+      return pendingAcceptance(txid, txStatus)
+    }
+    const status = data.status ?? response.status
+    if (definitiveRejection({ ...data, status })) {
+      return {
+        status: 'error',
+        code: txStatus ?? 'REJECTED',
+        txid,
+        description: 'Provider rejected the submitted transaction.',
+        more: { terminal: true, competingTxs }
+      }
+    }
+    if (!response.ok || isTerminalArcStatus(txStatus, extraInfo) || competingTxs?.length) {
+      return pendingAcceptance(txid, txStatus)
+    }
+    if (hasNetworkAcceptance(txStatus, status, competingTxs)) {
+      return { status: 'success', txid, message: String(txStatus), competingTxs }
+    }
+    if (!canQuery || (status !== 200 && status !== 202)) return pendingAcceptance(txid, txStatus)
+    // At most one status read. No additional POST, and no new timeout budget.
+    const lookup = await fetchWithDeadline(
+      this.fetcher,
+      `${this.baseUrl}/tx/${txid}`,
+      { method: 'GET', signal, headers: this.requestHeaders({ accept: 'application/json' }) },
+      this.requestTimeoutMs
+    )
+    return await this.strictOutcome(
+      lookup,
+      await this.readResponse(lookup, txid),
+      txid,
+      signal,
+      false
+    )
   }
 
   async fetchMerkleProof(txid: string): Promise<ArcadeMerkleProof | undefined> {

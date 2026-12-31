@@ -1,4 +1,8 @@
+import { transactionSpelling } from './schema/entities/transactionSpelling'
+import { transactionSpellingsKnex } from './schema/transactionSpellingsKnex'
+import { linkedProofTxid } from './schema/entities/retainsTransactionProof'
 import { recoverInputProofs } from './methods/recoverInputProofs'
+import { readLinkedProofTxid } from './schema/linkedProofTxid'
 import { decodeMysqlCheckpoint, encodeMysqlCheckpoint } from './sync/mysqlCheckpoint'
 import { validateInternalizeActionArgs } from '../utility/validateInternalizeActionArgs'
 import { SNAPSHOT_ARCHIVE_PACKET_LABEL_MIGRATION } from './schema/snapshotArchivePacketLabels'
@@ -3968,6 +3972,14 @@ export class StorageKnex extends StorageProvider implements WalletStorageProvide
 
   override async countProvenTxs(args: FindProvenTxsArgs): Promise<number> {
     return await this.getCount(this.findProvenTxsQuery(args))
+  }
+
+  async [transactionSpelling](userId: number, txid: string, trx?: TrxToken): Promise<string[]> {
+    return await transactionSpellingsKnex(this.toDb(trx), userId, txid)
+  }
+
+  async [linkedProofTxid](provenTxId: number, trx?: TrxToken): Promise<string | undefined> {
+    return await readLinkedProofTxid(this.toDb(trx), provenTxId)
   }
 
   override async countSyncStates(args: FindSyncStatesArgs): Promise<number> {
