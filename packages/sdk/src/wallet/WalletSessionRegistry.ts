@@ -134,10 +134,7 @@ export class WalletSessionRegistry {
           // The caller may await between resolve, property access and invocation.
           // Revalidate synchronously at invocation and call only the captured object.
           this.requireSession(sessionToken, origin, scope)
-          if (
-            typeof property === 'string' &&
-            Object.prototype.hasOwnProperty.call(walletCalls, property)
-          ) {
+          if (typeof property === 'string' && Object.hasOwn(walletCalls, property)) {
             if (args[1] !== undefined && this.normalizeOriginator(args[1] as string) !== origin)
               throw new WalletSessionError()
             args[1] = origin
@@ -156,7 +153,7 @@ export class WalletSessionRegistry {
 
   private requireSession(token: string, origin: string, scope: string): Session {
     const session = this.sessions.get(token)
-    if (session === undefined || session.originator !== origin || session.originScope !== scope)
+    if (session?.originator !== origin || session.originScope !== scope)
       throw new WalletSessionError()
     if (
       session.result.expiresAt <= this.currentTime() ||
@@ -174,7 +171,7 @@ export class WalletSessionRegistry {
       scope.length === 0 ||
       scope.length > 2048 ||
       Array.from(scope).some(character => {
-        const code = character.charCodeAt(0)
+        const code = character.codePointAt(0) ?? 0
         return code < 32 || code === 127
       })
     ) {

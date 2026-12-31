@@ -535,21 +535,31 @@ export default class HTTPWalletJSON implements WalletInterface {
       }
 
       if (!res.ok) {
-        if (
-          this.session !== undefined &&
-          res.status === 409 &&
-          data.code === 'WALLET_SESSION_CHANGED'
-        )
-          throw new WalletSessionError()
-        if (res.status === 400 && Object.prototype.hasOwnProperty.call(data, 'isError')) {
-          const walletError = deserializeWalletError(data, call, bindingRequest)
-          if (walletError !== undefined) throw walletError
-          data.message = 0
-        }
-        throwPlainHttpWalletStatus(data, call, res.status)
+        this.throwResponseError(res, data, call, bindingRequest)
       }
       return validateWalletResult(call, data, bindingRequest)
     }
+  }
+
+  private throwResponseError(
+    response: Response,
+    data: Record<string, unknown>,
+    call: CallType,
+    bindingRequest: object
+  ): never {
+    if (
+      this.session !== undefined &&
+      response.status === 409 &&
+      data.code === 'WALLET_SESSION_CHANGED'
+    ) {
+      throw new WalletSessionError()
+    }
+    if (response.status === 400 && Object.prototype.hasOwnProperty.call(data, 'isError')) {
+      const walletError = deserializeWalletError(data, call, bindingRequest)
+      if (walletError !== undefined) throw walletError
+      data.message = 0
+    }
+    return throwPlainHttpWalletStatus(data, call, response.status)
   }
 
   /** Negotiate profile affinity. Missing extension never changes ordinary calls. */
@@ -574,7 +584,7 @@ export default class HTTPWalletJSON implements WalletInterface {
         'Content-Type': 'application/json',
         ...(origin ? { Origin: origin, Originator: origin } : {})
       },
-        body: stringifyBRC100(request)
+      body: stringifyBRC100(request)
     })
     if (response.status === 404 || response.status === 405) {
       await response.body?.cancel()

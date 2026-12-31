@@ -91,9 +91,14 @@ export {
   WERR_INSUFFICIENT_FUNDS,
   WERR_INVALID_PARAMETER,
   WERR_REVIEW_ACTIONS,
+  WALLET_SESSION_HEADER,
+  WALLET_SESSION_PROTOCOL,
   WalletClient,
   WalletError,
   WalletErrors,
+  WalletSessionError,
+  WalletSessionRegistry,
+  WalletSessionUnsupportedError,
   WalletWireProcessor,
   WalletWireTransceiver,
   WindowCWISubstrate,
@@ -110,6 +115,8 @@ export {
   toBRC100PortableByteArray,
   validateWalletArgs,
   validateWalletResult,
+  validateWalletSessionRequest,
+  validateWalletSessionResult,
   walletErrors
 } from '@bsv/sdk/wallet'
 export {
