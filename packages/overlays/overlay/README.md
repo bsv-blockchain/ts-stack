@@ -315,6 +315,11 @@ alone. Pull-only operation avoids that assumption. The Overlay pull adapter
 binds topic, graph, raw transaction, output, parent edge, proof, resource
 limits, and historical spend state before finalization.
 
+When a peer omits a parent that the receiver already stores, GASP reads the
+BEEF for that transaction from the same topic and output index. A mismatched
+row fails validation. A spent output may supply ancestry, but replaying a
+sibling output from the peer cannot make the spent output available again.
+
 Remote GASP/BASM peers and propagation/header providers are separate network
 authorities. Production adapters accept credential-free public HTTPS, pin DNS
 addresses to the requested origin, reject redirects, bound streamed bodies and
