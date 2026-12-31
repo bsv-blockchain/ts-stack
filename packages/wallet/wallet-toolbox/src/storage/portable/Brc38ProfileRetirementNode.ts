@@ -2,7 +2,10 @@ import { lstat, opendir, rename, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import createKnex, { type Knex } from 'knex'
 import { requirePrivatePath, syncPrivateDirectory } from './Brc38PrivateFilesystemNode'
-import { assertBrc38RetiringProfilePhysicalIdentity } from './Brc38ProfilePhysicalIdentityNode'
+import {
+  assertBrc38RetiringProfilePhysicalIdentity,
+  type Brc38ProfilePhysicalIdentity
+} from './Brc38ProfilePhysicalIdentityNode'
 import { readBrc38ProfileRetirementReceipt, type Brc38ProfileCreationGrant } from './Brc38ProfileInventoryClaimNode'
 import { closeBrc38UnpooledConnection } from './Brc38StagingCleanupError'
 
@@ -55,6 +58,26 @@ function ownerDatabase(directory: string): Knex {
     }
   })
 }
+async function removeEmptyRetiredDirectory(
+  directory: string,
+  originalExists: boolean,
+  names: readonly string[]
+): Promise<void> {
+  if (names.length !== 0) throw new Error('Retiring profile kernel is absent while owned files remain')
+  if (originalExists) throw new Error('Unrenamed profile cleanup kernel is absent')
+  await rmdir(directory)
+  await syncPrivateDirectory(join(directory, '..'))
+}
+async function removeRetiredPayload(directory: string, physical: Brc38ProfilePhysicalIdentity): Promise<void> {
+  for (const name of payload) {
+    const filename = join(directory, name)
+    if (await exists(filename)) {
+      await assertBrc38RetiringProfilePhysicalIdentity(directory, physical)
+      await requirePrivatePath(filename, false)
+      await rm(filename)
+    }
+  }
+}
 /** Resume only a committed inventory retirement under its actual writer. The
  * original kernel file remains until every payload is removed. No catalog is
  * reopened or recreated after partial cleanup. */
@@ -71,10 +94,7 @@ export async function finishBrc38ProfileRetirement(grant: Brc38ProfileCreationGr
   if (physical.wallet === undefined && names.includes('wallet.sqlite'))
     throw new Error('Retiring profile contains an unbound wallet')
   if (!names.includes('owner.sqlite')) {
-    if (names.length !== 0) throw new Error('Retiring profile kernel is absent while owned files remain')
-    if (originalExists) throw new Error('Unrenamed profile cleanup kernel is absent')
-    await rmdir(directory)
-    await syncPrivateDirectory(join(directory, '..'))
+    await removeEmptyRetiredDirectory(directory, originalExists, names)
     return
   }
   const before = await requirePrivatePath(join(current, 'owner.sqlite'), false),
@@ -101,14 +121,7 @@ export async function finishBrc38ProfileRetirement(grant: Brc38ProfileCreationGr
     const ownedNames = await contents(directory, maximumPhysicalBytes)
     if (physical.wallet === undefined && ownedNames.includes('wallet.sqlite'))
       throw new Error('Retiring profile contains an unbound wallet')
-    for (const name of payload) {
-      const filename = join(directory, name)
-      if (await exists(filename)) {
-        await assertBrc38RetiringProfilePhysicalIdentity(directory, physical)
-        await requirePrivatePath(filename, false)
-        await rm(filename)
-      }
-    }
+    await removeRetiredPayload(directory, physical)
     await syncPrivateDirectory(directory)
     await db.raw('ROLLBACK').connection(connection)
   } finally {

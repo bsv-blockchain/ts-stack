@@ -157,6 +157,9 @@ async function exists(filename: string): Promise<boolean> {
 async function syncDirectory(directory: string): Promise<void> {
   await syncPrivateDirectory(directory)
 }
+async function requireProfilePathsRemoved(original: string, retired: string): Promise<void> {
+  if ((await exists(original)) || (await exists(retired))) throw new Error('Profile physical cleanup remains required')
+}
 function database(directory: string): Knex {
   return createKnex({
     client: 'better-sqlite3',
@@ -1560,8 +1563,7 @@ export class Brc38ProfileInventoryNode {
         if (state === 'withdrawing') await profile.discardInactiveComposedOwned(grant)
         else await profile.discardIncompleteOwned(grant)
       }
-      if ((await exists(original)) || (await exists(retired)))
-        throw new Error('Profile physical cleanup remains required')
+      await requireProfilePathsRemoved(original, retired)
       await syncDirectory(this.directory)
       if ((await trx('profile_inventory').where({ id: entry.id, state }).delete()) !== 1)
         throw new Error('Profile retirement charge changed')
