@@ -131,8 +131,8 @@
     },
     {
       "name": "@bsv/message-box-client",
-      "publishedVersion": "2.10.1",
-      "releaseType": "minor",
+      "publishedVersion": "2.11.0",
+      "releaseType": "none",
       "summary": "PeerPay now recognizes complete legacy BEEF payments, keeps matching relay IDs separate across inboxes and checks that a payment is unchanged before settling or returning it. Revision-capable relays can reject acknowledgements of replaced messages. The new `acknowledgeCreditedPayment` method removes a notice only after an independent wallet read confirms the exact credit. It never imports or sends funds. Wallets can now separate import from signed v1 receipt delivery and inbox cleanup.",
       "migration": "Typed callers can keep passing the complete `IncomingPayment` returned by the client. JavaScript callers can still pass `{ messageId }` for one decision after the same client lists or receives a unique original on the configured relay. This shortcut requires a verifiable wallet output and network, follows the 4 MiB recovery limit and tracks up to 1,000 distinct IDs per client without eviction. A cold ID, a repeated attempt or conflicting relay evidence cannot identify a prior decision because relays can reuse IDs. In these cases, pass the full verified payment. Re-list on the original relay, compare the sender, recipient, amount and exact transaction output with the retained decision, then pass that payment to the same client. Track wallet credits by network, recipient and transaction outpoint. For already credited payments, use `acknowledgeCreditedPayment(payment, network, readCredits)` on a relay supporting conditional acknowledgement. Use `acceptPaymentWithoutAcknowledgement(payment)` only when a fresh wallet read confirms no prior credit. For a confirmed credit, start with `sendCreditedPaymentReceipt(payment, network, readCredits, receiptJournal)`. These methods require a selection from the same client and authenticated indexed pagination. The receipt method never imports or acknowledges. Reconcile an interrupted response with the original sender before cleanup. Existing acceptance methods remain available. Receipt delivery requires an authenticated send response with one matching recipient and message ID in `results`. If an older relay omits this evidence, reconcile with the sender before cleanup. For legacy notices carrying a recipient fee, use the full payment returned by `listIncomingPayments` with the same client's `acceptPayment` or `rejectPayment`. Only an unchanged fee accepted by that client permits normal settlement. Read-only indexed and paged listing still skips paid envelopes."
     },
@@ -145,22 +145,22 @@
     },
     {
       "name": "@bsv/overlay",
-      "publishedVersion": "2.8.3",
-      "releaseType": "minor",
+      "publishedVersion": "2.9.0",
+      "releaseType": "none",
       "summary": "GASP completes a graph from the receiver's storage when an unproven output spends an output the receiver already holds. Such an input is not requested from the peer, so it is read from storage when the graph is validated and finalised, instead of failing with \"Required input node for unproven parent not found\". KnexStorage now applies a submission's local writes in one SQL transaction. Lookup callbacks run after successful apply. The optional `onLookupNotificationFailed` hook identifies the service and output to repair without submitting another transaction. Fresh PostgreSQL installations use compatible binary columns and bigint output scores are read without rounding.",
       "migration": "No consumer migration is required. No consumer migration is required. Use the root Knex client for post-commit callbacks. Injected storage can opt into `withSubmissionTransaction`. Existing partial writes require independent reconciliation."
     },
     {
       "name": "@bsv/overlay-discovery-services",
-      "publishedVersion": "2.2.12",
-      "releaseType": "patch",
+      "publishedVersion": "2.2.13",
+      "releaseType": "none",
       "summary": "Clarifies that TypeScript SDK discovery uses exactly one satoshi per SHIP and SLAP advertisement output. Shows how to submit publication and withdrawal transactions and account for cached routes.",
       "migration": "No consumer migration is required. Admission, routing and stored advertisements are unchanged."
     },
     {
       "name": "@bsv/overlay-express",
-      "publishedVersion": "2.9.3",
-      "releaseType": "minor",
+      "publishedVersion": "2.10.0",
+      "releaseType": "none",
       "summary": "Adds optional network acceptance checks for Arcade and ARC so overlays can defer admission when a provider only acknowledges intake.",
       "migration": "No consumer migration is required. To opt in, set `requireNetworkAcceptance` on the engine configuration or Arcade provider and keep broadcast failures enabled."
     },
@@ -187,8 +187,8 @@
     },
     {
       "name": "@bsv/sdk",
-      "publishedVersion": "4.5.0",
-      "releaseType": "minor",
+      "publishedVersion": "4.6.0",
+      "releaseType": "none",
       "summary": "Adds optional provider-negotiated wallet sessions so applications can keep consequential operations on the profile and network the user reviewed. Sessions capture a concrete profile wallet, retain normal permissions, and refuse stale dispatch without falling back to an unbound wallet. A bounded provider registry and HTTP, direct browser, and React Native transport support are included. The Wallet Toolbox mobile build forwards the added public session exports from its peer SDK, retaining the original ESM and CommonJS objects and full runtime export parity.",
       "migration": "No migration is required for ordinary BRC-100 calls or existing wallet implementations. Applications may explicitly request `WalletClient.bindSession` and handle unsupported providers before starting a consequential operation. Wallet providers adopting the extension must bind the captured permission layer through its concrete wallet dispatch."
     },
@@ -236,22 +236,22 @@
     },
     {
       "name": "@bsv/wallet-toolbox",
-      "publishedVersion": "3.2.0",
-      "releaseType": "patch",
+      "publishedVersion": "3.2.1",
+      "releaseType": "none",
       "summary": "Keeps completed wallet actions visible as completed when a newer copy of the same transaction lacks the local proof. When older actions share a transaction ID, sync uses the matching original reference and rejects ambiguous records or conflicting outputs before advancing the page. An unavailable backup can be retried without disconnecting a working primary. Resume owned incomplete-profile retirement after a filesystem failure removes only part of its catalog or wallet files. Persist the original physical identity before deletion, retain the inventory charge until cleanup finishes, and keep the owner kernel until all payload files are removed. A fresh process can finish the exact tracked retirement without reopening or recreating the removed catalog. Recognizes a repeated wallet payment after an exact restore retains multiple history references to one proven deposit. Matching an existing receipt preserves the original outputs and adds no new credit. Existing owned outpoints prevent another credit even when the restored transaction has no transaction ID. Matches a single historical transaction during backup sync even when two copies use different action references and different capitalization of the same hexadecimal transaction ID. Conflicting matches stop the merge before another action or output is inserted. Adds optional provider-negotiated wallet sessions so applications can keep consequential operations on the profile and network the user reviewed. Sessions capture a concrete profile wallet, retain normal permissions, and refuse stale dispatch without falling back to an unbound wallet. A bounded provider registry and HTTP, direct browser, and React Native transport support are included. The Wallet Toolbox mobile build forwards the added public session exports from its peer SDK, retaining the original ESM and CommonJS objects and full runtime export parity.",
       "migration": "No consumer migration is required. No schema migration is required. The existing bounded inventory receipt gains optional retirement metadata when deletion starts. Normal profile opening and activation stay unchanged. Existing damaged retirements without a durable original receipt remain unavailable for automatic deletion and require independent recovery evidence. No consumer migration is required. Keep the original receipt when reconciling an ambiguous payment. SQL and IndexedDB reuse their existing output identity indexes; no new schema migration is needed. Wallet rows, unique constraints and existing snapshot source bindings are preserved. Reconcile existing duplicates before resuming a backup. No migration is required for ordinary BRC-100 calls or existing wallet implementations. Applications may explicitly request `WalletClient.bindSession` and handle unsupported providers before starting a consequential operation. Wallet providers adopting the extension must bind the captured permission layer through its concrete wallet dispatch."
     },
     {
       "name": "@bsv/wallet-toolbox-client",
-      "publishedVersion": "3.2.0",
-      "releaseType": "patch",
+      "publishedVersion": "3.2.1",
+      "releaseType": "none",
       "summary": "Keeps completed wallet actions visible as completed when a newer copy of the same transaction lacks the local proof. When older actions share a transaction ID, sync uses the matching original reference and rejects ambiguous records or conflicting outputs before advancing the page. An unavailable backup can be retried without disconnecting a working primary. Resume owned incomplete-profile retirement after a filesystem failure removes only part of its catalog or wallet files. Persist the original physical identity before deletion, retain the inventory charge until cleanup finishes, and keep the owner kernel until all payload files are removed. A fresh process can finish the exact tracked retirement without reopening or recreating the removed catalog. Recognizes a repeated wallet payment after an exact restore retains multiple history references to one proven deposit. Matching an existing receipt preserves the original outputs and adds no new credit. Existing owned outpoints prevent another credit even when the restored transaction has no transaction ID. Matches a single historical transaction during backup sync even when two copies use different action references and different capitalization of the same hexadecimal transaction ID. Conflicting matches stop the merge before another action or output is inserted. Adds optional provider-negotiated wallet sessions so applications can keep consequential operations on the profile and network the user reviewed. Sessions capture a concrete profile wallet, retain normal permissions, and refuse stale dispatch without falling back to an unbound wallet. A bounded provider registry and HTTP, direct browser, and React Native transport support are included. The Wallet Toolbox mobile build forwards the added public session exports from its peer SDK, retaining the original ESM and CommonJS objects and full runtime export parity.",
       "migration": "No consumer migration is required. No schema migration is required. The existing bounded inventory receipt gains optional retirement metadata when deletion starts. Normal profile opening and activation stay unchanged. Existing damaged retirements without a durable original receipt remain unavailable for automatic deletion and require independent recovery evidence. No consumer migration is required. Keep the original receipt when reconciling an ambiguous payment. SQL and IndexedDB reuse their existing output identity indexes; no new schema migration is needed. Wallet rows, unique constraints and existing snapshot source bindings are preserved. Reconcile existing duplicates before resuming a backup. No migration is required for ordinary BRC-100 calls or existing wallet implementations. Applications may explicitly request `WalletClient.bindSession` and handle unsupported providers before starting a consequential operation. Wallet providers adopting the extension must bind the captured permission layer through its concrete wallet dispatch."
     },
     {
       "name": "@bsv/wallet-toolbox-mobile",
-      "publishedVersion": "3.2.0",
-      "releaseType": "patch",
+      "publishedVersion": "3.2.1",
+      "releaseType": "none",
       "summary": "Keeps completed wallet actions visible as completed when a newer copy of the same transaction lacks the local proof. When older actions share a transaction ID, sync uses the matching original reference and rejects ambiguous records or conflicting outputs before advancing the page. An unavailable backup can be retried without disconnecting a working primary. Resume owned incomplete-profile retirement after a filesystem failure removes only part of its catalog or wallet files. Persist the original physical identity before deletion, retain the inventory charge until cleanup finishes, and keep the owner kernel until all payload files are removed. A fresh process can finish the exact tracked retirement without reopening or recreating the removed catalog. Recognizes a repeated wallet payment after an exact restore retains multiple history references to one proven deposit. Matching an existing receipt preserves the original outputs and adds no new credit. Existing owned outpoints prevent another credit even when the restored transaction has no transaction ID. Matches a single historical transaction during backup sync even when two copies use different action references and different capitalization of the same hexadecimal transaction ID. Conflicting matches stop the merge before another action or output is inserted. Adds optional provider-negotiated wallet sessions so applications can keep consequential operations on the profile and network the user reviewed. Sessions capture a concrete profile wallet, retain normal permissions, and refuse stale dispatch without falling back to an unbound wallet. A bounded provider registry and HTTP, direct browser, and React Native transport support are included. The Wallet Toolbox mobile build forwards the added public session exports from its peer SDK, retaining the original ESM and CommonJS objects and full runtime export parity.",
       "migration": "No consumer migration is required. No schema migration is required. The existing bounded inventory receipt gains optional retirement metadata when deletion starts. Normal profile opening and activation stay unchanged. Existing damaged retirements without a durable original receipt remain unavailable for automatic deletion and require independent recovery evidence. No consumer migration is required. Keep the original receipt when reconciling an ambiguous payment. SQL and IndexedDB reuse their existing output identity indexes; no new schema migration is needed. Wallet rows, unique constraints and existing snapshot source bindings are preserved. Reconcile existing duplicates before resuming a backup. No migration is required for ordinary BRC-100 calls or existing wallet implementations. Applications may explicitly request `WalletClient.bindSession` and handle unsupported providers before starting a consequential operation. Wallet providers adopting the extension must bind the captured permission layer through its concrete wallet dispatch."
     },
@@ -285,8 +285,8 @@
     },
     {
       "name": "@bsv/brc100-ui-react-components",
-      "publishedVersion": "0.3.1",
-      "releaseType": "patch",
+      "publishedVersion": "0.3.2",
+      "releaseType": "none",
       "summary": "Profile transfers preserve the amount entered in the selected unit, reject ambiguous formats and show the exact conversion before sending. Before signing, they check that the inbox the other profile reads accepts delivery without a recipient or delivery fee. They distinguish inbox delivery from wallet receipt. An interrupted send leaves a reminder to check both profiles before sending again. Receiving applies only to the selected payment and preserves confirmed receipts if the inbox refresh fails. Spending requests show applied credits and the net amount. A payment description cannot turn an itemized purchase into a monthly limit request. The editor checks the amount and current permission before changing a limit.",
       "migration": "No API migration is required. Enable IndexedDB for profile transfers so the browser can record an interrupted send. Users with a legacy GDP preference must select GBP or another supported currency in Settings before sending."
     },
@@ -320,10 +320,10 @@
     },
     {
       "name": "@bsv/epic",
-      "publishedVersion": "0.1.2",
+      "publishedVersion": "0.1.3",
       "summary": "Allows the original EPIC anchor or issuance to resume after a wallet rejects its unsigned draft for insufficient funds. Preserves the original action for reconciliation when signing may already have occurred.",
       "migration": "No consumer migration is required. Keep the original attempt and issuance plan. Existing uncertain signing records still require reconciliation.",
-      "releaseType": "patch"
+      "releaseType": "none"
     }
   ]
 }
