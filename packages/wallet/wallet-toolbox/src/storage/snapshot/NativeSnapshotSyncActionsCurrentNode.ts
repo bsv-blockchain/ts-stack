@@ -69,6 +69,25 @@ function checkPriorTarget(previous: number | undefined, target: Brc38ImportEntit
   if (previous !== undefined && positive(previous) !== target?.localId) invalid()
 }
 
+async function selectAlternateActionTarget(
+  trx: Knex.Transaction,
+  userId: number,
+  txid: string,
+  reference: string,
+  target: Brc38ImportEntityTarget
+): Promise<Brc38ImportEntityTarget> {
+  if (target.found) return target
+  const alternate = await alternateTransactionTarget(trx, userId, txid, reference, invalid)
+  return alternate
+    ? {
+        ...target,
+        key: { userId, txid: alternate.txid },
+        found: true,
+        localId: positive(alternate.localId)
+      }
+    : target
+}
+
 /**
  * Resolve only logical row identities. The caller must independently verify
  * the actual current parent generation, storage ownership, and packed data
@@ -117,16 +136,7 @@ export async function selectNativeSyncActionTarget(
     if (incoming.row.txid) {
       const { txid, reference } = incoming.row
       target = await select('transactions', { userId, txid })
-      if (!target.found) {
-        const alternate = await alternateTransactionTarget(trx, userId, txid, reference, invalid)
-        if (alternate)
-          target = {
-            ...target,
-            key: { userId, txid: alternate.txid },
-            found: true,
-            localId: positive(alternate.localId)
-          }
-      }
+      target = await selectAlternateActionTarget(trx, userId, txid, reference, target)
     }
     if (target?.found !== true && incoming.row.reference)
       target = await select('transactionReference', { userId, reference: incoming.row.reference })

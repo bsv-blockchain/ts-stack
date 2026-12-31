@@ -1,4 +1,5 @@
 import { transactionSpelling } from '../../schema/entities/transactionSpelling'
+import { parentTransactionTxid } from '../../portable/Brc38TransactionIdentity'
 import { linkedProofTxid } from '../../schema/entities/retainsTransactionProof'
 import { promiseFromSync } from '../../../utility/promiseFromSync'
 import type { Brc38ImportTargetIndex } from '../../portable/Brc38ImportTargetIndexes'
@@ -425,6 +426,31 @@ export class SnapshotJournalPreparedEntityMerge {
     private readonly changeDigest: typeof rowDigest = rowDigest
   ) {}
 
+  private async readTransactionSpellings(
+    trx: Knex,
+    map: SyncMap,
+    destinationUserId: number,
+    userId: number,
+    txid: string,
+    token: unknown
+  ): Promise<string[]> {
+    if (token !== trx || userId !== destinationUserId) invalid()
+    const expected = await this.expectedTransactionTxid(trx, map, userId)
+    if (txid !== expected) invalid()
+    return await readJournalTransactionSpellings(trx, userId, txid, token, this.budget)
+  }
+
+  private async expectedTransactionTxid(trx: Knex, map: SyncMap, userId: number): Promise<unknown> {
+    if (this.table === 'transactions') return this.row.txid
+    if (this.table !== 'outputs') invalid()
+    if (this.row.txid) return this.row.txid
+    const parent = map.transaction.idMap[Number(this.row.transactionId)]
+    if (!Number.isSafeInteger(parent) || parent < 1) invalid()
+    chargeSnapshotJournalAllocation(this.budget, 4096)
+    if (!trx.isTransaction) invalid()
+    return await parentTransactionTxid(trx as Knex.Transaction, userId, parent)
+  }
+
   static async prepare(
     storage: StorageKnex,
     binding: SnapshotJournalDestinationBinding,
@@ -785,13 +811,9 @@ export class SnapshotJournalPreparedEntityMerge {
         const storage = this.storage
         const adapter = new Proxy(storage, {
           get: (target, name) => {
-            if (name === transactionSpelling) {
-              return async (userId: number, txid: string, token: unknown) => {
-                if (this.table !== 'transactions' || userId !== binding.destinationUserId || txid !== this.row.txid)
-                  invalid()
-                return await readJournalTransactionSpellings(trx, userId, txid, token, this.budget)
-              }
-            }
+            if (name === transactionSpelling)
+              return async (userId: number, txid: string, token: unknown) =>
+                await this.readTransactionSpellings(trx, map, binding.destinationUserId, userId, txid, token)
             if (name === linkedProofTxid) {
               if (this.table !== 'transactions') invalid()
               return async (id: number, token: unknown) => await readJournalLinkedProofTxid(trx, id, token, this.budget)

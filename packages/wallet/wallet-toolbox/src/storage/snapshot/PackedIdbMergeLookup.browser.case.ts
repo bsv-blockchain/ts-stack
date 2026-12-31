@@ -212,6 +212,45 @@ export async function verifyPackedIdbBoundedNaturalMergeLookup(expiresAt: number
     same(await lookup({ table: 'outputs', transactionId: 101, vout: 1 }, siblingMap), undefined)
     await storage.db!.delete('transactions', 33)
     await storage.db!.delete('transactions', 32)
+    const lower = 'cd12'.repeat(16),
+      mixed = 'cD12'.repeat(16)
+    for (const [transactionId, txid] of [
+      [61, lower],
+      [62, mixed]
+    ] as const)
+      await storage.writeStagedStorageRow(
+        'transactions',
+        { ...dates, transactionId, userId: 1, txid, reference: 'spelling-' + transactionId },
+        {},
+        'add'
+      )
+    await storage.writeStagedStorageRow(
+      'outputs',
+      { ...dates, outputId: 63, transactionId: 62, userId: 1, vout: 0 },
+      {},
+      'add'
+    )
+    const caseMap = createSyncMap()
+    caseMap.transaction.idMap[101] = 61
+    const caseOutput = { table: 'outputs', transactionId: 101, txid: lower, vout: 0 } as const
+    await refused(() => lookup(caseOutput, caseMap))
+    same(await lookup({ ...caseOutput, vout: 1 }, caseMap), undefined)
+    await storage.writeStagedStorageRow(
+      'transactions',
+      { ...dates, transactionId: 64, userId: 1, txid: lower.toUpperCase(), reference: 'spelling-64' },
+      {},
+      'add'
+    )
+    await refused(() => lookup({ ...caseOutput, vout: 1 }, caseMap))
+    await storage.writeStagedStorageRow(
+      'transactions',
+      { ...dates, transactionId: 65, userId: 1, txid: 'Cd12'.repeat(16), reference: 'spelling-65' },
+      {},
+      'add'
+    )
+    await refused(() => lookup({ ...caseOutput, vout: 1 }, caseMap))
+    for (const id of [61, 62, 64, 65]) await storage.db!.delete('transactions', id)
+    await storage.db!.delete('outputs', 63)
     await storage.writeStagedStorageRow(
       'certificates',
       { ...dates, certificateId: 55, userId: 1, type: 'type-b', certifier: 'certifier', serialNumber: 'serial' },
