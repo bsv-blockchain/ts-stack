@@ -72,6 +72,14 @@ import {
 import { WERR_INVALID_PARAMETER } from './WERR_INVALID_PARAMETER.js'
 import { snapshotWalletResultRequest, validateWalletResult } from './WalletResultValidation.js'
 import { CallType } from './substrates/WalletWireCalls.js'
+import {
+  type WalletSessionExpectation,
+  type WalletSessionProvider,
+  WalletSessionError,
+  WalletSessionUnsupportedError,
+  WALLET_SESSION_PROTOCOL,
+  validateWalletSessionRequest
+} from './WalletSession.js'
 
 const MAX_FAST_SUBSTRATE_RESPONSE_WAIT = 1000
 const MAX_XDM_RESPONSE_WAIT = 200
@@ -116,6 +124,35 @@ export default class WalletClient implements WalletInterface {
     request?: unknown
   ): Promise<T> {
     return validateWalletResult(call, await pending, request)
+  }
+
+  /** Bind consequential calls to the reviewed profile when the provider supports it.
+   * Unsupported providers retain every ordinary BRC-100 method.
+   */
+  async bindSession(expected: WalletSessionExpectation): Promise<WalletClient> {
+    const originator = validateOriginator(this.originator)
+    const reviewed = validateWalletSessionRequest({
+      protocol: WALLET_SESSION_PROTOCOL,
+      ...expected
+    })
+    await this.connectToSubstrate()
+    const provider = this.substrate as WalletInterface & Partial<WalletSessionProvider>
+    if (typeof provider.bindSession !== 'function') throw new WalletSessionUnsupportedError()
+    const scoped = await provider.bindSession(reviewed, originator)
+    if (
+      scoped === null ||
+      typeof scoped !== 'object' ||
+      typeof scoped.getPublicKey !== 'function' ||
+      typeof scoped.getNetwork !== 'function' ||
+      typeof scoped.createAction !== 'function' ||
+      typeof scoped.internalizeAction !== 'function'
+    ) {
+      throw new WalletSessionError(
+        'The wallet returned an invalid session.',
+        'WALLET_SESSION_INVALID'
+      )
+    }
+    return new WalletClient(scoped, originator)
   }
 
   async connectToSubstrate(): Promise<void> {

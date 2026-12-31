@@ -72,6 +72,11 @@ import { isBalanceQuery } from '../moduleBalanceQuery.js'
 import { snapshotWalletResultRequest, validateWalletResult } from '../WalletResultValidation.js'
 import { isUnsafeRecordKey } from '../../primitives/SafeRecord.js'
 import { readVarIntBnStrict } from '../../primitives/readVarIntNumStrict.js'
+import {
+  type WalletSessionExpectation,
+  type WalletSessionProvider,
+  WalletSessionUnsupportedError
+} from '../WalletSession.js'
 
 const MAX_WIRE_RESPONSE_COLLECTION_ITEMS = 100_000
 
@@ -106,6 +111,15 @@ export default class WalletWireTransceiver implements WalletInterface {
   }
 
   readonly #certificateProfiles = new WeakMap<WalletWire, Promise<boolean>>()
+
+  async bindSession(
+    expected: WalletSessionExpectation,
+    originator?: OriginatorDomainNameStringUnder250Bytes
+  ): Promise<WalletInterface> {
+    const provider = this.wire as WalletWire & Partial<WalletSessionProvider>
+    if (typeof provider.bindSession !== 'function') throw new WalletSessionUnsupportedError()
+    return await provider.bindSession(expected, originator)
+  }
 
   async #supportsCertificateCompatibility(
     originator?: OriginatorDomainNameStringUnder250Bytes,

@@ -56,6 +56,16 @@ import { toArray, toUTF8Strict, toUint8Array } from '../../primitives/utils.js'
 import { CallType } from './WalletWireCalls.js'
 import Beef from '../../transaction/Beef.js'
 import { parseWalletResultAtomicBEEF } from '../WalletResultBEEF.js'
+import {
+  WALLET_SESSION_PROTOCOL,
+  WALLET_SESSION_HEADER,
+  type WalletSessionExpectation,
+  WalletSessionError,
+  WalletSessionUnsupportedError,
+  validateWalletSessionRequest,
+  validateWalletSessionResult,
+  type WalletSessionResult
+} from '../WalletSession.js'
 
 const MAX_WALLET_JSON_RESPONSE_BYTES = 256 * 1024 * 1024
 const MAX_WALLET_JSON_REQUEST_BYTES = 256 * 1024 * 1024
@@ -454,6 +464,8 @@ export default class HTTPWalletJSON implements WalletInterface {
   baseUrl: string
   httpClient: typeof fetch
   originator: OriginatorDomainNameStringUnder250Bytes | undefined
+  private session?: WalletSessionResult
+  private sessionTransport?: { baseUrl: string; httpClient: typeof fetch; originator?: string }
   api: (call: CallType, args: object) => Promise<unknown> // Fixed `any` types
 
   constructor(
@@ -472,29 +484,36 @@ export default class HTTPWalletJSON implements WalletInterface {
       window.origin !== 'file://'
 
     this.api = async (call: CallType, args: object) => {
+      if (this.session !== undefined && this.session.expiresAt <= Date.now())
+        throw new WalletSessionError()
       validateWalletArgs(call, args)
       const bindingRequest = snapshotWalletResultRequest(call, args) as object
-      const baseUrl = normalizeWalletHttpBaseUrl(this.baseUrl)
+      const baseUrl = this.sessionTransport?.baseUrl ?? normalizeWalletHttpBaseUrl(this.baseUrl)
+      const originator = this.sessionTransport?.originator ?? this.originator
+      const httpClient = this.sessionTransport?.httpClient ?? this.httpClient.bind(this)
       // In browser environments, let the browser handle Origin header automatically
       // In Node.js environments, we need to set it manually if originator is provided
-      if (!isBrowser && !this.originator) {
+      if (!isBrowser && !originator) {
         throw new Error(
           'HTTPWalletJSON: originator is required when using the HTTP substrate in Node.js. ' +
             'Pass an originator (e.g. "example.com") to the constructor.'
         )
       }
-      const origin = isBrowser ? undefined : toOriginHeader(this.originator!, 'http')
+      const origin = isBrowser ? undefined : toOriginHeader(originator!, 'http')
       const requestBody = stringifyBRC100(args)
       if (toUint8Array(requestBody, 'utf8').length > MAX_WALLET_JSON_REQUEST_BYTES) {
         throw new Error('HTTPWalletJSON request exceeds the maximum permitted size')
       }
 
-      const res = await this.httpClient(`${baseUrl}/${call}`, {
+      const res = await httpClient(`${baseUrl}/${call}`, {
         method: 'POST',
         redirect: 'error',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
+          ...(this.session !== undefined
+            ? { [WALLET_SESSION_HEADER]: this.session.sessionToken }
+            : {}),
           ...(origin ? { Origin: origin, Originator: origin } : {})
         },
         body: requestBody
@@ -516,15 +535,74 @@ export default class HTTPWalletJSON implements WalletInterface {
       }
 
       if (!res.ok) {
-        if (res.status === 400 && Object.prototype.hasOwnProperty.call(data, 'isError')) {
-          const walletError = deserializeWalletError(data, call, bindingRequest)
-          if (walletError !== undefined) throw walletError
-          data.message = 0
-        }
-        throwPlainHttpWalletStatus(data, call, res.status)
+        this.throwResponseError(res, data, call, bindingRequest)
       }
       return validateWalletResult(call, data, bindingRequest)
     }
+  }
+
+  private throwResponseError(
+    response: Response,
+    data: Record<string, unknown>,
+    call: CallType,
+    bindingRequest: object
+  ): never {
+    if (
+      this.session !== undefined &&
+      response.status === 409 &&
+      data.code === 'WALLET_SESSION_CHANGED'
+    ) {
+      throw new WalletSessionError()
+    }
+    if (response.status === 400 && Object.hasOwn(data, 'isError')) {
+      const walletError = deserializeWalletError(data, call, bindingRequest)
+      if (walletError !== undefined) throw walletError
+      data.message = 0
+    }
+    return throwPlainHttpWalletStatus(data, call, response.status)
+  }
+
+  /** Negotiate profile affinity. Missing extension never changes ordinary calls. */
+  async bindSession(
+    expected: WalletSessionExpectation,
+    caller?: OriginatorDomainNameStringUnder250Bytes
+  ): Promise<HTTPWalletJSON> {
+    const request = validateWalletSessionRequest({ protocol: WALLET_SESSION_PROTOCOL, ...expected })
+    const configured = validateOriginator(this.originator)
+    const forwarded = validateOriginator(caller)
+    if (configured !== undefined && forwarded !== undefined && configured !== forwarded) {
+      throw new Error('Wallet session originator does not match the configured originator')
+    }
+    const originator = configured ?? forwarded
+    const baseUrl = normalizeWalletHttpBaseUrl(this.baseUrl)
+    const httpClient = this.httpClient.bind(this)
+    const bound = new HTTPWalletJSON(originator, baseUrl, httpClient)
+    const isBrowser =
+      typeof window !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      window.origin !== 'file://'
+    if (!isBrowser && !originator)
+      throw new Error('HTTPWalletJSON: originator is required for wallet sessions.')
+    const origin = isBrowser ? undefined : toOriginHeader(originator!, 'http')
+    const response = await httpClient(`${baseUrl}/walletSession`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        ...(origin ? { Origin: origin, Originator: origin } : {})
+      },
+      body: stringifyBRC100(request)
+    })
+    if (response.status === 404 || response.status === 405) {
+      await response.body?.cancel()
+      throw new WalletSessionUnsupportedError()
+    }
+    if (!response.ok) throw new WalletSessionError()
+    const session = validateWalletSessionResult(await readBoundedJSON(response), request)
+    bound.session = session
+    bound.sessionTransport = { baseUrl, httpClient, originator }
+    return bound
   }
 
   async createAction(args: CreateActionArgs): Promise<CreateActionResult> {
