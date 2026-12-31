@@ -1,5 +1,5 @@
+import { outputSpelling } from '../../schema/entities/outputSpelling'
 import { transactionSpelling } from '../../schema/entities/transactionSpelling'
-import { parentTransactionTxid } from '../../portable/Brc38TransactionIdentity'
 import { linkedProofTxid } from '../../schema/entities/retainsTransactionProof'
 import { promiseFromSync } from '../../../utility/promiseFromSync'
 import type { Brc38ImportTargetIndex } from '../../portable/Brc38ImportTargetIndexes'
@@ -55,6 +55,7 @@ import {
   readSnapshotJournalNativeEntityRows,
   readJournalLinkedProofTxid,
   readJournalTransactionSpellings,
+  readJournalOutputSpellings,
   type JournalFind,
   snapshotJournalIndexedEntityQuery,
   snapshotJournalNativeFindTable,
@@ -440,15 +441,36 @@ export class SnapshotJournalPreparedEntityMerge {
     return await readJournalTransactionSpellings(trx, userId, txid, token, this.budget)
   }
 
+  private async readOutputSpellings(
+    trx: Knex,
+    map: SyncMap,
+    destinationUserId: number,
+    userId: number,
+    txid: string,
+    vout: number,
+    token: unknown
+  ): Promise<string[]> {
+    if (this.table !== 'outputs' || token !== trx || userId !== destinationUserId || vout !== this.row.vout) invalid()
+    const expected = await this.expectedTransactionTxid(trx, map, userId)
+    if (txid !== expected) invalid()
+    return await readJournalOutputSpellings(trx, userId, txid, vout, token, this.budget)
+  }
+
   private async expectedTransactionTxid(trx: Knex, map: SyncMap, userId: number): Promise<unknown> {
     if (this.table === 'transactions') return this.row.txid
     if (this.table !== 'outputs') invalid()
     if (this.row.txid) return this.row.txid
     const parent = map.transaction.idMap[Number(this.row.transactionId)]
     if (!Number.isSafeInteger(parent) || parent < 1) invalid()
-    chargeSnapshotJournalAllocation(this.budget, 4096)
-    if (!trx.isTransaction) invalid()
-    return await parentTransactionTxid(trx as Knex.Transaction, userId, parent)
+    const rows = await readSnapshotJournalNativeEntityRows(
+      trx,
+      this.storage,
+      'findTransactions',
+      { partial: { userId, transactionId: parent }, trx, noRawTx: true },
+      this.budget
+    )
+    if (rows.length !== 1) invalid()
+    return rows[0].txid || undefined
   }
 
   static async prepare(
@@ -811,6 +833,9 @@ export class SnapshotJournalPreparedEntityMerge {
         const storage = this.storage
         const adapter = new Proxy(storage, {
           get: (target, name) => {
+            if (name === outputSpelling)
+              return async (userId: number, txid: string, vout: number, token: unknown) =>
+                await this.readOutputSpellings(trx, map, binding.destinationUserId, userId, txid, vout, token)
             if (name === transactionSpelling)
               return async (userId: number, txid: string, token: unknown) =>
                 await this.readTransactionSpellings(trx, map, binding.destinationUserId, userId, txid, token)

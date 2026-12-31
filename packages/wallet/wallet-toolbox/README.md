@@ -45,6 +45,21 @@ transaction for that profile. Without this local method, the adapter must
 support consistent paged transaction reads and counts. An incomplete read
 stops the operation. Remote wallet clients require no change.
 
+Reclaim outputs can identify a transaction absent from their owning action's
+transaction ID index. Before inserting an outpoint, sync also checks output
+keys for that owner and output number, including alternate hexadecimal case.
+A local adapter can implement
+`findOutputSpellings(userId, txid, vout, trx)` with the same at-most-two
+alternative-key contract. Existing adapters can use complete, consistent
+paged output reads and counts. Exact keys are checked independently.
+
+The SQL migration `2026-12-31-001 add output identity lookup index` adds
+`idx_outputs_user_txid_vout` on `(userId, txid, vout)`. Run the ordinary
+provider migration before using the new package. It preserves wallet rows
+and unique constraints. Rollback removes only this lookup index. IndexedDB
+uses its existing outpoint index and needs no schema update. Reconcile
+existing duplicate outpoints before retrying an affected backup.
+
 ### Resuming a backup with historical transactions
 
 Older stores can contain more than one local action for the same transaction.

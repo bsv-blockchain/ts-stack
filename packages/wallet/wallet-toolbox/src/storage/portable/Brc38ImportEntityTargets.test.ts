@@ -151,7 +151,7 @@ describe('actual bounded indexed identities for all thirteen native import entit
       const reads = queries.filter(value => value.sql.includes('INDEXED BY'))
       const siblingCheck = (value: { sql: string }) => value.sql.includes('EXISTS(SELECT 1 FROM outputs')
       expect(reads.filter(siblingCheck)).toHaveLength(1)
-      expect(reads.filter(value => value.sql.includes('brc38_import_target_reclaimOutput'))).toHaveLength(1)
+      expect(reads.filter(value => value.sql.includes('brc38_import_target_reclaimOutput'))).toHaveLength(2)
       expect(
         reads.filter(value => !siblingCheck(value) && !value.sql.includes('brc38_import_target_reclaimOutput'))
       ).toHaveLength(14)

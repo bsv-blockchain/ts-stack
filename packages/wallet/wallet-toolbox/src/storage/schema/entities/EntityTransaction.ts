@@ -5,7 +5,7 @@ import { optionalArraysEqual, verifyId, verifyOneOrNone } from '../../../utility
 import { brc177NoSendExpiryStateRank } from '../../../utility/brc177NoSendExpiry'
 import { TableOutput } from '../tables/TableOutput'
 import { TableTransaction } from '../tables/TableTransaction'
-import { checkRetainedTransactionProof, retainsTransactionProof } from './retainsTransactionProof'
+import { checkRetainedTransactionProof, retainsTransactionProof, sameProofTxid } from './retainsTransactionProof'
 import { EntityBase, EntityStorage, SyncMap } from './EntityBase'
 import { otherTransactionSpellings } from './transactionSpelling'
 import { EntityProvenTx } from './EntityProvenTx'
@@ -561,21 +561,47 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
     const txid = spellings[0]
     const rows = await storage.findTransactions({ partial: { userId, txid }, paged: { limit: 2 }, trx })
     const row = rows[0]
+    if (spellings.length !== 1 || rows.length !== 1 || row.txid !== txid)
+      throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
+    return await EntityTransaction.verifyAlternateMatch(storage, userId, incoming, row, syncMap, trx)
+  }
+
+  private static async verifyAlternateMatch(
+    storage: EntityStorage,
+    userId: number,
+    incoming: TableTransaction,
+    row: TableTransaction,
+    syncMap: SyncMap,
+    trx?: TrxToken
+  ): Promise<TableTransaction> {
     const mapped = syncMap.transaction.idMap[incoming.transactionId]
     const ref =
-      incoming.reference && incoming.reference !== row?.reference
+      incoming.reference && incoming.reference !== row.reference
         ? verifyOneOrNone(await storage.findTransactions({ partial: { userId, reference: incoming.reference }, trx }))
         : undefined
     if (
       ref !== undefined ||
-      spellings.length !== 1 ||
-      rows.length !== 1 ||
-      row.txid !== txid ||
+      !sameProofTxid(row.txid, incoming.txid) ||
       row.userId !== userId ||
       (mapped !== undefined && mapped !== row.transactionId)
     )
       throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
     return row
+  }
+
+  private static async singletonMatch(
+    storage: EntityStorage,
+    userId: number,
+    incoming: TableTransaction,
+    row: TableTransaction | undefined,
+    syncMap: SyncMap,
+    trx?: TrxToken
+  ): Promise<TableTransaction | undefined> {
+    if (!row) return await EntityTransaction.bySpelling(storage, userId, incoming, syncMap, trx)
+    if (row.txid === incoming.txid) return row
+    // Folding SQL collations can satisfy the first lookup without an exact
+    // key. Apply the same ownership checks used after a binary-index miss.
+    return await EntityTransaction.verifyAlternateMatch(storage, userId, incoming, row, syncMap, trx)
   }
 
   static async mergeFind(
@@ -615,7 +641,7 @@ export class EntityTransaction extends EntityBase<TableTransaction> {
         )
           throw new WERR_BAD_REQUEST('Cannot uniquely match the stored transaction reference.')
         ef = exact
-      } else ef = matches[0] ?? (await EntityTransaction.bySpelling(storage, userId, ei, syncMap, trx))
+      } else ef = await EntityTransaction.singletonMatch(storage, userId, ei, matches[0], syncMap, trx)
     }
     if (ef == null && ei.reference) {
       ef = verifyOneOrNone(await storage.findTransactions({ partial: { reference: ei.reference, userId }, trx }))

@@ -6,7 +6,7 @@ import { WERR_BAD_REQUEST } from '../../sdk/WERR_errors'
 /** Split at three hex letters. Each of the eight intervals includes every
  * spelling of its suffix. Apply the exact filter inside SQL. Limit applies
  * to distinct alternative keys, never unrelated rows in those intervals. */
-function spellingRanges(txid: string): [string, string][] {
+export function spellingRanges(txid: string): [string, string][] {
   let prefixes = ['']
   let offset = 0
   for (; offset < txid.length && prefixes.length < 8; offset++) {

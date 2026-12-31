@@ -251,6 +251,56 @@ export async function verifyPackedIdbBoundedNaturalMergeLookup(expiresAt: number
     await refused(() => lookup({ ...caseOutput, vout: 1 }, caseMap))
     for (const id of [61, 62, 64, 65]) await storage.db!.delete('transactions', id)
     await storage.db!.delete('outputs', 63)
+    const reclaimId = 'ab12'.repeat(16)
+    await storage.writeStagedStorageRow(
+      'transactions',
+      { ...dates, transactionId: 71, userId: 1, txid: reclaimId, reference: 'ordinary71' },
+      {},
+      'add'
+    )
+    await storage.writeStagedStorageRow(
+      'transactions',
+      {
+        ...dates,
+        transactionId: 72,
+        userId: 1,
+        txid: 'ef'.repeat(32),
+        reference: 'reclaim72',
+        noSendExpiryReclaimTxid: reclaimId.toUpperCase(),
+        noSendExpiryState: 'reclaimed'
+      },
+      {},
+      'add'
+    )
+    const firstMap = createSyncMap(),
+      reclaimOwner = createSyncMap()
+    firstMap.transaction.idMap[101] = 71
+    reclaimOwner.transaction.idMap[101] = 72
+    await storage.writeStagedStorageRow(
+      'outputs',
+      { ...dates, outputId: 73, transactionId: 72, userId: 1, txid: reclaimId.toUpperCase(), vout: 0 },
+      {},
+      'add'
+    )
+    await refused(() => lookup({ table: 'outputs', transactionId: 101, txid: reclaimId, vout: 0 }, firstMap))
+    same(await lookup({ table: 'outputs', transactionId: 101, txid: reclaimId, vout: 1 }, firstMap), undefined)
+    await storage.db!.delete('outputs', 73)
+    await storage.writeStagedStorageRow(
+      'outputs',
+      { ...dates, outputId: 74, transactionId: 71, userId: 1, txid: reclaimId, vout: 0 },
+      {},
+      'add'
+    )
+    await refused(() =>
+      lookup({ table: 'outputs', transactionId: 101, txid: reclaimId.toUpperCase(), vout: 0 }, reclaimOwner)
+    )
+    same(
+      await lookup({ table: 'outputs', transactionId: 101, txid: reclaimId.toUpperCase(), vout: 1 }, reclaimOwner),
+      undefined
+    )
+    await storage.db!.delete('outputs', 74)
+    await storage.db!.delete('transactions', 71)
+    await storage.db!.delete('transactions', 72)
     await storage.writeStagedStorageRow(
       'certificates',
       { ...dates, certificateId: 55, userId: 1, type: 'type-b', certifier: 'certifier', serialNumber: 'serial' },
