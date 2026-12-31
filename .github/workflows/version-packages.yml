@@ -59,6 +59,8 @@ jobs:
           # applies to this pull request too; build the note before the change
           # files are deleted.
           node scripts/release-changes.mjs release-note > "$RUNNER_TEMP/release-note.json"
+          # Stop before deleting a change file if its planned version is already immutable.
+          node scripts/package-release-artifacts.mjs check-plan
           pnpm changes:version
           pnpm docs:facts:check
           echo "changed=true" >> "$GITHUB_OUTPUT"
