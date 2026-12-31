@@ -121,10 +121,23 @@ export async function verifySnapshotJournalDestinationIdentity(
       break
   }
   const remote = ['mysql', 'mysql2'].includes(String(k.client.config.client))
+  let repeatedTxid = false
   for (const candidate of candidates) {
     const id = ids[reference.tableId]
     const query = snapshotJournalIndexedEntityQuery(k, candidate.index, candidate.key)
     if (remote) query.forUpdate().noWait()
+    if (repeatedTxid) {
+      // The ordinary ref fallback handles draft rows. A repeated txid instead
+      // requires the exact reference AND txid, including on folding collations.
+      if (natural.tableId !== 0 || candidate.index !== 'transactionReference' || !natural.reference || !natural.txid)
+        invalid()
+      query.whereRaw(
+        remote
+          ? 'CAST(txid AS BINARY)=CAST(? AS BINARY) AND CAST(reference AS BINARY)=CAST(? AS BINARY)'
+          : 'CAST(txid AS BLOB)=CAST(? AS BLOB) AND CAST(reference AS BLOB)=CAST(? AS BLOB)',
+        [natural.txid, natural.reference]
+      )
+    }
     if (reference.tableId === 8)
       query.whereRaw(remote ? 'CAST(txid AS BINARY)=CAST(? AS BINARY)' : 'CAST(txid AS BLOB)=CAST(? AS BLOB)', [
         candidate.key.txid
@@ -152,7 +165,13 @@ export async function verifySnapshotJournalDestinationIdentity(
       else query.select(field)
     }
     const rows: Array<Record<string, unknown>> = await query
-    if (rows.length > 1) invalid()
+    if (rows.length > 1) {
+      if (candidate.index !== 'transactions' || natural.tableId !== 0 || !natural.reference) invalid()
+      const mapped = map.transaction.idMap[reference.incomingId]
+      if (mapped !== undefined && mapped !== association.localId) invalid()
+      repeatedTxid = true
+      continue
+    }
     if (rows.length === 0) continue
     if (
       positive(rows[0][id]) !== association.localId ||
@@ -165,6 +184,8 @@ export async function verifySnapshotJournalDestinationIdentity(
       invalid()
     return true
   }
+  // A failed disambiguation is never evidence of an absent association.
+  if (repeatedTxid) invalid()
   // A complete bootstrap can repair a genuinely absent self row. Natural-key
   // absence alone is insufficient: an occupied old primary key must still
   // refuse, including a reused ID belonging to another profile. This is a

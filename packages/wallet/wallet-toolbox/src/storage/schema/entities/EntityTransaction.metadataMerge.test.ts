@@ -101,3 +101,39 @@ test('large TEXT metadata obeys the same ordinary, lifecycle and immutable expir
   expect(current.description).toBe(oldField)
   expect(incoming.description).toBe(newField)
 })
+
+test('a current proof is retained only for a completed row and the same known transaction', () => {
+  const txid = 'ab'.repeat(32)
+  const current = { ...row(), txid, status: 'completed' as const, provenTxId: 3 }
+  const incoming = {
+    ...row(),
+    txid,
+    status: 'failed' as const,
+    updated_at: new Date(3000),
+    rawTx: newField
+  }
+  const map = createSyncMap()
+  const preserved = planTransactionMerge(current, incoming, map)
+  expect(preserved?.row).toMatchObject({
+    status: 'completed',
+    provenTxId: 3,
+    rawTx: newField,
+    updated_at: incoming.updated_at
+  })
+  for (const different of [undefined, '', 'cd'.repeat(32)]) {
+    const changed = planTransactionMerge(current, { ...incoming, txid: different }, map)
+    expect(changed?.row).toMatchObject({ status: 'failed', provenTxId: undefined })
+  }
+  for (const unchanged of [
+    { ...current, provenTxId: undefined },
+    { ...current, status: 'unproven' as const }
+  ]) {
+    expect(planTransactionMerge(unchanged, incoming, map)?.row).toMatchObject({
+      status: 'failed',
+      provenTxId: undefined
+    })
+  }
+  map.provenTx.idMap[12] = 48
+  const replacement = planTransactionMerge(current, { ...incoming, status: 'completed', provenTxId: 12 }, map)
+  expect(replacement?.row).toMatchObject({ status: 'completed', provenTxId: 48 })
+})

@@ -96,6 +96,28 @@ async function verifyProfilePages(userId) {
     await db.destroy()
   }
 }
+// The fixture owns one connection per pool. MySQL can keep a closed socket
+// visible briefly after the driver has finished closing the previous view.
+async function connectionId(db) {
+  return Number((await db.raw('SELECT CONNECTION_ID() AS id'))[0][0].id)
+}
+async function sessions(peer) {
+  return (await peer('information_schema.PROCESSLIST').where('DB', 'ts569_snapshot').pluck('ID'))
+    .map(Number)
+    .sort((a, b) => a - b)
+}
+async function expectSessions(peer, expected) {
+  const deadline = performance.now() + 5000
+  let actual = await sessions(peer)
+  function* closing() {
+    while (actual.length > expected.length && performance.now() < deadline) yield undefined
+  }
+  await runInSeries(closing(), async () => {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    actual = await sessions(peer)
+  })
+  assert.deepEqual(actual, expected, 'Unexpected live MySQL connections after capture shutdown')
+}
 async function main() {
   const k = open(),
     peer = open(),
@@ -196,24 +218,21 @@ async function main() {
         assert.equal(next.receiptBinding.backend, view.receiptBinding.backend)
         assert(BigInt(next.receipt.highWater) > BigInt(view.receipt.highWater))
         await next.close()
-        const before = (await peer('information_schema.PROCESSLIST').where('DB', 'ts569_snapshot')).length
+        const observers = [await connectionId(k), await connectionId(peer)].sort((a, b) => a - b)
+        const before = [...observers, await connectionId(foreground)].sort((a, b) => a - b)
+        await expectSessions(peer, before)
         const last = await provider.openSnapshotJournalSource(identity, request)
-        const during = (await peer('information_schema.PROCESSLIST').where('DB', 'ts569_snapshot')).length
-        assert.equal(during, before + 2)
+        const during = await sessions(peer)
+        assert.equal(during.length, before.length + 2)
+        assert.deepEqual(
+          during.filter(id => before.includes(id)),
+          before
+        )
         await provider.destroy()
         assert.equal(last.isOpen, false)
         await last.closed
         await assert.rejects(last.readPage('txLabels'))
-        let after = (await peer('information_schema.PROCESSLIST').where('DB', 'ts569_snapshot')).length
-        const closeDeadline = performance.now() + 5000
-        function* closing() {
-          while (after !== before - 1 && performance.now() < closeDeadline) yield undefined
-        }
-        await runInSeries(closing(), async () => {
-          await new Promise(resolve => setTimeout(resolve, 20))
-          after = (await peer('information_schema.PROCESSLIST').where('DB', 'ts569_snapshot')).length
-        })
-        assert.equal(after, before - 1, 'Server did not retire all provider-owned connections within five seconds')
+        await expectSessions(peer, observers)
         // A fresh provider is used for the next isolation cohort; foreground pool
         // ownership was deliberately drained by the preceding shutdown proof.
         results.push({

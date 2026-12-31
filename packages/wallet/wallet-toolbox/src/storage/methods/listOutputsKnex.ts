@@ -14,6 +14,7 @@ import { AuthId, TrxToken } from '../../sdk/WalletStorage.interfaces'
 import { verifyId, verifyOne } from '../../utility/utilityHelpers'
 import { TableOutputTag } from '../schema/tables/TableOutputTag'
 import { TableOutput } from '../schema/tables/TableOutput'
+import { includeOutputTransaction } from '../schema/entities/retainsTransactionProof'
 import { asString } from '../../utility/utilityHelpers.noBuffer'
 import { managedChangeOutputFields } from './managedChange'
 import { WERR_INVALID_OPERATION } from '../../sdk/WERR_errors'
@@ -244,9 +245,7 @@ async function hydrateKnexWalletOutput(
       walletOutput.lockingScript = asString(output.lockingScript)
     }
   }
-  if (vargs.includeTransactions && output.txid != null && beef.findTxid(output.txid) == null) {
-    await storage.getValidBeefForKnownTxid(output.txid, beef, undefined, vargs.knownTxids, trx)
-  }
+  if (vargs.includeTransactions) await includeOutputTransaction(storage, output, beef, vargs.knownTxids, trx)
   return walletOutput
 }
 export async function listOutputs(

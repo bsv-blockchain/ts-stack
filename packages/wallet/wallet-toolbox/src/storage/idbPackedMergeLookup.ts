@@ -3,6 +3,7 @@ import { getPackedIdbConnection } from './idbPackedConnection'
 import { packedIdbKey, packedIdbPositive, type PackedIdbTransaction } from './idbPackedFields'
 import { readPackedIdbCurrentMetadata, type PackedIdbCurrentMetadata } from './idbPackedCurrentMetadata'
 import { createSyncMap, type SyncMap } from './schema/entities/EntityBase'
+import { outputTxidKeys, sameOutputTxid } from './schema/entities/retainsTransactionProof'
 import { SnapshotResourceLimitError } from './snapshot/SnapshotResourceLimitError'
 
 /** Natural identity only. A selector contains no payload or fabricated DTO. IDs
@@ -13,8 +14,13 @@ export type PackedIdbMergeIdentity =
   | { readonly table: 'outputBaskets'; readonly name: string }
   | { readonly table: 'outputTags'; readonly tag: string }
   | { readonly table: 'txLabels'; readonly label: string }
-  | { readonly table: 'transactions'; readonly txid?: string | null; readonly reference?: string | null }
-  | { readonly table: 'outputs'; readonly transactionId: number; readonly vout: number }
+  | {
+      readonly table: 'transactions'
+      readonly transactionId?: number
+      readonly txid?: string | null
+      readonly reference?: string | null
+    }
+  | { readonly table: 'outputs'; readonly transactionId: number; readonly vout: number; readonly txid?: string }
   | { readonly table: 'txLabelMaps'; readonly transactionId: number; readonly txLabelId: number }
   | { readonly table: 'outputTagMaps'; readonly outputId: number; readonly outputTagId: number }
   | { readonly table: 'certificates'; readonly certifier: string; readonly serialNumber: string }
@@ -115,16 +121,26 @@ export function capturePackedIdbMergeLookupInputs(
     case 'txLabels':
       identity = { table: data.table, label: text(data.label) }
       break
-    case 'transactions':
+    case 'transactions': {
+      const transactionId = data.transactionId === undefined ? undefined : packedIdbPositive(data.transactionId)
+      if (transactionId !== undefined && Object.hasOwn(map.transaction.idMap, transactionId))
+        copy('transaction', 'transactionId')
       identity = {
         table: data.table,
+        transactionId,
         txid: data.txid == null ? data.txid : text(data.txid),
         reference: data.reference == null ? data.reference : text(data.reference)
       }
       break
+    }
     case 'outputs':
       if (typeof data.vout !== 'number' || !Number.isSafeInteger(data.vout) || data.vout < 0) invalid()
-      identity = { table: data.table, transactionId: copy('transaction', 'transactionId'), vout: data.vout }
+      identity = {
+        table: data.table,
+        transactionId: copy('transaction', 'transactionId'),
+        vout: data.vout,
+        txid: data.txid == null ? undefined : text(data.txid)
+      }
       break
     case 'txLabelMaps':
       identity = {
@@ -157,6 +173,71 @@ export function capturePackedIdbMergeLookupInputs(
       invalid()
   }
   return Object.freeze({ identity: Object.freeze(identity), map: copied })
+}
+
+function selectedOutputTxid(parent: Readonly<PackedIdbCurrentMetadata>, incoming: unknown): string {
+  const txid = parent.fields.txid,
+    actual = incoming == null ? '' : text(incoming)
+  if (
+    txid != null &&
+    txid !== '' &&
+    actual &&
+    !sameOutputTxid(actual, txid) &&
+    actual !== parent.fields.noSendExpiryReclaimTxid
+  )
+    invalid()
+  return actual || (txid == null ? '' : text(txid))
+}
+
+// Older outputs may lack their own txid. A unique (txid,vout,userId)
+// index alone then misses an output owned by a sibling transaction row.
+// Walk only matching parent keys, never payloads or the whole profile.
+async function checkOutputOwner(
+  tx: PackedIdbTransaction,
+  parent: Readonly<PackedIdbCurrentMetadata>,
+  userId: number,
+  vout: number,
+  incoming: unknown,
+  signal?: AbortSignal
+): Promise<void> {
+  const selected = selectedOutputTxid(parent, incoming)
+  if (!selected) return
+  const parents = tx.objectStore('transactions').index('txid_userId'),
+    outputs = tx.objectStore('outputs').index('transactionId_vout_userId'),
+    outpoints = tx.objectStore('outputs').index('txid_vout_userId')
+  if (
+    parents.unique ||
+    parents.multiEntry ||
+    JSON.stringify(parents.keyPath) !== '["txid","userId"]' ||
+    !outputs.unique ||
+    outputs.multiEntry ||
+    JSON.stringify(outputs.keyPath) !== '["transactionId","vout","userId"]' ||
+    !outpoints.unique ||
+    outpoints.multiEntry ||
+    JSON.stringify(outpoints.keyPath) !== '["txid","vout","userId"]'
+  )
+    invalid()
+  // Both spellings share a single budget for the indexed sibling walk.
+  let siblings = 0
+  async function checkSiblings(key: string): Promise<void> {
+    let cursor = await parents.openKeyCursor([key, userId])
+    while (cursor !== null) {
+      signal?.throwIfAborted()
+      const id = packedIdbPositive(cursor.primaryKey)
+      if (id !== parent.key) {
+        if (++siblings > 256) throw new SnapshotResourceLimitError('Too many transaction parents for one output')
+        if ((await outputs.getKey([id, vout, userId])) !== undefined) invalid()
+      }
+      cursor = await cursor.continue()
+    }
+  }
+  // An explicit reclaim output can belong to a parent with a different txid.
+  // Check its owner even when the incoming row has no txid of its own.
+  for (const key of outputTxidKeys(selected, parent.fields.txid == null ? undefined : text(parent.fields.txid))) {
+    const owner = await outpoints.getKey([key, vout, userId])
+    if (owner !== undefined && owner !== (await outputs.getKey([parent.key, vout, userId]))) invalid()
+    await checkSiblings(key)
+  }
 }
 
 /** Payload-free lookup in an actual current operational transaction. Every
@@ -193,7 +274,8 @@ export async function findPackedIdbMergeMetadata(
     indexPath: string | string[] | undefined,
     indexUnique = false,
     query: IDBValidKey | undefined,
-    fallback: string | undefined
+    fallback: string | undefined,
+    expectedId: number | undefined
   switch (identity.table) {
     case 'provenTxs':
     case 'provenTxReqs':
@@ -230,6 +312,11 @@ export async function findPackedIdbMergeMetadata(
       indexPath = ['txid', 'userId']
       const txid = identity.txid == null ? '' : text(identity.txid)
       fallback = identity.reference == null ? '' : text(identity.reference)
+      if (
+        identity.transactionId !== undefined &&
+        Object.hasOwn(map.transaction.idMap, packedIdbPositive(identity.transactionId))
+      )
+        expectedId = mapped(map, 'transaction', identity.transactionId)
       query = txid ? [txid, userId] : undefined
       break
     }
@@ -291,8 +378,11 @@ export async function findPackedIdbMergeMetadata(
       throw new SnapshotResourceLimitError('Packed lookup parent metadata exceeds its original page allowance')
     const current = await readPackedIdbCurrentMetadata(storage, tx, name, id, userId, available, signal)
     if (current === undefined) invalid()
+    if (identity.table === 'outputs')
+      await checkOutputOwner(tx, current, userId, identity.vout as number, identity.txid, signal)
     available -= current.allocationBytes
   }
+  let ambiguous = false
   const store = tx.objectStore(storeName),
     lookup = async (
       name: string,
@@ -305,7 +395,13 @@ export async function findPackedIdbMergeMetadata(
       if (index.multiEntry || index.unique !== unique || JSON.stringify(index.keyPath) !== JSON.stringify(path))
         invalid()
       const keys = await index.getAllKeys(key, 2)
-      if (keys.length > 1) invalid()
+      if (keys.length > 1) {
+        // Never choose one of the first two. Reference is a distinct,
+        // globally unique index. Recheck its actual current row below.
+        if (name !== 'txid_userId' || identity.transactionId === undefined || !fallback) invalid()
+        ambiguous = true
+        return undefined
+      }
       return keys.length === 0 ? undefined : packedIdbKey(keys[0])
     }
   let key: IDBValidKey | undefined
@@ -318,7 +414,9 @@ export async function findPackedIdbMergeMetadata(
   }
   if (key === undefined && storeName === 'transactions' && fallback)
     key = await lookup('reference', 'reference', true, fallback)
+  if (expectedId !== undefined && key !== expectedId) invalid()
   if (key === undefined) {
+    if (ambiguous) invalid()
     await fresh()
     return undefined
   }
@@ -334,6 +432,18 @@ export async function findPackedIdbMergeMetadata(
     signal
   )
   await fresh()
+  if (
+    identity.table === 'outputs' &&
+    identity.txid &&
+    result?.fields.txid &&
+    !sameOutputTxid(identity.txid, result.fields.txid)
+  )
+    invalid()
+  if (
+    ambiguous &&
+    (result === undefined || result.fields.txid !== identity.txid || result.fields.reference !== fallback)
+  )
+    invalid()
   return result === undefined
     ? undefined
     : Object.freeze({ ...result, allocationBytes: maximumMetadataBytes - available + result.allocationBytes })

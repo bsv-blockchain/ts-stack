@@ -32,12 +32,11 @@ test('dependency and release governance is internally complete', () => {
   assert.deepEqual(validateDependencyReleaseGovernance(), [])
 
   const overrides = collectOverrides()
-  assert.equal(overrides.length, 35)
+  assert.equal(overrides.length, 31)
   assert.equal(overrides.find(entry => entry.selector === 'parse5@>=7.0.0 <8.1.1')?.value, '8.1.1')
-  assert.equal(overrides.find(entry => entry.selector === 'engine.io-client>ws')?.value, '8.23.1')
   assert.deepEqual(
-    overrides.filter(entry => entry.selector === 'engine.io-client').map(entry => entry.value),
-    [{ ws: '8.23.1' }]
+    overrides.filter(entry => entry.selector.split('>')[0] === 'engine.io-client'),
+    []
   )
   // node-gyp's header download uses the tar 7 stream API that tar 8 removes.
   assert.deepEqual(
@@ -64,8 +63,14 @@ test('dependency and release governance is internally complete', () => {
   )
   assert.equal(overrides.find(entry => entry.selector === 'zod@>=4.0.0 <4.6.6')?.value, '4.6.7')
   assert.equal(overrides.filter(entry => entry.selector.startsWith('toml')).length, 0)
-  assert.equal(overrides.filter(entry => entry.selector === 'js-yaml@<3.15.2').length, 1)
-  assert.equal(overrides.filter(entry => entry.selector === 'js-yaml').length, 1)
+  assert.deepEqual(
+    overrides.filter(entry => entry.selector.split('@')[0] === 'js-yaml'),
+    []
+  )
+  assert.equal(
+    overrides.find(entry => entry.selector === '@redocly/openapi-core@1.34.17')?.value['js-yaml'],
+    '4.3.3'
+  )
   assert.equal(
     overrides.some(entry => entry.selector.startsWith('lodash-es@')),
     false

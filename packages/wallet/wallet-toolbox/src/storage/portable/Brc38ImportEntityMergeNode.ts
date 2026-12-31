@@ -1,4 +1,6 @@
+import { linkedProofTxid } from '../schema/entities/retainsTransactionProof'
 import { promiseFromSync } from '../../utility/promiseFromSync'
+import { readLinkedProofTxid } from '../schema/linkedProofTxid'
 import {
   copyBrc38ImportDecodedValue,
   chargeBrc38ImportDecodedBudget,
@@ -592,6 +594,13 @@ export async function prepareBrc38ImportEntityMerge(
       projectHistory(incoming, history[index], map, budget)
       const adapter = new Proxy(storage, {
         get(_target, property) {
+          if (property === linkedProofTxid && operational.table === 'transactions')
+            return async (provenTxId: number, token: unknown) => {
+              const current = old as Brc38ImportRowTypes['transactions'] | undefined
+              if (token !== trx || current?.userId !== scope.userId || current.provenTxId !== provenTxId) invalid()
+              take(budget, 4096)
+              return await readLinkedProofTxid(trx, positive(provenTxId))
+            }
           if (property === 'invalidatePreparedBeefs')
             return () => {
               return promiseFromSync(() => {

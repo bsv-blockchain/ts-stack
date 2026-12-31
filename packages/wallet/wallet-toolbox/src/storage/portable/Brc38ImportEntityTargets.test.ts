@@ -149,14 +149,23 @@ describe('actual bounded indexed identities for all thirteen native import entit
         expect(Object.isFrozen(found.key)).toBe(true)
       })
       const reads = queries.filter(value => value.sql.includes('INDEXED BY'))
-      expect(reads).toHaveLength(13)
+      const siblingCheck = (value: { sql: string }) => value.sql.includes('EXISTS(SELECT 1 FROM outputs')
+      expect(reads.filter(siblingCheck)).toHaveLength(1)
+      expect(reads.filter(value => value.sql.includes('brc38_import_target_reclaimOutput'))).toHaveLength(1)
+      expect(
+        reads.filter(value => !siblingCheck(value) && !value.sql.includes('brc38_import_target_reclaimOutput'))
+      ).toHaveLength(13)
       for (const read of reads) {
         expect(read.sql).toMatch(/limit \?/)
-        expect(read.bindings.at(-1)).toBe(2)
+        expect(read.bindings.at(-1)).toBe(siblingCheck(read) ? 257 : 2)
         expect(read.sql).not.toMatch(/select \*|offset|rawTx|lockingScript|syncMap|notify/)
         const plan: Array<{ detail: string }> = await trx.raw('EXPLAIN QUERY PLAN ' + read.sql, [...read.bindings])
         expect(plan.some(value => /SEARCH .*brc38_import_target_/.test(value.detail))).toBe(true)
         expect(plan.some(value => /SCAN /.test(value.detail))).toBe(false)
+        if (siblingCheck(read)) {
+          expect(plan.some(value => /SEARCH .*brc38_import_target_transactions/.test(value.detail))).toBe(true)
+          expect(plan.some(value => /SEARCH .*brc38_import_target_outputs/.test(value.detail))).toBe(true)
+        }
       }
     })
     expect(JSON.stringify(pages)).toBe(before)
@@ -234,8 +243,15 @@ describe('actual bounded indexed identities for all thirteen native import entit
     await target.k.raw('CREATE INDEX brc38_import_target_provenTxs ON proven_txs (height)')
     await expect(target.k.transaction(async trx => await verifyBrc38ImportTargetIndexes(trx))).rejects.toThrow('differ')
   })
-  test('duplicates, budgets, cancellation and non-read-only ownership refuse before publication', async () => {
+  test('repeated txids require a matching reference even when a map is available', async () => {
     const value = page('transactions')
+    if (value.table !== 'transactions') throw new Error('Transaction missing')
+    const row = value.rows[0],
+      incoming = (reference: string): Brc38PreparedImportData => ({ ...value, rows: [{ ...row, reference }] })
+    await target.k('transactions').insert([
+      { ...native(row), transactionId: -101, provenTxId: 0, userId: 7, reference: 'earlier' },
+      { ...native(row), transactionId: -100, provenTxId: 0, userId: 7, reference: 'wrong-group', txid: 'other' }
+    ])
     await target.k('transactions').insert({
       ...native(value.rows[0]),
       transactionId: -99,
@@ -243,7 +259,87 @@ describe('actual bounded indexed identities for all thirteen native import entit
       userId: 7,
       reference: 'duplicate-txid'
     })
-    await expect(prepare(value)).rejects.toThrow('identity')
+    const before = await target.k('transactions').orderBy('transactionId')
+    const [selected] = await prepare(value)
+    await expect(prepare(value, 100)).rejects.toThrow('budget')
+    expect(selected).toMatchObject({ found: true, localId: 0, index: 'transactionReference' })
+    expect((await payload(value))[0].row).toMatchObject({ transactionId: 0, reference: row.reference })
+    await expect(prepare(incoming('duplicate-txid'))).rejects.toThrow('identity')
+    await expect(prepare(incoming('unknown'))).rejects.toThrow('identity')
+    delete map.transaction.idMap[row.transactionId]
+    expect((await prepare(incoming('duplicate-txid')))[0]).toMatchObject({ found: true, localId: -99 })
+    for (const reference of ['', 'no-match', 'wrong-group', 'DUPLICATE-TXID']) {
+      await expect(prepare(incoming(reference))).rejects.toThrow('identity')
+    }
+    expect(await target.k('transactions').orderBy('transactionId')).toEqual(before)
+  })
+  test('an existing output cannot switch between its parent and a reclaim outpoint', async () => {
+    const value = page('outputs'),
+      tx = page('transactions')
+    if (value.table !== 'outputs' || tx.table !== 'transactions') throw new Error('Fixture missing')
+    const txid = tx.rows[0].txid,
+      reclaim = 'd'.repeat(64),
+      proposed = (id: string | undefined): Brc38PreparedImportData => ({
+        ...value,
+        rows: [{ ...value.rows[0], txid: id }]
+      })
+    await target.k('transactions').where({ transactionId: 0 }).update({ noSendExpiryReclaimTxid: reclaim })
+    await target.k('outputs').where({ outputId: -10 }).update({ txid: reclaim })
+    const before = await target.k('outputs')
+    const queries: Array<{ sql: string; bindings: readonly Knex.RawBinding[] }> = []
+    await read(async trx => {
+      trx.on('query', query => queries.push(query))
+      await expect(prepareBrc38ImportEntityTargets(trx, 7, proposed(txid), map, 65536)).rejects.toThrow('identity')
+      const checks = queries.filter(query => query.sql.includes('AS mismatch'))
+      expect(checks).toHaveLength(1)
+      expect(checks[0].bindings.at(-1)).toBe(2)
+      const plan: Array<{ detail: string }> = await trx.raw('EXPLAIN QUERY PLAN ' + checks[0].sql, [
+        ...checks[0].bindings
+      ])
+      expect(plan.some(item => /SEARCH .*brc38_import_target_outputs/.test(item.detail))).toBe(true)
+      expect(plan.some(item => /SCAN /.test(item.detail))).toBe(false)
+    })
+    expect((await prepare(value))[0].localId).toBe(-10)
+    expect((await prepare(proposed(reclaim)))[0].localId).toBe(-10)
+    expect(await target.k('outputs')).toEqual(before)
+    await target.k('outputs').where({ outputId: -10 }).update({ txid })
+    await expect(prepare(proposed(reclaim))).rejects.toThrow('identity')
+  })
+  test('a sibling parent cannot claim a stored outpoint or one introduced by this page', async () => {
+    const value = page('outputs'),
+      tx = page('transactions')
+    if (value.table !== 'outputs' || tx.table !== 'transactions') throw new Error('Fixture missing')
+    const row = value.rows[0],
+      txid = tx.rows[0].txid,
+      other = { ...row, outputId: 99, transactionId: 98 }
+    await target.k('transactions').insert({
+      ...native(tx.rows[0]),
+      transactionId: -99,
+      provenTxId: 0,
+      userId: 7,
+      reference: 'sibling'
+    })
+    map.transaction.idMap[98] = -99
+    await expect(prepare({ ...value, rows: [other] })).rejects.toThrow('identity')
+    await target.k('outputs').where({ outputId: -10 }).update({ txid })
+    expect((await prepare(value))[0]).toMatchObject({ found: true, localId: -10 })
+    await expect(prepare({ ...value, rows: [other] })).rejects.toThrow('identity')
+    await expect(prepare({ ...value, rows: [{ ...other, txid }] })).rejects.toThrow('identity')
+    await expect(prepare({ ...value, rows: [{ ...other, txid: txid!.toUpperCase() }] })).rejects.toThrow('identity')
+    await expect(prepare({ ...value, rows: [{ ...other, txid: 'wrong-parent' }] })).rejects.toThrow('identity')
+    const fresh = { ...row, outputId: 89, txid, vout: 1 }
+    await expect(prepare({ ...value, rows: [fresh, { ...other, vout: 1 }] })).rejects.toThrow('identity')
+    await expect(
+      prepare({ ...value, rows: [fresh, { ...other, vout: 1, txid: txid!.toUpperCase() }] })
+    ).rejects.toThrow('identity')
+    expect((await prepare({ ...value, rows: [fresh, { ...other, vout: 2 }] })).map(result => result.found)).toEqual([
+      false,
+      false
+    ])
+    expect(await target.k('outputs')).toHaveLength(1)
+  })
+  test('budgets, cancellation and non-read-only ownership refuse before publication', async () => {
+    const value = page('transactions')
     await expect(prepare(value, 0)).rejects.toThrow('budget')
     await expect(prepare(value, 1)).rejects.toThrow('budget')
     const abort = new AbortController(),

@@ -119,6 +119,16 @@ export async function verifyIdbSnapshotSyncProvenTxReqs(
         reference: 'request-' + targetId
       })
     }
+    // The original transaction's reference must disambiguate its parent
+    // through both the journal read and final writer, not just a raw lookup.
+    const sibling = {
+      ...transaction,
+      transactionId: 11,
+      userId: 1,
+      txid: '66'.repeat(32),
+      reference: 'other-reference'
+    }
+    await target.db!.put('transactions', sibling)
     await target.db!.put('proven_tx_reqs', {
       ...request,
       provenTxReqId: 3,
@@ -187,6 +197,8 @@ export async function verifyIdbSnapshotSyncProvenTxReqs(
     cp = (await prepared.apply()).checkpoint
     await prepared.close()
     prepared = undefined
+    same((await target.db!.get('transactions', 11))!.reference, sibling.reference)
+    await target.db!.delete('transactions', 11)
     for (let table = 5; table < 11; table++)
       cp = (await journal.commit(cp, table + 1, null, () => promiseFromSync(() => ({ inserts: 0, updates: 0 }))))
         .checkpoint
