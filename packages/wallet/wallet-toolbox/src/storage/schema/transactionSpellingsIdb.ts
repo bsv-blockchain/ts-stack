@@ -40,13 +40,12 @@ export async function transactionSpellingsIdb(index: Index, userId: number, txid
   for (let visits = 0; cursor && keys.length < 2 && visits <= 256; visits++) {
     if (visits === 256) throw new WERR_BAD_REQUEST('Cannot verify the stored transaction identity.')
     const [key, id] = spellingCursorKey(cursor.key)
-    if (key !== txid && sameProofTxid(key, txid)) {
-      if (id < userId) {
-        cursor = await cursor.continue([key, userId])
-        continue
-      }
-      if (id === userId) keys.push(key)
+    const matches = isOtherSpelling(key, txid)
+    if (matches && id < userId) {
+      cursor = await cursor.continue([key, userId])
+      continue
     }
+    if (matches && id === userId) keys.push(key)
     const next = nextSpelling(upper, lower, key)
     if (!next || keys.length === 2) break
     cursor = await cursor.continue([next, userId])
@@ -58,4 +57,8 @@ function spellingCursorKey(value: unknown): [string, number] {
   if (!Array.isArray(value) || typeof value[0] !== 'string' || typeof value[1] !== 'number')
     throw new WERR_BAD_REQUEST('Cannot verify the stored transaction identity.')
   return [value[0], value[1]]
+}
+
+function isOtherSpelling(key: string, txid: string): boolean {
+  return key !== txid && sameProofTxid(key, txid)
 }
